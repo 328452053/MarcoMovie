@@ -673,7 +673,7 @@ final class TvSeriesScrapeDialog {
                         record.officialEpisodeTitles.putAll(epTitles);
                     }
                     String backdropUrl = record.backdropUrl;
-                    String logoUrl = record.logoUrl;
+                    String logoUrl = "";
                     if (TvTmdbArtworkClient.hasValidApiKey(a)) {
                         TvTmdbArtworkClient.ArtworkResult tmdb =
                                 TvTmdbArtworkClient.resolveArtwork(

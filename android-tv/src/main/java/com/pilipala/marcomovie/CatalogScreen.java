@@ -263,6 +263,10 @@ final class CatalogScreen {
                             a.body.addView(cards);
                         }
                         Cms.Video v = list.videos.get(i);
+                        boolean alistFolder =
+                                s.api != null
+                                        && s.api.startsWith(AlistEngine.PREFIX)
+                                        && "folder".equalsIgnoreCase(v.tag);
                         LinearLayout card = a.vertical();
                         card.setPadding(cardPadH, a.dp(5), cardPadH, a.dp(10));
                         card.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -276,24 +280,40 @@ final class CatalogScreen {
                         TvV17PosterCard.artwork(a, img);
                         FrameLayout art =
                                 TvV17PosterCard.wrapArtworkWithDoubanBadge(a, img, v, false);
-                        if (!SourceController.isConfigOrNetdiskActionCard(s, v)) {
+                        if (!alistFolder && !SourceController.isConfigOrNetdiskActionCard(s, v)) {
                             TvV17PosterCard.attachDoubanBadge(a, art, v);
                         }
-                        card.addView(art, new LinearLayout.LayoutParams(posterWPx, posterHPx));
-                        a.poster(v.poster, img);
+                        card.addView(
+                                art,
+                                new LinearLayout.LayoutParams(
+                                        posterWPx,
+                                        alistFolder
+                                                ? Math.max(a.dp(80), posterWPx / 2)
+                                                : posterHPx));
+                        if (!alistFolder || !TextUtils.isEmpty(v.poster)) a.poster(v.poster, img);
 
                         TextView label = a.text(v.title, 15, TvV17Theme.TEXT);
                         label.setTypeface(null, Typeface.BOLD);
                         label.setPadding(a.dp(3), a.dp(9), a.dp(3), 0);
                         label.setMaxLines(2);
                         label.setEllipsize(TextUtils.TruncateAt.END);
-                        card.addView(label, new LinearLayout.LayoutParams(-1, -2));
-
-                        TextView remark = a.text(v.remarks, 11.5f, TvV17Theme.MUTED);
-                        remark.setMaxLines(1);
-                        remark.setEllipsize(TextUtils.TruncateAt.END);
-                        remark.setPadding(a.dp(3), a.dp(2), a.dp(3), 0);
-                        card.addView(remark, new LinearLayout.LayoutParams(-1, -2));
+                        if (alistFolder) {
+                            label.setGravity(Gravity.CENTER_VERTICAL);
+                            label.setPadding(a.dp(10), a.dp(4), a.dp(12), a.dp(4));
+                            label.setBackgroundColor(
+                                    TextUtils.isEmpty(v.poster)
+                                            ? TvV17Theme.SURFACE_CARD
+                                            : 0xba10131a);
+                            art.addView(label, new FrameLayout.LayoutParams(-1, -1));
+                            card.setContentDescription(v.title);
+                        } else {
+                            card.addView(label, new LinearLayout.LayoutParams(-1, -2));
+                            TextView remark = a.text(v.remarks, 11.5f, TvV17Theme.MUTED);
+                            remark.setMaxLines(1);
+                            remark.setEllipsize(TextUtils.TruncateAt.END);
+                            remark.setPadding(a.dp(3), a.dp(2), a.dp(3), 0);
+                            card.addView(remark, new LinearLayout.LayoutParams(-1, -2));
+                        }
 
                         card.setFocusable(a.isTvDevice());
                         card.setFocusableInTouchMode(a.isTvDevice());

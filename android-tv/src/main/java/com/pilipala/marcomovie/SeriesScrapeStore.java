@@ -98,7 +98,7 @@ final class SeriesScrapeStore {
             if (!subjectId.isEmpty()) obj.put("subjectId", subjectId);
             if (!posterUrl.isEmpty()) obj.put("posterUrl", posterUrl);
             if (!backdropUrl.isEmpty()) obj.put("backdropUrl", backdropUrl);
-            if (!logoUrl.isEmpty()) obj.put("logoUrl", logoUrl);
+            if (!logoUrl.isEmpty()) obj.put("screenedTitleLogoUrl", logoUrl);
             if (!synopsis.isEmpty()) obj.put("synopsis", synopsis);
             if (!year.isEmpty()) obj.put("year", year);
             if (doubanScore > 0) obj.put("doubanScore", doubanScore);
@@ -147,7 +147,8 @@ final class SeriesScrapeStore {
             r.subjectId = safeStr(obj, "subjectId", "");
             r.posterUrl = safeStr(obj, "posterUrl", "");
             r.backdropUrl = safeStr(obj, "backdropUrl", "");
-            r.logoUrl = safeStr(obj, "logoUrl", "");
+            // Earlier bindings stored automatic TMDB picks without checking the title language.
+            r.logoUrl = safeStr(obj, "screenedTitleLogoUrl", "");
             r.synopsis = safeStr(obj, "synopsis", "");
             r.year = safeStr(obj, "year", "");
             r.doubanScore = obj.optDouble("doubanScore", 0.0);
@@ -422,7 +423,7 @@ final class SeriesScrapeStore {
         OverrideRecord titleRec = existing != null ? existing.copy() : new OverrideRecord();
         titleRec.key = tk;
         if (!src.backdropUrl.isEmpty()) titleRec.backdropUrl = src.backdropUrl;
-        if (!src.logoUrl.isEmpty()) titleRec.logoUrl = src.logoUrl;
+        titleRec.logoUrl = src.logoUrl;
         if (titleRec.matchedTitle.isEmpty() && !src.matchedTitle.isEmpty()) {
             titleRec.matchedTitle = src.matchedTitle;
         }

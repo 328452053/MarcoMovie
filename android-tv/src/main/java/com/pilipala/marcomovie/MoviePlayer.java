@@ -46,6 +46,21 @@ public class MoviePlayer {
         void onCompletion(MoviePlayer player);
     }
 
+    interface OnPlayIntentListener {
+        void changed(boolean wantsPlayback);
+    }
+
+    private OnPlayIntentListener playIntentListener;
+
+    void setOnPlayIntentListener(OnPlayIntentListener listener) {
+        playIntentListener = listener;
+    }
+
+    // Called on the main looper. Buffering alone must never release the screen.
+    protected final void notifyPlayIntent(boolean wantsPlayback) {
+        if (playIntentListener != null) playIntentListener.changed(wantsPlayback);
+    }
+
     /** Optional TV marker observer, not a command or a seek request acknowledgement. */
     interface OnSeekPositionListener {
         void position(MoviePlayer player, long actualPosition);
@@ -733,6 +748,12 @@ public class MoviePlayer {
                             });
                     exo.addListener(
                             new Player.Listener() {
+                                @Override
+                                public void onPlayWhenReadyChanged(
+                                        boolean playWhenReady, int reason) {
+                                    notifyPlayIntent(playWhenReady);
+                                }
+
                                 @Override
                                 public void onPositionDiscontinuity(
                                         Player.PositionInfo oldPosition,
@@ -1615,6 +1636,8 @@ public class MoviePlayer {
                 () -> {
                     check();
                     exo.play();
+                    // Replaying from EOF can retain playWhenReady and emit no change callback.
+                    notifyPlayIntent(true);
                     return null;
                 });
     }
@@ -1622,7 +1645,10 @@ public class MoviePlayer {
     public void pause() {
         onMain(
                 () -> {
-                    if (!released && exo != null) exo.pause();
+                    if (!released && exo != null) {
+                        exo.pause();
+                        notifyPlayIntent(false);
+                    }
                     return null;
                 });
     }

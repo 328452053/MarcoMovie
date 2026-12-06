@@ -165,30 +165,68 @@ final class LocalConfigBrowser {
         String emptyTitle = liveOnly ? "此目录没有可读取的直播源文件 (M3U/TXT/JSON)" : "此目录没有可读取的配置文件";
         String title = entries.isEmpty() ? emptyTitle : current.getName();
         String altLabel = liveOnly ? "扫码 / 网址导入" : "手机扫码";
+        AppDialog.Builder picker =
+                new AppDialog.Builder(a)
+                        .setTitle(title)
+                        .setItems(
+                                labels.toArray(new String[0]),
+                                (d, w) -> {
+                                    if (w == 0) {
+                                        if (current.equals(root)) open(a, liveOnly);
+                                        else folder(a, root, current.getParentFile(), liveOnly);
+                                    } else if (w == prev)
+                                        page(a, root, current, entries, start - 32, liveOnly);
+                                    else if (w == next)
+                                        page(a, root, current, entries, end, liveOnly);
+                                    else {
+                                        File selected = entries.get(start + w - 1);
+                                        if (selected.isDirectory())
+                                            folder(a, root, selected, liveOnly);
+                                        else
+                                            TvLocalSourceImporter.importUris(
+                                                    a,
+                                                    Collections.singletonList(
+                                                            Uri.fromFile(selected)),
+                                                    liveOnly);
+                                    }
+                                })
+                        .setNegativeButton(
+                                altLabel,
+                                (d, w) -> {
+                                    if (liveOnly) SourceController.showLiveImportDialog(a);
+                                    else a.importDialog();
+                                });
+        if (!liveOnly) {
+            List<File> files = new ArrayList<>();
+            for (File f : entries) if (f.isFile()) files.add(f);
+            if (!files.isEmpty()) picker.setNeutralButton("批量选择", (d, w) -> chooseFiles(a, files));
+        }
+        picker.show();
+    }
+
+    private static void chooseFiles(MainActivity a, List<File> files) {
+        List<String> names = new ArrayList<>();
+        for (File file : files) names.add(file.getName());
+        android.widget.ListView list = new android.widget.ListView(a);
+        list.setLayoutParams(
+                new android.widget.LinearLayout.LayoutParams(
+                        -1, Math.min(a.dp(240), Math.max(a.dp(80), a.windowHeight() / 3))));
+        list.setChoiceMode(android.widget.ListView.CHOICE_MODE_MULTIPLE);
+        list.setAdapter(
+                new android.widget.ArrayAdapter<>(
+                        a, android.R.layout.simple_list_item_multiple_choice, names));
         new AppDialog.Builder(a)
-                .setTitle(title)
-                .setItems(
-                        labels.toArray(new String[0]),
-                        (d, w) -> {
-                            if (w == 0) {
-                                if (current.equals(root)) open(a, liveOnly);
-                                else folder(a, root, current.getParentFile(), liveOnly);
-                            } else if (w == prev)
-                                page(a, root, current, entries, start - 32, liveOnly);
-                            else if (w == next) page(a, root, current, entries, end, liveOnly);
-                            else {
-                                File selected = entries.get(start + w - 1);
-                                if (selected.isDirectory()) folder(a, root, selected, liveOnly);
-                                else
-                                    SourceController.importLocalUri(
-                                            a, Uri.fromFile(selected), liveOnly);
-                            }
-                        })
-                .setNegativeButton(
-                        altLabel,
-                        (d, w) -> {
-                            if (liveOnly) SourceController.showLiveImportDialog(a);
-                            else a.importDialog();
+                .setTitle("选择要添加的本地文件")
+                .setView(list)
+                .setNegativeButton("取消", null)
+                .setPositiveButton(
+                        "添加所选",
+                        (dialog, which) -> {
+                            List<Uri> uris = new ArrayList<>();
+                            for (int i = 0; i < files.size(); i++)
+                                if (list.isItemChecked(i)) uris.add(Uri.fromFile(files.get(i)));
+                            if (uris.isEmpty()) a.toast("未选择文件");
+                            else TvLocalSourceImporter.importUris(a, uris, false);
                         })
                 .show();
     }

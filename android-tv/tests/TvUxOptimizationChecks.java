@@ -2722,8 +2722,9 @@ public final class TvUxOptimizationChecks {
                                             + "]}}";
                         } else {
                             json =
-                                    "{\"code\":200,\"message\":\"success\",\"data\":{\"total\":2,\"content\":["
+                                    "{\"code\":200,\"message\":\"success\",\"data\":{\"total\":3,\"content\":["
                                             + "{\"name\":\"剧集\",\"is_dir\":true,\"size\":0},"
+                                            + "{\"name\":\"文件夹\",\"path\":\"/家庭 4K\",\"is_dir\":true,\"size\":0},"
                                             + "{\"name\":\"演示电影.4K.mkv\",\"is_dir\":false,\"size\":4294967296,\"raw_url\":\"http://cdn.example/movie.mkv\"}"
                                             + "]}}";
                         }
@@ -2775,9 +2776,34 @@ public final class TvUxOptimizationChecks {
             AlistEngine engine = new AlistEngine(mount);
             org.json.JSONObject homeObj = new org.json.JSONObject(engine.home());
             check(
-                    loginCalls.get() == 2 && homeObj.getJSONArray("class").length() == 2,
+                    loginCalls.get() == 2 && homeObj.getJSONArray("class").length() == 3,
                     "AlistEngine authenticates, refreshes expired 401 token automatically, and"
                             + " lists home folders");
+
+            List<Cms.Video> listed = Cms.listing(engine.category("/", 1)).videos;
+            check(
+                    listed.size() == 3
+                            && "剧集".equals(listed.get(0).title)
+                            && "/剧集".equals(listed.get(0).id)
+                            && "家庭 4K".equals(listed.get(1).title)
+                            && "/家庭 4K".equals(listed.get(1).id)
+                            && "folder".equals(listed.get(1).tag)
+                            && listed.get(1).remarks.isEmpty()
+                            && "演示电影.4K".equals(listed.get(2).title),
+                    "AList folder cards retain distinct display names and navigation paths");
+            AlistEngine.MountConfig unnamed =
+                    new AlistEngine.MountConfig(
+                            "nested", "", mount.baseUrl, "/家庭影音/纪录片", "", "", "", "");
+            check(
+                    "纪录片".equals(unnamed.name)
+                            && "家庭影音".equals(mount.name)
+                            && "纪录片"
+                                    .equals(
+                                            new org.json.JSONObject(new AlistEngine(unnamed).home())
+                                                    .getJSONArray("class")
+                                                    .getJSONObject(0)
+                                                    .getString("type_name")),
+                    "Unnamed nested mounts use the directory name and custom names are retained");
 
             org.json.JSONObject detailObj =
                     new org.json.JSONObject(engine.detail("/剧集/庆余年/S01E02.mkv"));

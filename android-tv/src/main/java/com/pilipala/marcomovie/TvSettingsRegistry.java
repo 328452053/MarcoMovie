@@ -206,6 +206,7 @@ final class TvSettingsRegistry {
                 new String[] {
                     "setting-" + Prefs.PLAY_SPEED,
                     "setting-" + Prefs.AUTO_NEXT,
+                    "setting-" + Prefs.TV_PAUSE_SCREENSAVER,
                     "setting-" + Prefs.ASPECT,
                     "setting-" + Prefs.VIDEO_SKIP_RECORDS,
                     "setting-player_skip_countdown",

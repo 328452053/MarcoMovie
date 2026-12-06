@@ -295,7 +295,7 @@ public final class TvOverhaulAcceptanceChecks {
         // 2c. Bing key-free transparent ClearLogo parser: prioritizes tse1 ?o=7&pid=1.7, filters
         // platform watermarks
         String bingLogoHtml =
-                "<a m=\"{&quot;t&quot;:&quot;漫长的季节 官方片名 logo 透明 png&quot;,"
+                "<a m=\"{&quot;t&quot;:&quot;漫长的季节 官方简体中文片名 logo 透明 png&quot;,"
                         + "&quot;murl&quot;:&quot;https://i0.hdslb.com/bfs/archive/mcdjj_logo.png&quot;,"
                         + "&quot;turl&quot;:&quot;https://tse2-mm.cn.bing.net/th/id/OIP.CleanLogo998877HaEK&quot;}\"></a>"
                         + "<a m=\"{&quot;t&quot;:&quot;漫长的季节 CCTV 央视台标 logo&quot;,"
@@ -659,8 +659,8 @@ public final class TvOverhaulAcceptanceChecks {
         TvTmdbArtworkClient.ArtworkResult cnFallback =
                 TvTmdbArtworkClient.parseTmdbDetailsJson("999001", "tv", cnOnlyEnLogoJson, "");
         check(
-                cnFallback != null && cnFallback.logoUrl.endsWith("/en_only.png"),
-                "Chinese-origin drama follows the same fallback order when no Chinese logo is available");
+                cnFallback != null && cnFallback.logoUrl.isEmpty(),
+                "Chinese-origin drama retains its text title when only an English logo exists");
 
         String wrongShortSearchJson =
                 "{\"results\":["
@@ -689,8 +689,10 @@ public final class TvOverhaulAcceptanceChecks {
                 !TvClearLogoResolver.matchesClearLogoCaption("《大宝珠传》透明logo png", "宝珠", "宝珠", "宝珠")
                         && !TvClearLogoResolver.matchesClearLogoCaption(
                                 "《宝珠》英文logo png", "宝珠", "宝珠", "宝珠")
+                        && !TvClearLogoResolver.matchesClearLogoCaption(
+                                "《宝珠》官方剧名透明logo png", "宝珠", "宝珠", "宝珠")
                         && TvClearLogoResolver.matchesClearLogoCaption(
-                                "《宝珠》官方剧名透明logo png", "宝珠", "宝珠", "宝珠"),
+                                "《宝珠》简体中文剧名透明logo png", "宝珠", "宝珠", "宝珠"),
                 "Bing caption verifier rejects wrong quoted titles and English logo captions for short Chinese titles");
 
         // 5b. Detail Backdrop scroll round-trip brightness & scrim invariance

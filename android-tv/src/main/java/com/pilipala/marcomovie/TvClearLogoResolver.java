@@ -31,7 +31,7 @@ import java.util.regex.Pattern;
  * <p>Resolves genuine transparent title ClearLogos without requiring any third-party API key:
  *
  * <ul>
- *   <li>Tier 0: {@link SeriesScrapeStore} manual override and Emby/Jellyfin {@code /Images/Logo}.
+ *   <li>A localized logo saved by {@link SeriesScrapeStore}.
  *   <li>Tier 1 (Default Key-Free Primary): Bing China transparent PNG search ({@code
  *       photo-transparent}) guarded by strict caption/watermark filtering and pixel-level alpha +
  *       checkerboard + aspect-ratio + stroke-density QA + automatic transparent-margin cropping.
@@ -82,8 +82,16 @@ final class TvClearLogoResolver {
             Pattern.compile(
                     "(?i)(?:CCTV|央视|卫视|爱奇艺|腾讯视频|优酷|芒果|哔哩哔哩|bilibili|台标|频道|"
                             + "头像|表情包|壁纸|素材|模板|千图|昵图|包图|花瓣|站酷|千库|摄图|设图|稿定|"
-                            + "图怪兽|手抄报|PPT|水印|二维码|公众号|自拍|周边|手游|海报设计|展板|易拉宝|"
-                            + "英文logo|英文片名|英文标题|english\\s+logo)");
+                            + "图怪兽|手抄报|PPT|水印|二维码|公众号|自拍|周边|手游|海报设计|展板|易拉宝)");
+    private static final Pattern ENGLISH_LOGO = Pattern.compile("(?i)(?:英文|英语|英語|\\bEnglish\\b)");
+    private static final Pattern OTHER_LANGUAGE_LOGO =
+            Pattern.compile(
+                    "(?i)(?:日文|韩文|韓文|俄文|法文|德文|西班牙文|意大利文|\\b(?:Japanese|Korean|Russian|French|German|Spanish|Italian)\\b)");
+    private static final Pattern CHINESE_LOGO =
+            Pattern.compile(
+                    "(?i)(?:简体|簡體|简中|繁体|繁體|中文|汉字|漢字|\\bChinese\\b|zh[-_](?:Hans|Hant|CN|TW))");
+    private static final Pattern SIMPLIFIED_LOGO =
+            Pattern.compile("(?i)(?:简体|簡體|简中|zh[-_](?:Hans|CN)|simplified\\s+Chinese)");
     private static final Pattern LOGO_HINT_PATTERN =
             Pattern.compile("(?i)(?:logo|片名|剧名|标题|艺术字|透明|png|免抠|官宣|字标)");
 
@@ -205,8 +213,8 @@ final class TvClearLogoResolver {
     }
 
     static String logoDiskFileName(String cacheKey, boolean tmdbConfigured) {
-        // v3 stores only PNG pixels. Its language, territory and original URL cannot be recovered.
-        return (tmdbConfigured ? "tv_clearlogo_v4_" : "tv_clearlogo_v3_")
+        // Older PNGs have no title-language evidence, including pictures from default Emby logos.
+        return (tmdbConfigured ? "tv_clearlogo_v6_tmdb_" : "tv_clearlogo_v6_web_")
                 + Integer.toHexString(cacheKey.hashCode())
                 + ".png";
     }
@@ -333,12 +341,8 @@ final class TvClearLogoResolver {
         LOGO_POOL.execute(
                 () -> {
                     try {
-                        byte[] bytes =
-                                TvTmdbArtworkClient.fetchImageBytes(appCtx, trimmedUrl, 2200, 2800);
-                        Bitmap decoded = decodeArgb8888Bounded(bytes, 1080, 360);
-                        if (decoded == null) return;
-                        Bitmap trimmed = trimTransparentMarginsIfNeeded(decoded);
-                        if (trimmed != decoded) decoded.recycle();
+                        Bitmap trimmed = loadSelectedLogo(appCtx, trimmedUrl);
+                        if (trimmed == null) return;
                         LOGO_BITMAP_CACHE.put(trimmedUrl, trimmed);
                         String saved = persistTrimmedLogoPng(appCtx, cacheKey, trimmed, true);
                         if (!saved.isEmpty()) {
@@ -378,29 +382,6 @@ final class TvClearLogoResolver {
             }
             LOGO_URI_CACHE.remove(key);
         }
-        if (cleanYear != null && !cleanYear.isEmpty()) {
-            String noYearKey = logoCacheKey(cleanTitle, "");
-            String memNoYear = LOGO_URI_CACHE.get(noYearKey);
-            if (memNoYear != null && !memNoYear.isEmpty()) {
-                if (!memNoYear.startsWith("file:") || isExistingFileUri(memNoYear)) {
-                    return memNoYear;
-                }
-                LOGO_URI_CACHE.remove(noYearKey);
-            }
-        } else {
-            String prefix = (cleanTitle.trim() + "#").toLowerCase(Locale.ROOT);
-            for (java.util.Map.Entry<String, String> entry : LOGO_URI_CACHE.snapshot().entrySet()) {
-                String k = entry.getKey();
-                String v = entry.getValue();
-                if (k != null
-                        && k.startsWith(prefix)
-                        && v != null
-                        && !v.isEmpty()
-                        && (!v.startsWith("file:") || isExistingFileUri(v))) {
-                    return v;
-                }
-            }
-        }
         if (context == null) return "";
         File cacheDir = null;
         try {
@@ -422,11 +403,6 @@ final class TvClearLogoResolver {
         if (cacheDir == null || title == null || title.isEmpty()) return "";
         File disk = new File(cacheDir, logoDiskFileName(logoCacheKey(title, year), tmdbConfigured));
         if (disk.isFile() && disk.length() > 256L) return toCanonicalFileUri(disk);
-        if (year != null && !year.isEmpty()) {
-            File noYear =
-                    new File(cacheDir, logoDiskFileName(logoCacheKey(title, ""), tmdbConfigured));
-            if (noYear.isFile() && noYear.length() > 256L) return toCanonicalFileUri(noYear);
-        }
         return "";
     }
 
@@ -918,6 +894,16 @@ final class TvClearLogoResolver {
     }
 
     static List<String> parseBingClearLogoCandidates(String html, String targetTitle) {
+        return parseBingClearLogoCandidates(html, targetTitle, false);
+    }
+
+    static List<String> parseBingClearLogoCandidates(
+            String html, String targetTitle, boolean allowEnglish) {
+        return parseBingClearLogoCandidates(html, targetTitle, allowEnglish, false);
+    }
+
+    static List<String> parseBingClearLogoCandidates(
+            String html, String targetTitle, boolean allowEnglish, boolean simplifiedOnly) {
         List<String> out = new ArrayList<>();
         if (html == null || html.isEmpty() || targetTitle == null || targetTitle.trim().isEmpty()) {
             return out;
@@ -929,6 +915,7 @@ final class TvClearLogoResolver {
         String normBase = ImmersivePoster.normalizeForStrictCompare(strippedBase);
         if (normTarget.isEmpty() && normBase.isEmpty()) return out;
 
+        Set<String> simplified = new LinkedHashSet<>();
         Set<String> prioritized = new LinkedHashSet<>();
         Set<String> secondary = new LinkedHashSet<>();
 
@@ -942,9 +929,18 @@ final class TvClearLogoResolver {
             String caption =
                     extractBingAttrField(cardAttr, BING_T_ESCAPED_PATTERN, BING_T_RAW_PATTERN);
             if (caption.isEmpty()) continue;
-            if (!matchesClearLogoCaption(caption, cleanTitle, normTarget, normBase)) {
+            if (!matchesClearLogoCaption(caption, cleanTitle, normTarget, normBase, allowEnglish)) {
                 continue;
             }
+            boolean explicitlySimplified =
+                    SIMPLIFIED_LOGO
+                                    .matcher(
+                                            caption.replaceAll(
+                                                    "(?i)" + Pattern.quote(cleanTitle), ""))
+                                    .find()
+                            && !caption.matches(
+                                    "(?is).*(?:繁體|繁体|zh[-_]Hant|traditional\\s+Chinese).*");
+            if (simplifiedOnly && !explicitlySimplified) continue;
 
             String rawMurl =
                     normalizeCandidateImageUrl(
@@ -955,7 +951,8 @@ final class TvClearLogoResolver {
             }
 
             boolean hasLogoHint = LOGO_HINT_PATTERN.matcher(caption).find();
-            Set<String> bucket = hasLogoHint ? prioritized : secondary;
+            Set<String> bucket =
+                    explicitlySimplified ? simplified : (hasLogoHint ? prioritized : secondary);
 
             Matcher oipMatcher = BING_OIP_PATTERN.matcher(cardAttr);
             if (oipMatcher.find()) {
@@ -974,6 +971,7 @@ final class TvClearLogoResolver {
         }
 
         Set<String> merged = new LinkedHashSet<>();
+        merged.addAll(simplified);
         merged.addAll(prioritized);
         merged.addAll(secondary);
         for (String u : merged) {
@@ -1008,11 +1006,25 @@ final class TvClearLogoResolver {
 
     static boolean matchesClearLogoCaption(
             String caption, String cleanTitle, String normTarget, String normBase) {
+        return matchesClearLogoCaption(caption, cleanTitle, normTarget, normBase, false);
+    }
+
+    private static boolean matchesClearLogoCaption(
+            String caption,
+            String cleanTitle,
+            String normTarget,
+            String normBase,
+            boolean allowEnglish) {
         if (caption == null || caption.trim().isEmpty()) return false;
         String cap = caption.trim();
         if (REJECTED_WATERMARK_PATTERN.matcher(cap).find()) {
             return false;
         }
+        String description = cap.replaceAll("(?i)" + Pattern.quote(cleanTitle), "");
+        if (OTHER_LANGUAGE_LOGO.matcher(description).find()) return false;
+        if (!allowEnglish
+                && (ENGLISH_LOGO.matcher(description).find()
+                        || !CHINESE_LOGO.matcher(description).find())) return false;
         String normCap = ImmersivePoster.normalizeForStrictCompare(cap);
         if (normCap.isEmpty()) return false;
 
@@ -1202,43 +1214,17 @@ final class TvClearLogoResolver {
         if (!hasAltTitles && isNegativeCached(cleanTitle, cleanYear)) return "";
         if (Thread.currentThread().isInterrupted()) return "";
         final boolean tmdbConfigured = TvTmdbArtworkClient.hasValidApiKey(ctx);
-
-        // Tier 0b: Emby / Jellyfin direct /Images/Logo
-        if (item != null && item.poster != null && !item.poster.isEmpty()) {
-            String[] emby = ImmersivePoster.extractEmbyArtworkUrls(item.poster);
-            if (emby != null && emby.length > 1) {
-                byte[] embyBytes = TvTmdbArtworkClient.fetchImageBytes(ctx, emby[1], 1800, 2200);
-                Bitmap embyBmp = decodeArgb8888Bounded(embyBytes, 800, 300);
-                if (embyBmp != null) {
-                    Bitmap trimmed = trimTransparentMarginsIfNeeded(embyBmp);
-                    if (trimmed != embyBmp) embyBmp.recycle();
-                    String saved = persistTrimmedLogoPng(ctx, cacheKey, trimmed, tmdbConfigured);
-                    if (!saved.isEmpty()) {
-                        LOGO_BITMAP_CACHE.put(saved, trimmed);
-                        LOGO_URI_CACHE.put(cacheKey, saved);
-                        LOGO_NEGATIVE_UNTIL.remove(cacheKey);
-                        return saved;
-                    }
-                    LOGO_BITMAP_CACHE.put(emby[1], trimmed);
-                    LOGO_URI_CACHE.put(cacheKey, emby[1]);
-                    LOGO_NEGATIVE_UNTIL.remove(cacheKey);
-                    return emby[1];
-                }
-            }
-        }
+        String localizedWebTitle = null;
 
         // Tier 2 (Optional when TMDB Key configured): TMDB official images.logos
         if (tmdbConfigured) {
             TvTmdbArtworkClient.ArtworkResult tmdb =
                     TvTmdbArtworkClient.resolveArtwork(
                             ctx, cleanTitle, cleanYear, likelyTvSeries, altTitles);
+            if (tmdb != null) localizedWebTitle = tmdb.localizedWebLogoTitle;
             if (tmdb != null && tmdb.hasLogo()) {
-                byte[] tmdbBytes =
-                        TvTmdbArtworkClient.fetchImageBytes(ctx, tmdb.logoUrl, 2200, 2800);
-                Bitmap tmdbBmp = decodeArgb8888Bounded(tmdbBytes, 1080, 360);
-                if (tmdbBmp != null) {
-                    Bitmap trimmed = trimTransparentMarginsIfNeeded(tmdbBmp);
-                    if (trimmed != tmdbBmp) tmdbBmp.recycle();
+                Bitmap trimmed = loadSelectedLogo(ctx, tmdb.logoUrl);
+                if (trimmed != null) {
                     LOGO_BITMAP_CACHE.put(tmdb.logoUrl, trimmed);
                     String saved = persistTrimmedLogoPng(ctx, cacheKey, trimmed, true);
                     if (!saved.isEmpty()) {
@@ -1256,6 +1242,18 @@ final class TvClearLogoResolver {
 
         // Tier 1 (Default Key-Free Primary): Bing China transparent PNG search + pixel QA
         String queryBase = cleanTitle.trim();
+        boolean allowEnglish = false;
+        if (!TvTmdbArtworkClient.containsCjk(TvTmdbArtworkClient.stripSeasonQualifier(queryBase))) {
+            if (localizedWebTitle == null) {
+                localizedWebTitle =
+                        ImmersivePoster.localizedTitleForWebLogo(
+                                item, cleanTitle, cleanYear, likelyTvSeries);
+            }
+            if (!localizedWebTitle.isEmpty()) {
+                queryBase = localizedWebTitle;
+                allowEnglish = !TvTmdbArtworkClient.containsCjk(localizedWebTitle);
+            }
+        }
         String strippedSeason = TvTmdbArtworkClient.stripSeasonQualifier(queryBase);
         String primaryQuery =
                 !strippedSeason.isEmpty() && !strippedSeason.equals(queryBase)
@@ -1264,21 +1262,28 @@ final class TvClearLogoResolver {
 
         String[][] bingQueries = {
             {
-                "\"" + primaryQuery + "\" (片名 OR 剧名 OR 官宣 OR logo)",
+                "\"" + primaryQuery + "\" 简体中文 片名 艺术字",
                 "+filterui:photo-transparent+filterui:aspect-wide"
             },
-            {"\"" + primaryQuery + "\" logo png", "+filterui:photo-transparent"}
+            {
+                "\""
+                        + primaryQuery
+                        + (allowEnglish ? "\" official title logo png" : "\" 中文片名 logo png"),
+                "+filterui:photo-transparent"
+            }
         };
 
         boolean anyDefinitiveSearchOk = false;
         Set<String> triedCandidates = new LinkedHashSet<>();
 
-        for (String[] qSpec : bingQueries) {
+        for (int i = 0; i < bingQueries.length; i++) {
+            String[] qSpec = bingQueries[i];
             if (Thread.currentThread().isInterrupted()) return "";
             String html = fetchBingImagesHtml(qSpec[0], qSpec[1], 1800);
             if (html == null) continue;
             anyDefinitiveSearchOk = true;
-            List<String> candidates = parseBingClearLogoCandidates(html, cleanTitle);
+            List<String> candidates =
+                    parseBingClearLogoCandidates(html, primaryQuery, allowEnglish && i > 0, i == 0);
             int checked = 0;
             for (String candUrl : candidates) {
                 if (Thread.currentThread().isInterrupted()) return "";
@@ -1286,17 +1291,8 @@ final class TvClearLogoResolver {
                 if (checked >= 3) break;
                 checked++;
 
-                byte[] bytes = downloadLogoBytes(candUrl, 1600);
-                Bitmap decoded = decodeArgb8888Bounded(bytes, 960, 360);
-                if (decoded == null) continue;
-                Bitmap validated = validateAndTrimClearLogo(decoded);
-                if (validated == null) {
-                    decoded.recycle();
-                    continue;
-                }
-                if (validated != decoded) {
-                    decoded.recycle();
-                }
+                Bitmap validated = loadWebLogo(candUrl, 1600);
+                if (validated == null) continue;
                 // A web fallback after an unavailable TMDB lookup must not seal a TMDB selection.
                 String savedUri = persistTrimmedLogoPng(ctx, cacheKey, validated, false);
                 if (!savedUri.isEmpty()) {
@@ -1316,6 +1312,46 @@ final class TvClearLogoResolver {
             recordNegative(cleanTitle, cleanYear);
         }
         return "";
+    }
+
+    static String probeSimplifiedLogo(String title) {
+        if (title == null || title.trim().isEmpty() || Thread.currentThread().isInterrupted())
+            return "";
+        String query = TvTmdbArtworkClient.stripSeasonQualifier(title);
+        String html =
+                fetchBingImagesHtml(
+                        "\"" + query + "\" 简体中文片名 logo", "+filterui:photo-transparent", 1200);
+        List<String> candidates = parseBingClearLogoCandidates(html, query, false, true);
+        for (int i = 0; i < Math.min(2, candidates.size()); i++) {
+            if (Thread.currentThread().isInterrupted()) break;
+            String url = candidates.get(i);
+            Bitmap logo = loadWebLogo(url, 1000);
+            if (logo != null) {
+                rememberCachedLogoBitmap(url, logo);
+                return url;
+            }
+        }
+        return "";
+    }
+
+    private static Bitmap loadWebLogo(String url, int timeout) {
+        Bitmap decoded = decodeArgb8888Bounded(downloadLogoBytes(url, timeout), 960, 360);
+        if (decoded == null) return null;
+        Bitmap validated = validateAndTrimClearLogo(decoded);
+        if (validated != decoded) decoded.recycle();
+        return validated;
+    }
+
+    private static Bitmap loadSelectedLogo(Context ctx, String url) {
+        Bitmap cached = peekCachedLogoBitmap(url);
+        if (cached != null) return cached;
+        Bitmap decoded =
+                decodeArgb8888Bounded(
+                        TvTmdbArtworkClient.fetchImageBytes(ctx, url, 2200, 2800), 1080, 360);
+        if (decoded == null) return null;
+        Bitmap trimmed = trimTransparentMarginsIfNeeded(decoded);
+        if (trimmed != decoded) decoded.recycle();
+        return trimmed;
     }
 
     private static Bitmap decodeArgb8888Bounded(byte[] bytes, int maxW, int maxH) {

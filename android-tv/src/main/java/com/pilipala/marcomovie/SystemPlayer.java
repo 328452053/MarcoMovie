@@ -368,6 +368,7 @@ public final class SystemPlayer extends MoviePlayer {
                                                 AudioManager.AUDIOFOCUS_GAIN)
                                         == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                     nativePlayer.start();
+                    notifyPlayIntent(true);
                     return null;
                 });
     }
@@ -377,6 +378,7 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     if (!released && prepared && nativePlayer.isPlaying()) nativePlayer.pause();
+                    notifyPlayIntent(false);
                     return null;
                 });
     }

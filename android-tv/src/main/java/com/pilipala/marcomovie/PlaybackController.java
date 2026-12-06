@@ -8,7 +8,6 @@ import android.view.KeyEvent;
 import android.view.Surface;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -2708,7 +2707,6 @@ final class PlaybackController {
         final int sessionId = ++a.playbackSessionId;
         a.blackScreenRecoveryCount = ep.media.optInt("_blackScreenRecoveryCount", 0);
         a.playbackOutputState = null;
-        a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         if (!a.isTvDevice()) {
             a.applyMobileSystemBars(true);
             if (!keepLocked) {
@@ -2743,6 +2741,7 @@ final class PlaybackController {
         VideoOutput surface = new VideoOutput(a, useCompatibleOutput);
         VideoOutput.setWindowHdrMode(a, false);
         a.playbackLayer = new FrameLayout(a);
+        a.playbackLayer.setKeepScreenOn(true);
         UiCompat.setDefaultFocusHighlightEnabled(a.playbackLayer, false);
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
@@ -3012,6 +3011,17 @@ final class PlaybackController {
                                                                 ready instanceof MpvPlayer,
                                                                 a.foreground);
                                                 a.player = ready;
+                                                if (a.isTvDevice()) {
+                                                    ready.setOnPlayIntentListener(
+                                                            wantsPlayback -> {
+                                                                if (a.player == ready
+                                                                        && a.playbackSessionId
+                                                                                == sessionId) {
+                                                                    updatePlaybackScreenOn(
+                                                                            a, wantsPlayback);
+                                                                }
+                                                            });
+                                                }
                                                 a.playbackOutputState = outputState;
                                                 if (notifiedMpvFallback) {
                                                     a.toast("旧 MPV 释放较慢，本次已自动切换 Media3 续播");
@@ -3318,7 +3328,11 @@ final class PlaybackController {
                                                                 a.playing = a.foreground;
                                                                 try {
                                                                     if (a.foreground) mp.start();
-                                                                    else mp.pause();
+                                                                    else {
+                                                                        mp.pause();
+                                                                        updatePlaybackScreenOn(
+                                                                                a, false);
+                                                                    }
                                                                 } catch (Exception startErr) {
                                                                     handleRecoverablePlaybackException(
                                                                             a,
@@ -3485,6 +3499,7 @@ final class PlaybackController {
                                                                         || a.player != ready)
                                                                     return;
                                                                 outputState.onCompleted();
+                                                                updatePlaybackScreenOn(a, false);
                                                                 if (a.markerHost != null)
                                                                     a.markerHost.abort();
                                                                 int curPos =
@@ -3939,6 +3954,7 @@ final class PlaybackController {
                                                                 clearPendingHistoryMigration(a);
                                                                 a.prepared = false;
                                                                 a.playing = false;
+                                                                updatePlaybackScreenOn(a, false);
                                                                 String failMsg =
                                                                         mp.getFailureMessage(what)
                                                                                 + "（"
@@ -4422,6 +4438,7 @@ final class PlaybackController {
         safeReleasePlayer(failedPlayer);
         a.prepared = false;
         a.playing = false;
+        updatePlaybackScreenOn(a, false);
         if (failedPlayer instanceof MpvPlayer && !ep.media.optBoolean("_mpvFallback")) {
             try {
                 ep.media.put("_mpvFallback", true);
@@ -5079,6 +5096,13 @@ final class PlaybackController {
         releasePlayer(a, false);
     }
 
+    private static void updatePlaybackScreenOn(MainActivity a, boolean wantsPlayback) {
+        if (a.playbackLayer != null) {
+            a.playbackLayer.setKeepScreenOn(
+                    wantsPlayback || !a.prefs.getBoolean(Prefs.TV_PAUSE_SCREENSAVER, true));
+        }
+    }
+
     static void releasePlayer(MainActivity a, boolean preserveDanmuScope) {
         a.playbackSessionId++;
         a.playbackOutputState = null;
@@ -5123,7 +5147,7 @@ final class PlaybackController {
             a.player = null;
         }
         VideoOutput.setWindowHdrMode(a, false);
-        a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        if (a.playbackLayer != null) a.playbackLayer.setKeepScreenOn(false);
     }
 
     /**

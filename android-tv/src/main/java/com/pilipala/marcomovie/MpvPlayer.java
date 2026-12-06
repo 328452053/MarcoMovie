@@ -1333,6 +1333,7 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                     MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
                     paused = false;
+                    notifyPlayIntent(true);
                     return null;
                 });
     }
@@ -1346,6 +1347,7 @@ public final class MpvPlayer extends MoviePlayer {
                         MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
                         paused = true;
                     }
+                    notifyPlayIntent(false);
                     return null;
                 });
     }
