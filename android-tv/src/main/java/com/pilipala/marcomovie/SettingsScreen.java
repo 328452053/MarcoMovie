@@ -1133,6 +1133,19 @@ final class SettingsScreen {
                             .show();
                 });
         toggle("自动播放下一集", Prefs.AUTO_NEXT, true, null);
+        toggle("常显片名艺术字", "点播时在画面角落显示本片已有的艺术字", Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, false, null);
+        ints(
+                "艺术字位置",
+                Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION,
+                PlayerChrome.LOGO_POSITIONS,
+                new int[] {0, 1, 2},
+                0);
+        ints(
+                "艺术字大小",
+                Prefs.TV_PLAYBACK_TITLE_LOGO_SIZE,
+                PlayerChrome.LOGO_SIZES,
+                new int[] {0, 1, 2},
+                1);
         toggle(
                 "暂停时允许屏保",
                 "开启后，暂停画面可由系统或桌面屏保接管；关闭后暂停时保持亮屏。",

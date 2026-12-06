@@ -1,6 +1,7 @@
 package com.pilipala.marcomovie;
 
 import java.io.ByteArrayOutputStream;
+import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -51,6 +52,7 @@ public final class MediaDiskCache {
         final String url;
         final Map<String, String> headers;
         final String cacheKey;
+        final boolean quark;
 
         Session(String id, String url, Map<String, String> headers, String cacheKey) {
             this.id = id;
@@ -60,6 +62,26 @@ public final class MediaDiskCache {
                             ? Collections.emptyMap()
                             : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
             this.cacheKey = cacheKey;
+            boolean namedOrigin = quarkHost(url);
+            for (Map.Entry<String, String> header : this.headers.entrySet()) {
+                if ("Referer".equalsIgnoreCase(header.getKey())
+                        || "Origin".equalsIgnoreCase(header.getKey())) {
+                    namedOrigin |= quarkHost(header.getValue());
+                }
+            }
+            this.quark = namedOrigin;
+        }
+
+        private static boolean quarkHost(String value) {
+            if (value == null) return false;
+            try {
+                String host = new URI(value).getHost();
+                return host != null
+                        && ("quark.cn".equalsIgnoreCase(host)
+                                || host.toLowerCase(Locale.ROOT).endsWith(".quark.cn"));
+            } catch (Exception ignored) {
+                return false;
+            }
         }
     }
 
@@ -394,6 +416,8 @@ public final class MediaDiskCache {
         long alignEnd =
                 Math.min(meta.contentLength - 1L, (lastMissBlock + 1L) * (long) BLOCK_SIZE - 1L);
         if (missStart > alignEnd) return startPos;
+        long windowEnd = Math.min(alignEnd, endPos);
+        int quarkSlice = 0;
         String rangeSpec =
                 alignEnd == meta.contentLength - 1L
                         ? ("bytes=" + missStart + "-")
@@ -438,6 +462,12 @@ public final class MediaDiskCache {
                                 out);
                     }
                     alignEnd = cr[1];
+                    long size = cr[1] - cr[0] + 1;
+                    if (session.quark
+                            && cr[2] == meta.contentLength
+                            && QuarkRangeReadAhead.suitableSlice(cr[2], size)) {
+                        quarkSlice = (int) size;
+                    }
                 }
             } else {
                 if (missStart > 2L * 1024L * 1024L) {
@@ -445,16 +475,72 @@ public final class MediaDiskCache {
                 }
                 skipExact(body.byteStream(), missStart);
             }
-            return pumpUpstreamAndCacheBlocks(
-                    entryDir,
-                    meta,
-                    body.byteStream(),
-                    missStart,
-                    startPos,
-                    endPos,
-                    lastMissBlock,
-                    alignEnd,
-                    out);
+            long pos =
+                    pumpUpstreamAndCacheBlocks(
+                            entryDir,
+                            meta,
+                            body.byteStream(),
+                            missStart,
+                            startPos,
+                            endPos,
+                            lastMissBlock,
+                            alignEnd,
+                            out);
+            if (quarkSlice == 0 || pos != alignEnd + 1 || pos > windowEnd) return pos;
+            String etag = up.response.header("ETag");
+            up.close();
+            try (QuarkRangeReadAhead ahead =
+                    new QuarkRangeReadAhead(
+                            pos,
+                            windowEnd + 1,
+                            quarkSlice,
+                            (offset, count) ->
+                                    readQuarkRange(
+                                            session, meta.contentLength, etag, offset, count))) {
+                while (pos <= windowEnd) {
+                    byte[] bytes = ahead.take(pos);
+                    if (bytes == null)
+                        break; // Retry the exact unread position via the normal cache loop.
+                    pos =
+                            pumpUpstreamAndCacheBlocks(
+                                    entryDir,
+                                    meta,
+                                    new ByteArrayInputStream(bytes),
+                                    pos,
+                                    pos,
+                                    endPos,
+                                    lastMissBlock,
+                                    pos + bytes.length - 1,
+                                    out);
+                }
+            }
+            return pos;
+        }
+    }
+
+    private static byte[] readQuarkRange(
+            Session session, long total, String etag, long start, int count) throws IOException {
+        long end = start + count - 1;
+        try (UpstreamCall up =
+                openUpstreamCall(session.url, session.headers, "bytes=" + start + "-" + end)) {
+            Response response = up.response;
+            long[] cr = LocalProxy.parseContentRange(response.header("Content-Range"));
+            if (response.code() != 206
+                    || cr == null
+                    || cr[0] != start
+                    || cr[1] != end
+                    || cr[2] != total
+                    || (etag != null && !etag.equals(response.header("ETag")))
+                    || response.body() == null) return null;
+            byte[] bytes = new byte[count];
+            InputStream in = response.body().byteStream();
+            int read = 0;
+            while (read < count && !Thread.currentThread().isInterrupted()) {
+                int n = in.read(bytes, read, count - read);
+                if (n <= 0) return null;
+                read += n;
+            }
+            return read == count ? bytes : null;
         }
     }
 

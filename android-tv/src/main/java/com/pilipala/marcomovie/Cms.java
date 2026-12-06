@@ -593,6 +593,7 @@ public final class Cms {
         if (!isHttp(value)) return false;
         String path = value.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
         return path.endsWith(".m3u8")
+                || path.endsWith(".iso")
                 || path.endsWith(".mp4")
                 || path.endsWith(".flv")
                 || path.endsWith(".mkv")

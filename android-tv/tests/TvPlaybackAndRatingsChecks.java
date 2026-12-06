@@ -428,6 +428,28 @@ public final class TvPlaybackAndRatingsChecks {
 
     private static void testBluRayContainerDetectionAndSystemFallback() {
         check(
+                Cms.isDirectStreamUrl("https://example.invalid/video.ISO?token=1")
+                        && !Cms.isDirectStreamUrl("https://example.invalid/page?file=movie.iso")
+                        && WebResolver.isMedia("https://example.invalid/video.iso#start")
+                        && !WebResolver.isMedia(
+                                "https://example.invalid/player.php?filename=movie.iso")
+                        && LocalDriveScanner.isVideoFileName("电影.ISO")
+                        && MagnetStream.videoName("电影.ISO")
+                        && "application/octet-stream".equals(MagnetStream.mime("电影.ISO")),
+                "ISO-suffixed media reaches the player from direct, web, disk and magnet sources");
+        int badManifest =
+                androidx.media3.common.PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED;
+        check(
+                MoviePlayer.retryUnverifiedManifest(true, false, badManifest)
+                        && !MoviePlayer.retryUnverifiedManifest(true, true, badManifest)
+                        && !MoviePlayer.retryUnverifiedManifest(false, false, badManifest)
+                        && !MoviePlayer.retryUnverifiedManifest(
+                                true,
+                                false,
+                                androidx.media3.common.PlaybackException
+                                        .ERROR_CODE_IO_BAD_HTTP_STATUS),
+                "an inconclusive ISO probe retries invalid manifest hints without masking HTTP errors");
+        check(
                 MoviePlayer.isSystemPlayerUnsupportedContainer(
                                 "http://127.0.0.1:9978/proxy?do=quark&name=movie.iso",
                                 "movie.iso",

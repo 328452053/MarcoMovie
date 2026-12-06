@@ -6331,6 +6331,53 @@ final class PlaybackControls {
         more(0);
     }
 
+    private void titleLogoMenu(int focus, Runnable back) {
+        boolean enabled = a.prefs.getBoolean(Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, false);
+        int position =
+                PlayerChrome.logoOption(
+                        a.prefs.getInt(Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION, 0), 0);
+        int size = PlayerChrome.logoOption(a.prefs.getInt(Prefs.TV_PLAYBACK_TITLE_LOGO_SIZE, 1), 1);
+        choose(
+                "常显片名艺术字",
+                new String[] {
+                    "常显片名艺术字 · " + (enabled ? "开启" : "关闭"),
+                    "位置 · " + PlayerChrome.LOGO_POSITIONS[position],
+                    "大小 · " + PlayerChrome.LOGO_SIZES[size]
+                },
+                focus,
+                i -> {
+                    if (i == 0) {
+                        a.prefs
+                                .edit()
+                                .putBoolean(Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, !enabled)
+                                .apply();
+                        if (a.playerChrome != null) a.playerChrome.applyPersistentLogoSettings();
+                        titleLogoMenu(0, back);
+                        return;
+                    }
+                    boolean pickPosition = i == 1;
+                    choose(
+                            pickPosition ? "艺术字位置" : "艺术字大小",
+                            pickPosition ? PlayerChrome.LOGO_POSITIONS : PlayerChrome.LOGO_SIZES,
+                            pickPosition ? position : size,
+                            option -> {
+                                a.prefs
+                                        .edit()
+                                        .putInt(
+                                                pickPosition
+                                                        ? Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION
+                                                        : Prefs.TV_PLAYBACK_TITLE_LOGO_SIZE,
+                                                option)
+                                        .apply();
+                                if (a.playerChrome != null)
+                                    a.playerChrome.applyPersistentLogoSettings();
+                                titleLogoMenu(i, back);
+                            },
+                            () -> titleLogoMenu(i, back));
+                },
+                back);
+    }
+
     private void toggleTopRightHudPref(String clockKey, boolean nextClock) {
         a.prefs.edit().putBoolean(clockKey, nextClock).apply();
         if (a.playerChrome != null) {
@@ -6578,6 +6625,15 @@ final class PlaybackControls {
                                 + "（以后播放沿用）",
                         alwaysClock));
         actions.add(() -> toggleTopRightHudPref(clockKey, !alwaysClock));
+
+        if (a.isTvDevice()) {
+            final int logoIdx = idx++;
+            boolean logoEnabled = a.prefs.getBoolean(Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, false);
+            rows.add(
+                    PlayerBubble.Row.item(
+                            logoIdx, "常显片名艺术字 · " + (logoEnabled ? "开启" : "关闭"), logoEnabled));
+            actions.add(() -> titleLogoMenu(0, () -> more(logoIdx)));
+        }
 
         final int slimIdx = idx++;
         rows.add(

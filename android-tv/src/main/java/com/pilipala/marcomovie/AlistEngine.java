@@ -839,6 +839,7 @@ final class AlistEngine implements SourceEngine {
         JSONObject out = new JSONObject();
         out.put("parse", 0);
         out.put("url", directUrl);
+        out.put("fileName", item.name);
         out.put("header", headers);
 
         // Attach matching sibling external subtitles (.srt / .ass / .vtt) automatically

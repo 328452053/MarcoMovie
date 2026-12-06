@@ -44,6 +44,9 @@ final class Prefs {
     static final String BUFFER_SECONDS = "buffer_seconds";
     static final String PLAY_SPEED = "play_speed";
     static final String TV_PAUSE_SCREENSAVER = "tv_pause_screensaver";
+    static final String TV_PLAYBACK_TITLE_LOGO_ENABLED = "tv_playback_title_logo_enabled";
+    static final String TV_PLAYBACK_TITLE_LOGO_POSITION = "tv_playback_title_logo_position";
+    static final String TV_PLAYBACK_TITLE_LOGO_SIZE = "tv_playback_title_logo_size";
     static final String AUTO_NEXT = "auto_next";
     static final String REPEAT_MODE = "repeat_mode";
     static final String SKIP_INTRO = "skip_intro";

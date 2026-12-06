@@ -599,12 +599,27 @@ public final class HighQualityUpgradeChecks {
         long total = 71_600_000_000L;
         int cap = 96 * 1024;
         List<Long> starts = Collections.synchronizedList(new java.util.ArrayList<>());
+        AtomicInteger active = new AtomicInteger(), peak = new AtomicInteger();
+        java.util.concurrent.ExecutorService workers =
+                java.util.concurrent.Executors.newFixedThreadPool(3);
         HttpServer origin =
                 HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        origin.setExecutor(workers);
         origin.createContext(
                 "/capped.mkv",
                 exchange -> {
+                    boolean quark =
+                            "https://pan.quark.cn/"
+                                    .equals(exchange.getRequestHeaders().getFirst("Referer"));
                     try {
+                        if (quark) {
+                            peak.accumulateAndGet(active.incrementAndGet(), Math::max);
+                            try {
+                                Thread.sleep(40);
+                            } catch (InterruptedException e) {
+                                Thread.currentThread().interrupt();
+                            }
+                        }
                         long[] range =
                                 MediaDiskCache.parseRangeHeader(
                                         exchange.getRequestHeaders().getFirst("Range"), total);
@@ -618,6 +633,7 @@ public final class HighQualityUpgradeChecks {
                         exchange.sendResponseHeaders(206, body.length);
                         exchange.getResponseBody().write(body);
                     } finally {
+                        if (quark) active.decrementAndGet();
                         exchange.close();
                     }
                 });
@@ -649,8 +665,19 @@ public final class HighQualityUpgradeChecks {
                     starts.subList(previousRequests, starts.size())
                             .equals(Arrays.asList(0L, 200_000L)),
                     "legacy metadata and short cache block retry once at the exact offset");
+            MediaDiskCache.Session quark =
+                    new MediaDiskCache.Session(
+                            "quark",
+                            session.url,
+                            Collections.singletonMap("Referer", "https://pan.quark.cn/"),
+                            "quark");
+            verifyRemuxSlice(cache, quark, 33_000_000_123L, 2 * 1024 * 1024 + 123);
+            check(
+                    peak.get() == 2,
+                    "disk cache overlaps two confirmed Quark CDN slices, preserving provider headers");
         } finally {
             origin.stop(0);
+            workers.shutdownNow();
             deleteRecursive(cacheRoot);
         }
     }

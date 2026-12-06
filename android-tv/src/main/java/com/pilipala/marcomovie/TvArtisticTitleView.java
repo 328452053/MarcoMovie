@@ -61,6 +61,8 @@ final class TvArtisticTitleView extends FrameLayout {
     private boolean explicitMaxLogoHeight = false;
     private boolean explicitMaxTextHeight = false;
     private boolean showingClearLogo = false;
+    private boolean logoOnly, logoOnlyVisible;
+    private TvArtisticTitleView logoMirror;
     private boolean animateLogoArrival = true;
     private boolean logoLoading;
     private int logoGeneration;
@@ -196,6 +198,25 @@ final class TvArtisticTitleView extends FrameLayout {
         return showingClearLogo;
     }
 
+    /** The playback corner has no text fallback and never participates in remote focus. */
+    void setLogoOnlyVisible(boolean visible) {
+        if (logoOnly && logoOnlyVisible == visible) return;
+        logoOnly = true;
+        logoOnlyVisible = visible;
+        calligraphyView.setVisibility(View.GONE);
+        setVisibility(visible && showingClearLogo ? View.VISIBLE : View.GONE);
+    }
+
+    /** Share the decoded HUD image when it arrives, including on a later enable. */
+    void setLogoMirror(TvArtisticTitleView mirror) {
+        if (logoMirror == mirror) return;
+        logoMirror = mirror;
+        if (mirror != null) {
+            if (showingClearLogo) mirror.applyClearLogoBitmap(logoView.logoBitmap, false);
+            else mirror.showFallbackCalligraphy();
+        }
+    }
+
     void setAnimateLogoArrival(boolean animate) {
         animateLogoArrival = animate;
     }
@@ -298,13 +319,17 @@ final class TvArtisticTitleView extends FrameLayout {
         logoView.setVisibility(View.GONE);
         calligraphyView.animate().cancel();
         calligraphyView.setAlpha(1f);
-        calligraphyView.setVisibility(View.VISIBLE);
+        calligraphyView.setVisibility(logoOnly ? View.GONE : View.VISIBLE);
+        if (logoOnly) setVisibility(View.GONE);
+        if (logoMirror != null) logoMirror.showFallbackCalligraphy();
         requestLayout();
     }
 
     private void applyClearLogoBitmap(Bitmap bmp, boolean animate) {
         showingClearLogo = true;
         logoView.setBitmap(bmp);
+        if (logoOnly) setVisibility(logoOnlyVisible ? View.VISIBLE : View.GONE);
+        if (logoMirror != null) logoMirror.applyClearLogoBitmap(bmp, false);
         logoView.setVisibility(View.VISIBLE);
         boolean reduce = host != null && host.reduced;
         if (animate && animateLogoArrival && !reduce && isAttachedToWindow()) {

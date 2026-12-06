@@ -72,6 +72,7 @@ public final class R3HudChecks {
                         && anchor.contains("active ? View.INVISIBLE : View.GONE"),
                 "Seek panel participates in layout during extraction but cannot draw until a matching frame is bound");
         testDualStyleFramelessContracts();
+        testPersistentTitleLogoSettings();
         testClassicPillLabelsAndHeaderTitle();
         testHudBadgeFusionAndResolutionGate();
         testHdrRedrawSuppression();
@@ -81,6 +82,26 @@ public final class R3HudChecks {
         testMiniDetailsScaleClearancesAndPinning();
         testProtectedBoundariesAndTvBackGuard();
         System.out.println("ALL PASS (" + passed + " M2-R3 HUD & overlap checks)");
+    }
+
+    private static void testPersistentTitleLogoSettings() {
+        check(
+                PlayerChrome.logoGravity(0)
+                                == (android.view.Gravity.TOP | android.view.Gravity.LEFT)
+                        && PlayerChrome.logoGravity(1)
+                                == (android.view.Gravity.BOTTOM | android.view.Gravity.LEFT)
+                        && PlayerChrome.logoGravity(2)
+                                == (android.view.Gravity.BOTTOM | android.view.Gravity.RIGHT),
+                "Remote position choices place art at the three advertised physical corners");
+        for (int choice = 0; choice < 3; choice++) {
+            check(
+                    PlayerChrome.logoOption(choice, 0) == choice
+                            && PlayerChrome.logoOption(choice, 1) == choice,
+                    "Retains saved title logo size and position " + choice);
+        }
+        check(
+                PlayerChrome.logoOption(99, 0) == 0 && PlayerChrome.logoOption(-1, 1) == 1,
+                "Invalid saved options fall back to top-left and medium");
     }
 
     private static void testSeekPreviewPreference() {

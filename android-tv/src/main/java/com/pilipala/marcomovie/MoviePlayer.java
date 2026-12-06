@@ -368,6 +368,8 @@ public class MoviePlayer {
     private androidx.media3.datasource.DataSource.Factory subtitleDataSourceFactory;
     private final boolean televisionSubtitles;
     private String mediaMime;
+    private boolean explicitMediaMime;
+    private boolean ambiguousMediaName;
     private boolean hlsFallbackAttempted;
     private final boolean ijkMode;
 
@@ -906,18 +908,31 @@ public class MoviePlayer {
                                                     return;
                                                 } catch (Exception ignored) {
                                                 }
-                                            } else if ((ijkMode
-                                                            || options.optBoolean("live", false))
-                                                    && MimeTypes.APPLICATION_M3U8.equalsIgnoreCase(
-                                                            mediaMime)
-                                                    && (error.errorCode
-                                                                    == PlaybackException
-                                                                            .ERROR_CODE_PARSING_MANIFEST_MALFORMED
-                                                            || error.errorCode
-                                                                    == PlaybackException
-                                                                            .ERROR_CODE_PARSING_CONTAINER_MALFORMED)) {
+                                            } else if (retryUnverifiedManifest(
+                                                            ambiguousMediaName,
+                                                            explicitMediaMime,
+                                                            error.errorCode)
+                                                    || ((ijkMode
+                                                                    || options.optBoolean(
+                                                                            "live", false))
+                                                            && MimeTypes.APPLICATION_M3U8
+                                                                    .equalsIgnoreCase(mediaMime)
+                                                            && (error.errorCode
+                                                                            == PlaybackException
+                                                                                    .ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                                                                    || error.errorCode
+                                                                            == PlaybackException
+                                                                                    .ERROR_CODE_PARSING_CONTAINER_MALFORMED))) {
                                                 hlsFallbackAttempted = true;
-                                                mediaMime = null;
+                                                // A redirect or a server rejecting a Range probe
+                                                // can leave
+                                                // only a misleading manifest hint. Try the
+                                                // progressive decoder once.
+                                                explicitMediaMime = ambiguousMediaName;
+                                                mediaMime =
+                                                        ambiguousMediaName
+                                                                ? MediaContentProbe.BINARY
+                                                                : null;
                                                 try {
                                                     exo.setMediaSource(playbackSource(uri));
                                                     exo.prepare();
@@ -1273,7 +1288,22 @@ public class MoviePlayer {
                     int uriType = Util.inferContentType(address);
                     boolean explicitHls = uriType == C.CONTENT_TYPE_HLS;
                     boolean explicitDash = uriType == C.CONTENT_TYPE_DASH;
-                    boolean disguised = MediaContentProbe.disguisedPath(address.getPath());
+                    String fileName = options.optString("fileName", "");
+                    boolean disguised =
+                            MediaContentProbe.needsSignature(
+                                    address.getPath(), epName, fileName, declared);
+                    if (!disguised
+                            && address.isHierarchical()
+                            && address.getEncodedQuery() != null) {
+                        disguised =
+                                MediaContentProbe.disguisedPath(
+                                                address.getQueryParameter("filename"))
+                                        || MediaContentProbe.disguisedPath(
+                                                address.getQueryParameter("fileName"))
+                                        || MediaContentProbe.disguisedPath(
+                                                address.getQueryParameter("name"));
+                    }
+                    ambiguousMediaName = disguised;
                     boolean hintedHls =
                             !disguised
                                     && (explicitHls
@@ -1293,26 +1323,34 @@ public class MoviePlayer {
                     boolean isLocalScheme =
                             "file".equalsIgnoreCase(address.getScheme())
                                     || "content".equalsIgnoreCase(address.getScheme());
-                    if (isLocalScheme
-                            || (!disguised
-                                    && (isLive
-                                            || declared != null
-                                            || hintedHls
-                                            || explicitDash
-                                            || knownContainer
-                                            || cloudOrLocalProxy))) {
+                    // SAF document IDs can be opaque even when the display name was a video.
+                    boolean opaqueDocument =
+                            "content".equalsIgnoreCase(address.getScheme())
+                                    && !knownContainer
+                                    && !explicitHls
+                                    && !explicitDash
+                                    && declared == null;
+                    if (!disguised
+                            && !opaqueDocument
+                            && (isLocalScheme
+                                    || isLive
+                                    || declared != null
+                                    || hintedHls
+                                    || explicitDash
+                                    || knownContainer
+                                    || cloudOrLocalProxy)) {
                         String fastMime =
                                 declared != null
                                         ? declared
                                         : hintedHls
                                                 ? MimeTypes.APPLICATION_M3U8
                                                 : explicitDash ? MimeTypes.APPLICATION_MPD : null;
-                        startExoPrepare(address, requestHeaders, scope, fastMime, ticket);
+                        startExoPrepare(address, requestHeaders, scope, fastMime, false, ticket);
                         return null;
                     }
 
-                    // Ambiguous extensionless HTTP URLs: inspect a bounded response prefix off the
-                    // UI thread so HLS/DASH uses the right parser without blocking main looper.
+                    // Signed URLs, aliases and opaque SAF IDs can hide the actual container.
+                    // Read a bounded prefix off the UI thread before selecting a media source.
                     Thread sniff =
                             new Thread(
                                     () -> {
@@ -1329,7 +1367,8 @@ public class MoviePlayer {
                                         } catch (Exception ignored) {
                                         }
                                         if (scope.cancelled) return;
-                                        final String resolvedMime = mime != null ? mime : declared;
+                                        final boolean probed = mime != null;
+                                        final String resolvedMime = probed ? mime : declared;
                                         main.post(
                                                 () ->
                                                         startExoPrepare(
@@ -1337,6 +1376,7 @@ public class MoviePlayer {
                                                                 requestHeaders,
                                                                 scope,
                                                                 resolvedMime,
+                                                                probed,
                                                                 ticket));
                                     },
                                     "media-type-probe");
@@ -1351,6 +1391,7 @@ public class MoviePlayer {
             Map<String, String> requestHeaders,
             RequestScope scope,
             String resolvedMime,
+            boolean probed,
             int ticket) {
         if (released || (scope != null && scope.cancelled) || ticket != preparation) return;
         try {
@@ -1459,6 +1500,7 @@ public class MoviePlayer {
                     new DefaultDataSource.Factory(
                             context, new ChunkedProxyDataSource.Factory(http, startupState));
             mediaMime = resolvedMime;
+            explicitMediaMime = probed;
             androidx.media3.extractor.DefaultExtractorsFactory extractors =
                     new androidx.media3.extractor.DefaultExtractorsFactory()
                             .setConstantBitrateSeekingEnabled(true)
@@ -1496,6 +1538,14 @@ public class MoviePlayer {
                 errorListener.onError(
                         MoviePlayer.this, PlaybackException.ERROR_CODE_UNSPECIFIED, 0);
         }
+    }
+
+    static boolean retryUnverifiedManifest(
+            boolean ambiguousName, boolean verifiedType, int errorCode) {
+        return ambiguousName
+                && !verifiedType
+                && (errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
+                        || errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED);
     }
 
     static boolean shouldRetryAsHlsFallback(String mediaMime, String episodeName, Uri address) {
@@ -1621,6 +1671,22 @@ public class MoviePlayer {
             Context context, Uri address, Map<String, String> requestHeaders, RequestScope scope) {
         if (scope != null && scope.cancelled) return null;
         try {
+            if ("file".equalsIgnoreCase(address.getScheme())
+                    || "content".equalsIgnoreCase(address.getScheme())) {
+                android.os.CancellationSignal signal = new android.os.CancellationSignal();
+                Runnable cancel = signal::cancel;
+                RequestScope.onCancel(cancel);
+                try (android.content.res.AssetFileDescriptor fd =
+                        context.getContentResolver()
+                                .openAssetFileDescriptor(address, "r", signal)) {
+                    if (fd == null || fd.getParcelFileDescriptor().getStatSize() < 0) return null;
+                    try (java.io.InputStream stream = fd.createInputStream()) {
+                        return MediaContentProbe.probeFile(stream);
+                    }
+                } finally {
+                    RequestScope.offCancel(cancel);
+                }
+            }
             Map<String, String> probeHeaders = new LinkedHashMap<>(requestHeaders);
             if (ProxyAddress.isLoopbackHost(address.getHost()))
                 probeHeaders.put(ChunkedProxyDataSource.HEADER_CHUNKED_CLIENT, "1");
@@ -2123,7 +2189,8 @@ public class MoviePlayer {
     private MediaItem mediaItem(Uri address, boolean usingLocalClearKey) throws Exception {
         MediaItem.Builder item = new MediaItem.Builder().setUri(address);
         if (mediaMime != null
-                && (MimeTypes.APPLICATION_M3U8.equalsIgnoreCase(mediaMime)
+                && (explicitMediaMime
+                        || MimeTypes.APPLICATION_M3U8.equalsIgnoreCase(mediaMime)
                         || MimeTypes.APPLICATION_MPD.equalsIgnoreCase(mediaMime)
                         || MimeTypes.APPLICATION_SS.equalsIgnoreCase(mediaMime))) {
             item.setMimeType(mediaMime);
@@ -2588,11 +2655,16 @@ public class MoviePlayer {
 
             @Override
             public androidx.media3.datasource.DataSource createDataSource() {
-                return new ChunkedProxyDataSource(innerFactory.createDataSource(), startupState);
+                return new ChunkedProxyDataSource(innerFactory, startupState);
             }
         }
 
+        private final androidx.media3.datasource.DataSource.Factory innerFactory;
         private final androidx.media3.datasource.DataSource inner;
+        private final java.util.List<androidx.media3.datasource.TransferListener> listeners =
+                new java.util.ArrayList<>();
+        private QuarkRangeReadAhead readAhead;
+        private java.io.ByteArrayInputStream bufferedSlice;
         private final StartupState startupState;
         private androidx.media3.datasource.DataSpec baseSpec;
         private Uri lastUri;
@@ -2604,13 +2676,11 @@ public class MoviePlayer {
         private long chunkRemaining;
         private int consecutiveReadRecoveries;
 
-        ChunkedProxyDataSource(androidx.media3.datasource.DataSource inner) {
-            this(inner, null);
-        }
-
         ChunkedProxyDataSource(
-                androidx.media3.datasource.DataSource inner, StartupState startupState) {
-            this.inner = inner;
+                androidx.media3.datasource.DataSource.Factory innerFactory,
+                StartupState startupState) {
+            this.innerFactory = innerFactory;
+            this.inner = innerFactory.createDataSource();
             this.startupState = startupState;
         }
 
@@ -2649,11 +2719,13 @@ public class MoviePlayer {
 
         @Override
         public void addTransferListener(androidx.media3.datasource.TransferListener listener) {
+            if (!listeners.contains(listener)) listeners.add(listener);
             inner.addTransferListener(listener);
         }
 
         @Override
         public long open(androidx.media3.datasource.DataSpec spec) throws java.io.IOException {
+            stopReadAhead();
             closeInnerQuietly();
             baseSpec = spec;
             chunkMode = false;
@@ -2701,6 +2773,15 @@ public class MoviePlayer {
                         chunkMode = true;
                         totalLength = cr[2];
                         chunkRemaining = (cr[1] - currentPos) + 1L;
+                        if (QuarkRangeReadAhead.applies(spec, cr)) {
+                            readAhead =
+                                    QuarkRangeReadAhead.forProxy(
+                                            innerFactory,
+                                            spec,
+                                            cr,
+                                            listeners,
+                                            QuarkRangeReadAhead.etag(lastHeaders));
+                        }
                         return totalLength != C.LENGTH_UNSET
                                 ? (totalLength - currentPos)
                                 : C.LENGTH_UNSET;
@@ -2742,7 +2823,10 @@ public class MoviePlayer {
                 }
                 int toRead = (int) Math.min((long) length, chunkRemaining);
                 try {
-                    int n = inner.read(buffer, offset, toRead);
+                    int n =
+                            bufferedSlice != null
+                                    ? bufferedSlice.read(buffer, offset, toRead)
+                                    : inner.read(buffer, offset, toRead);
                     if (n == C.RESULT_END_OF_INPUT) {
                         if (totalLength != C.LENGTH_UNSET && currentPos >= totalLength) {
                             return C.RESULT_END_OF_INPUT;
@@ -2794,13 +2878,30 @@ public class MoviePlayer {
 
         @Override
         public void close() throws java.io.IOException {
+            stopReadAhead();
             chunkMode = false;
             chunkRemaining = 0L;
             consecutiveReadRecoveries = 0;
             closeInner();
         }
 
+        private void stopReadAhead() {
+            if (readAhead != null) readAhead.close();
+            readAhead = null;
+            bufferedSlice = null;
+        }
+
         private boolean openNextChunk() throws java.io.IOException {
+            if (readAhead != null) {
+                closeInnerQuietly();
+                byte[] bytes = readAhead.take(currentPos);
+                if (bytes != null) {
+                    bufferedSlice = new java.io.ByteArrayInputStream(bytes);
+                    chunkRemaining = bytes.length;
+                    return true;
+                }
+                stopReadAhead();
+            }
             java.io.IOException lastError = null;
             for (int attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
                 closeInnerQuietly();
@@ -2918,7 +3019,7 @@ public class MoviePlayer {
                     .build();
         }
 
-        private static long[] parseResponseContentRange(
+        static long[] parseResponseContentRange(
                 Map<String, java.util.List<String>> responseHeaders) {
             if (responseHeaders == null) return null;
             for (Map.Entry<String, java.util.List<String>> e : responseHeaders.entrySet()) {

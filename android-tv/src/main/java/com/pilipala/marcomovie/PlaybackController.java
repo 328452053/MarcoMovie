@@ -2751,7 +2751,8 @@ final class PlaybackController {
                         a,
                         v,
                         ep,
-                        "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false));
+                        "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false),
+                        s.key);
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(

@@ -124,6 +124,7 @@ subprocess.run(
             public int getPort() { return parsed != null ? parsed.getPort() : -1; }
             public String getPath() { return parsed != null ? parsed.getPath() : null; }
             public String getQuery() { return parsed != null ? parsed.getQuery() : null; }
+            public String getEncodedQuery() { return parsed != null ? parsed.getRawQuery() : null; }
             public String getLastPathSegment() {
                 String p = getPath();
                 if (p == null || p.isEmpty()) return null;
