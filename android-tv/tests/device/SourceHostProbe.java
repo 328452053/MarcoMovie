@@ -1081,6 +1081,25 @@ public final class SourceHostProbe extends Instrumentation {
         } finally {
             queued.close();
         }
+        source.plugin.api = "csp_MutableDetailFixture";
+        QueuedSourceEngine detailEngine =
+                new QueuedSourceEngine(new CspEngine(app, new Cms.Config(), source.plugin));
+        try {
+            check(
+                    "jar_read_only_detail",
+                    detailId(detailEngine.detail("read-only")).equals("read-only"));
+            check(
+                    "jar_mutable_detail",
+                    detailId(detailEngine.detail("folder-a")).equals("folder-a"));
+            check(
+                    "jar_mutable_detail_action",
+                    detailId(detailEngine.detailAction("folder-b")).equals("folder-b"));
+            check(
+                    "jar_repeated_detail",
+                    detailId(detailEngine.detail("folder-a")).equals("folder-a"));
+        } finally {
+            detailEngine.close();
+        }
         boolean rejected = false;
         Cms.Site plain = new Cms.Site();
         plain.type = 1;
@@ -1091,6 +1110,10 @@ public final class SourceHostProbe extends Instrumentation {
             rejected = true;
         }
         check("live_api_missing_method_explicit", rejected);
+    }
+
+    private static String detailId(String result) throws Exception {
+        return new JSONObject(result).getJSONArray("list").getJSONObject(0).getString("vod_id");
     }
 
     private byte[] localZip(String marker) throws Exception {

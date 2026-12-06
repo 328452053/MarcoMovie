@@ -218,8 +218,21 @@ public final class MediaDiskCache {
 
         Meta meta = loadMeta(entryDir);
         if (meta == null) {
-            meta = probeUpstream(session, entryDir);
+            return serveCold(session, entryDir, method, rangeHeader, out);
         }
+        return serveWithMeta(session, entryDir, method, rangeHeader, out, meta, null, -1);
+    }
+
+    private boolean serveWithMeta(
+            Session session,
+            File entryDir,
+            String method,
+            String rangeHeader,
+            OutputStream out,
+            Meta meta,
+            UpstreamCall initial,
+            long initialEnd)
+            throws IOException {
         touchMeta(entryDir);
 
         if (meta == null || meta.contentLength <= 0 || !meta.rangeSupported) {
@@ -276,6 +289,23 @@ public final class MediaDiskCache {
         }
 
         long pos = start;
+        if (initial != null) {
+            // The metadata and the first bytes belong to the same validated 206 response.
+            // Feed the player as bytes arrive; the normal block writer keeps completed blocks.
+            pos =
+                    pumpUpstreamAndCacheBlocks(
+                            entryDir,
+                            meta,
+                            initial.response.body().byteStream(),
+                            0,
+                            start,
+                            end,
+                            initialEnd / BLOCK_SIZE,
+                            initialEnd,
+                            out);
+            initial.close();
+            if (pos <= start) throw new IOException("Empty initial media range");
+        }
         while (pos <= end) {
             long blockIndex = pos / BLOCK_SIZE;
             int offsetInBlock = (int) (pos % BLOCK_SIZE);
@@ -732,53 +762,78 @@ public final class MediaDiskCache {
         }
     }
 
-    private Meta probeUpstream(Session session, File entryDir) throws IOException {
-        try (UpstreamCall up =
-                openUpstreamCall(session.url, session.headers, "bytes=0-" + (BLOCK_SIZE - 1))) {
-            Response resp = up.response;
-            int code = resp.code();
-            Meta meta = new Meta();
-            String ct = resp.header("Content-Type");
-            if (ct != null && !ct.trim().isEmpty()) meta.contentType = ct.trim();
-            ResponseBody body = resp.body();
-            InputStream rawIn = body != null ? body.byteStream() : null;
+    private static long initialRangeEnd(String method, String rangeHeader) {
+        if (!"GET".equals(method)) return -1;
+        long[] range =
+                rangeHeader == null || rangeHeader.trim().isEmpty()
+                        ? new long[] {0, Long.MAX_VALUE - 1}
+                        : parseRangeHeader(rangeHeader, Long.MAX_VALUE);
+        if (range == null || range[0] != 0) return -1;
+        long lastBlock = Math.min(63, range[1] / BLOCK_SIZE);
+        return (lastBlock + 1) * BLOCK_SIZE - 1;
+    }
 
-            if (code == 206 && rawIn != null) {
-                long[] cr = LocalProxy.parseContentRange(resp.header("Content-Range"));
-                if (cr != null && cr[2] > 0) {
-                    meta.contentLength = cr[2];
-                    meta.rangeSupported = true;
-                    byte[] firstBlock =
-                            readExactUpTo(
-                                    rawIn, (int) Math.min((long) BLOCK_SIZE, meta.contentLength));
-                    meta.cappedRanges = cr[1] < Math.min(BLOCK_SIZE, meta.contentLength) - 1L;
-                    if (cr[0] != 0L) throw new IOException("Unexpected upstream probe offset");
-                    if (maxBytes > 0
-                            && firstBlock.length == Math.min(BLOCK_SIZE, meta.contentLength)) {
-                        writeAtomically(new File(entryDir, "b_0.bin"), firstBlock);
-                    }
-                    saveMeta(entryDir, meta);
-                    return meta;
+    private boolean serveCold(
+            Session session, File entryDir, String method, String rangeHeader, OutputStream out)
+            throws IOException {
+        long initialEnd = initialRangeEnd(method, rangeHeader);
+        long requestedEnd = Math.max(BLOCK_SIZE - 1L, initialEnd);
+        Meta meta = new Meta();
+        while (true) {
+            try (UpstreamCall up =
+                    openUpstreamCall(session.url, session.headers, "bytes=0-" + requestedEnd)) {
+                Response resp = up.response;
+                int code = resp.code();
+                if ((code == 400 || code == 413 || code == 416) && requestedEnd > BLOCK_SIZE - 1L) {
+                    // Some servers only accept a smaller initial Range.
+                    requestedEnd = BLOCK_SIZE - 1L;
+                    continue;
                 }
-            } else if (code == 200 && rawIn != null) {
-                long len = parseOkHttpContentLength(resp);
-                meta.contentLength = len;
-                meta.rangeSupported = "bytes".equalsIgnoreCase(resp.header("Accept-Ranges"));
-                if (len > 0 && len <= BLOCK_SIZE) {
-                    byte[] whole = readExactUpTo(rawIn, (int) len);
-                    meta.contentLength = whole.length;
-                    meta.rangeSupported = true;
-                    if (maxBytes > 0 && whole.length > 0) {
-                        writeAtomically(new File(entryDir, "b_0.bin"), whole);
+                String ct = resp.header("Content-Type");
+                if (ct != null && !ct.trim().isEmpty()) meta.contentType = ct.trim();
+                ResponseBody body = resp.body();
+                if (code == 206 && body != null) {
+                    long[] cr = LocalProxy.parseContentRange(resp.header("Content-Range"));
+                    if (cr != null && cr[2] > 0) {
+                        if (cr[0] != 0L) throw new IOException("Unexpected upstream probe offset");
+                        long expectedEnd = Math.min(requestedEnd, cr[2] - 1);
+                        long length = body.contentLength();
+                        if (cr[1] > expectedEnd || (length >= 0 && length != cr[1] + 1)) {
+                            throw new IOException("Inconsistent upstream probe range");
+                        }
+                        meta.contentLength = cr[2];
+                        meta.rangeSupported = true;
+                        meta.cappedRanges = cr[1] < expectedEnd;
+                        if (initialEnd >= 0 && length >= 0) {
+                            saveMeta(entryDir, meta);
+                            return serveWithMeta(
+                                    session, entryDir, method, rangeHeader, out, meta, up, cr[1]);
+                        }
+                        int firstSize = (int) Math.min((long) BLOCK_SIZE, meta.contentLength);
+                        byte[] firstBlock = readExactUpTo(body.byteStream(), firstSize);
+                        if (maxBytes > 0 && firstBlock.length == firstSize) {
+                            writeAtomically(new File(entryDir, "b_0.bin"), firstBlock);
+                        }
+                        saveMeta(entryDir, meta);
                     }
-                    saveMeta(entryDir, meta);
-                    return meta;
+                } else if (code == 200 && body != null) {
+                    long len = parseOkHttpContentLength(resp);
+                    meta.contentLength = len;
+                    meta.rangeSupported = "bytes".equalsIgnoreCase(resp.header("Accept-Ranges"));
+                    if (len > 0 && len <= BLOCK_SIZE) {
+                        byte[] whole = readExactUpTo(body.byteStream(), (int) len);
+                        meta.contentLength = whole.length;
+                        meta.rangeSupported = true;
+                        if (maxBytes > 0 && whole.length > 0) {
+                            writeAtomically(new File(entryDir, "b_0.bin"), whole);
+                        }
+                        saveMeta(entryDir, meta);
+                    }
+                } else if (code == 416) {
+                    meta.rangeSupported = false;
                 }
-            } else if (code == 416) {
-                meta.rangeSupported = false;
-                return meta;
             }
-            return meta;
+            return serveWithMeta(session, entryDir, method, rangeHeader, out, meta, null, -1);
         }
     }
 

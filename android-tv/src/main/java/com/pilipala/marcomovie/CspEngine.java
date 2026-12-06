@@ -1292,6 +1292,13 @@ public final class CspEngine implements SourceEngine {
         return call("category", () -> spider.categoryContent(id, "" + page, true, values));
     }
 
+    private String requestSpiderDetail(String id) throws Exception {
+        // Some JARs consume or rewrite this list while resolving folders and detail actions.
+        ArrayList<String> ids = new ArrayList<>(1);
+        ids.add(id);
+        return spider.detailContent(ids);
+    }
+
     public String detail(String id) throws Exception {
         return call(
                 "detail",
@@ -1302,7 +1309,7 @@ public final class CspEngine implements SourceEngine {
                     }
                     initPluginProxy(spiderLoader);
                     try {
-                        return spider.detailContent(Collections.singletonList(id));
+                        return requestSpiderDetail(id);
                     } catch (Throwable t) {
                         Throwable cause = unwrap(t);
                         if (SourceController.isConfigOrNetdiskSite(site)
@@ -1555,7 +1562,7 @@ public final class CspEngine implements SourceEngine {
             try {
                 syncAllPluginActivities(MainActivity.activeActivity);
                 ensureConfigHomeWarmed();
-                String res = spider.detailContent(Collections.singletonList(id));
+                String res = requestSpiderDetail(id);
                 diagnostic("detail_action_ok", site.api, null);
                 return res == null ? "" : res;
             } catch (Throwable error) {

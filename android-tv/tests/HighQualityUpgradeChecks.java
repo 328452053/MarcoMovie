@@ -16,6 +16,9 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -40,6 +43,7 @@ public final class HighQualityUpgradeChecks {
         testHlsSyncAndPlaylistRewrite();
         testHlsLoopbackIntegration();
         testMediaDiskCacheIntegration();
+        testColdRangeFallbacks();
         testCappedRemuxRanges();
         testSourceEngineEligibility();
         testPrivateLibraryPicker();
@@ -447,7 +451,9 @@ public final class HighQualityUpgradeChecks {
                 }
             }
             int hitsAfterFirst = upstreamHits.get();
-            check(hitsAfterFirst == 2, "First 300KB read fetched exactly 2 x 256KiB blocks");
+            check(
+                    hitsAfterFirst == 1,
+                    "Cold 300KB read uses data from the initial Range across two cache blocks");
 
             // Second Range read inside cached blocks 0..1 must hit 0 upstream requests
             ByteArrayOutputStream resp2 = new ByteArrayOutputStream();
@@ -515,11 +521,13 @@ public final class HighQualityUpgradeChecks {
             cache.trimIfNeeded();
             check(cache.totalCachedBytes() <= 1024L, "LRU trim enforces cache size cap");
 
-            // Continuous multi-block streaming regression for TV speed playback: a 4 MiB uncached
-            // read must NOT serialize 16 separate 256 KiB requests (probe + <=1 continuous stream).
+            // The player must receive the first bytes while the rest of the initial block
+            // is still in transit, and the remaining bytes must arrive on the same request.
             int largeLen = 4 * 1024 * 1024;
             byte[] largePayload = new byte[largeLen];
             for (int i = 0; i < largeLen; i++) largePayload[i] = (byte) ((i * 17 + 3) & 0xFF);
+            CountDownLatch playerReceivedData = new CountDownLatch(1);
+            AtomicBoolean firstChunkForwarded = new AtomicBoolean();
             AtomicInteger largeUpstreamHits = new AtomicInteger(0);
             HttpServer largeUpstream =
                     HttpServer.create(
@@ -541,7 +549,18 @@ public final class HighQualityUpgradeChecks {
                                     .add("Content-Range", "bytes " + s + "-" + e + "/" + largeLen);
                             ex.sendResponseHeaders(206, len);
                             try (OutputStream os = ex.getResponseBody()) {
-                                os.write(largePayload, s, len);
+                                int prefix = Math.min(4096, len);
+                                os.write(largePayload, s, prefix);
+                                os.flush();
+                                if (s == 0) {
+                                    try {
+                                        firstChunkForwarded.set(
+                                                playerReceivedData.await(3, TimeUnit.SECONDS));
+                                    } catch (InterruptedException interrupted) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }
+                                os.write(largePayload, s + prefix, len - prefix);
                             }
                         } else {
                             ex.getResponseHeaders().add("Content-Type", "video/mp4");
@@ -561,7 +580,15 @@ public final class HighQualityUpgradeChecks {
                                 "http://127.0.0.1:" + largePort + "/big.mp4",
                                 Collections.emptyMap(),
                                 "entry4m");
-                ByteArrayOutputStream bigResp = new ByteArrayOutputStream(largeLen + 512);
+                ByteArrayOutputStream bigResp =
+                        new ByteArrayOutputStream(largeLen + 512) {
+                            @Override
+                            public synchronized void write(byte[] bytes, int offset, int count) {
+                                boolean afterHeaders = size() > 0;
+                                super.write(bytes, offset, count);
+                                if (afterHeaders && count > 0) playerReceivedData.countDown();
+                            }
+                        };
                 streamCache.serveSession(bigSession, "GET", "bytes=0-", bigResp);
                 byte[] bigRaw = bigResp.toByteArray();
                 int bigBodyOff = findHttpBodyOffset(bigRaw);
@@ -574,10 +601,11 @@ public final class HighQualityUpgradeChecks {
                     }
                 }
                 check(
-                        largeUpstreamHits.get() <= 2,
-                        "TV 4 MiB uncached read uses continuous upstream streaming (hits="
-                                + largeUpstreamHits.get()
-                                + " <= 2)");
+                        largeUpstreamHits.get() == 1,
+                        "TV cold 4 MiB stream reuses the initial request for playback");
+                check(
+                        firstChunkForwarded.get(),
+                        "TV receives first payload before the origin sends the rest of the block");
                 int hitsAfterStream = largeUpstreamHits.get();
                 ByteArrayOutputStream bigCachedResp = new ByteArrayOutputStream();
                 streamCache.serveSession(bigSession, "GET", "bytes=524288-1048575", bigCachedResp);
@@ -591,6 +619,110 @@ public final class HighQualityUpgradeChecks {
         } finally {
             upstream.stop(0);
             deleteRecursive(tempRoot);
+        }
+    }
+
+    private static void testColdRangeFallbacks() throws Exception {
+        int block = MediaDiskCache.BLOCK_SIZE;
+        byte[] movie = new byte[block * 2];
+        for (int i = 0; i < movie.length; i++) movie[i] = (byte) (i % 173);
+        File root = Files.createTempDirectory("mm-cold-range").toFile();
+        List<String> ranges = Collections.synchronizedList(new java.util.ArrayList<>());
+        AtomicBoolean badReply = new AtomicBoolean();
+        CountDownLatch simultaneous = new CountDownLatch(2);
+        java.util.concurrent.ExecutorService pool =
+                java.util.concurrent.Executors.newCachedThreadPool();
+        HttpServer origin =
+                HttpServer.create(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 0);
+        origin.setExecutor(pool);
+        origin.createContext(
+                "/",
+                ex -> {
+                    String mode = ex.getRequestURI().getPath().substring(1);
+                    String range = ex.getRequestHeaders().getFirst("Range");
+                    ranges.add(range);
+                    try {
+                        if (mode.equals("concurrent")) {
+                            simultaneous.countDown();
+                            if (!simultaneous.await(4, TimeUnit.SECONDS))
+                                throw new java.io.IOException("concurrent readers missing");
+                        }
+                        if (mode.equals("429") || (mode.equals("416") && ranges.size() == 1)) {
+                            ex.sendResponseHeaders(Integer.parseInt(mode), -1);
+                            return;
+                        }
+                        long[] slice = MediaDiskCache.parseRangeHeader(range, movie.length);
+                        int start = (int) slice[0], end = (int) slice[1];
+                        int declaredEnd = badReply.getAndSet(false) ? end - 1 : end;
+                        ex.getResponseHeaders()
+                                .add(
+                                        "Content-Range",
+                                        "bytes " + start + "-" + declaredEnd + "/" + movie.length);
+                        ex.sendResponseHeaders(206, end - start + 1);
+                        ex.getResponseBody().write(movie, start, end - start + 1);
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        ex.close();
+                    }
+                });
+        origin.start();
+        try {
+            MediaDiskCache cache = new MediaDiskCache(root, 8L * 1024 * 1024);
+            String url = "http://127.0.0.1:" + origin.getAddress().getPort() + "/";
+            for (String mode : new String[] {"416", "429", "invalid", "concurrent"}) {
+                ranges.clear();
+                MediaDiskCache.Session session =
+                        new MediaDiskCache.Session(mode, url + mode, Collections.emptyMap(), mode);
+                if (mode.equals("invalid")) {
+                    badReply.set(true);
+                    try {
+                        cache.serveSession(session, "GET", "bytes=0-", new ByteArrayOutputStream());
+                        throw new AssertionError("invalid range length accepted");
+                    } catch (java.io.IOException expected) {
+                        check(
+                                !new File(new File(root, mode), "meta.json").exists(),
+                                "invalid response cannot publish metadata");
+                    }
+                }
+                java.util.concurrent.Callable<byte[]> get =
+                        () -> {
+                            ByteArrayOutputStream response = new ByteArrayOutputStream();
+                            cache.serveSession(session, "GET", "bytes=0-", response);
+                            return response.toByteArray();
+                        };
+                if (mode.equals("concurrent")) {
+                    java.util.concurrent.Future<byte[]> first = pool.submit(get);
+                    byte[] second = get.call();
+                    check(
+                            Arrays.equals(first.get(8, TimeUnit.SECONDS), second),
+                            "simultaneous cold reads return identical headers and bytes");
+                }
+                byte[] raw = get.call();
+                if (mode.equals("429")) {
+                    check(
+                            !ranges.contains("bytes=0-" + (block - 1)) && ranges.size() == 2,
+                            "rate-limit response preserves original passthrough without a smaller probe");
+                    check(
+                            new String(raw, StandardCharsets.US_ASCII).startsWith("HTTP/1.1 429"),
+                            "upstream rate limit preserved");
+                } else {
+                    if (mode.equals("416"))
+                        check(
+                                ranges.size() == 3
+                                        && ranges.get(1).equals("bytes=0-" + (block - 1)),
+                                "range rejection retries one small bootstrap request");
+                    check(
+                            Arrays.equals(
+                                    Arrays.copyOfRange(raw, findHttpBodyOffset(raw), raw.length),
+                                    movie),
+                            mode + " response recovers with complete original media");
+                }
+            }
+        } finally {
+            origin.stop(0);
+            pool.shutdownNow();
+            deleteRecursive(root);
         }
     }
 
