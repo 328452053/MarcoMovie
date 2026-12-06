@@ -6147,7 +6147,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             try await captureWindow(window, filename: "\(prefix)_24_duo_inner_landscape_vertical_dock.png", settleSeconds: 0.35)
         }
 
-        // 4c. Duo Inner Portrait (678 × 950) — V22 Bottom floating dock (maxWidth 430pt), 148pt right avoidance, non-collage 2:3 Hero (IMG_0008 fix)
+        // 4c. Duo Inner Portrait (678 × 950) — V26 Bottom floating dock (maxWidth 430pt), 116pt camera-hugging right avoidance, non-collage 2:3 Hero (IMG_0008 fix)
         NSLog("[SIM16] 4c-duoInnerPortrait")
         MarcoFormFactorPostureCoordinator.shared.setSimulatedOverride(.duoInnerPortrait)
         UIView.performWithoutAnimation {
@@ -6193,8 +6193,8 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 let lastPillFrame = lastPill.convert(lastPill.bounds, to: window)
                 XCTAssertLessThanOrEqual(
                     lastPillFrame.maxX,
-                    window.bounds.width - 146.0,
-                    "V22 Duo Inner Portrait Row-1 pills (\(lastPillFrame)) must clear 148pt horizontal 17:36 + ring zone"
+                    window.bounds.width - 114.0,
+                    "V26 Duo Inner Portrait Row-1 pills (\(lastPillFrame)) must clear 116pt camera-hugging zone"
                 )
             }
         }
