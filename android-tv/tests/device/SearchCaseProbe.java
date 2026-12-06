@@ -128,8 +128,7 @@ public final class SearchCaseProbe extends Instrumentation {
             if (!focusedKey(screen, row.getChildAt(0))) return false;
             for (int col = 0; col < count; col++) {
                 remote(KeyEvent.KEYCODE_DPAD_RIGHT);
-                if (!focusedKey(screen, row.getChildAt(Math.min(col + 1, count - 1))))
-                    return false;
+                if (!focusedKey(screen, row.getChildAt(Math.min(col + 1, count - 1)))) return false;
             }
             // A held key continues sending DOWN events to the boundary key.
             long now = SystemClock.uptimeMillis();
@@ -139,8 +138,7 @@ public final class SearchCaseProbe extends Instrumentation {
             if (!focusedKey(screen, row.getChildAt(count - 1))) return false;
             for (int col = count - 1; col >= 0; col--) {
                 remote(KeyEvent.KEYCODE_DPAD_LEFT);
-                if (!focusedKey(screen, row.getChildAt(Math.max(col - 1, 0))))
-                    return false;
+                if (!focusedKey(screen, row.getChildAt(Math.max(col - 1, 0)))) return false;
             }
         }
         return true;

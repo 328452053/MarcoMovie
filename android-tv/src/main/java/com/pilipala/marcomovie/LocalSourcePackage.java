@@ -423,7 +423,8 @@ final class LocalSourcePackage {
             }
             File entry = chooseEntry(entries);
             // Entries were canonicalized and checked against this exact prefix during extraction.
-            // Keep the public origin spelling stable even on TVs where /data/user/0 aliases /data/data.
+            // Keep the public origin spelling stable even on TVs where /data/user/0 aliases
+            // /data/data.
             String relative = entry.getPath().substring(prefix.length());
             new LocalSourcePackage(stage, entry);
             guard.check();

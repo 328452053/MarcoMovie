@@ -1171,10 +1171,12 @@ public final class SourceHostProbe extends Instrumentation {
             Application app = (Application) getTargetContext().getApplicationContext();
             report.put("target_native_lib_dir", app.getApplicationInfo().nativeLibraryDir);
             if (!NativePythonEngine.isAvailable()) {
-                // Surface the linker's original reason when the production eligibility check failed.
+                // Surface the linker's original reason when the production eligibility check
+                // failed.
                 System.loadLibrary("python3.11");
                 System.loadLibrary("marco_python");
-                throw new IOException("NativePythonEngine reports unavailable after probe loads succeeded");
+                throw new IOException(
+                        "NativePythonEngine reports unavailable after probe loads succeeded");
             }
             List<String> markers = new ArrayList<>();
             for (Cms.Site site : config.sites) {
