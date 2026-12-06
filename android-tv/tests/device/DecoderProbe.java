@@ -499,12 +499,19 @@ public final class DecoderProbe extends Instrumentation {
             SystemClock.sleep(350);
             item.put("pause_stable", Math.abs(player.getCurrentPosition() - paused) < 150);
             player.setSpeed(1.25f);
+            boolean checkSoftwarePicture = spec.opt("video") instanceof String;
+            int framesBeforeSeek = player.decoderDiagnostics().optInt("video_rendered");
             player.seekTo(7000);
             player.start();
             long limit = SystemClock.elapsedRealtime() + 7000;
             while (SystemClock.elapsedRealtime() < limit
-                    && (player.getCurrentPosition() < 7500 || !player.isPlaying()))
-                SystemClock.sleep(100);
+                    && (player.getCurrentPosition() < 7500
+                            || !player.isPlaying()
+                            || (checkSoftwarePicture
+                                    && player.decoderDiagnostics().optInt("video_rendered")
+                                            <= framesBeforeSeek))) SystemClock.sleep(100);
+            int newFrames = player.decoderDiagnostics().optInt("video_rendered") - framesBeforeSeek;
+            item.put("video_frames_after_seek", newFrames);
             item.put("seek_resume", player.getCurrentPosition() >= 7500 && player.isPlaying())
                     .put("seek_position", player.getCurrentPosition());
             if (spec.has("audio_mime"))
@@ -524,6 +531,7 @@ public final class DecoderProbe extends Instrumentation {
                     item.getBoolean("advanced")
                             && item.getBoolean("pause_stable")
                             && item.getBoolean("seek_resume")
+                            && (!checkSoftwarePicture || newFrames > 0)
                             && colors.size() > 20
                             && info.optInt("audio_rendered") > 0
                             && info.optInt("video_rendered") > 0
