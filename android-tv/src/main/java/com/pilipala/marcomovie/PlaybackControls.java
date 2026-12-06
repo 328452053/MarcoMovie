@@ -6244,9 +6244,7 @@ final class PlaybackControls {
             }
         }
         a.playing = false;
-        if (a.getWindow() != null) {
-            a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
+        if (a.playbackLayer != null) a.playbackLayer.setKeepScreenOn(false);
         if (a.playerChrome != null) a.playerChrome.syncSleepHudPill(0L);
         if (a.playStatus != null) {
             a.playStatus.setText("定时关闭已触发 · 已停止播放");

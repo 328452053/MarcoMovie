@@ -43,6 +43,7 @@ final class Prefs {
     static final String ASPECT = "aspect";
     static final String BUFFER_SECONDS = "buffer_seconds";
     static final String PLAY_SPEED = "play_speed";
+    static final String TV_PAUSE_SCREENSAVER = "tv_pause_screensaver";
     static final String AUTO_NEXT = "auto_next";
     static final String REPEAT_MODE = "repeat_mode";
     static final String SKIP_INTRO = "skip_intro";

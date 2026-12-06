@@ -1183,9 +1183,16 @@ final class ImmersivePoster extends FrameLayout {
 
     private static ArtworkBundle cachedArtworkBundle(String title, String year) {
         ArtworkBundle bundle = ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, year));
-        return bundle == null && !year.isEmpty()
-                ? ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, ""))
-                : bundle;
+        if (bundle != null || year.isEmpty()) return bundle;
+        ArtworkBundle yearless = ARTWORK_BUNDLE_CACHE.get(wideCacheKey(title, ""));
+        if (yearless == null || yearless.backdropUrl.isEmpty()) return null;
+        // A remake can share the source title and have a different mainland release name.
+        return new ArtworkBundle(
+                yearless.backdropUrl,
+                "",
+                yearless.leftColor,
+                yearless.rightColor,
+                yearless.resolvedAtMs);
     }
 
     static ArtworkBundle peekResolvedArtwork(
@@ -1269,7 +1276,7 @@ final class ImmersivePoster extends FrameLayout {
             if (!cleanTitle.isEmpty()) {
                 int def = MobileDetailScreen.defaultAmbientForTitle(item.title);
                 ArtworkBundle bundle =
-                        new ArtworkBundle(emby[0], emby[1], def, def, System.currentTimeMillis());
+                        new ArtworkBundle(emby[0], "", def, def, System.currentTimeMillis());
                 putResolvedArtworkBundle(cleanTitle, cleanYear, bundle);
                 return bundle;
             }
@@ -1702,10 +1709,6 @@ final class ImmersivePoster extends FrameLayout {
         B decode(byte[] bytes);
     }
 
-    interface LogoValidator {
-        boolean isValid(byte[] bytes);
-    }
-
     static final class PriorityArtworkSelection<B> {
         final B wide;
         final byte[] bytes;
@@ -1743,8 +1746,7 @@ final class ImmersivePoster extends FrameLayout {
             String[] embyUrls,
             ByteSource overrideFetcher,
             ByteSource embyFetcher,
-            WideDecoder<B> wideDecoder,
-            LogoValidator logoValidator) {
+            WideDecoder<B> wideDecoder) {
         String logo = overrideLogo == null ? "" : overrideLogo.trim();
         String ovBackdrop = overrideBackdrop == null ? "" : overrideBackdrop.trim();
 
@@ -1753,30 +1755,15 @@ final class ImmersivePoster extends FrameLayout {
             byte[] ovBytes = overrideFetcher.fetch(ovBackdrop);
             B decoded = wideDecoder.decode(ovBytes);
             if (decoded != null) {
-                if (logo.isEmpty()
-                        && embyUrls != null
-                        && embyUrls.length > 1
-                        && embyFetcher != null) {
-                    byte[] lData = embyFetcher.fetch(embyUrls[1]);
-                    if (logoValidator != null && logoValidator.isValid(lData)) {
-                        logo = embyUrls[1];
-                    }
-                }
                 return new PriorityArtworkSelection<>(decoded, ovBytes, ovBackdrop, logo, true);
             }
         }
 
-        // Tier 2: Emby direct (/Items/{Id}/Images/Backdrop & /Logo)
+        // Emby's default Logo endpoint supplies no language information.
         if (embyUrls != null && embyUrls.length > 0 && embyFetcher != null && wideDecoder != null) {
             byte[] bData = embyFetcher.fetch(embyUrls[0]);
             B decoded = wideDecoder.decode(bData);
             if (decoded != null) {
-                if (logo.isEmpty() && embyUrls.length > 1) {
-                    byte[] lData = embyFetcher.fetch(embyUrls[1]);
-                    if (logoValidator != null && logoValidator.isValid(lData)) {
-                        logo = embyUrls[1];
-                    }
-                }
                 return new PriorityArtworkSelection<>(decoded, bData, embyUrls[0], logo, false);
             }
         }
@@ -1915,15 +1902,6 @@ final class ImmersivePoster extends FrameLayout {
                     }
                 }
             }
-            if (resolvedLogo.isEmpty()) {
-                String[] emby = extractEmbyArtworkUrls(item.poster);
-                if (emby != null) {
-                    byte[] logoBytes = TvTmdbArtworkClient.fetchImageBytes(a, emby[1], 1800, 2000);
-                    if (isDecodableImageBytes(logoBytes)) {
-                        resolvedLogo = emby[1];
-                    }
-                }
-            }
             int c0 = HomeAmbient.sample(wide, 0);
             int c1 = HomeAmbient.harmonizeSecondary(c0, HomeAmbient.sample(wide, 1));
             ARTWORK_BUNDLE_CACHE.put(
@@ -2017,8 +1995,7 @@ final class ImmersivePoster extends FrameLayout {
             return new ResolvedWideResult(memRecheck, resolvedBackdrop, resolvedLogo, c0, c1);
         }
 
-        // Tier 0b (explicit override) BEFORE Tier 2 (Emby direct), preserving Emby /Images/Logo
-        // fallback
+        // Keep an explicit binding's backdrop ahead of the media server's backdrop.
         PriorityArtworkSelection<Bitmap> directHit =
                 resolveOverrideOrEmby(
                         resolvedBackdrop,
@@ -2026,8 +2003,7 @@ final class ImmersivePoster extends FrameLayout {
                         embyUrls,
                         url -> downloadImageBytes(a, url, 2400),
                         url -> TvTmdbArtworkClient.fetchImageBytes(a, url, 2000, 2400),
-                        ImmersivePoster::decodeWideBytes,
-                        ImmersivePoster::isDecodableImageBytes);
+                        ImmersivePoster::decodeWideBytes);
         if (directHit != null && directHit.wide != null && !directHit.wide.isRecycled()) {
             writeFileBytesAtomically(diskFile, directHit.bytes);
             WIDE_DISK_INDEX.put(fileName, Boolean.TRUE);
@@ -2395,20 +2371,6 @@ final class ImmersivePoster extends FrameLayout {
             this.logoUrl = logoUrl == null ? "" : logoUrl;
             this.bytes = bytes;
             this.wide = wide;
-        }
-    }
-
-    private static boolean isDecodableImageBytes(byte[] bytes) {
-        if (bytes == null || bytes.length < 128 || bytes.length > MAX_DISK_IMAGE_BYTES) {
-            return false;
-        }
-        try {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
-            return opts.outWidth > 0 && opts.outHeight > 0;
-        } catch (Throwable ignored) {
-            return false;
         }
     }
 
@@ -3297,6 +3259,38 @@ final class ImmersivePoster extends FrameLayout {
             return json;
         }
         return null;
+    }
+
+    static String localizedTitleForWebLogo(
+            Cms.Video item, String title, String year, boolean series) {
+        String subject = extractDirectDoubanId(item);
+        if (subject.isEmpty()) {
+            java.util.List<DoubanCandidate> matches = findVerifiedDoubanSubjects(title, year);
+            if (matches.isEmpty()) return "";
+            subject = matches.get(0).id;
+            series = series || matches.get(0).isTv;
+        }
+        String[] kinds = series ? new String[] {"tv", "movie"} : new String[] {"movie", "tv"};
+        for (String kind : kinds) {
+            if (Thread.currentThread().isInterrupted()) return "";
+            String json = fetchDoubanRexxarJson(kind, subject, 2000);
+            if (json == null) continue;
+            try {
+                JSONObject info = new JSONObject(json);
+                String localized = info.optString("title", "").trim();
+                if (TvTmdbArtworkClient.containsCjk(localized)) return localized;
+                JSONArray languages = info.optJSONArray("languages");
+                String spoken = languages == null ? "" : languages.optString(0, "");
+                String language =
+                        ("英语".equals(spoken) || "English".equalsIgnoreCase(spoken)) ? "en" : spoken;
+                if (TvTmdbArtworkClient.usesOriginalEnglishTitle(
+                        title, localized, info.optString("original_title", ""), language)) {
+                    return localized;
+                }
+            } catch (org.json.JSONException ignored) {
+            }
+        }
+        return "";
     }
 
     private static java.util.List<DoubanCandidate> findVerifiedDoubanSubjects(

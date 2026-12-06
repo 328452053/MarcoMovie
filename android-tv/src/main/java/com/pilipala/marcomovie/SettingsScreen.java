@@ -1133,6 +1133,12 @@ final class SettingsScreen {
                             .show();
                 });
         toggle("自动播放下一集", Prefs.AUTO_NEXT, true, null);
+        toggle(
+                "暂停时允许屏保",
+                "开启后，暂停画面可由系统或桌面屏保接管；关闭后暂停时保持亮屏。",
+                Prefs.TV_PAUSE_SCREENSAVER,
+                true,
+                null);
         ints(
                 "画面比例",
                 Prefs.ASPECT,

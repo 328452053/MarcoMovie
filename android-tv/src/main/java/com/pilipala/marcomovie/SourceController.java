@@ -1482,6 +1482,7 @@ final class SourceController {
             Intent intent = new Intent(action);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
             intent.setType("*/*");
+            if (requestCode == 41) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             android.content.pm.ResolveInfo ri = a.getPackageManager().resolveActivity(intent, 0);
             if (ri == null
                     || ri.activityInfo == null
@@ -2342,11 +2343,8 @@ final class SourceController {
             }
             return;
         }
-        if ((request == 41 || request == 47)
-                && result == Activity.RESULT_OK
-                && data != null
-                && data.getData() != null) {
-            importLocalUri(a, data.getData(), request == 47);
+        if ((request == 41 || request == 47) && result == Activity.RESULT_OK && data != null) {
+            TvLocalSourceImporter.importSelection(a, data, request == 47);
         }
     }
 
@@ -3056,167 +3054,6 @@ final class SourceController {
             a.prefs.edit().putString(Prefs.SELECTED_SITE, incoming.sites.get(0).key).apply();
         }
         saveConfig(a, merged, a.configOrigin, false);
-    }
-
-    static void importLocalUri(MainActivity a, Uri uri, boolean preferLive) {
-        a.toast("正在读取本地文件…");
-        a.worker.execute(
-                () -> {
-                    try {
-                        String displayName = "imported";
-                        try (android.database.Cursor cursor =
-                                a.getContentResolver()
-                                        .query(
-                                                uri,
-                                                new String[] {
-                                                    android.provider.OpenableColumns.DISPLAY_NAME
-                                                },
-                                                null,
-                                                null,
-                                                null)) {
-                            if (cursor != null && cursor.moveToFirst()) {
-                                String n = cursor.getString(0);
-                                if (n != null && !n.trim().isEmpty()) displayName = n.trim();
-                            }
-                        } catch (Exception ignored) {
-                        }
-                        byte[] rawBytes;
-                        try (InputStream in = a.getContentResolver().openInputStream(uri);
-                                java.io.ByteArrayOutputStream bos =
-                                        new java.io.ByteArrayOutputStream()) {
-                            byte[] buf = new byte[8192];
-                            int n;
-                            while ((n = in.read(buf)) != -1) {
-                                if (bos.size() + n > 28 * 1024 * 1024)
-                                    throw new IOException("本地文件超过 28 MB 大小限制");
-                                bos.write(buf, 0, n);
-                            }
-                            rawBytes = bos.toByteArray();
-                        }
-                        String lowerName = displayName.toLowerCase(java.util.Locale.ROOT);
-                        boolean isZip =
-                                lowerName.endsWith(".zip")
-                                        || (rawBytes.length >= 4
-                                                && (rawBytes[0] & 0xff) == 0x50
-                                                && (rawBytes[1] & 0xff) == 0x4b
-                                                && (rawBytes[2] & 0xff) == 0x03
-                                                && (rawBytes[3] & 0xff) == 0x04);
-                        if (isZip && !lowerName.endsWith(".jar")) {
-                            LocalSourcePackage pkg =
-                                    LocalSourcePackage.open(a.getFilesDir(), rawBytes);
-                            a.ui.post(
-                                    () -> {
-                                        try {
-                                            applyLocalPackage(a, pkg);
-                                        } catch (Exception ex) {
-                                            a.toast("保存本地包配置失败：" + a.message(ex));
-                                        }
-                                    });
-                            return;
-                        }
-                        String text = Cms.document(rawBytes);
-                        if (preferLive
-                                || lowerName.endsWith(".m3u")
-                                || lowerName.endsWith(".m3u8")
-                                || lowerName.endsWith(".txt")) {
-                            try {
-                                LiveCatalog.Catalog cat = LiveCatalog.parse(text, "", null);
-                                String suffix = LiveQualityPolicy.metricKey(text);
-                                if (suffix.length() > 8) suffix = suffix.substring(0, 8);
-                                java.io.File liveFile =
-                                        new java.io.File(
-                                                a.getFilesDir(), "custom_live_" + suffix + ".txt");
-                                try (java.io.OutputStream out =
-                                        new java.io.FileOutputStream(liveFile)) {
-                                    out.write(text.getBytes("UTF-8"));
-                                }
-                                final String liveUrl = Cms.fileUri(liveFile);
-                                final int count = cat.channelCount();
-                                final String liveName = displayName + " (" + count + "台)";
-                                a.ui.post(
-                                        () -> {
-                                            upsertCustomLiveSource(a, liveName, liveUrl);
-                                            a.toast("直播源添加成功（共 " + count + " 个频道）");
-                                            if (!a.isTvDevice()) MobileShell.show(a);
-                                            else a.refresh();
-                                        });
-                                return;
-                            } catch (Exception liveErr) {
-                                if (preferLive) throw liveErr;
-                            }
-                        }
-                        if (lowerName.endsWith(".js")
-                                || lowerName.endsWith(".mjs")
-                                || lowerName.endsWith(".py")
-                                || Cms.looksLikeJsSpider(text, displayName)
-                                || Cms.looksLikePySpider(text, displayName)) {
-                            java.io.File spiderDir =
-                                    new java.io.File(a.getFilesDir(), "local_spiders");
-                            if (!spiderDir.exists()) spiderDir.mkdirs();
-                            String safeName =
-                                    displayName.replaceAll("[^A-Za-z0-9._\\-\\u4e00-\\u9fa5]", "_");
-                            java.io.File savedFile = new java.io.File(spiderDir, safeName);
-                            try (java.io.OutputStream out =
-                                    new java.io.FileOutputStream(savedFile)) {
-                                out.write(text.getBytes("UTF-8"));
-                            }
-                            String fileOrigin = Cms.fileUri(savedFile);
-                            Cms.Config singleCfg = Cms.parseConfig(text, fileOrigin);
-                            a.ui.post(
-                                    () -> {
-                                        try {
-                                            mergeOrSaveConfig(a, singleCfg, fileOrigin, true);
-                                            a.toast("已导入扩展片源：" + singleCfg.sites.get(0).name);
-                                        } catch (Exception ex) {
-                                            a.toast("保存扩展片源失败：" + a.message(ex));
-                                        }
-                                    });
-                            return;
-                        }
-                        final String finalOrigin =
-                                uri == null
-                                        ? ""
-                                        : Cms.localImportOrigin(uri.getScheme(), uri.toString());
-                        try {
-                            Cms.Config parsed =
-                                    Cms.parseConfig(
-                                            text, finalOrigin.isEmpty() ? null : finalOrigin);
-                            a.ui.post(
-                                    () -> {
-                                        try {
-                                            saveConfig(a, parsed, finalOrigin);
-                                        } catch (Exception ex) {
-                                            a.toast("保存配置失败：" + a.message(ex));
-                                        }
-                                    });
-                        } catch (Exception configErr) {
-                            // Fallback: check if the JSON/text file is actually a live channel list
-                            try {
-                                LiveCatalog.Catalog cat = LiveCatalog.parse(text, "", null);
-                                java.io.File liveFile =
-                                        new java.io.File(a.getFilesDir(), "custom_live.txt");
-                                try (java.io.OutputStream out =
-                                        new java.io.FileOutputStream(liveFile)) {
-                                    out.write(text.getBytes("UTF-8"));
-                                }
-                                final String liveUrl = Cms.fileUri(liveFile);
-                                final int count = cat.channelCount();
-                                a.ui.post(
-                                        () -> {
-                                            upsertCustomLiveSource(
-                                                    a, "本地直播 (" + count + "台)", liveUrl);
-                                            a.toast("已识别并添加直播源（共 " + count + " 个频道）");
-                                            if (!a.isTvDevice()) MobileShell.show(a);
-                                            else a.refresh();
-                                        });
-                            } catch (Exception ignored) {
-                                throw configErr;
-                            }
-                        }
-                    } catch (Exception e) {
-                        a.ui.post(() -> a.toast("文件读取失败：" + a.message(e)));
-                    }
-                });
     }
 
     static void applyLocalPackage(MainActivity a, LocalSourcePackage pkg) throws Exception {

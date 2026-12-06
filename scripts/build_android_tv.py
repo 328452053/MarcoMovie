@@ -22,14 +22,38 @@ from android_build_common import (
     run,
 )
 from android_package_names import compatibility_alias, package_name
-from build_catpaw_android import assets_for_package, build as build_catpaw
-from build_python_android import build_for_module as build_python_module
+from build_catpaw_android import assets_for_package, build as build_catpaw, toolchain
+from build_python_android import TARGETS as PYTHON_TARGETS, build_for_module as build_python_module
 from build_quickjs_deadline import build as build_quickjs_deadline
 
 MODULE = ROOT / 'android-tv'
 SRC = MODULE / 'src/main'
 BUILD = MODULE / 'build'
 ABIS = ('armeabi-v7a',)
+
+
+def build_tv_python_runtime():
+    native_libs, assets = build_python_module(MODULE, abis=ABIS)
+    ndk = toolchain()
+    for abi in ABIS:
+        unpack = BUILD / 'python/unpack' / abi
+        bridge = BUILD / 'python/so' / abi / 'libmarco_python.so'
+        # The packaged CPython library has no SONAME. Link by basename so Android
+        # can resolve it in the app's native library directory on every device.
+        subprocess.run([
+            exe(ndk / 'bin', 'clang'), '--target=' + PYTHON_TARGETS[abi][2],
+            '--sysroot=' + str(ndk / 'sysroot'), '-shared', '-fPIC', '-O2',
+            '-I' + str(unpack / 'include/python3.11'), '-Wl,--no-undefined',
+            '-Wl,-z,max-page-size=16384', '-Wl,-soname,libmarco_python.so',
+            SRC / 'cpp/python_bridge.c', '-L' + str(unpack / 'jniLibs' / abi),
+            '-l:libpython3.11.so', '-llog', '-o', bridge,
+        ], check=True)
+        dynamic = subprocess.check_output([exe(ndk / 'bin', 'llvm-readelf'), '-d', bridge])
+        needed = re.findall(rb'\(NEEDED\)[^\n]*?\[([^\]\r\n]+)\]', dynamic)
+        if b'libpython3.11.so' not in needed or any(b'/' in name or b'\\' in name for name in needed):
+            raise RuntimeError(f'Invalid TV CPython bridge dependencies for {abi}: {needed}')
+        native_libs[f'lib/{abi}/{bridge.name}'] = bridge.read_bytes()
+    return native_libs, assets
 
 
 def main():
@@ -103,7 +127,7 @@ def main():
     native_files.update(catpaw_files)
     catpaw_tv_assets = assets_for_package(catpaw_assets, native_files, BUILD / 'catpaw/assets-tv')
 
-    python_tv_libs, python_tv_assets = build_python_module(MODULE, abis=ABIS)
+    python_tv_libs, python_tv_assets = build_tv_python_runtime()
     native_files.update(python_tv_libs)
 
     ui_spec_assets = BUILD / 'ui-spec-assets'

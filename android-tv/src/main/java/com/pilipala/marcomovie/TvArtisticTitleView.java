@@ -231,43 +231,7 @@ final class TvArtisticTitleView extends FrameLayout {
             calligraphyView.requestLayout();
             calligraphyView.invalidate();
         }
-        if (!textChanged
-                && !scopeChanged
-                && nextLogo.isEmpty()
-                && logoUrl.startsWith("file:")
-                && logoUrl.contains("/tv_clearlogo_v3_")) return;
         updateLogoUrl(nextLogo);
-        if ((textChanged || scopeChanged)
-                && nextLogo.isEmpty()
-                && !nextTitle.isEmpty()
-                && host != null
-                && !host.privateMode) {
-            // A pre-upgrade image can still be drawn offline. Only the resolver may declare
-            // the automatic selection current, so this preview cannot suppress re-scraping.
-            final int seq = bindSeq;
-            final int generation = host.generation;
-            TvClearLogoResolver.LOGO_POOL.execute(
-                    () -> {
-                        String old =
-                                TvClearLogoResolver.findDiskLogo(
-                                        host.getCacheDir(),
-                                        ImmersivePoster.normalizeTitleForBackdrop(nextTitle),
-                                        nextYear,
-                                        false);
-                        if (!old.isEmpty())
-                            host.ui.post(
-                                    () -> {
-                                        if (seq == bindSeq
-                                                && generation == host.generation
-                                                && !host.privateMode
-                                                && !host.isFinishing()
-                                                && title.equals(nextTitle)
-                                                && year.equals(nextYear)
-                                                && scopeToken == scope
-                                                && logoUrl.isEmpty()) updateLogoUrl(old);
-                                    });
-                    });
-        }
     }
 
     void updateLogoUrl(String rawLogoUrl) {

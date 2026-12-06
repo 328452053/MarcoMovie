@@ -683,8 +683,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     || (tvRecentContainer != null
                             && tvRecentContainer.getVisibility() == View.VISIBLE
                             && findFirstFocusable(tvRecentContainer) != null)) {
-                collapseLeftPanel(true);
-                ensureRightPaneFocusAfterCollapse();
+                focusRightPaneForSearch();
             } else if (input != null && input.isShown()) {
                 input.requestFocus();
             }
@@ -1383,49 +1382,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 right, new FrameLayout.LayoutParams(rightWidthPx, -1, Gravity.TOP | Gravity.LEFT));
         layoutPaneProgress(0f);
         observePaneFocus(split, keyboardScroll, right);
-
-        // Auto-collapse left keyboard panel whenever DPAD focus leaves tvLeftPanel into
-        // tvRightPanel.
-        final android.view.ViewTreeObserver.OnGlobalFocusChangeListener splitFocusCollapseSync =
-                (oldFocus, newFocus) -> {
-                    if (!current() || tvLeftPanel == null || tvRightPanel == null) return;
-                    if (shouldAutoCollapseOnFocusLeaveKeyboard(
-                            a.isTvDevice(),
-                            tvLeftCollapsed,
-                            isFocusInside(tvLeftPanel, oldFocus),
-                            isFocusInside(tvRightPanel, newFocus))) {
-                        if (oldFocus != null && oldFocus.getTag() instanceof String) {
-                            lastLeftFocusTag = (String) oldFocus.getTag();
-                        }
-                        collapseLeftPanel(true);
-                    }
-                };
-        split.addOnAttachStateChangeListener(
-                new View.OnAttachStateChangeListener() {
-                    @Override
-                    public void onViewAttachedToWindow(View v) {
-                        android.view.ViewTreeObserver vto = v.getViewTreeObserver();
-                        if (vto != null && vto.isAlive()) {
-                            vto.removeOnGlobalFocusChangeListener(splitFocusCollapseSync);
-                            vto.addOnGlobalFocusChangeListener(splitFocusCollapseSync);
-                        }
-                    }
-
-                    @Override
-                    public void onViewDetachedFromWindow(View v) {
-                        android.view.ViewTreeObserver vto = v.getViewTreeObserver();
-                        if (vto != null && vto.isAlive()) {
-                            vto.removeOnGlobalFocusChangeListener(splitFocusCollapseSync);
-                        }
-                    }
-                });
-        if (UiCompat.isAttached(split)) {
-            android.view.ViewTreeObserver curVto = split.getViewTreeObserver();
-            if (curVto != null && curVto.isAlive()) {
-                curVto.removeOnGlobalFocusChangeListener(splitFocusCollapseSync);
-                curVto.addOnGlobalFocusChangeListener(splitFocusCollapseSync);
-            }
-        }
 
         // Right Header: Apple TV bold section title + glass pill mode & count badge
         LinearLayout rightHeader = a.row();
@@ -2307,12 +2263,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     private void observePaneFocus(FrameLayout split, ViewGroup left, ViewGroup right) {
-        android.view.ViewTreeObserver.OnGlobalFocusChangeListener listener =
+        android.view.ViewTreeObserver.OnGlobalFocusChangeListener splitFocusCollapseSync =
                 (oldView, next) -> {
                     if (!current()
-                            || tvLeftCollapsed
-                            || !isFocusInside(left, oldView)
-                            || !isFocusInside(right, next)) return;
+                            || !shouldAutoCollapseOnFocusLeaveKeyboard(
+                                    a.isTvDevice(),
+                                    tvLeftCollapsed,
+                                    isFocusInside(left, oldView),
+                                    isFocusInside(right, next))) return;
                     if (oldView.getTag() instanceof String)
                         lastLeftFocusTag = (String) oldView.getTag();
                     // Defer layout until the focus traversal (including RecyclerView focus search)
@@ -2323,24 +2281,26 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                         && tvLeftPanel == left
                                         && !tvLeftCollapsed
                                         && isFocusInside(right, a.getCurrentFocus()))
-                                    collapseLeftPanel(false);
+                                    collapseLeftPanel();
                             });
                 };
         split.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
                     public void onViewAttachedToWindow(View v) {
-                        v.getViewTreeObserver().addOnGlobalFocusChangeListener(listener);
+                        v.getViewTreeObserver()
+                                .addOnGlobalFocusChangeListener(splitFocusCollapseSync);
                     }
 
                     @Override
                     public void onViewDetachedFromWindow(View v) {
                         if (v.getViewTreeObserver().isAlive())
-                            v.getViewTreeObserver().removeOnGlobalFocusChangeListener(listener);
+                            v.getViewTreeObserver()
+                                    .removeOnGlobalFocusChangeListener(splitFocusCollapseSync);
                     }
                 });
         if (split.isAttachedToWindow())
-            split.getViewTreeObserver().addOnGlobalFocusChangeListener(listener);
+            split.getViewTreeObserver().addOnGlobalFocusChangeListener(splitFocusCollapseSync);
     }
 
     private void layoutPaneProgress(float progress) {
@@ -2412,18 +2372,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         splitMotion.start();
     }
 
-    private void collapseLeftPanel(boolean showBubbleHint) {
+    private void collapseLeftPanel() {
         if (!a.isTvDevice() || tvLeftPanel == null || tvRightPanel == null) return;
-        if (tvLeftCollapsed) {
-            if (showBubbleHint) showCollapseReminderBubble();
-            return;
-        }
-        View currentFocus = a.getCurrentFocus();
-        if (currentFocus != null
-                && currentFocus.getTag() instanceof String
-                && isFocusInside(tvLeftPanel, currentFocus)) {
-            lastLeftFocusTag = (String) currentFocus.getTag();
-        }
+        if (tvLeftCollapsed) return;
         if (imeActive && input != null) {
             finishSystemIme(false);
             hideSystemIme();
@@ -2436,7 +2387,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (tvTopHint != null) {
             tvTopHint.setText("一直按左键 / 菜单键拉起搜索  ·  确认选择  ·  返回退出");
         }
-        if (showBubbleHint) showCollapseReminderBubble();
+        showCollapseReminderBubble();
     }
 
     private void expandLeftPanel(boolean restoreFocus) {
@@ -2480,6 +2431,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
         }
         if (restoreFocus) {
+            focusNewResults = false;
             focusLeftPanelTarget();
             final TvScrollView panel = tvLeftPanel;
             panel.post(
@@ -2494,7 +2446,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
-    private void ensureRightPaneFocusAfterCollapse() {
+    private void focusRightPaneForSearch() {
         if (!current()) return;
         if (focusSelectedResultsInternal()) return;
         if (submitted.isEmpty()
@@ -2502,21 +2454,19 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 && tvRecentContainer.getVisibility() == View.VISIBLE) {
             View preferred = findFirstDiscoverCard(tvRecentContainer);
             if (preferred == null) preferred = findFirstFocusable(tvRecentContainer);
-            if (preferred != null) {
-                preferred.requestFocus();
-                return;
-            }
+            if (preferred != null && preferred.requestFocus()) return;
         }
         Button tab = filterButtons.get(activeFilter);
         if (tab == null) tab = filterButtons.get("");
         if (tab != null && tab.isShown()) {
             suppressFilterFocusTrack = true;
             try {
-                tab.requestFocus();
+                if (tab.requestFocus()) return;
             } finally {
                 suppressFilterFocusTrack = false;
             }
         }
+        if (groupScopeBtn != null && groupScopeBtn.isShown()) groupScopeBtn.requestFocus();
     }
 
     private boolean focusActiveFilterPill() {
@@ -2620,64 +2570,27 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     private boolean focusRightFromLeft() {
         if (!current()) return false;
-        View cur = a.getCurrentFocus();
-        if (cur != null && cur.getTag() instanceof String && isFocusInside(tvLeftPanel, cur)) {
-            lastLeftFocusTag = (String) cur.getTag();
-        }
-        if (suggestionScroll != null
-                && suggestionScroll.getVisibility() == View.VISIBLE
-                && titleSuggestions != null) {
-            View firstSug = findFirstFocusable(titleSuggestions);
-            if (firstSug != null) {
-                firstSug.requestFocus();
-                collapseLeftPanel(true);
-                return true;
-            }
+        if (suggestionScroll != null && suggestionScroll.isShown() && titleSuggestions != null) {
+            View first = findFirstFocusable(titleSuggestions);
+            if (first != null && first.requestFocus()) return true;
         }
         if (submitted.isEmpty()) {
-            if (tvRecentContainer != null && tvRecentContainer.getVisibility() == View.VISIBLE) {
-                View preferred = findFirstDiscoverCard(tvRecentContainer);
-                if (preferred == null) preferred = findFirstFocusable(tvRecentContainer);
-                if (preferred != null) {
-                    preferred.requestFocus();
-                    collapseLeftPanel(true);
-                    return true;
-                }
+            if (tvRecentContainer != null && tvRecentContainer.isShown()) {
+                View target = findFirstDiscoverCard(tvRecentContainer);
+                if (target == null) target = findFirstFocusable(tvRecentContainer);
+                if (target != null && target.requestFocus()) return true;
             }
-            if (groupScopeBtn != null && groupScopeBtn.getVisibility() == View.VISIBLE) {
-                groupScopeBtn.requestFocus();
-                collapseLeftPanel(true);
-                return true;
-            }
-            return false;
-        }
-        // Prefer remembered poster card, then first visible card, then active filter, then state
-        // CTA.
-        if (focusSelectedResultsInternal()) {
-            collapseLeftPanel(true);
-            return true;
-        }
-        Button tab = filterButtons.get(activeFilter);
-        if (tab == null) tab = filterButtons.get("");
-        if (tab != null && tab.isShown()) {
-            tab.requestFocus();
-            collapseLeftPanel(true);
-            return true;
-        }
-        if (tvStateContainer != null && tvStateContainer.getVisibility() == View.VISIBLE) {
-            View stateCta = findFirstFocusable(tvStateContainer);
-            if (stateCta != null) {
-                stateCta.requestFocus();
-                collapseLeftPanel(true);
-                return true;
+        } else {
+            if (focusSelectedResultsInternal()) return true;
+            Button tab = filterButtons.get(activeFilter);
+            if (tab == null) tab = filterButtons.get("");
+            if (tab != null && tab.isShown() && tab.requestFocus()) return true;
+            if (tvStateContainer != null && tvStateContainer.isShown()) {
+                View target = findFirstFocusable(tvStateContainer);
+                if (target != null && target.requestFocus()) return true;
             }
         }
-        if (groupScopeBtn != null && groupScopeBtn.getVisibility() == View.VISIBLE) {
-            groupScopeBtn.requestFocus();
-            collapseLeftPanel(true);
-            return true;
-        }
-        return false;
+        return groupScopeBtn != null && groupScopeBtn.isShown() && groupScopeBtn.requestFocus();
     }
 
     private static View findFirstDiscoverCard(View root) {
@@ -2996,7 +2909,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             final Runnable action,
             float weight,
             int fixedW,
-            final boolean rightEdgeToContent) {
+            final boolean gridKey) {
         final Button b;
         if (a.isTvDevice()) {
             b = new Button(a);
@@ -3053,10 +2966,18 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     });
             b.setOnKeyListener(
                     (v, key, event) -> {
-                        if (rightEdgeToContent
-                                && key == KeyEvent.KEYCODE_DPAD_RIGHT
-                                && event.getAction() == KeyEvent.ACTION_DOWN) {
-                            return focusRightFromLeft();
+                        if (gridKey
+                                && (key == KeyEvent.KEYCODE_DPAD_LEFT
+                                        || key == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                            // A final partial row also has placeholder views. Stay on its
+                            // last real key when a remote repeats RIGHT at the boundary.
+                            if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                                int step = key == KeyEvent.KEYCODE_DPAD_LEFT ? -1 : 1;
+                                View neighbor = row.getChildAt(row.indexOfChild(v) + step);
+                                if (neighbor != null && neighbor.isFocusable())
+                                    neighbor.requestFocus();
+                            }
+                            return true;
                         }
                         return physicalKey(key, event);
                     });
@@ -3145,7 +3066,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
             row.setClipChildren(false);
             row.setClipToPadding(false);
             keys.addView(row);
-            int rowEnd = Math.min(characters.length(), start + keyColumns);
             for (int column = 0; column < keyColumns; column++) {
                 int index = start + column;
                 if (index >= characters.length()) {
@@ -3158,7 +3078,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     continue;
                 }
                 final String letter = characters.substring(index, index + 1);
-                boolean isRightmostInRow = (index == rowEnd - 1);
                 keyButtonFixedWidth(
                         row,
                         letter.toUpperCase(Locale.ROOT),
@@ -3169,7 +3088,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         },
                         1,
                         fixedKeyW,
-                        a.isTvDevice() && isRightmostInRow);
+                        true);
             }
         }
         for (Map.Entry<PinyinKeyboardModel.Mode, Button> entry : modeButtons.entrySet()) {
@@ -4517,8 +4436,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         renderResults();
         if (autoCollapseLeft) {
-            collapseLeftPanel(true);
-            ensureRightPaneFocusAfterCollapse();
+            focusRightPaneForSearch();
         }
         userMovedRightPaneFocus = false;
 
@@ -5639,10 +5557,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (tvResultRecycler != null && tvResultRecycler.getVisibility() == View.VISIBLE) {
             if (tag != null && !tag.isEmpty()) {
                 View target = tvResultRecycler.findViewWithTag(tag);
-                if (target != null && target.isShown()) {
-                    target.requestFocus();
-                    return true;
-                }
+                if (target != null && target.isShown() && target.requestFocus()) return true;
                 int idx = tvResultAdapter == null ? -1 : tvResultAdapter.indexOfTag(tag);
                 if (idx >= 0) {
                     focusCardAt(idx);
@@ -5657,24 +5572,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
             View target = tag == null ? null : a.root.findViewWithTag(tag);
             if (target == null && !displayed.isEmpty())
                 target = posterCards.get(displayed.iterator().next());
-            if (target != null) {
-                target.requestFocus();
-                return true;
-            }
+            if (target != null && target.isShown() && target.requestFocus()) return true;
         }
-        if (retryAllBtn != null && retryAllBtn.getVisibility() == View.VISIBLE) {
-            retryAllBtn.requestFocus();
-            return true;
-        }
-        if (retrySource != null && retrySource.getVisibility() == View.VISIBLE) {
-            retrySource.requestFocus();
-            return true;
-        }
-        if (moreResults != null && moreResults.getVisibility() == View.VISIBLE) {
-            moreResults.requestFocus();
-            return true;
-        }
-        return false;
+        if (retryAllBtn != null && retryAllBtn.isShown() && retryAllBtn.requestFocus()) return true;
+        if (retrySource != null && retrySource.isShown() && retrySource.requestFocus()) return true;
+        return moreResults != null && moreResults.isShown() && moreResults.requestFocus();
     }
 
     private void focusCardAt(final int position) {

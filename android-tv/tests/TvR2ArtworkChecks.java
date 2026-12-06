@@ -59,20 +59,32 @@ public final class TvR2ArtworkChecks {
     }
 
     private static String selectedLogo(JSONObject... candidates) throws Exception {
+        return selectedLogo("FROM", "FROM", "FROM", "en", candidates);
+    }
+
+    private static String selectedLogo(
+            String display,
+            String localized,
+            String original,
+            String language,
+            JSONObject... candidates)
+            throws Exception {
         JSONArray logos = new JSONArray();
         for (JSONObject candidate : candidates) logos.put(candidate);
         String json =
                 new JSONObject()
                         .put("id", 1)
-                        .put("original_language", "en")
+                        .put("original_title", original)
+                        .put("original_language", language)
                         .put("images", new JSONObject().put("logos", logos))
                         .toString();
-        return TvTmdbArtworkClient.parseTmdbDetailsJson("1", "movie", json, "").logoUrl;
+        return TvTmdbArtworkClient.parseTmdbDetailsJson("1", "movie", json, "", display, localized)
+                .logoUrl;
     }
 
     private static void testLogoLanguageOrder() throws Exception {
-        String[] language = {"zh", "zh", "zh", "en-US", "ja", null, "ko"};
-        String[] country = {"CN", "TW", null, null, null, null, null};
+        String[] language = {"zh", "zh", "en-US", "zh"};
+        String[] country = {"CN", null, null, "TW"};
         for (int i = 1; i < language.length; i++) {
             JSONObject preferred = logo("/preferred.jpg", language[i - 1], country[i - 1], false);
             JSONObject popular = logo("/popular.png", language[i], country[i], true);
@@ -94,8 +106,8 @@ public final class TvR2ArtworkChecks {
                     selectedLogo(
                                     logo("/generic.png", "zh", null, true),
                                     logo("/traditional.png", tag, null, false))
-                            .endsWith("/traditional.png"),
-                    tag + " wins over undifferentiated Chinese");
+                            .endsWith("/generic.png"),
+                    tag + " ranks below potentially simplified generic Chinese");
         }
         check(
                 selectedLogo(logo("/sg.png", "zh", "sg", false), logo("/tw.png", "zh", "TW", true))
@@ -111,14 +123,93 @@ public final class TvR2ArtworkChecks {
                 selectedLogo(
                                 logo("/generic.png", "zh", null, true),
                                 logo("/hk.png", "cn", "HK", false))
-                        .endsWith("/hk.png"),
-                "Cantonese with an explicit HK region is traditional");
+                        .endsWith("/generic.png"),
+                "Cantonese with an explicit HK region ranks below generic Chinese");
         check(
                 selectedLogo(
                                 logo("/blank.png", "", "CN", true),
                                 logo("/ja.png", "ja-JP", null, false))
-                        .endsWith("/ja.png"),
-                "A region without an image language is still untagged");
+                        .isEmpty(),
+                "Japanese and a region without language cannot authorize a title logo");
+        JSONObject english = logo("/original.png", "en", "US", true);
+        check(
+                selectedLogo("The Bear", "熊家餐馆", "The Bear", "en", english).isEmpty(),
+                "A source's English alias cannot override a mainland translation");
+        check(
+                selectedLogo("熊家餐馆", "The Bear", "The Bear", "en", english).isEmpty(),
+                "A translated display name blocks English despite a missing mainland translation");
+        check(
+                selectedLogo("Alias", "Alias", "Original", "en", english).isEmpty()
+                        && selectedLogo("Original", "", "Original", "en", english).isEmpty()
+                        && selectedLogo("Original", "Original", "", "en", english).isEmpty()
+                        && selectedLogo("Roma", "Roma", "Roma", "it", english).isEmpty(),
+                "English needs the distributor's English original and a matching mainland name");
+        check(
+                selectedLogo("FROM 第二季", "From", "FROM", "en", english).endsWith("/original.png"),
+                "Season qualifiers and case preserve a retained English release title");
+        JSONObject korean =
+                new JSONObject()
+                        .put("id", 3)
+                        .put("original_language", "ko")
+                        .put("original_name", "무빙")
+                        .put("images", new JSONObject().put("logos", new JSONArray().put(english)))
+                        .put(
+                                "translations",
+                                new JSONObject()
+                                        .put(
+                                                "translations",
+                                                new JSONArray()
+                                                        .put(
+                                                                new JSONObject()
+                                                                        .put("iso_639_1", "en")
+                                                                        .put(
+                                                                                "data",
+                                                                                new JSONObject()
+                                                                                        .put(
+                                                                                                "name",
+                                                                                                "Moving")))));
+        check(
+                TvTmdbArtworkClient.parseTmdbDetailsJson(
+                                        "3", "tv", korean.toString(), "", "Moving", "Moving")
+                                .logoUrl
+                                .endsWith("/original.png")
+                        && TvTmdbArtworkClient.parseTmdbDetailsJson(
+                                        "3", "tv", korean.toString(), "", "Moving", "异能")
+                                .logoUrl
+                                .isEmpty(),
+                "A non-English production needs the mainland title to match its registered English release title");
+        String bilingualCard =
+                "<a m=\"{&quot;t&quot;:&quot;FROM official English logo&quot;,&quot;turl&quot;:&quot;https://tse1-mm.cn.bing.net/th/id/OIP.EnglishFixtureId&quot;}\"></a>"
+                        + "<a m=\"{&quot;t&quot;:&quot;FROM 简体中文片名 logo&quot;,&quot;turl&quot;:&quot;https://tse1-mm.cn.bing.net/th/id/OIP.ChineseFixtureId&quot;}\"></a>";
+        List<String> chineseOnly =
+                TvClearLogoResolver.parseBingClearLogoCandidates(bilingualCard, "FROM");
+        List<String> englishEligible =
+                TvClearLogoResolver.parseBingClearLogoCandidates(bilingualCard, "FROM", true);
+        check(
+                chineseOnly.size() == 1
+                        && chineseOnly.get(0).contains("ChineseFixtureId")
+                        && englishEligible.size() == 2
+                        && englishEligible.get(0).contains("ChineseFixtureId"),
+                "Key-free search prefers explicitly simplified art and needs confirmation before English is eligible");
+        SeriesScrapeStore.OverrideRecord oldRecord =
+                SeriesScrapeStore.OverrideRecord.fromJson(
+                        "key",
+                        new JSONObject()
+                                .put("logoUrl", "https://old.example.test/logo.png")
+                                .put("matchedTitle", "旧剧名"));
+        check(
+                oldRecord.logoUrl.isEmpty() && "旧剧名".equals(oldRecord.matchedTitle),
+                "Migration drops only the unverified old automatic logo");
+        check(
+                selectedLogo(
+                                "熊家餐馆",
+                                "熊家餐馆",
+                                "The Bear",
+                                "en",
+                                english,
+                                logo("/chinese.png", "zh-Hant", "TW", false))
+                        .endsWith("/chinese.png"),
+                "A translated work can use traditional Chinese when no simplified candidate exists");
         check(
                 selectedLogo(
                                 logo("/low.png", "zh", null, false),
@@ -129,6 +220,115 @@ public final class TvR2ArtworkChecks {
                 selectedLogo(logo("/kept.png", "zh", null, false), logo("", "zh", "CN", true))
                         .endsWith("/kept.png"),
                 "Ignore candidates without art");
+    }
+
+    private static void testLocalizedSearchForEnglishSourceTitles() throws Exception {
+        HttpServer mock = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mock.createContext(
+                "/3/",
+                exchange -> {
+                    String path = exchange.getRequestURI().getPath();
+                    String query = exchange.getRequestURI().getRawQuery();
+                    String json;
+                    if (path.equals("/3/search/multi")) {
+                        boolean translated = query.contains("The+Bear");
+                        String name = translated ? "熊家餐馆" : "FROM";
+                        String original = translated ? "The Bear" : "FROM";
+                        String id = translated ? "11" : "12";
+                        json =
+                                query.contains("language=zh-CN")
+                                        ? "{\"results\":[{\"id\":"
+                                                + id
+                                                + ",\"media_type\":\"tv\",\"name\":\""
+                                                + name
+                                                + "\",\"original_name\":\""
+                                                + original
+                                                + "\"}]}"
+                                        : "{\"results\":[]}";
+                    } else {
+                        String original = path.endsWith("/11") ? "The Bear" : "FROM";
+                        json =
+                                "{\"id\":100,\"name\":\""
+                                        + original
+                                        + "\",\"original_name\":\""
+                                        + original
+                                        + "\",\"original_language\":\"en\",\"backdrop_path\":\"/scene.jpg\","
+                                        + "\"images\":{\"logos\":[{\"file_path\":\"/english.png\",\"iso_639_1\":\"en\",\"width\":600,\"height\":200}]}}";
+                    }
+                    byte[] body = json.getBytes(StandardCharsets.UTF_8);
+                    exchange.sendResponseHeaders(200, body.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(body);
+                    }
+                });
+        mock.start();
+        try {
+            String base = "http://127.0.0.1:" + mock.getAddress().getPort();
+            String key = "public-fixture-for-locale-test";
+            TvTmdbArtworkClient.ArtworkResult translated =
+                    TvTmdbArtworkClient.resolveArtworkWithConfig(
+                            key, base, base, "The Bear", "", true);
+            TvTmdbArtworkClient.ArtworkResult retained =
+                    TvTmdbArtworkClient.resolveArtworkWithConfig(key, base, base, "FROM", "", true);
+            check(
+                    translated != null
+                            && translated.logoUrl.isEmpty()
+                            && "熊家餐馆".equals(translated.localizedWebLogoTitle)
+                            && retained != null
+                            && retained.logoUrl.endsWith("/english.png"),
+                    "Production search and detail requests preserve the zh-CN title even when the unlocalized response is English");
+            AtomicInteger probes = new AtomicInteger();
+            TvTmdbArtworkClient.ArtworkResult promoted =
+                    TvTmdbArtworkClient.preferSimplifiedLogo(
+                            retained,
+                            "FROM",
+                            query -> {
+                                probes.incrementAndGet();
+                                return "FROM".equals(query)
+                                        ? "https://example.test/simplified.png"
+                                        : "";
+                            });
+            check(
+                    promoted.simplifiedLogo
+                            && promoted.logoUrl.endsWith("/simplified.png")
+                            && promoted.backdropUrl.equals(retained.backdropUrl)
+                            && TvTmdbArtworkClient.preferSimplifiedLogo(
+                                            retained,
+                                            "FROM",
+                                            ignored -> {
+                                                probes.incrementAndGet();
+                                                return "";
+                                            })
+                                    == promoted
+                            && TvTmdbArtworkClient.preferSimplifiedLogo(
+                                            promoted,
+                                            "FROM",
+                                            ignored -> {
+                                                probes.incrementAndGet();
+                                                return "";
+                                            })
+                                    == promoted
+                            && probes.get() == 1,
+                    "A verified simplified web logo outranks eligible English TMDB artwork for every caller with one probe");
+            TvTmdbArtworkClient.clearCache();
+            check(
+                    TvTmdbArtworkClient.preferSimplifiedLogo(retained, "FROM", ignored -> "")
+                            == retained,
+                    "A simplified miss preserves the eligible English TMDB image");
+            TvTmdbArtworkClient.clearCache();
+            check(
+                    TvTmdbArtworkClient.preferSimplifiedLogo(
+                                    retained,
+                                    "FROM",
+                                    ignored -> {
+                                        throw new IllegalStateException("image search unavailable");
+                                    })
+                            == retained,
+                    "A failed web probe keeps the official logo and backdrop");
+        } finally {
+            mock.stop(0);
+            TvTmdbArtworkClient.clearCache();
+        }
     }
 
     public static void main(String[] args) throws Exception {
@@ -148,8 +348,8 @@ public final class TvR2ArtworkChecks {
                     "Legacy automatic title logo cannot end a new TMDB lookup");
             check(
                     TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, false)
-                            .endsWith(legacy.getFileName().toString()),
-                    "Legacy yearless artwork still available for local display and key-free playback");
+                            .isEmpty(),
+                    "Key-free display also discards unverified yearless legacy artwork");
             Files.write(selected, new byte[600]);
             check(
                     TvClearLogoResolver.findDiskLogo(cache.toFile(), cacheTitle, cacheYear, true)
@@ -161,6 +361,7 @@ public final class TvR2ArtworkChecks {
             Files.deleteIfExists(cache);
         }
         testLogoLanguageOrder();
+        testLocalizedSearchForEnglishSourceTitles();
         // 1. Direct Douban ID propagation in TvCuratedHome & ImmersivePoster
         String curatedJson =
                 "{\"subject_collection_items\":[{"
@@ -500,15 +701,15 @@ public final class TvR2ArtworkChecks {
                             fetchedUrls.add("emby:" + url);
                             return new byte[] {5, 6, 7, 8};
                         },
-                        bytes -> (bytes != null && bytes.length == 4) ? "decoded" : null,
-                        bytes -> bytes != null && bytes.length == 4);
+                        bytes -> (bytes != null && bytes.length == 4) ? "decoded" : null);
         check(
                 overrideWin != null
                         && overrideWin.fromOverride
                         && "https://override.example.test/bd.jpg".equals(overrideWin.backdropUrl)
-                        && embyPair[1].equals(overrideWin.logoUrl)
+                        && overrideWin.logoUrl.isEmpty()
+                        && !fetchedUrls.contains("emby:" + embyPair[1])
                         && !fetchedUrls.contains("emby:" + embyPair[0]),
-                "SeriesScrapeStore override backdrop takes precedence over Emby Backdrop while keeping Emby Logo fallback");
+                "An explicit backdrop does not preselect a language-unknown Emby logo");
 
         ImmersivePoster.PriorityArtworkSelection<String> embyFallback =
                 ImmersivePoster.resolveOverrideOrEmby(
@@ -517,14 +718,13 @@ public final class TvR2ArtworkChecks {
                         embyPair,
                         url -> null,
                         url -> new byte[] {5, 6, 7, 8},
-                        bytes -> (bytes != null && bytes.length == 4) ? "decoded" : null,
-                        bytes -> bytes != null && bytes.length == 4);
+                        bytes -> (bytes != null && bytes.length == 4) ? "decoded" : null);
         check(
                 embyFallback != null
                         && !embyFallback.fromOverride
                         && embyPair[0].equals(embyFallback.backdropUrl)
-                        && embyPair[1].equals(embyFallback.logoUrl),
-                "Emby Backdrop & Logo resolve cleanly when no SeriesScrapeStore override is present");
+                        && embyFallback.logoUrl.isEmpty(),
+                "Emby provides its backdrop while the localized title resolves independently");
 
         Cms.Video cacheVid = new Cms.Video();
         cacheVid.title = "沙丘2";
@@ -669,10 +869,8 @@ public final class TvR2ArtworkChecks {
                 TvTmdbArtworkClient.parseTmdbDetailsJson(
                         "501", "tv", skewedEnVsNullJson, "https://tmdb-img.example.test");
         check(
-                enWinsNull != null
-                        && "https://tmdb-img.example.test/t/p/original/logo_en_low.png"
-                                .equals(enWinsNull.logoUrl),
-                "ClearLogo priority strictly enforces en > null despite high-voted null PNG");
+                enWinsNull != null && enWinsNull.logoUrl.isEmpty(),
+                "No title metadata means neither English nor an unlabeled logo can be selected");
 
         String skewedZhVsEnJson =
                 "{\"id\":502,\"images\":{\"logos\":["

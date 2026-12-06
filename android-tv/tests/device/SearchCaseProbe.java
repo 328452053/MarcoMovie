@@ -109,6 +109,100 @@ public final class SearchCaseProbe extends Instrumentation {
         }
     }
 
+    void remote(int keyCode) {
+        a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+    }
+
+    boolean focusedKey(GlobalSearchScreen screen, View key) {
+        return !screen.tvLeftCollapsed && a.getCurrentFocus() == key;
+    }
+
+    boolean horizontalRows(GlobalSearchScreen screen) {
+        for (int r = 0; r < screen.keys.getChildCount(); r++) {
+            ViewGroup row = (ViewGroup) screen.keys.getChildAt(r);
+            int count = row.getChildCount();
+            while (count > 0 && !row.getChildAt(count - 1).isFocusable()) count--;
+            if (count == 0) continue;
+            row.getChildAt(0).requestFocus();
+            if (!focusedKey(screen, row.getChildAt(0))) return false;
+            for (int col = 0; col < count; col++) {
+                remote(KeyEvent.KEYCODE_DPAD_RIGHT);
+                if (!focusedKey(screen, row.getChildAt(Math.min(col + 1, count - 1))))
+                    return false;
+            }
+            // A held key continues sending DOWN events to the boundary key.
+            long now = SystemClock.uptimeMillis();
+            a.dispatchKeyEvent(
+                    new KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, 3));
+            a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT));
+            if (!focusedKey(screen, row.getChildAt(count - 1))) return false;
+            for (int col = count - 1; col >= 0; col--) {
+                remote(KeyEvent.KEYCODE_DPAD_LEFT);
+                if (!focusedKey(screen, row.getChildAt(Math.max(col - 1, 0))))
+                    return false;
+            }
+        }
+        return true;
+    }
+
+    void checkKeyboardFocus(GlobalSearchScreen screen) throws Exception {
+        for (PinyinKeyboardModel.Mode mode : PinyinKeyboardModel.Mode.values()) {
+            runOnMainSync(
+                    () -> {
+                        View switcher = screen.modeButtons.get(mode);
+                        switcher.requestFocus();
+                        switcher.performClick();
+                    });
+            // Idle can precede the next display frame after rebuildKeys() on a real TV.
+            await(
+                    () -> {
+                        View first = ((ViewGroup) screen.keys.getChildAt(0)).getChildAt(0);
+                        return first.isShown() && first.getWidth() > 0 && first.getHeight() > 0;
+                    });
+            check("horizontal_focus_every_key_" + mode, ui(() -> horizontalRows(screen)));
+        }
+        runOnMainSync(
+                () -> {
+                    screen.modeButtons.get(PinyinKeyboardModel.Mode.PINYIN).performClick();
+                    screen.saveHistory("fixture_focus");
+                    screen.showHistory();
+                });
+        await(
+                () ->
+                        screen.tvRecentContainer.findViewWithTag("search-history:fixture_focus")
+                                != null);
+        check(
+                "transient_exit_returns_to_keyboard",
+                ui(
+                        () -> {
+                            View qr = screen.tvLeftPanel.findViewWithTag("search-qr-button");
+                            View card =
+                                    screen.tvRecentContainer.findViewWithTag(
+                                            "search-history:fixture_focus");
+                            return qr.requestFocus() && card.requestFocus() && qr.requestFocus();
+                        }));
+        waitForIdleSync();
+        check(
+                "keyboard_still_open_after_transient_exit",
+                ui(() -> !screen.tvLeftCollapsed && screen.tvLeftPanel.hasFocus()));
+        runOnMainSync(() -> remote(KeyEvent.KEYCODE_DPAD_RIGHT));
+        await(() -> screen.tvLeftCollapsed && screen.tvRightPanel.hasFocus());
+        check("keyboard_collapses_after_focus_leaves_card", true);
+        await(() -> screen.tvLeftPanel.getVisibility() == View.GONE);
+        check(
+                "menu_sent_to_active_search_window",
+                ui(
+                        () ->
+                                a.hasWindowFocus()
+                                        && !a.isOwnModalDialogShowing()
+                                        && a.activeOnboarding == null
+                                        && screen.current()));
+        sendKeyDownUpSync(KeyEvent.KEYCODE_MENU);
+        await(() -> !screen.tvLeftCollapsed && screen.tvLeftPanel.hasFocus());
+        check("menu_restores_input_card", true);
+    }
+
     void checkLegacyMatchModes(SharedPreferences fixture) throws Exception {
         for (int value = 0; value <= 1; value++) {
             check(
@@ -148,6 +242,7 @@ public final class SearchCaseProbe extends Instrumentation {
                     new Intent(context, MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             if (!launched.await(15, TimeUnit.SECONDS)) throw new AssertionError("launch");
+            await(() -> a.layoutReady);
             original = a.prefs;
             config = a.config;
             previous = a.phonetic;
@@ -208,6 +303,10 @@ public final class SearchCaseProbe extends Instrumentation {
                         }
                         a.config = cfg;
                     });
+            if (keyboardOnly) {
+                runOnMainSync(() -> a.openSearch(""));
+                checkKeyboardFocus(a.searchScreen);
+            }
             checkLegacyMatchModes(fixture);
             if (keyboardOnly) {
                 report.put("passed", true);
