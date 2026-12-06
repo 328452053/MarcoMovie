@@ -10,7 +10,6 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 from android_build_common import (
-    ANDROID,
     DIST,
     ENV,
     JDK,
@@ -21,6 +20,7 @@ from android_build_common import (
     resolve_signing_key,
     run,
 )
+from prepare_android_tv_platform import prepare as tv_compile_sdk
 from android_package_names import compatibility_alias, package_name
 from build_catpaw_android import assets_for_package, build as build_catpaw, toolchain
 from build_python_android import TARGETS as PYTHON_TARGETS, build_for_module as build_python_module
@@ -61,12 +61,11 @@ def main():
     verify_python_html()
     from prepare_python_modules import verify as verify_python_modules
     verify_python_modules()
-    if 'MARCOMOVIE_ANDROID_JAR' not in os.environ:
-        from prepare_android_platform import prepare
-        prepare()
+    android_jar = tv_compile_sdk()
 
     dependencies = []
     native_files = {}
+    java_resources = {}
     resource_dirs = []
     packages = []
 
@@ -112,6 +111,11 @@ def main():
         else:
             if item.get('java_classes', True):
                 dependencies.append(jar)
+            if item['name'] == 'OkHttp':
+                # Loaded with Class.getResourceAsStream for domain cookies. D8 only packages code.
+                suffix_list = 'okhttp3/internal/publicsuffix/publicsuffixes.gz'
+                with zipfile.ZipFile(jar) as z:
+                    java_resources[suffix_list] = z.read(suffix_list)
             if item.get('native_members'):
                 with zipfile.ZipFile(jar) as z:
                     for name in item['native_members']:
@@ -119,6 +123,11 @@ def main():
                             raise RuntimeError('Unexpected native dependency member')
                         if name.startswith('lib/armeabi-v7a/'):
                             native_files[name] = z.read(name)
+
+    import sys
+    sys.path.insert(0, str(MODULE))
+    from build_media3_video_jni import build as build_video_jni
+    native_files.update(build_video_jni(toolchain(), native_files))
 
     deadline_files = build_quickjs_deadline(module_dir=MODULE, abis=ABIS)
     native_files.update(deadline_files)
@@ -137,7 +146,7 @@ def main():
         (ui_spec_assets / 'ui-spec/badge-rules.json').write_bytes(badge_rules_src.read_bytes())
     ui_spec_asset_args = ['-A', ui_spec_assets] if (ui_spec_assets / 'ui-spec/badge-rules.json').exists() else []
 
-    for p in (exe(JDK / 'bin', 'java'), exe(SDK, 'aapt2'), ANDROID):
+    for p in (exe(JDK / 'bin', 'java'), exe(SDK, 'aapt2'), android_jar):
         if not p.exists():
             raise RuntimeError(f'Required existing tool missing: {p}')
 
@@ -182,7 +191,7 @@ def main():
         exe(SDK, 'aapt2'), 'link',
         '-o', BUILD / 'resources.apk',
         '--manifest', tv_manifest,
-        '-I', ANDROID,
+        '-I', android_jar,
         '-A', SRC / 'assets',
         '-A', catpaw_tv_assets,
         '-A', python_tv_assets,
@@ -200,7 +209,7 @@ def main():
     run(
         exe(JDK / 'bin', 'javac'),
         '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-Xlint:-options',
-        '-classpath', os.pathsep.join(str(p) for p in [ANDROID, *dependencies]),
+        '-classpath', os.pathsep.join(str(p) for p in [android_jar, *dependencies]),
         '-d', BUILD / 'classes',
         '@' + str(argfile),
     )
@@ -213,7 +222,7 @@ def main():
         exe(JDK / 'bin', 'java'),
         '-cp', SDK / 'lib/d8.jar', 'com.android.tools.r8.D8',
         '--release', '--min-api', '23',
-        '--lib', ANDROID,
+        '--lib', android_jar,
         '--output', BUILD / 'dex',
         BUILD / 'classes.jar', *dependencies,
     )
@@ -223,6 +232,8 @@ def main():
             dest.writestr(entry, source.read(entry.filename))
         for dex in (BUILD / 'dex').glob('*.dex'):
             dest.write(dex, dex.name)
+        for name, data in java_resources.items():
+            dest.writestr(name, data)
         for name, data in native_files.items():
             dest.writestr(name, data)
 

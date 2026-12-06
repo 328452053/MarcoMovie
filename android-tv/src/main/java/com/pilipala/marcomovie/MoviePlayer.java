@@ -781,6 +781,7 @@ public class MoviePlayer {
                                     if (state == Player.STATE_BUFFERING && readySent) {
                                         notifyBufferingChanged(true, -1);
                                     } else if (state == Player.STATE_READY) {
+                                        loadControl.finishInitialTransfer();
                                         if (exoSeekDiscontinuitySeen
                                                 && exoPendingSeekGen > completedSeekGeneration()) {
                                             confirmSeekCompleted(exoPendingSeekGen);
@@ -1249,6 +1250,14 @@ public class MoviePlayer {
         return out;
     }
 
+    /** Arm Media3 before buffering so audio focus and the playback clock are ready at STATE_READY. */
+    void prepareForForegroundVod(boolean startWhenReady) {
+        if (startWhenReady && exo != null) {
+            exo.setPlayWhenReady(true);
+        }
+        prepareAsync();
+    }
+
     public void prepareAsync() {
         onMain(
                 () -> {
@@ -1407,6 +1416,19 @@ public class MoviePlayer {
                                     .readTimeout(45, TimeUnit.SECONDS)
                                     .build()
                             : mediaHttpClient();
+            // An in-process proxy can read a cached prefix at memory speed, hiding its uplink.
+            final StartupTransferRate startupRate =
+                    !ijkMode
+                                    && !options.optBoolean("live", false)
+                                    && ("http".equalsIgnoreCase(address.getScheme())
+                                            || "https".equalsIgnoreCase(address.getScheme()))
+                                    && Util.inferContentTypeForUriAndMimeType(address, resolvedMime)
+                                            == C.CONTENT_TYPE_OTHER
+                                    && !ProxyAddress.isInProcessMediaProxy(address.toString())
+                                    && !ProxyAddress.isSourceProxy(address.toString())
+                            ? new StartupTransferRate()
+                            : null;
+            loadControl.startupRate = startupRate;
             androidx.media3.datasource.TransferListener speedTransferListener =
                     new androidx.media3.datasource.TransferListener() {
                         @Override
@@ -1419,7 +1441,19 @@ public class MoviePlayer {
                         public void onTransferStart(
                                 androidx.media3.datasource.DataSource source,
                                 androidx.media3.datasource.DataSpec dataSpec,
-                                boolean isNetwork) {}
+                                boolean isNetwork) {
+                            if (startupRate != null && isNetwork && address.equals(dataSpec.uri)) {
+                                startupRate.open(
+                                        source,
+                                        dataSpec.position == 0
+                                                && dataSpec.length == C.LENGTH_UNSET
+                                                && dataSpec.httpMethod
+                                                        == androidx.media3.datasource.DataSpec
+                                                                .HTTP_METHOD_GET,
+                                        StartupTransferRate.fullLength(
+                                                source.getResponseHeaders()));
+                            }
+                        }
 
                         @Override
                         public void onBytesTransferred(
@@ -1429,6 +1463,11 @@ public class MoviePlayer {
                                 int bytesTransferred) {
                             if (bytesTransferred > 0) {
                                 transferredBytesTotal.addAndGet(bytesTransferred);
+                                if (startupRate != null && startupRate.observing(source))
+                                    startupRate.bytes(
+                                            source,
+                                            android.os.SystemClock.elapsedRealtime(),
+                                            bytesTransferred);
                             }
                         }
 
@@ -1436,7 +1475,9 @@ public class MoviePlayer {
                         public void onTransferEnd(
                                 androidx.media3.datasource.DataSource source,
                                 androidx.media3.datasource.DataSpec dataSpec,
-                                boolean isNetwork) {}
+                                boolean isNetwork) {
+                            if (startupRate != null) startupRate.end(source);
+                        }
                     };
             transferredBytesTotal.set(0L);
             lastRateBytesSample = 0L;
@@ -1725,6 +1766,7 @@ public class MoviePlayer {
                     check();
                     int clamped = Math.max(0, ms);
                     int prePos = milliseconds(exo.getCurrentPosition());
+                    loadControl.finishInitialTransfer();
                     exoPendingSeekGen = beginSeek(clamped, prePos);
                     exoSeekDiscontinuitySeen = false;
                     exo.seekTo(clamped);
@@ -2168,6 +2210,9 @@ public class MoviePlayer {
             mediaSourceFactory.setDrmSessionManagerProvider(unused -> drmManager);
         }
         MediaItem item = mediaItem(address, localClearKeyJson != null);
+        loadControl.localFile =
+                "file".equalsIgnoreCase(address.getScheme())
+                        || (address.getScheme() == null && address.toString().startsWith("/"));
         loadControl.progressiveVod =
                 !ijkMode
                         && !options.optBoolean("live", false)

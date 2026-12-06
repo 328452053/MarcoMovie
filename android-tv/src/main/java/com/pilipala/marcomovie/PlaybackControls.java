@@ -50,6 +50,7 @@ final class PlaybackControls {
     final Cms.Site site;
     final Cms.Video video;
     final Cms.Episode resolved;
+    boolean playWhenPrepared = true;
     final LinearLayout dockOverlay;
     final SeekBar timeline;
     final SubtitleOverlayView subtitle;
@@ -499,6 +500,12 @@ final class PlaybackControls {
 
     private static boolean shouldEnableNativeRepeatOne(int repeatMode, boolean noOutroSkip) {
         return repeatMode == 1 && noOutroSkip && !SESSION_SLEEP_TIMER.isEndOfEpisodeMode();
+    }
+
+    boolean startsFromBeginning() {
+        if (a.resumeAt > 0 || (a.playingBookmark != null && a.playingBookmark.position > 0))
+            return false;
+        return a.resumeAt < 0 || introPosition(0) == 0;
     }
 
     private int introPosition(int duration) {
@@ -4361,7 +4368,8 @@ final class PlaybackControls {
                 preserveSleepTimerForInPlaceSwitch
                         && !a.isFinishing()
                         && (android.os.Build.VERSION.SDK_INT < 17 || !a.isDestroyed());
-        SESSION_SLEEP_TIMER.onPlayerSessionClosed(preserveSleep);
+        boolean suspended = a.stoppedTvPlayback != null && a.stoppedTvPlayback.screen == a.current;
+        SESSION_SLEEP_TIMER.onPlayerSessionClosed(preserveSleep || suspended);
         if (preserveSleep && a.ui != null) {
             // If an in-place switch was aborted or left playback before constructing a replacement
             // PlaybackControls, clear the sleep timer on the very next UI frame.

@@ -2578,7 +2578,62 @@ final class PlaybackController {
         return decoderPreference == 0 && fallbackRequested;
     }
 
+    static final class StoppedPlayback {
+        final MainActivity.Screen screen;
+        final Cms.Site site;
+        final Cms.Video video;
+        final Cms.Episode episode;
+        final int position;
+        final boolean playOnReturn;
+
+        StoppedPlayback(MainActivity a, PlaybackControls controls, int position) {
+            this.screen = a.current;
+            this.site = controls.site;
+            this.video = controls.video;
+            this.episode = controls.resolved;
+            this.position = position;
+            this.playOnReturn = a.prepared ? a.playing : controls.playWhenPrepared;
+        }
+    }
+
+    static void suspendStoppedPlayback(MainActivity a) {
+        PlaybackControls controls = a.playbackControls;
+        if (!a.isTvDevice()
+                || a.isFinishing()
+                || a.current == null
+                || !a.current.player
+                || controls == null
+                || a.miniMode
+                || a.isCast()) return;
+        int position = a.isLive() ? 0 : safeCurrentPosition(a.player);
+        if (position <= 0 && !a.isLive()) {
+            position = a.resumeAt;
+            if (position == 0 && a.playingBookmark != null) position = a.playingBookmark.position;
+        }
+        a.stoppedTvPlayback = new StoppedPlayback(a, controls, position);
+        // Invalidate pending init/retry callbacks before surrendering the scarce hardware codec.
+        releasePlayer(a, true);
+    }
+
+    static void restoreStoppedPlayback(MainActivity a) {
+        StoppedPlayback saved = a.stoppedTvPlayback;
+        if (saved == null) return;
+        a.stoppedTvPlayback = null;
+        if (a.current != saved.screen || a.isFinishing() || a.player != null) return;
+        // Honor a timer that expired while another app owned the screen.
+        boolean timerExpired =
+                PlaybackControls.SESSION_SLEEP_TIMER.tick(SystemClock.elapsedRealtime());
+        PlaybackControls.markSleepTimerInPlaceSwitch();
+        a.resumeAt = saved.position;
+        playerPage(a, saved.site, saved.video, saved.episode, saved.playOnReturn && !timerExpired);
+    }
+
     static void playerPage(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep) {
+        playerPage(a, s, v, ep, true);
+    }
+
+    private static void playerPage(
+            MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, boolean playWhenPrepared) {
         ep.url = LocalProxy.rewrite(ep.url);
         final DanmuOwnership.RequestContext pageDanmuCtx =
                 ensureDanmuContext(
@@ -2799,6 +2854,7 @@ final class PlaybackController {
             a.playerChrome.enableTvTouch(a.playbackLayer);
         }
         final PlaybackControls controls = a.playbackControls;
+        controls.playWhenPrepared = playWhenPrepared;
         a.root.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
                     int w = r - l, h = b - t;
@@ -3326,9 +3382,11 @@ final class PlaybackController {
                                                                         latestVideoWidth[0],
                                                                         latestVideoHeight[0],
                                                                         liveSuccessRecorded);
-                                                                a.playing = a.foreground;
+                                                                a.playing =
+                                                                        a.foreground
+                                                                                && playWhenPrepared;
                                                                 try {
-                                                                    if (a.foreground) mp.start();
+                                                                    if (a.playing) mp.start();
                                                                     else {
                                                                         mp.pause();
                                                                         updatePlaybackScreenOn(
@@ -3391,7 +3449,7 @@ final class PlaybackController {
                                                                 }
                                                                 savePlaybackHistoryOnPrepared(a);
                                                                 a.playStatus.setText(
-                                                                        a.foreground
+                                                                        a.playing
                                                                                 ? ("live"
                                                                                                 .equals(
                                                                                                         s.key)
@@ -3428,7 +3486,7 @@ final class PlaybackController {
                                                                 if (a.changingMiniEpisode) {
                                                                     a.changingMiniEpisode = false;
                                                                     minimizePlayback(a);
-                                                                } else if (a.foreground) {
+                                                                } else if (a.playing) {
                                                                     if (a.playerLocked) {
                                                                         showControls(a, false);
                                                                     } else if ("live"
@@ -3767,11 +3825,16 @@ final class PlaybackController {
                                                                             () -> {
                                                                                 if (ticket
                                                                                                 == a.generation
+                                                                                        && sessionId
+                                                                                                == a.playbackSessionId
                                                                                         && !a
                                                                                                 .isFinishing()) {
                                                                                     playerPage(
-                                                                                            a, s, v,
-                                                                                            ep);
+                                                                                            a,
+                                                                                            s,
+                                                                                            v,
+                                                                                            ep,
+                                                                                            playWhenPrepared);
                                                                                 }
                                                                             });
                                                                     return true;
@@ -3792,10 +3855,15 @@ final class PlaybackController {
                                                                     a.ui.post(
                                                                             () -> {
                                                                                 if (ticket
-                                                                                        == a.generation)
+                                                                                                == a.generation
+                                                                                        && sessionId
+                                                                                                == a.playbackSessionId)
                                                                                     playerPage(
-                                                                                            a, s, v,
-                                                                                            ep);
+                                                                                            a,
+                                                                                            s,
+                                                                                            v,
+                                                                                            ep,
+                                                                                            playWhenPrepared);
                                                                             });
                                                                     return true;
                                                                 }
@@ -3829,13 +3897,16 @@ final class PlaybackController {
                                                                                 () -> {
                                                                                     if (ticket
                                                                                                     == a.generation
+                                                                                            && sessionId
+                                                                                                    == a.playbackSessionId
                                                                                             && !a
                                                                                                     .isFinishing()) {
                                                                                         playerPage(
                                                                                                 a,
                                                                                                 s,
                                                                                                 v,
-                                                                                                ep);
+                                                                                                ep,
+                                                                                                playWhenPrepared);
                                                                                     }
                                                                                 },
                                                                                 250L);
@@ -3863,12 +3934,15 @@ final class PlaybackController {
                                                                         a.ui.post(
                                                                                 () -> {
                                                                                     if (ticket
-                                                                                            == a.generation)
+                                                                                                    == a.generation
+                                                                                            && sessionId
+                                                                                                    == a.playbackSessionId)
                                                                                         playerPage(
                                                                                                 a,
                                                                                                 s,
                                                                                                 v,
-                                                                                                ep);
+                                                                                                ep,
+                                                                                                playWhenPrepared);
                                                                                 });
                                                                         return true;
                                                                     }
@@ -3893,12 +3967,15 @@ final class PlaybackController {
                                                                         a.ui.post(
                                                                                 () -> {
                                                                                     if (ticket
-                                                                                            == a.generation)
+                                                                                                    == a.generation
+                                                                                            && sessionId
+                                                                                                    == a.playbackSessionId)
                                                                                         playerPage(
                                                                                                 a,
                                                                                                 s,
                                                                                                 v,
-                                                                                                ep);
+                                                                                                ep,
+                                                                                                playWhenPrepared);
                                                                                 });
                                                                         return true;
                                                                     }
@@ -3971,7 +4048,13 @@ final class PlaybackController {
                                                                 return true;
                                                             });
                                                     a.playStatus.setText("正在加载播放…");
-                                                    ready.prepareAsync();
+                                                    ready.prepareForForegroundVod(
+                                                            playWhenPrepared
+                                                                    && a.foreground
+                                                                    && !a.isLive()
+                                                                    && !a.isCast()
+                                                                    && controls
+                                                                            .startsFromBeginning());
                                                     if ("live".equals(s.key)) {
                                                         JSONArray liveQs =
                                                                 ep.media.optJSONArray("qualities");

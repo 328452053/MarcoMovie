@@ -663,6 +663,7 @@ public final class MainActivity extends Activity {
     boolean reduced, prepared, playing, foreground;
     int generation;
     int playbackSessionId;
+    PlaybackController.StoppedPlayback stoppedTvPlayback;
     int blackScreenRecoveryCount;
     PlaybackOutputState playbackOutputState;
     static final int MAX_HOME_SNAPSHOTS = 8;
@@ -4626,6 +4627,7 @@ public final class MainActivity extends Activity {
         foreground = true;
         startupResumed = true;
         openStartupHomeIfResumed();
+        PlaybackController.restoreStoppedPlayback(this);
         if (playbackOutputState != null) {
             playbackOutputState.onForegroundChanged(true, SystemClock.elapsedRealtime());
         }
@@ -4706,6 +4708,7 @@ public final class MainActivity extends Activity {
             playbackOutputState.onPlayStateChanged(false, false, nowMs);
         }
         super.onStop();
+        PlaybackController.suspendStoppedPlayback(this);
         if (player != null)
             try {
                 player.pause();

@@ -630,37 +630,11 @@ public final class CompatChecks {
                                         + "    static String readScriptCredential(Map<String, String> a, String k, char sep, String local) { return local; }\n"
                                         + "}\n")
                                 .getBytes(StandardCharsets.UTF_8));
-                Path aarClasses = tempRoot.resolve("wrapper-android-classes.jar");
-                try (ZipFile aar =
-                        new ZipFile(
-                                root.resolve("tools/java-dependencies/wrapper-android-3.2.3.aar")
-                                        .toFile())) {
-                    ZipEntry entry = aar.getEntry("classes.jar");
-                    try (InputStream in = aar.getInputStream(entry)) {
-                        Files.copy(in, aarClasses, StandardCopyOption.REPLACE_EXISTING);
-                    }
+                List<Path> cpEntries = new ArrayList<>();
+                for (String entry :
+                        System.getProperty("marco.compat.classpath").split(File.pathSeparator)) {
+                    cpEntries.add(Paths.get(entry));
                 }
-
-                Path deps = root.resolve("tools/java-dependencies");
-                Path jsonJar = root.resolve("android-tv/tests/lib/json-20240303.jar");
-                String envAndroidJar = System.getenv("MARCOMOVIE_ANDROID_JAR");
-                Path androidJar =
-                        (envAndroidJar != null
-                                        && !envAndroidJar.trim().isEmpty()
-                                        && Files.isRegularFile(Paths.get(envAndroidJar)))
-                                ? Paths.get(envAndroidJar)
-                                : root.resolve("tools/android-35/android.jar");
-                List<Path> cpEntries =
-                        Arrays.asList(
-                                jsonJar,
-                                androidJar,
-                                deps.resolve("okhttp-3.14.9.jar"),
-                                deps.resolve("okio-1.17.2.jar"),
-                                deps.resolve("gson-2.10.1.jar"),
-                                deps.resolve("jsoup-1.15.4.jar"),
-                                deps.resolve("jlibtorrent-2.0.12.9.jar"),
-                                deps.resolve("wrapper-java-3.2.3.jar"),
-                                aarClasses);
                 StringBuilder cp = new StringBuilder();
                 for (Path entry : cpEntries) {
                     if (cp.length() > 0) cp.append(File.pathSeparator);

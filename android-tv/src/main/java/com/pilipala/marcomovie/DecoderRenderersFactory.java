@@ -262,30 +262,43 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                         return (mime, secure, tunneling) -> {
                             List<MediaCodecInfo> raw =
                                     delegate.getDecoderInfos(mime, secure, tunneling);
+                            if (!ffmpegExtensionEnabled
+                                    || secure
+                                    || tunneling
+                                    || format == null
+                                    || format.drmInitData != null
+                                    || format.cryptoType != C.CRYPTO_TYPE_NONE
+                                    || raw.isEmpty()) return raw;
+                            boolean hasVendorFallback = false;
+                            for (MediaCodecInfo codec : raw) {
+                                if (isSilentOrUnreliableVendorAudioCodec(codec.name, mime)) {
+                                    hasVendorFallback = true;
+                                    break;
+                                }
+                            }
+                            if (!hasVendorFallback) return raw;
                             boolean sinkSupportsPcm =
-                                    format != null
-                                            && (audioSink.supportsFormat(
-                                                            Util.getPcmFormat(
-                                                                    C.ENCODING_PCM_16BIT,
-                                                                    format.channelCount,
-                                                                    format.sampleRate))
-                                                    || audioSink.supportsFormat(
-                                                            Util.getPcmFormat(
-                                                                    C.ENCODING_PCM_FLOAT,
-                                                                    format.channelCount,
-                                                                    format.sampleRate)));
-                            boolean ffmpegAvail =
-                                    ffmpegExtensionEnabled && FfmpegLibrary.isAvailable();
+                                    (audioSink.supportsFormat(
+                                                    Util.getPcmFormat(
+                                                            C.ENCODING_PCM_16BIT,
+                                                            format.channelCount,
+                                                            format.sampleRate))
+                                            || audioSink.supportsFormat(
+                                                    Util.getPcmFormat(
+                                                            C.ENCODING_PCM_FLOAT,
+                                                            format.channelCount,
+                                                            format.sampleRate)));
+                            boolean ffmpegAvail = sinkSupportsPcm && FfmpegLibrary.isAvailable();
                             String checkMime =
-                                    (format != null
-                                                    && format.sampleMimeType != null
+                                    (format.sampleMimeType != null
                                                     && !format.sampleMimeType.isEmpty())
                                             ? format.sampleMimeType
                                             : mime;
                             boolean ffmpegSupports =
                                     ffmpegAvail
                                             && FfmpegLibrary.supportsFormat(checkMime)
-                                            && FfmpegLibrary.supportsFormat(mime);
+                                            && (checkMime.equals(mime)
+                                                    || FfmpegLibrary.supportsFormat(mime));
                             return filterAudioDecodersForFormat(
                                     format,
                                     mime,
@@ -370,11 +383,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return format.buildUpon().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).build();
     }
 
-    static boolean hasNativeDolbyVisionDecoder() {
-        return hasNativeDolbyVisionDecoder(null);
-    }
-
-    static boolean hasNativeDolbyVisionDecoder(Format format) {
+    private boolean hasNativeDolbyVisionDecoder(Format format) {
         try {
             Format dvFormat = format != null ? ensureDolbyVisionMime(format) : null;
             boolean requireProfile5 = dvFormat != null && isDolbyVisionProfile5(dvFormat);
@@ -383,7 +392,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 if (!info.hardwareAccelerated || isSoftwareCodec(info)) continue;
                 if (!requireProfile5) return true;
                 try {
-                    if (info.isFormatSupported(dvFormat)) return true;
+                    if (info.isFormatSupported(appContext, dvFormat)) return true;
                 } catch (Throwable ignored) {
                 }
                 // Check CodecProfileLevel for DolbyVisionProfileDvheStn (0x20 = Profile 5)
@@ -519,7 +528,7 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 .build();
     }
 
-    static Format fallbackVideoFormat(Format format) {
+    private Format fallbackVideoFormat(Format format) {
         if (format == null) return null;
         if (isDolbyVisionProfile5(format)) {
             return ensureDolbyVisionMime(format);
@@ -864,9 +873,11 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                         if (formatHolder != null && formatHolder.format != null) {
                             if (isDolbyVisionProfile5(formatHolder.format)) {
                                 formatHolder.format = ensureDolbyVisionMime(formatHolder.format);
-                            } else if (mode == 2
-                                    || !displaySupportsDolbyVision
-                                    || !hasNativeDolbyVisionDecoder(formatHolder.format)) {
+                            } else if (MimeTypes.VIDEO_DOLBY_VISION.equals(
+                                            formatHolder.format.sampleMimeType)
+                                    && (mode == 2
+                                            || !displaySupportsDolbyVision
+                                            || !hasNativeDolbyVisionDecoder(formatHolder.format))) {
                                 formatHolder.format = toBaseLayerFormat(formatHolder.format);
                             }
                         }

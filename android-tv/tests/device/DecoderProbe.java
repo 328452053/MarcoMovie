@@ -188,6 +188,12 @@ public final class DecoderProbe extends Instrumentation {
                         () ->
                                 activity.player.isPlaying()
                                         && activity.playbackLayer.getKeepScreenOn());
+                if (engine == 0 && "true".equals(args.getString("taskReturn"))) {
+                    checkTaskReturn(false);
+                    runOnMainSync(activity::togglePlayback);
+                    checkTaskReturn(true);
+                    runOnMainSync(activity::togglePlayback);
+                }
                 fixture.edit().putBoolean(Prefs.TV_PAUSE_SCREENSAVER, false).commit();
                 runOnMainSync(activity::togglePlayback);
                 awaitUi(
@@ -210,6 +216,69 @@ public final class DecoderProbe extends Instrumentation {
                         activity.prefs = original;
                     });
         }
+    }
+
+    /** Invoke with -e taskReturn true and a pauseScreenCase video longer than 20 seconds. */
+    private void checkTaskReturn(boolean paused) throws Exception {
+        awaitUi(
+                "Missing initial frame",
+                () ->
+                        activity.prepared
+                                && activity.player != null
+                                && activity.player.getCurrentPosition() > 1200
+                                && activity.player.isPlaying() != paused);
+        MoviePlayer prior = activity.player;
+        int before = prior.getCurrentPosition();
+        Intent home =
+                new Intent(Intent.ACTION_MAIN)
+                        .addCategory(Intent.CATEGORY_HOME)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        getTargetContext().startActivity(home);
+        awaitUi(
+                "Codec retained after leaving playback",
+                () ->
+                        !activity.foreground
+                                && activity.player == null
+                                && activity.stoppedTvPlayback != null);
+        PlaybackController.StoppedPlayback saved = activity.stoppedTvPlayback;
+        if (saved.playOnReturn == paused || saved.position < before - 500) {
+            throw new IOException("Lost playback position or play intent on stop");
+        }
+        Intent launcher =
+                getTargetContext()
+                        .getPackageManager()
+                        .getLeanbackLaunchIntentForPackage(getTargetContext().getPackageName());
+        if (launcher == null) throw new IOException("Missing TV launcher");
+        getTargetContext().startActivity(launcher);
+        awaitUi(
+                "Did not recreate foreground player",
+                () ->
+                        activity.foreground
+                                && activity.prepared
+                                && activity.player != null
+                                && activity.player != prior
+                                && activity.player.isPlaying() != paused
+                                && activity.player.getCurrentPosition() >= saved.position - 500
+                                && activity.player.decoderDiagnostics().optInt("video_rendered")
+                                        > 0);
+        int position = activity.player.getCurrentPosition();
+        int frames = activity.player.decoderDiagnostics().optInt("video_rendered");
+        if (paused) {
+            SystemClock.sleep(1000);
+            if (Math.abs(activity.player.getCurrentPosition() - position) > 100) {
+                throw new IOException(
+                        "Playback resumed after returning to a manually paused video");
+            }
+            runOnMainSync(activity::togglePlayback);
+        }
+        awaitUi(
+                "Audio clock advanced without continuous picture",
+                () ->
+                        activity.player != null
+                                && activity.player.getCurrentPosition() > position + 600
+                                && activity.player.decoderDiagnostics().optInt("video_rendered")
+                                        >= frames + 7);
+        if (paused) runOnMainSync(activity::togglePlayback);
     }
 
     /**

@@ -39,6 +39,7 @@ public final class HighQualityUpgradeChecks {
     public static void main(String[] args) throws Exception {
         testPrefsAndPlayerHeuristics();
         testDemandingMovieBuffer();
+        testMeasuredUhdStartup();
         testWebResolverAndCmsRules();
         testHlsSyncAndPlaylistRewrite();
         testHlsLoopbackIntegration();
@@ -72,13 +73,157 @@ public final class HighQualityUpgradeChecks {
                                 == 32 * mib,
                 "small heaps, low headroom and ordinary playbacks retain their limits");
         check(
-                !TvExoLoadControl.hasMovieReserve(false, 500_000L, 4 * mib, 64 * mib)
-                        && TvExoLoadControl.hasMovieReserve(false, 2_000_000L, 12 * mib, 64 * mib)
-                        && !TvExoLoadControl.hasMovieReserve(true, 2_500_000L, 31 * mib, 64 * mib)
-                        && TvExoLoadControl.hasMovieReserve(true, 5_000_000L, 31 * mib, 64 * mib)
-                        && TvExoLoadControl.hasMovieReserve(true, 900_000L, 16 * mib, 16 * mib)
-                        && !TvExoLoadControl.hasMovieReserve(true, 0L, 0, 0),
+                !TvExoLoadControl.hasMovieReserve(false, false, 500_000L, 4 * mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(
+                                false, false, 2_000_000L, 12 * mib, 64 * mib)
+                        && !TvExoLoadControl.hasMovieReserve(
+                                false, true, 2_500_000L, 31 * mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(
+                                false, true, 5_000_000L, 31 * mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(
+                                false, true, 900_000L, 16 * mib, 16 * mib)
+                        && !TvExoLoadControl.hasMovieReserve(false, true, 0L, 0, 0),
                 "demanding VOD starts with a reserve and waits longer after an underrun within its heap limit");
+        check(
+                TvExoLoadControl.hasMovieReserve(true, false, 300_000L, mib, 64 * mib)
+                        && !TvExoLoadControl.hasMovieReserve(true, true, 300_000L, mib, 64 * mib)
+                        && TvExoLoadControl.hasMovieReserve(true, true, 5_000_000L, mib, 64 * mib),
+                "local files may start as soon as Media3 is ready and keep the recovery reserve after an actual stall");
+    }
+
+    private static void sendRate(
+            StartupTransferRate rate, Object source, int fromMs, int toMs, int bps) {
+        for (int ms = fromMs; ms <= toMs; ms += 10) rate.bytes(source, ms, bps / 800);
+    }
+
+    private static void testMeasuredUhdStartup() {
+        final long length = 312_500_000, durationUs = 100_000_000, videoBps = 25_000_000;
+        final long reserve = 1_250_000;
+        Object stream = new Object();
+        StartupTransferRate rate = new StartupTransferRate();
+        rate.open(stream, true, length);
+        sendRate(rate, stream, 0, 600, 40_000_000);
+        check(
+                rate.sustained(600, reserve, durationUs, videoBps)
+                        && rate.sustained(600, reserve, durationUs, -1)
+                        && !rate.sustained(600, reserve - 1, durationUs, videoBps),
+                "fast full transfer keeps an initial playable reserve with measured or derived bitrate");
+        check(
+                !rate.sustained(600, reserve, durationUs, 38_000_000)
+                        && !rate.sustained(600, reserve, 60_000_000, videoBps),
+                "higher declared or full-file rate controls the required transfer margin");
+        check(
+                !rate.sustained(800, reserve, durationUs, videoBps),
+                "a recently stopped fast link cannot start from a stale sample");
+        sendRate(rate, stream, 610, 760, 15_000_000);
+        check(
+                !rate.sustained(760, reserve, durationUs, videoBps),
+                "a slowing incomplete window overrides earlier fast windows");
+        rate.end(stream);
+        rate.open(stream, true, length);
+        check(!rate.observing(stream), "a second GET or retry cannot reuse the initial estimate");
+
+        rate = new StartupTransferRate();
+        rate.open(stream, true, length);
+        sendRate(rate, stream, 0, 300, 95_000_000);
+        sendRate(rate, stream, 310, 600, 15_000_000);
+        check(
+                !rate.sustained(600, reserve, durationUs, videoBps),
+                "an initial burst cannot hide a slow second window");
+        sendRate(rate, stream, 610, 1200, 15_000_000);
+        check(
+                !rate.sustained(1200, reserve, durationUs, videoBps),
+                "a persistently slow link retains the original network threshold");
+        rate = new StartupTransferRate();
+        rate.open(stream, true, -1);
+        sendRate(rate, stream, 0, 600, 40_000_000);
+        check(
+                !rate.sustained(600, reserve, -1, -1) && rate.sustained(600, reserve, -1, videoBps),
+                "unknown file length needs a trustworthy selected bitrate");
+        rate.abandon();
+        check(
+                !rate.sustained(600, reserve, durationUs, videoBps),
+                "an explicit seek invalidates live transfer evidence");
+        rate = new StartupTransferRate();
+        rate.open(stream, false, length);
+        sendRate(rate, stream, 0, 750, 40_000_000);
+        check(
+                !rate.sustained(750, reserve, durationUs, videoBps),
+                "short or nonzero range reads cannot show sustained full-stream throughput");
+        rate = new StartupTransferRate();
+        rate.open(stream, true, length);
+        rate.bytes(stream, 0, 8 * 1024 * 1024);
+        rate.bytes(stream, 350, 8 * 1024 * 1024);
+        rate.bytes(stream, 700, 8 * 1024 * 1024);
+        check(
+                !rate.sustained(700, reserve, durationUs, videoBps),
+                "disjoint cached bursts cannot appear as consecutive fast windows");
+        check(
+                StartupTransferRate.fullLength(
+                                        Collections.singletonMap(
+                                                "Content-Range",
+                                                Collections.singletonList("bytes 0-199/200")))
+                                == 200
+                        && StartupTransferRate.fullLength(
+                                        Collections.singletonMap(
+                                                "Content-Range",
+                                                Collections.singletonList("bytes 0-99/200")))
+                                == -2
+                        && StartupTransferRate.fullLength(
+                                        Collections.singletonMap(
+                                                "Content-Encoding",
+                                                Collections.singletonList("gzip")))
+                                == -2,
+                "only full-length identity HTTP responses qualify");
+        check(
+                !new StartupTransferRate().sustained(600, reserve, durationUs, videoBps),
+                "a new title starts with no previous-title samples");
+        check(
+                StartupTransferRate.fullLength(Collections.emptyMap()) == -1,
+                "headerless full responses report unknown total length");
+        check(
+                StartupTransferRate.fullLength(
+                                Collections.singletonMap(
+                                        "Content-Range",
+                                        Collections.singletonList("bytes 1-199/200")))
+                        == -2,
+                "offset partial response rejected even with a valid declared total");
+        check(
+                StartupTransferRate.fullLength(
+                                Collections.singletonMap(
+                                        "Content-Range",
+                                        Collections.singletonList("bytes 0-199/*")))
+                        == -2,
+                "unknown partial response total rejected");
+        check(
+                StartupTransferRate.fullLength(
+                                Collections.singletonMap(
+                                        "Content-Range",
+                                        Collections.singletonList("bytes 0-invalid")))
+                        == -2,
+                "malformed response range rejected");
+        Map<String, List<String>> headers = new LinkedHashMap<>();
+        headers.put("Content-Range", Collections.singletonList("bytes 0-199/200"));
+        headers.put("Content-Length", Collections.singletonList("150"));
+        check(
+                StartupTransferRate.fullLength(headers) == -2,
+                "contradictory length and range rejected");
+        rate = new StartupTransferRate();
+        rate.open(stream, true, length);
+        Object sidecar = new Object();
+        sendRate(rate, sidecar, 0, 700, 45_000_000);
+        check(
+                !rate.sustained(700, reserve, durationUs, videoBps),
+                "sidecar and auxiliary transfer bytes are excluded");
+        rate.end(sidecar);
+        sendRate(rate, stream, 0, 600, 40_000_000);
+        check(
+                rate.sustained(600, reserve, durationUs, videoBps),
+                "other resource completion cannot invalidate the main network sample");
+        sendRate(rate, stream, 910, 1000, 40_000_000);
+        check(
+                !rate.sustained(1000, reserve, durationUs, videoBps),
+                "after a gap the stream must prove its recent speed again");
     }
 
     private static void testPrivateLibraryPicker() {
