@@ -40,6 +40,7 @@ public final class HighQualityUpgradeChecks {
         testPrefsAndPlayerHeuristics();
         testDemandingMovieBuffer();
         testMeasuredUhdStartup();
+        testPlatformCodecListHeadroom();
         testWebResolverAndCmsRules();
         testHlsSyncAndPlaylistRewrite();
         testHlsLoopbackIntegration();
@@ -49,6 +50,22 @@ public final class HighQualityUpgradeChecks {
         testSourceEngineEligibility();
         testPrivateLibraryPicker();
         System.out.println("PASS HighQualityUpgradeChecks (" + passed + " checks)");
+    }
+
+    private static void testPlatformCodecListHeadroom() {
+        long minHeap = 32L * 1024 * 1024;
+        check(
+                TvPlatformCodecList.hasMemoryHeadroom(false, 200L, 100L, minHeap),
+                "Android 9 codec table can be queried with sufficient system and heap memory");
+        check(
+                !TvPlatformCodecList.hasMemoryHeadroom(true, 200L, 100L, minHeap),
+                "system memory pressure suppresses optional codec work");
+        check(
+                !TvPlatformCodecList.hasMemoryHeadroom(false, 100L, 100L, minHeap),
+                "the memory pressure threshold suppresses optional codec work");
+        check(
+                !TvPlatformCodecList.hasMemoryHeadroom(false, 200L, 100L, minHeap - 1),
+                "a nearly exhausted heap suppresses optional codec work");
     }
 
     private static void testDemandingMovieBuffer() {

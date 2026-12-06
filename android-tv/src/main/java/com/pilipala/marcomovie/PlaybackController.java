@@ -2897,6 +2897,11 @@ final class PlaybackController {
                             || ticket != a.generation
                             || sessionId != a.playbackSessionId) return;
                     initDispatched[0] = true;
+                    final boolean foregroundVod =
+                            a.foreground
+                                    && a.isTvDevice()
+                                    && !"live".equals(s.key)
+                                    && !ep.media.optBoolean("live");
                     PLAYER_INIT.execute(
                             () -> {
                                 MoviePlayer candidate = null;
@@ -2978,6 +2983,8 @@ final class PlaybackController {
                                     } else if (preferIjk) {
                                         candidate = MoviePlayer.createIjk(a);
                                     } else {
+                                        if (foregroundVod)
+                                            TvPlatformCodecList.onForegroundVodSelected(a);
                                         candidate = new MoviePlayer(a);
                                     }
                                     if (mpvCancelled.isCancelled()) {

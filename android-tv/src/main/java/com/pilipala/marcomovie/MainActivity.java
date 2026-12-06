@@ -1752,6 +1752,7 @@ public final class MainActivity extends Activity {
                 if (!codecWarmupAllowed || isRecentlyInteracting(1000L)) return;
                 androidx.media3.exoplayer.mediacodec.MediaCodecUtil.getDecoderInfos(
                         mime, false, false);
+                TvPlatformCodecList.onPlatformListUsed();
             }
         } catch (androidx.media3.exoplayer.mediacodec.MediaCodecUtil.DecoderQueryException
                 | RuntimeException
