@@ -961,6 +961,8 @@ public final class VideoDetailViewController: UIViewController,
     private var isDuoTabletopActive: Bool = false
     private var lastHeroTitleLayoutWidth: CGFloat = 0
     private var lastHeroTitleIsPad: Bool = false
+    private var lastHeroTitleLeftAligned: Bool = false
+    private var lastLoadedHeroAspectBucket: HeroArtworkAspectBucket?
     private var lastHeroCompositeStageSize: CGSize = .zero
     private var autoFallbackAttemptedSourceIds = Set<String>()
 
@@ -981,6 +983,7 @@ public final class VideoDetailViewController: UIViewController,
     private var currentDetailScrollY: CGFloat = 0
     private let tiltDriverId: String = "detail.hero.\(UUID().uuidString)"
     private var isRegisteredWithTiltDriver: Bool = false
+    private var isRotationTransitionInFlight: Bool = false
     private var stateObserver: NSObjectProtocol?
     private var postureObserver: NSObjectProtocol?
     private var networkObserver: NSObjectProtocol?
@@ -1066,6 +1069,7 @@ public final class VideoDetailViewController: UIViewController,
     private var heroContentLeadingPadConstraint: NSLayoutConstraint?
     private var heroContentSafeWidthConstraints: [NSLayoutConstraint] = []
     private var heroContentPhysicalCenterXConstraint: NSLayoutConstraint?
+    private var heroContentPhysicalLeadingFixedConstraint: NSLayoutConstraint?
     private var heroContentPhysicalLeadingConstraint: NSLayoutConstraint?
     private var heroContentPhysicalTrailingConstraint: NSLayoutConstraint?
     private var heroContentPhysicalMaxWidthConstraint: NSLayoutConstraint?
@@ -1696,6 +1700,7 @@ public final class VideoDetailViewController: UIViewController,
                 self.renderHeroContent()
                 self.refreshHeroDepthTitleIfNeeded(force: true)
                 self.reapplyHeroWidescreenCompositeIfNeeded()
+                self.refreshHeroArtworkForAspectBucketChangeIfNeeded()
                 self.view.setNeedsLayout()
                 self.view.layoutIfNeeded()
                 self.updateHeroArtworkGeometry()
@@ -1785,6 +1790,7 @@ public final class VideoDetailViewController: UIViewController,
         DeviceTiltParallaxDriver.shared.register(id: driverId) { @MainActor [weak self] tilt in
             guard let self = self else { return }
             self.currentTiltOffset = tilt
+            guard !self.isRotationTransitionInFlight else { return }
             self.applyDetailThreePlaneParallax(
                 verticalScrollOffset: self.currentDetailScrollY,
                 tilt: tilt
@@ -1811,15 +1817,29 @@ public final class VideoDetailViewController: UIViewController,
         with coordinator: UIViewControllerTransitionCoordinator
     ) {
         super.viewWillTransition(to: size, with: coordinator)
+        guard isViewLoaded else { return }
+        isRotationTransitionInFlight = true
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
             self.syncHeroHeightForCurrentBounds(targetSize: size)
             self.updateScrollInsetsForCurrentTraits(targetSize: size)
             self.refreshHeroDepthTitleIfNeeded(targetSize: size, force: true)
             self.view.layoutIfNeeded()
+            self.resetThreePlaneParallaxForRotation(targetSize: size)
+        }) { [weak self] _ in
+            guard let self = self, self.isViewLoaded else { return }
+            self.isRotationTransitionInFlight = false
+            let finalSize: CGSize = (size.width > 1.0 && size.height > 1.0)
+                ? size
+                : self.view.bounds.size
+            self.syncHeroHeightForCurrentBounds(targetSize: finalSize)
+            self.updateScrollInsetsForCurrentTraits(targetSize: finalSize)
+            self.refreshHeroDepthTitleIfNeeded(targetSize: finalSize, force: true)
+            self.view.layoutIfNeeded()
             self.updateHeroArtworkGeometry()
             self.reapplyHeroWidescreenCompositeIfNeeded()
-        })
+            self.refreshHeroArtworkForAspectBucketChangeIfNeeded(targetSize: finalSize)
+        }
     }
 
     public override func updateViewConstraints() {
@@ -1829,10 +1849,16 @@ public final class VideoDetailViewController: UIViewController,
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if isRotationTransitionInFlight {
+            return
+        }
         syncHeroHeightForCurrentBounds()
         updateScrollInsetsForCurrentTraits()
+        let snapshot = currentPostureSnapshot()
         let heroAvailW = effectiveHeroSafeContentWidth()
-        let maxLabelW = max(120, min(560, heroAvailW - 40))
+        let maxLabelW: CGFloat = (snapshot.posture == .duoOuterCompact)
+            ? max(120, min(560, heroAvailW))
+            : max(120, min(560, heroAvailW - 40))
         if abs(synopsisLabel.preferredMaxLayoutWidth - maxLabelW) > 0.5 {
             synopsisLabel.preferredMaxLayoutWidth = maxLabelW
         }
@@ -1922,12 +1948,21 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     /// Visible safe width for hero typography and ClearLogo.
-    /// V22: On pushed `VideoDetailViewController`, the vertical side dock is auto-collapsed, so `.duoInnerLandscape`
-    /// uses physical full width with symmetric `24pt` left/right margins (eliminating the IMG_0009 right black bar).
+    /// V22/V24: `.duoOuterCompact` uses left-aligned editorial insets (`leading = 20pt`, clearing `56pt` vertical
+    /// action rail + `12pt` buffer); unfolded `.duoInnerLandscape` uses physical full width with symmetric `24pt` margins.
     private func effectiveHeroSafeContentWidth(targetSize: CGSize? = nil) -> CGFloat {
         let snapshot = currentPostureSnapshot(targetSize: targetSize)
         if snapshot.isDuoBook && snapshot.leadingPaneRect.width > 1 {
             return snapshot.leadingPaneRect.width
+        }
+        if snapshot.posture == .duoOuterCompact {
+            let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
+                for: snapshot.metrics,
+                safeAreaLeft: Double(view.safeAreaInsets.left),
+                safeAreaRight: Double(view.safeAreaInsets.right)
+            )
+            let totalW = effectiveHeroContainerWidth(targetSize: targetSize)
+            return max(160.0, totalW - CGFloat(insets.leading) - CGFloat(insets.trailing))
         }
         if snapshot.isAnyDuoPosture {
             let totalW = effectiveHeroContainerWidth(targetSize: targetSize)
@@ -2005,30 +2040,27 @@ public final class VideoDetailViewController: UIViewController,
         heroPosterImageView.layer.mask = heroArtworkAlphaMaskLayer
     }
 
-    /// Unified portrait/landscape key rule matching Home Hero so Home -> Detail hits 0ms textless cache.
+    /// Computes the true rendered Detail Hero artwork stage aspect spec (`stageW / stageH`) and aspect bucket
+    /// (`P` / `S` / `L`) across Book Detail (`~1.08–1.10`), Tabletop (`~1.49`), Duo portrait (`~0.82–1.02`),
+    /// straight iPhone (`~0.60`), and widescreen landscapes (`~1.68+`).
+    private func currentHeroArtworkAspectSpec(targetSize: CGSize? = nil) -> HeroArtworkAspectSpec {
+        let effectiveViewport: CGSize = {
+            if let s = targetSize, s.width > 1.0, s.height > 1.0 {
+                return s
+            }
+            if isViewLoaded, view.bounds.width > 1.0, view.bounds.height > 1.0 {
+                return view.bounds.size
+            }
+            return UIScreen.main.bounds.size
+        }()
+        let stageW = max(1.0, effectiveHeroContainerWidth(targetSize: effectiveViewport))
+        let stageH = max(1.0, resolvedHeroHeight(for: effectiveViewport))
+        return HeroArtworkAspectSpec(stageWidth: Double(stageW), stageHeight: Double(stageH))
+    }
+
+    /// Unified portrait/landscape preference derived from the real rendered Detail Hero stage aspect spec.
     private var isPortraitHeroLayout: Bool {
-        let snapshot = currentPostureSnapshot()
-        if snapshot.posture == .padLandscape
-            || snapshot.isDuoInnerLandscape
-            || snapshot.isDuoOuterLandscape
-            || snapshot.isDuoTabletop
-        {
-            return false
-        }
-        if snapshot.isDuoInnerPortrait || snapshot.isDuoOuterCompact || snapshot.isDuoBook {
-            return true
-        }
-        let heroW = effectiveHeroContainerWidth()
-        let heroH = max(currentHeroStageHeight, 1.0)
-        if heroW > 1 && heroH > 1 {
-            return heroW <= heroH
-        }
-        let size = view.bounds.size
-        if size.width > 1 && size.height > 1 {
-            return size.width <= size.height
-        }
-        let screen = UIScreen.main.bounds.size
-        return screen.width <= screen.height
+        currentHeroArtworkAspectSpec().preferPortrait
     }
 
     private func heroStageSizeForComposition() -> CGSize {
@@ -2039,6 +2071,58 @@ public final class VideoDetailViewController: UIViewController,
             width: max(1.0, effectiveHeroContainerWidth()),
             height: max(1.0, currentHeroStageHeight)
         )
+    }
+
+    /// Zeroes all 3-Plane CATransform3D transforms and synchronizes Hero artwork frame, mask, and `contentsRect`
+    /// under `CATransaction.setDisableActions(true)` during rotation to eliminate stretch/squash artifacts.
+    private func resetThreePlaneParallaxForRotation(targetSize: CGSize?) {
+        let width = effectiveHeroContainerWidth(targetSize: targetSize)
+        let baseHeight = max(targetSize.map { resolvedHeroHeight(for: $0) } ?? currentHeroStageHeight, 1.0)
+        guard width > 1 else { return }
+
+        let stageSize = CGSize(width: width, height: baseHeight)
+        let snapshot = currentPostureSnapshot(targetSize: targetSize)
+        let stageBucket = HeroArtworkAspectBucket.classify(
+            aspectRatio: Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        )
+        let usesUpperThirdCrop = snapshot.posture == .padLandscape
+            || snapshot.isDuoInnerLandscape
+            || snapshot.isDuoOuterLandscape
+            || snapshot.isDuoTabletop
+            || stageBucket == .landscape
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        heroPosterImageView.layer.transform = CATransform3DIdentity
+        mediaBadgeRow.layer.transform = CATransform3DIdentity
+        heroMetaLabel.layer.transform = CATransform3DIdentity
+        synopsisLabel.layer.transform = CATransform3DIdentity
+        synopsisToggleHintLabel.layer.transform = CATransform3DIdentity
+        depthTitleView.applyPlane2Motion(
+            horizontalRelativeOffset: 0,
+            containerWidth: width,
+            verticalScrollOffset: 0,
+            tiltOffset: .zero,
+            tiltShadowOffset: .zero
+        )
+
+        heroArtworkContainer.frame = CGRect(x: 0, y: 0, width: width, height: baseHeight)
+        heroPosterImageView.bounds = CGRect(x: 0, y: 0, width: width, height: baseHeight)
+        heroPosterImageView.center = CGPoint(x: width * 0.5, y: baseHeight * 0.5)
+        heroArtworkAlphaMaskLayer.frame = heroPosterImageView.bounds
+        heroTopVignetteLayer.frame = CGRect(x: 0, y: 0, width: width, height: min(124.0, baseHeight * 0.24))
+        heroReadabilityScrimLayer.frame = CGRect(x: 0, y: baseHeight * 0.34, width: width, height: baseHeight * 0.62)
+        heroPosterImageView.contentMode = .scaleAspectFill
+        if usesUpperThirdCrop, let raw = currentRawHeroImage {
+            PosterImageLoader.applyUpperThirdCinematicCrop(to: heroPosterImageView, image: raw, stageSize: stageSize)
+        } else {
+            let unitRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+            if heroPosterImageView.layer.contentsRect != unitRect {
+                heroPosterImageView.layer.contentsRect = unitRect
+            }
+        }
     }
 
     private func updateHeroArtworkGeometry() {
@@ -2094,7 +2178,7 @@ public final class VideoDetailViewController: UIViewController,
             height: min(124.0, baseHeight * 0.24)
         )
 
-        if UIAccessibility.isReduceMotionEnabled {
+        if UIAccessibility.isReduceMotionEnabled || isRotationTransitionInFlight {
             heroPosterImageView.layer.transform = CATransform3DIdentity
             mediaBadgeRow.layer.transform = CATransform3DIdentity
             heroMetaLabel.layer.transform = CATransform3DIdentity
@@ -2430,7 +2514,8 @@ public final class VideoDetailViewController: UIViewController,
 
     private func updateHeroAlignmentForCurrentPosture(snapshot: MarcoPostureSnapshot) {
         let useLeftAlignedPadHero = snapshot.isPad
-        let usePhysicalSymmetricHero = snapshot.isAnyDuoPosture && !useLeftAlignedPadHero
+        let useLeftAlignedDuoOuterHero = (snapshot.posture == .duoOuterCompact) && !useLeftAlignedPadHero
+        let usePhysicalSymmetricHero = snapshot.isAnyDuoPosture && !useLeftAlignedPadHero && !useLeftAlignedDuoOuterHero
         let margin = resolvedHorizontalMargin(for: snapshot)
 
         let targetTopMin: CGFloat
@@ -2447,6 +2532,7 @@ public final class VideoDetailViewController: UIViewController,
 
         if useLeftAlignedPadHero {
             heroContentPhysicalCenterXConstraint?.isActive = false
+            heroContentPhysicalLeadingFixedConstraint?.isActive = false
             heroContentPhysicalLeadingConstraint?.isActive = false
             heroContentPhysicalTrailingConstraint?.isActive = false
             heroContentPhysicalMaxWidthConstraint?.isActive = false
@@ -2463,11 +2549,55 @@ public final class VideoDetailViewController: UIViewController,
             synopsisLabel.textAlignment = .left
             synopsisToggleHintLabel.textAlignment = .left
             matchedFileNameLabel.textAlignment = .left
+        } else if useLeftAlignedDuoOuterHero {
+            // V24 folded outer portrait (`.duoOuterCompact`) left-aligned editorial typography:
+            // collinear with top-left `<` back button (`leading = 20.0pt`), right edge clearing the
+            // `56pt` `detailVerticalActionRail` band + `12pt` buffer.
+            let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
+                for: snapshot.metrics,
+                safeAreaLeft: Double(view.safeAreaInsets.left),
+                safeAreaRight: Double(view.safeAreaInsets.right)
+            )
+            let leadingMargin = CGFloat(insets.leading)
+            let trailingMargin = CGFloat(insets.trailing)
+            let widthDelta = -(leadingMargin + trailingMargin)
+
+            heroContentLeadingPadConstraint?.isActive = false
+            heroContentCenterXConstraint?.isActive = false
+            heroContentPhysicalCenterXConstraint?.isActive = false
+            NSLayoutConstraint.deactivate(heroContentSafeWidthConstraints)
+            if let fixedLead = heroContentPhysicalLeadingFixedConstraint, abs(fixedLead.constant - leadingMargin) > 0.5 {
+                fixedLead.constant = leadingMargin
+            }
+            if let lead = heroContentPhysicalLeadingConstraint, abs(lead.constant - leadingMargin) > 0.5 {
+                lead.constant = leadingMargin
+            }
+            if let trail = heroContentPhysicalTrailingConstraint, abs(trail.constant - (-trailingMargin)) > 0.5 {
+                trail.constant = -trailingMargin
+            }
+            if let maxW = heroContentPhysicalMaxWidthConstraint, abs(maxW.constant - widthDelta) > 0.5 {
+                maxW.constant = widthDelta
+            }
+            if let fillW = heroContentPhysicalFillWidthConstraint, abs(fillW.constant - widthDelta) > 0.5 {
+                fillW.constant = widthDelta
+            }
+            heroContentPhysicalLeadingFixedConstraint?.isActive = true
+            heroContentPhysicalLeadingConstraint?.isActive = true
+            heroContentPhysicalTrailingConstraint?.isActive = true
+            heroContentPhysicalMaxWidthConstraint?.isActive = true
+            heroContentPhysicalFillWidthConstraint?.isActive = true
+            heroContentStack.alignment = .leading
+            mediaBadgeRow.alignment = .left
+            heroMetaLabel.textAlignment = .left
+            synopsisLabel.textAlignment = .left
+            synopsisToggleHintLabel.textAlignment = .left
+            matchedFileNameLabel.textAlignment = .left
         } else if usePhysicalSymmetricHero {
             // V22 IMG_0009 fix: Center Hero strictly in physical viewport/pane (ignoring asymmetric safeRight=84)
             // with symmetric `margin` (24pt on expanded landscape, 20pt on portrait/Book/Tabletop, 16pt on outer).
             heroContentLeadingPadConstraint?.isActive = false
             heroContentCenterXConstraint?.isActive = false
+            heroContentPhysicalLeadingFixedConstraint?.isActive = false
             NSLayoutConstraint.deactivate(heroContentSafeWidthConstraints)
             if let lead = heroContentPhysicalLeadingConstraint, abs(lead.constant - margin) > 0.5 {
                 lead.constant = margin
@@ -2494,6 +2624,7 @@ public final class VideoDetailViewController: UIViewController,
             matchedFileNameLabel.textAlignment = .center
         } else {
             heroContentPhysicalCenterXConstraint?.isActive = false
+            heroContentPhysicalLeadingFixedConstraint?.isActive = false
             heroContentPhysicalLeadingConstraint?.isActive = false
             heroContentPhysicalTrailingConstraint?.isActive = false
             heroContentPhysicalMaxWidthConstraint?.isActive = false
@@ -2518,9 +2649,9 @@ public final class VideoDetailViewController: UIViewController,
         applyDuoBookPostureLayoutIfNeeded(for: snapshot)
         updateHeroAlignmentForCurrentPosture(snapshot: snapshot)
 
-        // V23: On folded outer cover (`isDuoOuter`), hide horizontal `[下载][收藏]` and route them into the
+        // V23/V24: On folded outer cover (`isDuoOuter`), hide horizontal `[下载][收藏]` and route them into the
         // lightweight `detailVerticalActionRail` locked to the `48pt` camera axis (56/52pt wide, lower-biased).
-        // On inner landscape/portrait & hover postures, keep horizontal `[下载][收藏]` visible and aligned at `43pt`
+        // On inner landscape/portrait & hover postures, keep horizontal `[下载][收藏]` visible and aligned at `48.0pt`
         // clearing `topRowTrailingAvoidance = 156pt`.
         let useOuterVerticalActionRail = snapshot.isDuoOuter
         topRightGlassContainer.isHidden = useOuterVerticalActionRail
@@ -2566,14 +2697,14 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         if snapshot.isAnyDuoPosture {
-            // V23 official iOS 27.1 calibrated 6-posture Row-1 alignment (`46/40/43pt` & `208/156/100pt`).
+            // V24 calibrated 6-posture Row-1 alignment (`48.0pt` Wi-Fi/clock axis, `40.0pt` outer landscape).
             let header = snapshot.statusHeaderGeometry
             floatingBackTopConstraint?.isActive = false
             floatingBackMinTopConstraint?.isActive = false
             floatingBackLeadingConstraint?.isActive = false
             topRightGlassTrailingConstraint?.isActive = false
 
-            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
             let backSize = CGFloat(header.leadingBackButtonSize)
             if let bw = floatingBackWidthConstraint, abs(bw.constant - backSize) > 0.5 { bw.constant = backSize }
             if let bh = floatingBackHeightConstraint, abs(bh.constant - backSize) > 0.5 { bh.constant = backSize }
@@ -3075,8 +3206,13 @@ public final class VideoDetailViewController: UIViewController,
         fillContentWidth.priority = .defaultHigh
         heroContentSafeWidthConstraints = [maxSafeWidth, minSafeLeading, maxSafeTrailing, fillContentWidth]
 
-        // V22 physical symmetric constraints (activated on Duo postures where vertical dock is hidden on Detail).
+        // V22/V24 physical constraints (symmetric on unfolded Duo; left-aligned at leading=20pt on .duoOuterCompact).
         let physCenterX = heroContentStack.centerXAnchor.constraint(equalTo: heroContainer.centerXAnchor)
+        let physLeadingFixed = heroContentStack.leadingAnchor.constraint(
+            equalTo: heroContainer.leadingAnchor,
+            constant: CGFloat(DuoPostureLayoutMath.duoOuterCompactEditorialLeadingMargin)
+        )
+        physLeadingFixed.priority = .required
         let physLeading = heroContentStack.leadingAnchor.constraint(
             greaterThanOrEqualTo: heroContainer.leadingAnchor,
             constant: 24
@@ -3098,6 +3234,7 @@ public final class VideoDetailViewController: UIViewController,
         )
         physFillWidth.priority = .defaultHigh
         heroContentPhysicalCenterXConstraint = physCenterX
+        heroContentPhysicalLeadingFixedConstraint = physLeadingFixed
         heroContentPhysicalLeadingConstraint = physLeading
         heroContentPhysicalTrailingConstraint = physTrailing
         heroContentPhysicalMaxWidthConstraint = physMaxWidth
@@ -3246,8 +3383,8 @@ public final class VideoDetailViewController: UIViewController,
         )
         topRightGlassTrailingConstraint = rightTrailing
 
-        // V23 Duo physical Row-1 constraints (exact centerY 46/40/43pt & physical edge avoidance 208/156/100pt, mirrored .leading/.trailing)
-        let duoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43.0)
+        // V24 Duo physical Row-1 constraints (calibrated 48.0pt Wi-Fi/clock axis & physical edge avoidance)
+        let duoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
         duoCenterY.priority = .required
         let duoLeading = floatingBackGlass.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
         duoLeading.priority = .required
@@ -4689,11 +4826,22 @@ public final class VideoDetailViewController: UIViewController,
         renderEpisodesSection()
     }
 
-    private func renderHeroPosterArtwork() {
+    private func refreshHeroArtworkForAspectBucketChangeIfNeeded(targetSize: CGSize? = nil) {
+        let nextBucket = currentHeroArtworkAspectSpec(targetSize: targetSize).bucket
+        guard let previousBucket = lastLoadedHeroAspectBucket, previousBucket != nextBucket else {
+            return
+        }
+        renderHeroPosterArtwork(preserveExistingOnScreen: true, targetSize: targetSize)
+    }
+
+    private func renderHeroPosterArtwork(
+        preserveExistingOnScreen: Bool = false,
+        targetSize: CGSize? = nil
+    ) {
         let displayVideo = effectiveVideoForDisplay
         let isPrivate = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
         let siteHeaders = activeSite.headers
-        let snapshot = currentPostureSnapshot()
+        let snapshot = currentPostureSnapshot(targetSize: targetSize)
         let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
         let heroMaxPixelDimension: CGFloat = isPad ? 2800 : 2600
 
@@ -4714,8 +4862,12 @@ public final class VideoDetailViewController: UIViewController,
 
         let posterUrl = displayVideo.poster.trimmingCharacters(in: .whitespacesAndNewlines)
         let backdropUrl = resolvedSeriesBackdropFallbackUrl
-        let preferPortrait = isPortraitHeroLayout
-        let isLandscapeOrPad = (!snapshot.isDuoUnfoldedDualCabin && isPad)
+        let aspectSpec = currentHeroArtworkAspectSpec(targetSize: targetSize)
+        lastLoadedHeroAspectBucket = aspectSpec.bucket
+        let preferPortrait = aspectSpec.preferPortrait
+        let targetAspectRatio = aspectSpec.targetAspectRatio
+        let isLandscapeOrPad = (aspectSpec.bucket == .landscape)
+            || (!snapshot.isDuoUnfoldedDualCabin && isPad && !preferPortrait)
             || traitCollection.verticalSizeClass == .compact
             || !preferPortrait
         let primaryUrl: String = isLandscapeOrPad
@@ -4744,7 +4896,9 @@ public final class VideoDetailViewController: UIViewController,
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
 
-        // 1. 0ms Shared Clean Textless Key-Art cache fast-path (exact Home Hero key match, ZERO flicker, ZERO second request)
+        let keepExistingVisible = preserveExistingOnScreen && hasLoadedRealPosterImage && heroPosterImageView.image != nil
+
+        // 1. 0ms Shared Clean Textless Key-Art cache fast-path (bucketed by P/S/L; ZERO flicker, ZERO second request)
         if !isPrivate,
            !lookupTitle.isEmpty,
            let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
@@ -4752,7 +4906,8 @@ public final class VideoDetailViewController: UIViewController,
                year: lookupYear,
                preferPortrait: preferPortrait,
                wantMotionComic: wantMotionComic,
-               isAnime: isAnime
+               isAnime: isAnime,
+               targetAspectRatio: targetAspectRatio
            )
         {
             hasAppliedTextlessKeyArt = true
@@ -4761,7 +4916,7 @@ public final class VideoDetailViewController: UIViewController,
                 urlString: primaryUrl,
                 headers: siteHeaders,
                 isPrivate: isPrivate,
-                animated: false,
+                animated: keepExistingVisible,
                 forceDirectColorExtraction: true
             )
             return
@@ -4772,52 +4927,54 @@ public final class VideoDetailViewController: UIViewController,
             title: lookupTitle.isEmpty ? displayVideo.title : lookupTitle,
             subtitle: displayVideo.remarks,
             seed: displayVideo.id,
-            aspectRatio: isLandscapeOrPad ? (16.0 / 9.0) : (2.0 / 3.0),
+            aspectRatio: aspectSpec.bucket == .landscape ? (16.0 / 9.0) : (2.0 / 3.0),
             includeText: false
         )
 
         var hasHeroUhdCached = false
-        if let cachedUhd = PosterImageLoader.shared.cachedImage(
-            urlString: primaryUrl,
-            headers: siteHeaders,
-            isPrivate: isPrivate,
-            title: lookupTitle,
-            year: lookupYear ?? "",
-            preferHighRes: true,
-            maxPixelDimension: heroMaxPixelDimension,
-            preferPortrait: preferPortrait,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime
-        ) {
-            hasHeroUhdCached = true
-            applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
-        } else if let cachedPreview = PosterImageLoader.shared.cachedImage(
-            urlString: primaryUrl,
-            headers: siteHeaders,
-            isPrivate: isPrivate,
-            title: lookupTitle,
-            year: lookupYear ?? "",
-            preferHighRes: false,
-            maxPixelDimension: 1280,
-            preferPortrait: preferPortrait,
-            wantMotionComic: wantMotionComic,
-            isAnime: isAnime
-        ) {
-            applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
-        } else {
-            currentRawHeroImage = nil
-            heroPosterImageView.image = placeholder
-            if currentPosterImage == nil {
-                currentPosterImage = placeholder
-            }
-            if let cachedBackdropColor = PosterImageLoader.shared.cachedCinemaBackdropColor(
-                for: primaryUrl,
+        if !keepExistingVisible {
+            if let cachedUhd = PosterImageLoader.shared.cachedImage(
+                urlString: primaryUrl,
                 headers: siteHeaders,
-                isPrivate: isPrivate
+                isPrivate: isPrivate,
+                title: lookupTitle,
+                year: lookupYear ?? "",
+                preferHighRes: true,
+                maxPixelDimension: heroMaxPixelDimension,
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
             ) {
-                ambientGlowView.setDominantColor(cachedBackdropColor, animated: false)
+                hasHeroUhdCached = true
+                applyHeroPosterImage(cachedUhd, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
+            } else if let cachedPreview = PosterImageLoader.shared.cachedImage(
+                urlString: primaryUrl,
+                headers: siteHeaders,
+                isPrivate: isPrivate,
+                title: lookupTitle,
+                year: lookupYear ?? "",
+                preferHighRes: false,
+                maxPixelDimension: 1280,
+                preferPortrait: preferPortrait,
+                wantMotionComic: wantMotionComic,
+                isAnime: isAnime
+            ) {
+                applyHeroPosterImage(cachedPreview, urlString: primaryUrl, headers: siteHeaders, isPrivate: isPrivate, animated: false)
             } else {
-                ambientGlowView.updateFromImage(placeholder, animated: false)
+                currentRawHeroImage = nil
+                heroPosterImageView.image = placeholder
+                if currentPosterImage == nil {
+                    currentPosterImage = placeholder
+                }
+                if let cachedBackdropColor = PosterImageLoader.shared.cachedCinemaBackdropColor(
+                    for: primaryUrl,
+                    headers: siteHeaders,
+                    isPrivate: isPrivate
+                ) {
+                    ambientGlowView.setDominantColor(cachedBackdropColor, animated: false)
+                } else {
+                    ambientGlowView.updateFromImage(placeholder, animated: false)
+                }
             }
         }
 
@@ -4843,7 +5000,8 @@ public final class VideoDetailViewController: UIViewController,
                 videoBackdropUrl: genuineBackdropUrl,
                 hasOriginalPoster: hasOriginalPoster,
                 wantMotionComic: wantMotionComic,
-                isAnime: isAnime
+                isAnime: isAnime,
+                targetAspectRatio: targetAspectRatio
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.textlessKeyArtGeneration == expectedTextlessGen,
@@ -4867,7 +5025,7 @@ public final class VideoDetailViewController: UIViewController,
         }
 
         // 4. Fallback regular poster fetch — strictly guarded so it NEVER overwrites clean textless key-art
-        guard !primaryUrl.isEmpty, !hasAppliedTextlessKeyArt, !hasHeroUhdCached else { return }
+        guard !primaryUrl.isEmpty, !hasAppliedTextlessKeyArt, !hasHeroUhdCached, !keepExistingVisible else { return }
         posterToken = PosterImageLoader.shared.loadImage(
             urlString: primaryUrl,
             headers: siteHeaders,
@@ -4926,21 +5084,38 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    private func setHeroPosterUnitContentsRectIfNeeded() {
+        let unitRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+        heroPosterImageView.contentMode = .scaleAspectFill
+        if heroPosterImageView.layer.contentsRect != unitRect {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            heroPosterImageView.layer.contentsRect = unitRect
+            CATransaction.commit()
+        }
+    }
+
     private func reapplyHeroWidescreenCompositeIfNeeded() {
         guard let rawImage = currentRawHeroImage else { return }
         let stageSize = heroStageSizeForComposition()
         guard stageSize.width >= 32, stageSize.height >= 32 else { return }
         let snapshot = currentPostureSnapshot()
+        let stageBucket = HeroArtworkAspectBucket.classify(
+            aspectRatio: Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        )
         let usesUpperThirdCrop = snapshot.posture == .padLandscape
             || snapshot.isDuoInnerLandscape
             || snapshot.isDuoOuterLandscape
             || snapshot.isDuoTabletop
+            || stageBucket == .landscape
         let disableWidescreenCollage = usesUpperThirdCrop || snapshot.isAnyDuoPosture
         if abs(lastHeroCompositeStageSize.width - stageSize.width) < 12.0
             && abs(lastHeroCompositeStageSize.height - stageSize.height) < 12.0
         {
             if usesUpperThirdCrop {
                 PosterImageLoader.applyUpperThirdCinematicCrop(to: heroPosterImageView, image: rawImage, stageSize: stageSize)
+            } else {
+                setHeroPosterUnitContentsRectIfNeeded()
             }
             return
         }
@@ -4955,7 +5130,7 @@ public final class VideoDetailViewController: UIViewController,
             PosterImageLoader.applyUpperThirdCinematicCrop(to: heroPosterImageView, image: rawImage, stageSize: stageSize)
             return
         }
-        heroPosterImageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        setHeroPosterUnitContentsRectIfNeeded()
         if !disableWidescreenCollage
             && PosterImageLoader.shouldUseWidescreenCinemaComposite(imageSize: rawImage.size, stageSize: stageSize)
         {
@@ -4998,10 +5173,14 @@ public final class VideoDetailViewController: UIViewController,
         lastHeroCompositeStageSize = stageSize
 
         let snapshot = currentPostureSnapshot()
+        let stageBucket = HeroArtworkAspectBucket.classify(
+            aspectRatio: Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        )
         let usesUpperThirdCrop = snapshot.posture == .padLandscape
             || snapshot.isDuoInnerLandscape
             || snapshot.isDuoOuterLandscape
             || snapshot.isDuoTabletop
+            || stageBucket == .landscape
         let disableWidescreenCollage = usesUpperThirdCrop || snapshot.isAnyDuoPosture
 
         if usesUpperThirdCrop {
@@ -5013,7 +5192,7 @@ public final class VideoDetailViewController: UIViewController,
         } else if !disableWidescreenCollage
             && PosterImageLoader.shouldUseWidescreenCinemaComposite(imageSize: image.size, stageSize: stageSize)
         {
-            heroPosterImageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            setHeroPosterUnitContentsRectIfNeeded()
             widescreenCompositeTask?.cancel()
             heroCompositeGeneration &+= 1
             let expectedCompGen = heroCompositeGeneration
@@ -5032,7 +5211,7 @@ public final class VideoDetailViewController: UIViewController,
                 }
             }
         } else {
-            heroPosterImageView.layer.contentsRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+            setHeroPosterUnitContentsRectIfNeeded()
             widescreenCompositeTask?.cancel()
             widescreenCompositeTask = nil
             heroCompositeGeneration &+= 1
@@ -5059,29 +5238,41 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
+    private func usesLeftAlignedHeroEditorial(for snapshot: MarcoPostureSnapshot) -> Bool {
+        snapshot.isPad || snapshot.posture == .duoOuterCompact
+    }
+
     private func refreshHeroDepthTitleIfNeeded(targetSize: CGSize? = nil, force: Bool = false) {
         let snapshot = currentPostureSnapshot(targetSize: targetSize)
         let isPadTitle = snapshot.isPad
+        let isLeftAligned = usesLeftAlignedHeroEditorial(for: snapshot)
         let availableW = effectiveHeroSafeContentWidth(targetSize: targetSize)
         guard availableW > 1 else { return }
         if !force
             && abs(lastHeroTitleLayoutWidth - availableW) <= 4.0
             && lastHeroTitleIsPad == isPadTitle
+            && lastHeroTitleLeftAligned == isLeftAligned
         {
             return
         }
         lastHeroTitleLayoutWidth = availableW
         lastHeroTitleIsPad = isPadTitle
-        configureHeroDepthTitle(availableWidth: availableW, isPad: isPadTitle)
+        lastHeroTitleLeftAligned = isLeftAligned
+        configureHeroDepthTitle(availableWidth: availableW, isPad: isPadTitle, leftAligned: isLeftAligned)
     }
 
-    private func configureHeroDepthTitle(availableWidth: CGFloat, isPad: Bool) {
+    private func configureHeroDepthTitle(availableWidth: CGFloat, isPad: Bool, leftAligned: Bool) {
         let displayVideo = effectiveVideoForDisplay
         let isPriv = activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
-        depthTitleView.preferredFallbackMaxFontSize = isPad ? 36.0 : 32.0
-        let maxW: CGFloat = isPad
-            ? min(max(availableWidth - currentHorizontalMargin * 2.0, 240.0), 560.0)
-            : min(max(availableWidth - 44.0, 220.0), 360.0)
+        depthTitleView.preferredFallbackMaxFontSize = isPad ? 36.0 : (leftAligned ? 30.0 : 32.0)
+        let maxW: CGFloat
+        if isPad {
+            maxW = min(max(availableWidth - currentHorizontalMargin * 2.0, 240.0), 560.0)
+        } else if leftAligned {
+            maxW = min(max(availableWidth, 160.0), 340.0)
+        } else {
+            maxW = min(max(availableWidth - 44.0, 220.0), 360.0)
+        }
         let maxH: CGFloat = isPad ? 100.0 : 74.0
 
         depthTitleView.configure(
@@ -5092,7 +5283,7 @@ public final class VideoDetailViewController: UIViewController,
             isPrivate: isPriv,
             maxWidth: maxW,
             maxHeight: maxH,
-            alignment: isPad ? .left : .center,
+            alignment: leftAligned ? .left : .center,
             ignoreMissCache: true
         )
     }
@@ -5100,13 +5291,15 @@ public final class VideoDetailViewController: UIViewController,
     private func renderHeroContent() {
         let displayVideo = effectiveVideoForDisplay
         let snapshot = currentPostureSnapshot()
+        let isLeftAligned = usesLeftAlignedHeroEditorial(for: snapshot)
         let availableW = effectiveHeroSafeContentWidth()
         lastHeroTitleLayoutWidth = availableW
         lastHeroTitleIsPad = snapshot.isPad
+        lastHeroTitleLeftAligned = isLeftAligned
         updateHeroAlignmentForCurrentPosture(snapshot: snapshot)
-        configureHeroDepthTitle(availableWidth: availableW, isPad: snapshot.isPad)
+        configureHeroDepthTitle(availableWidth: availableW, isPad: snapshot.isPad, leftAligned: isLeftAligned)
 
-        mediaBadgeRow.alignment = snapshot.isPad ? .left : .center
+        mediaBadgeRow.alignment = isLeftAligned ? .left : .center
         mediaBadgeRow.onDarkBackdrop = isHeroOverCinemaBackdrop
         mediaBadgeRow.configure(
             video: displayVideo,

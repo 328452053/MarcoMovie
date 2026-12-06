@@ -4389,14 +4389,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.4"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.5"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 111
+        return 112
     }
 
     public override func numberOfSections(in tableView: UITableView) -> Int { 2 }

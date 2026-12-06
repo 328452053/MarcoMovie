@@ -1918,20 +1918,22 @@ public final class PosterImageLoader: @unchecked Sendable {
 
     // MARK: - Textless Key-Art Dual-Channel Loader (Home Hero <-> VideoDetail Shared RAM/Disk Cache)
 
-    /// Exposes the canonical shared textless key-art cache key for unit and simulator tests.
+    /// Exposes the canonical shared textless key-art cache key (`P/S/L` aspect-bucket isolated) for unit and simulator tests.
     public static func textlessKeyArtCacheKeyForTesting(
         title: String,
         year: String?,
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
-        isAnime: Bool = false
+        isAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> String {
         textlessKeyArtCacheKey(
             title: title,
             year: year,
             preferPortrait: preferPortrait,
             wantMotionComic: wantMotionComic,
-            isAnime: isAnime
+            isAnime: isAnime,
+            targetAspectRatio: targetAspectRatio
         ) ?? ""
     }
 
@@ -1976,9 +1978,14 @@ public final class PosterImageLoader: @unchecked Sendable {
     /// Exposes combined key-art dimension + portrait uprightness gate for unit and simulator regression tests.
     public static func isAcceptableAndUprightKeyArtForTesting(
         _ image: UIImage,
-        preferPortrait: Bool
+        preferPortrait: Bool,
+        targetAspectRatio: Double? = nil
     ) -> Bool {
-        isAcceptableAndUprightKeyArt(image, preferPortrait: preferPortrait)
+        isAcceptableAndUprightKeyArt(
+            image,
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        )
     }
 
     /// Extracts a numeric Douban subjectId directly from `curated:douban:<id>` or `curated:<module>:<numericId>`
@@ -2028,7 +2035,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
-        isAnime: Bool = false
+        isAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> UIImage? {
         let flags = Self.effectiveWorkFormFlags(
             title: title,
@@ -2042,7 +2050,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: year,
             preferPortrait: preferPortrait,
             wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
+            isAnime: effectiveAnime,
+            targetAspectRatio: targetAspectRatio
         ) else {
             return nil
         }
@@ -2058,7 +2067,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                preferPortrait: preferPortrait,
                includeExtractedYear: false,
                wantMotionComic: effectiveMotionComic,
-               isAnime: effectiveAnime
+               isAnime: effectiveAnime,
+               targetAspectRatio: targetAspectRatio
            ),
            yearlessKey != key
         {
@@ -2085,6 +2095,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         hasOriginalPoster: Bool = true,
         wantMotionComic: Bool = false,
         isAnime: Bool = false,
+        targetAspectRatio: Double? = nil,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
         let flags = Self.effectiveWorkFormFlags(
@@ -2109,6 +2120,7 @@ public final class PosterImageLoader: @unchecked Sendable {
             hasOriginalPoster: hasOriginalPoster,
             wantMotionComic: flags.wantMotionComic,
             isAnime: flags.isAnime,
+            targetAspectRatio: targetAspectRatio,
             priority: .userInitiated,
             completion: completion
         )
@@ -2146,7 +2158,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         videoTag: String = "",
         hasOriginalPoster: Bool = true,
         wantMotionComic: Bool = false,
-        isAnime: Bool = false
+        isAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) {
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTitle.isEmpty else { return }
@@ -2174,7 +2187,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: optionalYear,
             preferPortrait: preferPortrait,
             wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
+            isAnime: effectiveAnime,
+            targetAspectRatio: targetAspectRatio
         ) == nil
 
         let normKey = CanonicalTitleCleaner.normalizeIdentityKey(cleanTitle)
@@ -2217,6 +2231,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                     hasOriginalPoster: hasOriginalPoster,
                     wantMotionComic: effectiveMotionComic,
                     isAnime: effectiveAnime,
+                    targetAspectRatio: targetAspectRatio,
                     priority: .utility
                 ) { _ in }
             }
@@ -2252,6 +2267,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         hasOriginalPoster: Bool = true,
         wantMotionComic: Bool = false,
         isAnime: Bool = false,
+        targetAspectRatio: Double? = nil,
         priority: TaskPriority,
         completion: @escaping @MainActor (UIImage?) -> Void
     ) -> UUID? {
@@ -2272,7 +2288,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: effectiveYear,
             preferPortrait: preferPortrait,
             wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
+            isAnime: effectiveAnime,
+            targetAspectRatio: targetAspectRatio
         ) else {
             Self.deliverTextlessCompletion(nil, synchronouslyIfMain: true, to: completion)
             return nil
@@ -2283,7 +2300,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             year: effectiveYear,
             preferPortrait: preferPortrait,
             wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
+            isAnime: effectiveAnime,
+            targetAspectRatio: targetAspectRatio
         ) {
             Self.deliverTextlessCompletion(cached, synchronouslyIfMain: true, to: completion)
             return nil
@@ -2324,7 +2342,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferPortrait: preferPortrait,
                 includeExtractedYear: false,
                 wantMotionComic: effectiveMotionComic,
-                isAnime: effectiveAnime
+                isAnime: effectiveAnime,
+                targetAspectRatio: targetAspectRatio
             )
             let task = Task.detached(priority: priority) { [weak self] in
                 guard let self = self else { return }
@@ -2340,7 +2359,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     videoBackdropUrl: videoBackdropUrl,
                     hasOriginalPoster: hasOriginalPoster,
                     wantMotionComic: effectiveMotionComic,
-                    isAnime: effectiveAnime
+                    isAnime: effectiveAnime,
+                    targetAspectRatio: targetAspectRatio
                 )
                 guard !Task.isCancelled else { return }
 
@@ -2448,13 +2468,24 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
     }
 
+    private static func resolvedHeroAspectBucket(
+        preferPortrait: Bool,
+        targetAspectRatio: Double?
+    ) -> HeroArtworkAspectBucket {
+        if let ratio = targetAspectRatio, ratio.isFinite, ratio > 0.0 {
+            return HeroArtworkAspectBucket.classify(aspectRatio: ratio)
+        }
+        return preferPortrait ? .portrait : .landscape
+    }
+
     private static func textlessKeyArtCacheKey(
         title: String,
         year: String?,
         preferPortrait: Bool,
         includeExtractedYear: Bool = true,
         wantMotionComic: Bool = false,
-        isAnime: Bool = false
+        isAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> String? {
         let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !rawTitle.isEmpty else { return nil }
@@ -2472,7 +2503,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             ? (CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year) ?? "")
             : ""
         let cleanYear = String(effectiveYear.trimmingCharacters(in: .whitespacesAndNewlines).prefix(4))
-        let orient = preferPortrait ? "P" : "L"
+        let orient = resolvedHeroAspectBucket(
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        ).cacheKeyToken
         let workTag = AnimeContextResolver.cacheKeySuffix(
             wantMotionComic: flags.wantMotionComic,
             isAnime: flags.isAnime
@@ -4935,7 +4969,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled,
               let coverUrl = await queryBilibiliPgcCoverUrl(
@@ -4952,7 +4987,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             coverUrl,
             preferPortrait: preferPortrait,
             maxPixelDimension: maxPixelDimension,
-            displayScale: displayScale
+            displayScale: displayScale,
+            targetAspectRatio: targetAspectRatio
         )
     }
 
@@ -5134,7 +5170,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled,
               let coverUrl = await queryBilibiliSeasonAnimeCoverUrl(
@@ -5151,7 +5188,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             coverUrl,
             preferPortrait: preferPortrait,
             maxPixelDimension: maxPixelDimension,
-            displayScale: displayScale
+            displayScale: displayScale,
+            targetAspectRatio: targetAspectRatio
         )
     }
 
@@ -5315,7 +5353,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard preferPortrait, !Task.isCancelled else { return nil }
         let urls = await fetchBangumiAnimePosterUrls(
@@ -5330,7 +5369,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 preferPortrait: true,
                 maxPixelDimension: maxPixelDimension,
                 displayScale: displayScale,
-                extraHeaders: ["Referer": "https://bgm.tv/"]
+                extraHeaders: ["Referer": "https://bgm.tv/"],
+                targetAspectRatio: targetAspectRatio
             ) {
                 return hit
             }
@@ -5425,7 +5465,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         videoBackdropUrl: String? = nil,
         hasOriginalPoster: Bool = true,
         wantMotionComic: Bool = false,
-        isAnime: Bool = false
+        isAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         let isDemo = await MainActor.run { AppStateStore.shared.isSimulatorDemoMode }
         guard !isDemo, !Task.isCancelled else { return nil }
@@ -5443,6 +5484,17 @@ public final class PosterImageLoader: @unchecked Sendable {
         let cleanTitle = parsedTitle.cleanedTitle.isEmpty ? rawTitle : parsedTitle.cleanedTitle
         let effectiveYear = CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year)
             ?? parsedTitle.extractedYear
+        let aspectBucket = Self.resolvedHeroAspectBucket(
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        )
+        let effectivePreferPortrait: Bool = {
+            switch aspectBucket {
+            case .portrait: return true
+            case .landscape: return false
+            case .nearSquare: return (targetAspectRatio ?? 0.95) <= 1.0
+            }
+        }()
 
         let yearlessKey = Self.textlessKeyArtCacheKey(
             title: cleanTitle,
@@ -5450,11 +5502,12 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferPortrait: preferPortrait,
             includeExtractedYear: false,
             wantMotionComic: effectiveMotionComic,
-            isAnime: effectiveAnime
+            isAnime: effectiveAnime,
+            targetAspectRatio: targetAspectRatio
         )
 
-        // 1. Indexed disk cache hit (already downloaded clean key-art bytes, re-validated against strict
-        //    orientation/UHD gate AND Vision portrait uprightness verifier).
+        // 1. Indexed disk cache hit (already downloaded clean key-art bytes, re-validated against
+        //    orientation/aspect-bucket/UHD gate AND Vision portrait uprightness verifier).
         let diskKey = Self.textlessDiskCacheKey(cacheKey)
         if let diskImage = await readDiskImage(
             cacheKey: diskKey,
@@ -5462,8 +5515,9 @@ public final class PosterImageLoader: @unchecked Sendable {
             displayScale: displayScale
         ), await Self.isAcceptableAndUprightKeyArtAsync(
             diskImage,
-            preferPortrait: preferPortrait,
-            isRegularOrPad: isPad
+            preferPortrait: effectivePreferPortrait,
+            isRegularOrPad: isPad,
+            targetAspectRatio: targetAspectRatio
         ) {
             return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
         }
@@ -5475,8 +5529,9 @@ public final class PosterImageLoader: @unchecked Sendable {
                 displayScale: displayScale
             ), await Self.isAcceptableAndUprightKeyArtAsync(
                 diskImage,
-                preferPortrait: preferPortrait,
-                isRegularOrPad: isPad
+                preferPortrait: effectivePreferPortrait,
+                isRegularOrPad: isPad,
+                targetAspectRatio: targetAspectRatio
             ) {
                 return TextlessKeyArtResult(image: diskImage, data: nil, resolvedUrl: nil)
             }
@@ -5488,9 +5543,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         if let knownUrl = readCachedTextlessUrlSync(cacheKey: cacheKey, yearlessKey: yearlessKey) {
             if let redownloaded = await downloadKnownTextlessUrl(
                 knownUrl,
-                preferPortrait: preferPortrait,
+                preferPortrait: effectivePreferPortrait,
                 maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
+                displayScale: displayScale,
+                targetAspectRatio: targetAspectRatio
             ) {
                 return redownloaded
             }
@@ -5503,10 +5559,10 @@ public final class PosterImageLoader: @unchecked Sendable {
 
         guard !Task.isCancelled else { return nil }
 
-        // 2b. Curated/explicit backdrop fast-path — strictly orientation, UHD & Vision uprightness gated AFTER decoding.
-        // Never auto-inject horizontal `CuratedDiscoveryService.backdropFor(...)` when `preferPortrait == true`.
+        // 2b. Curated/explicit backdrop fast-path — strictly orientation, aspect-bucket, UHD & Vision uprightness gated AFTER decoding.
+        // Never auto-inject horizontal `CuratedDiscoveryService.backdropFor(...)` when `aspectBucket == .portrait`.
         var candidateBackdrop = (videoBackdropUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if !preferPortrait,
+        if aspectBucket == .landscape,
            !effectiveMotionComic,
            candidateBackdrop.isEmpty,
            let vid = videoId?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -5519,9 +5575,10 @@ public final class PosterImageLoader: @unchecked Sendable {
         if !candidateBackdrop.isEmpty && Self.isCleanNonPosterStillUrl(candidateBackdrop) {
             if let directKeyArt = await downloadKnownTextlessUrl(
                 candidateBackdrop,
-                preferPortrait: preferPortrait,
+                preferPortrait: effectivePreferPortrait,
                 maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
+                displayScale: displayScale,
+                targetAspectRatio: targetAspectRatio
             ) {
                 return directKeyArt
             }
@@ -5550,10 +5607,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchBilibiliSeasonAnimeCover(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: preferPortrait,
+                    preferPortrait: effectivePreferPortrait,
                     wantMotionComic: false,
                     maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
                 )
             }))
 
@@ -5563,18 +5621,19 @@ public final class PosterImageLoader: @unchecked Sendable {
                     return await self.fetchTmdbCleanTextlessKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
-                        preferPortrait: preferPortrait,
+                        preferPortrait: effectivePreferPortrait,
                         wantMotionComic: false,
                         preferAnime: true,
                         apiKey: tmdbApiKey,
                         maxPixelDimension: maxPixelDimension,
                         displayScale: displayScale,
-                        requirePureTextlessPortrait: false
+                        requirePureTextlessPortrait: false,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }))
             }
 
-            if preferPortrait {
+            if effectivePreferPortrait {
                 animeChannels.append((.bangumi, { [weak self] in
                     guard let self = self else { return nil }
                     return await self.fetchBangumiAnimeCleanKeyArt(
@@ -5583,7 +5642,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                         preferPortrait: true,
                         wantMotionComic: false,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }))
             }
@@ -5593,12 +5653,13 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchDoubanCleanStillKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: preferPortrait,
+                    preferPortrait: effectivePreferPortrait,
                     wantMotionComic: false,
                     isAnime: true,
                     videoId: videoId,
                     maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
                 )
             }))
 
@@ -5607,10 +5668,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchIqiyiCleanKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: preferPortrait,
+                    preferPortrait: effectivePreferPortrait,
                     wantMotionComic: false,
                     maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
                 )
             }))
 
@@ -5619,11 +5681,12 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return await self.fetchTencentVideoCleanKeyArt(
                     title: cleanTitle,
                     year: effectiveYear,
-                    preferPortrait: preferPortrait,
+                    preferPortrait: effectivePreferPortrait,
                     wantMotionComic: false,
                     isAnime: true,
                     maxPixelDimension: maxPixelDimension,
-                    displayScale: displayScale
+                    displayScale: displayScale,
+                    targetAspectRatio: targetAspectRatio
                 )
             }))
 
@@ -5633,19 +5696,20 @@ public final class PosterImageLoader: @unchecked Sendable {
             )?.value
         } else {
             phase1Winner = await withTaskGroup(of: TextlessKeyArtResult?.self) { group in
-                // Channel 1: TMDB official posters[] / backdrops[] (when reachable)
+                // Channel 1: TMDB official posters[] / backdrops[] (aspect-bucket + logarithmic crop loss matched)
                 if canUseTmdb {
                     group.addTask { [weak self] in
                         guard let self = self else { return nil }
                         return await self.fetchTmdbCleanTextlessKeyArt(
                             title: cleanTitle,
                             year: effectiveYear,
-                            preferPortrait: preferPortrait,
+                            preferPortrait: effectivePreferPortrait,
                             wantMotionComic: effectiveMotionComic,
                             apiKey: tmdbApiKey,
                             maxPixelDimension: maxPixelDimension,
                             displayScale: displayScale,
-                            requirePureTextlessPortrait: false
+                            requirePureTextlessPortrait: false,
+                            targetAspectRatio: targetAspectRatio
                         )
                     }
                 }
@@ -5656,11 +5720,12 @@ public final class PosterImageLoader: @unchecked Sendable {
                     return await self.fetchDoubanCleanStillKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
-                        preferPortrait: preferPortrait,
+                        preferPortrait: effectivePreferPortrait,
                         wantMotionComic: effectiveMotionComic,
                         videoId: videoId,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }
 
@@ -5670,10 +5735,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                     return await self.fetchBilibiliPgcCleanKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
-                        preferPortrait: preferPortrait,
+                        preferPortrait: effectivePreferPortrait,
                         wantMotionComic: effectiveMotionComic,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }
 
@@ -5683,10 +5749,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                     return await self.fetchTencentVideoCleanKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
-                        preferPortrait: preferPortrait,
+                        preferPortrait: effectivePreferPortrait,
                         wantMotionComic: effectiveMotionComic,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }
 
@@ -5696,10 +5763,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                     return await self.fetchIqiyiCleanKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
-                        preferPortrait: preferPortrait,
+                        preferPortrait: effectivePreferPortrait,
                         wantMotionComic: effectiveMotionComic,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }
 
@@ -5709,10 +5777,11 @@ public final class PosterImageLoader: @unchecked Sendable {
                     return await self.fetchBaiduBaikeCleanKeyArt(
                         title: cleanTitle,
                         year: effectiveYear,
-                        preferPortrait: preferPortrait,
+                        preferPortrait: effectivePreferPortrait,
                         wantMotionComic: effectiveMotionComic,
                         maxPixelDimension: maxPixelDimension,
-                        displayScale: displayScale
+                        displayScale: displayScale,
+                        targetAspectRatio: targetAspectRatio
                     )
                 }
 
@@ -5735,8 +5804,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard !Task.isCancelled,
               Self.shouldAttemptBingFallback(
                   phase1ReturnedNil: true,
-                  preferPortrait: preferPortrait,
-                  hasQualifiedOriginalPortraitPoster: preferPortrait && hasOriginalPoster
+                  preferPortrait: effectivePreferPortrait,
+                  hasQualifiedOriginalPortraitPoster: effectivePreferPortrait && hasOriginalPoster
               )
         else {
             return nil
@@ -5745,10 +5814,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         return await fetchBingWallpaperCleanKeyArt(
             title: cleanTitle,
             year: effectiveYear,
-            preferPortrait: preferPortrait,
+            preferPortrait: effectivePreferPortrait,
             wantMotionComic: effectiveMotionComic,
             maxPixelDimension: maxPixelDimension,
-            displayScale: displayScale
+            displayScale: displayScale,
+            targetAspectRatio: targetAspectRatio
         )
     }
 
@@ -5757,7 +5827,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat,
-        extraHeaders: [String: String] = [:]
+        extraHeaders: [String: String] = [:],
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard let url = Self.makeSafeURL(from: rawUrl) else { return nil }
         let isPad = currentIsPadDevice()
@@ -5787,7 +5858,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     guard await Self.isAcceptableAndUprightKeyArtAsync(
                         image,
                         preferPortrait: preferPortrait,
-                        isRegularOrPad: isPad
+                        isRegularOrPad: isPad,
+                        targetAspectRatio: targetAspectRatio
                     ) else {
                         return nil
                     }
@@ -5822,7 +5894,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         guard await Self.isAcceptableAndUprightKeyArtAsync(
             fetched.image,
             preferPortrait: preferPortrait,
-            isRegularOrPad: isPad
+            isRegularOrPad: isPad,
+            targetAspectRatio: targetAspectRatio
         ) else {
             return nil
         }
@@ -6130,7 +6203,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         isAnime: Bool = false,
         videoId: String? = nil,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
 
@@ -6217,7 +6291,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     guard await Self.isAcceptableAndUprightKeyArtAsync(
                         fetched.image,
                         preferPortrait: preferPortrait,
-                        isRegularOrPad: isPad
+                        isRegularOrPad: isPad,
+                        targetAspectRatio: targetAspectRatio
                     ) else {
                         return .failed
                     }
@@ -6553,7 +6628,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         wantMotionComic: Bool = false,
         isAnime: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
         let urls = await queryTencentVideoArtworkUrls(
@@ -6568,7 +6644,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 url,
                 preferPortrait: preferPortrait,
                 maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
+                displayScale: displayScale,
+                targetAspectRatio: targetAspectRatio
             ) {
                 if isAnime && !wantMotionComic && preferPortrait
                     && !Self.passesTencentAnimeVerticalPosterGuard(image: hit.image, rawData: hit.data)
@@ -6724,7 +6801,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
         let urls = await queryIqiyiArtworkUrls(
@@ -6739,7 +6817,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 url,
                 preferPortrait: preferPortrait,
                 maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
+                displayScale: displayScale,
+                targetAspectRatio: targetAspectRatio
             ) {
                 return hit
             }
@@ -6903,7 +6982,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
         let urls = await queryBaiduBaikePosterUrls(
@@ -6918,7 +6998,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 url,
                 preferPortrait: preferPortrait,
                 maxPixelDimension: maxPixelDimension,
-                displayScale: displayScale
+                displayScale: displayScale,
+                targetAspectRatio: targetAspectRatio
             ) {
                 return hit
             }
@@ -6945,7 +7026,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         apiKey: String,
         maxPixelDimension: CGFloat,
         displayScale: CGFloat,
-        requirePureTextlessPortrait: Bool = false
+        requirePureTextlessPortrait: Bool = false,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         let canUseKeyless = TmdbNetworkCoordinator.shared.hasCustomApiMirror()
             || TmdbNetworkCoordinator.shared.supportsReadOnlyFallback
@@ -6958,7 +7040,11 @@ public final class PosterImageLoader: @unchecked Sendable {
         let candidates: [String] = rawCandidates.isEmpty
             ? [title.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }
             : Array(rawCandidates.prefix(3))
-        let primarySize: TmdbImageSize = (!preferPortrait || maxPixelDimension >= 2000) ? .heroOriginal : .hero
+        let aspectBucket = Self.resolvedHeroAspectBucket(
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        )
+        let primarySize: TmdbImageSize = (aspectBucket != .portrait || maxPixelDimension >= 2000) ? .heroOriginal : .hero
         let candidateSizes: [TmdbImageSize] = primarySize == .heroOriginal ? [.heroOriginal, .hero] : [.hero]
 
         for candidate in candidates {
@@ -6990,7 +7076,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                 fromImagesJson: imagesRoot,
                 preferPortrait: preferPortrait,
                 requirePureTextlessPortrait: preferPortrait && requirePureTextlessPortrait,
-                preferAnime: effectiveAnime
+                preferAnime: effectiveAnime,
+                targetAspectRatio: targetAspectRatio
             ), !filePath.isEmpty else {
                 continue
             }
@@ -7025,7 +7112,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     guard await Self.isAcceptableAndUprightKeyArtAsync(
                         image,
                         preferPortrait: preferPortrait,
-                        isRegularOrPad: isPad
+                        isRegularOrPad: isPad,
+                        targetAspectRatio: targetAspectRatio
                     ) else {
                         break
                     }
@@ -7270,7 +7358,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         preferPortrait: Bool,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         guard !Task.isCancelled else { return nil }
         let isPad = currentIsPadDevice()
@@ -7308,7 +7397,8 @@ public final class PosterImageLoader: @unchecked Sendable {
                     guard await Self.isAcceptableAndUprightKeyArtAsync(
                         fetched.image,
                         preferPortrait: preferPortrait,
-                        isRegularOrPad: isPad
+                        isRegularOrPad: isPad,
+                        targetAspectRatio: targetAspectRatio
                     ) else {
                         return .failed
                     }
@@ -7347,7 +7437,8 @@ public final class PosterImageLoader: @unchecked Sendable {
         year: String?,
         wantMotionComic: Bool = false,
         maxPixelDimension: CGFloat,
-        displayScale: CGFloat
+        displayScale: CGFloat,
+        targetAspectRatio: Double? = nil
     ) async -> TextlessKeyArtResult? {
         await fetchBingWallpaperCleanKeyArt(
             title: title,
@@ -7355,29 +7446,47 @@ public final class PosterImageLoader: @unchecked Sendable {
             preferPortrait: false,
             wantMotionComic: wantMotionComic,
             maxPixelDimension: maxPixelDimension,
-            displayScale: displayScale
+            displayScale: displayScale,
+            targetAspectRatio: targetAspectRatio
         )
     }
 
-    /// Strict orientation and minimum UHD pixel gate for Hero/Detail key-art candidates:
-    /// - Portrait (`preferPortrait == true`): `width >= 900` AND portrait aspect `height >= width * 1.15`.
-    /// - iPad Landscape (`!preferPortrait && isRegularOrPad`): `width >= 1440 && height >= 480` AND `width >= height * 1.35`.
-    /// - iPhone Landscape (`!preferPortrait && !isRegularOrPad`): `width >= 960 && height >= 480` AND `width >= height * 1.35`.
+    /// Strict orientation, aspect-bucket, and minimum UHD pixel gate for Hero/Detail key-art candidates:
+    /// - Portrait (`.portrait`): `width >= 900` AND portrait aspect `height >= width * 1.15`.
+    /// - Near-Square (`.nearSquare`, `0.82...1.22` stage aspect): opens high-quality cover gate
+    ///   (`width >= 720 && height >= 720 && max(width, height) >= 960 && aspect in 0.58...1.85`)
+    ///   so Duo portrait (`~0.90–0.98`) and Book Detail (`~1.10`) accept crisp matched artwork without distortion.
+    /// - Landscape (`.landscape`): iPad `width >= 1440`, iPhone `width >= 960`, `height >= 480`,
+    ///   and `aspect >= 1.25` (with explicit `targetAspectRatio`) or `1.35` (legacy default).
     public static func isAcceptableKeyArtDimensions(
         width: Int,
         height: Int,
         preferPortrait: Bool,
-        isRegularOrPad: Bool = false
+        isRegularOrPad: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> Bool {
         guard width > 0, height > 0 else { return false }
-        if preferPortrait {
+        let bucket = resolvedHeroAspectBucket(
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        )
+        switch bucket {
+        case .portrait:
             return width >= minUhdPortraitPixelWidth
                 && Double(height) >= Double(width) * 1.15
-        } else {
+        case .nearSquare:
+            let aspect = Double(width) / Double(height)
+            return width >= 720
+                && height >= 720
+                && max(width, height) >= 960
+                && aspect >= 0.58
+                && aspect <= 1.85
+        case .landscape:
             let minWidth = isRegularOrPad ? padMinUhdPixelWidth : minUhdPixelWidth
+            let minLandscapeAspect = (targetAspectRatio != nil) ? 1.25 : 1.35
             return width >= minWidth
                 && height >= 480
-                && Double(width) >= Double(height) * 1.35
+                && Double(width) >= Double(height) * minLandscapeAspect
         }
     }
 
@@ -7398,24 +7507,39 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static func isAcceptableAndUprightKeyArt(
         _ image: UIImage,
         preferPortrait: Bool,
-        isRegularOrPad: Bool = false
+        isRegularOrPad: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> Bool {
         let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
         guard isAcceptableKeyArtDimensions(
             normalized,
             preferPortrait: preferPortrait,
-            isRegularOrPad: isRegularOrPad
+            isRegularOrPad: isRegularOrPad,
+            targetAspectRatio: targetAspectRatio
         ) else {
             return false
         }
-        guard preferPortrait else { return true }
-        guard isStrictPortraitReplacementSize(normalized),
-              normalized.size.height >= normalized.size.width * 1.15,
-              isPortraitUprightVerified(normalized)
-        else {
-            return false
+        let bucket = resolvedHeroAspectBucket(
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        )
+        switch bucket {
+        case .landscape:
+            return true
+        case .nearSquare:
+            if normalized.size.height >= normalized.size.width * 1.05 {
+                return isPortraitUprightVerified(normalized)
+            }
+            return true
+        case .portrait:
+            guard isStrictPortraitReplacementSize(normalized),
+                  normalized.size.height >= normalized.size.width * 1.15,
+                  isPortraitUprightVerified(normalized)
+            else {
+                return false
+            }
+            return true
         }
-        return true
     }
 
     /// Detects and auto-rotates sideways main poster images (e.g. EXIF-stripped CMS/Douban assets)
@@ -7458,31 +7582,53 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static func isAcceptableAndUprightKeyArtAsync(
         _ image: UIImage,
         preferPortrait: Bool,
-        isRegularOrPad: Bool = false
+        isRegularOrPad: Bool = false,
+        targetAspectRatio: Double? = nil
     ) async -> Bool {
         let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
         guard isAcceptableKeyArtDimensions(
             normalized,
             preferPortrait: preferPortrait,
-            isRegularOrPad: isRegularOrPad
+            isRegularOrPad: isRegularOrPad,
+            targetAspectRatio: targetAspectRatio
         ) else {
             return false
         }
-        guard preferPortrait else { return true }
-        guard isStrictPortraitReplacementSize(normalized),
-              normalized.size.height >= normalized.size.width * 1.15
-        else {
-            return false
+        let bucket = resolvedHeroAspectBucket(
+            preferPortrait: preferPortrait,
+            targetAspectRatio: targetAspectRatio
+        )
+        switch bucket {
+        case .landscape:
+            return true
+        case .nearSquare:
+            if normalized.size.height >= normalized.size.width * 1.05 {
+                guard await isPortraitUprightVerifiedAsync(normalized) else {
+                    return false
+                }
+                if let cg = normalized.cgImage,
+                   await BookCoverArtworkFilter.isBookCoverByVisionOcrAsync(cgImage: cg)
+                {
+                    return false
+                }
+            }
+            return true
+        case .portrait:
+            guard isStrictPortraitReplacementSize(normalized),
+                  normalized.size.height >= normalized.size.width * 1.15
+            else {
+                return false
+            }
+            guard await isPortraitUprightVerifiedAsync(normalized) else {
+                return false
+            }
+            if let cg = normalized.cgImage,
+               await BookCoverArtworkFilter.isBookCoverByVisionOcrAsync(cgImage: cg)
+            {
+                return false
+            }
+            return true
         }
-        guard await isPortraitUprightVerifiedAsync(normalized) else {
-            return false
-        }
-        if let cg = normalized.cgImage,
-           await BookCoverArtworkFilter.isBookCoverByVisionOcrAsync(cgImage: cg)
-        {
-            return false
-        }
-        return true
     }
 
     private static func autoCorrectSidewaysPortraitIfNeededAsync(
@@ -7517,7 +7663,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static func isAcceptableKeyArtDimensions(
         _ image: UIImage,
         preferPortrait: Bool,
-        isRegularOrPad: Bool = false
+        isRegularOrPad: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> Bool {
         let normalized = image.imageOrientation == .up ? image : normalizeImageOrientationToUp(image)
         let pxW = decodedPixelWidth(of: normalized)
@@ -7526,7 +7673,8 @@ public final class PosterImageLoader: @unchecked Sendable {
             width: pxW,
             height: pxH,
             preferPortrait: preferPortrait,
-            isRegularOrPad: isRegularOrPad
+            isRegularOrPad: isRegularOrPad,
+            targetAspectRatio: targetAspectRatio
         )
     }
 
@@ -9496,7 +9644,10 @@ public final class PosterImageLoader: @unchecked Sendable {
               stageSize.height > 0
         else {
             if imageView.layer.contentsRect != unitRect {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
                 imageView.layer.contentsRect = unitRect
+                CATransaction.commit()
             }
             return
         }
@@ -9506,7 +9657,10 @@ public final class PosterImageLoader: @unchecked Sendable {
             ? CGRect(x: 0.0, y: 0.04, width: 1.0, height: 0.62)
             : unitRect
         if imageView.layer.contentsRect != targetRect {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
             imageView.layer.contentsRect = targetRect
+            CATransaction.commit()
         }
     }
 

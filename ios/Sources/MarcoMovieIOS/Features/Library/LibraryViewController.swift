@@ -3344,7 +3344,7 @@ public final class LibraryViewController: UIViewController,
 
         let guide = view.safeAreaLayoutGuide
         compactTableTopConstraint = tableView.topAnchor.constraint(equalTo: inlineHeaderView.bottomAnchor, constant: 4)
-        duoTableTopConstraint = tableView.topAnchor.constraint(equalTo: view.topAnchor, constant: 74.0)
+        duoTableTopConstraint = tableView.topAnchor.constraint(equalTo: view.topAnchor, constant: 78.0)
         regularTableTopConstraint = tableView.topAnchor.constraint(equalTo: guide.topAnchor)
 
         compactHeaderConstraints = [
@@ -3353,7 +3353,7 @@ public final class LibraryViewController: UIViewController,
             inlineHeaderView.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -16),
         ]
 
-        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 43.0)
+        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
         let duoH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 44.0)
         duoH.priority = UILayoutPriority(999)
         let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
@@ -3412,7 +3412,7 @@ public final class LibraryViewController: UIViewController,
             NSLayoutConstraint.deactivate(compactHeaderConstraints)
             compactTableTopConstraint?.isActive = false
             let header = snapshot.statusHeaderGeometry
-            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
             let statusBandH = CGFloat(header.statusBandHeight)
             let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + statusBandH * 0.5 + 4.0)
             let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left

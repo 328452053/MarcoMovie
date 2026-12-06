@@ -2017,14 +2017,14 @@ final class V7PerfPlaybackAndCookieSyncTests: XCTestCase {
                 "/logo_cn_vector.svg",
                 "/logo_zh_cn.png",
                 "/logo_zh_sg.png",
+                "/logo_zh.png",
                 "/logo_zh_tw.png",
                 "/logo_zh_hk.png",
-                "/logo_zh.png",
                 "/logo_en.png",
                 "/logo_ja.png",
                 "/logo_null.png",
             ],
-            "V9 rankTmdbLogoFilePaths must include .svg entries and enforce zh-CN/zh-SG -> zh-TW/zh-HK -> zh -> en -> ja -> null"
+            "V24 rankTmdbLogoFilePaths must include .svg entries and enforce Simplified-first zh-CN/zh-SG -> zh -> zh-TW/zh-HK -> en -> ja -> null"
         )
         XCTAssertEqual(
             StylizedTitleLogoService.rewriteTmdbLogoPathForCdn("/logo_cn_vector.svg"),

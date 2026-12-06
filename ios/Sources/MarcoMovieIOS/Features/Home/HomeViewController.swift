@@ -311,6 +311,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var currentVideoId: String?
     private var currentPosterUrl: String = ""
     private var currentPreferPortrait: Bool?
+    private var currentTargetAspectRatio: Double?
+    private var currentArtworkAspectBucket: HeroArtworkAspectBucket?
+    private var isRotationTransitionInFlight: Bool = false
     private var currentIsPrivate: Bool = false
     private var currentIsDuoDualCabin: Bool = false
     private var trailingDockClearanceOverride: CGFloat = 0
@@ -329,7 +332,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         headers: [String: String],
         tmdbApiKey: String,
         isPrivate: Bool,
-        explicitPreferPortrait: Bool?
+        explicitPreferPortrait: Bool?,
+        targetAspectRatio: Double?
     )?
     private var overscrollAmount: CGFloat = 0
     private var lastHorizontalRel: CGFloat = 0
@@ -344,6 +348,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     var zoomSourceView: UIView { artworkView }
     var isEditorialCentered: Bool { editorialStack.alignment == .center }
     var isPadSpatialHeroActive: Bool { isPadSpatialHeroMounted && editorialStack.alignment == .leading }
+    var isDuoOuterLeftAlignedHeroActive: Bool { !isPadSpatialHeroMounted && editorialStack.alignment == .leading }
     var mountedPadHeroPlayButton: UIButton? { isPadSpatialHeroMounted ? padHeroPlayButton : nil }
     var mountedPadHeroFavoriteButton: UIButton? { isPadSpatialHeroMounted ? padHeroFavoriteButton : nil }
     var isDuoBookSplitActive: Bool { !duoTrailingBackdropContainer.isHidden }
@@ -798,6 +803,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         snapshot.posture == .padLandscape || snapshot.posture == .padPortrait
     }
 
+    private func isDuoOuterCompactLeftAlignedLayout(for snapshot: MarcoPostureSnapshot) -> Bool {
+        snapshot.posture == .duoOuterCompact
+    }
+
+    private func usesLeftAlignedEditorialHero(for snapshot: MarcoPostureSnapshot) -> Bool {
+        isPadSpatialHeroLayout(for: snapshot) || isDuoOuterCompactLeftAlignedLayout(for: snapshot)
+    }
+
     private func effectiveLeadingDockClearance(for snapshot: MarcoPostureSnapshot) -> CGFloat {
         guard snapshot.usesVerticalSideDock, snapshot.verticalBarEdge == .leading else { return 0.0 }
         // If already hosted inside a split pane that excludes the dock edge, avoid double-insetting.
@@ -845,8 +858,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             let titleMaxHeight: CGFloat = 72.0
             return (titleMaxWidth, titleMaxHeight, 34.0)
         case .duoOuterCompact:
-            let usableW = max(180.0, w - leftClearance - rightClearance)
-            let titleMaxWidth = min(max(usableW - 32.0, 180.0), 340.0)
+            let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
+                for: snapshot.metrics,
+                safeAreaLeft: Double(safeAreaInsets.left),
+                safeAreaRight: Double(max(trailingDockClearanceOverride, safeAreaInsets.right))
+            )
+            let usableW = max(160.0, w - CGFloat(insets.leading) - CGFloat(insets.trailing))
+            let titleMaxWidth = min(max(usableW, 160.0), 340.0)
             let titleMaxHeight: CGFloat = isCompactVertical ? 48.0 : 74.0
             return (titleMaxWidth, titleMaxHeight, 30.0)
         case .duoOuterLandscape:
@@ -919,6 +937,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         currentVideoId = nil
         currentPosterUrl = ""
         currentPreferPortrait = nil
+        currentTargetAspectRatio = nil
+        currentArtworkAspectBucket = nil
+        isRotationTransitionInFlight = false
         currentIsPrivate = false
         currentIsDuoDualCabin = false
         trailingDockClearanceOverride = 0
@@ -931,7 +952,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         lastAppliedTitleMaxHeight = 0
         lastHeroConfig = nil
         artworkView.image = nil
-        artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
         duoTrailingBackdropImageView.image = nil
         overscrollAmount = 0
         lastHorizontalRel = 0
@@ -940,6 +960,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         lastTilt = .zero
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        artworkView.layer.contentsRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
         artworkView.layer.transform = CATransform3DIdentity
         badgeRow.layer.transform = CATransform3DIdentity
         metaLabel.layer.transform = CATransform3DIdentity
@@ -1008,15 +1029,17 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let snapshot = resolvedPostureSnapshot()
         let isCompactVertical = traitCollection.verticalSizeClass == .compact || snapshot.isDuoOuterLandscape
         let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
-        let targetTitleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
-        let targetTextAlignment: NSTextAlignment = isPadSpatial ? .left : .center
+        let isDuoOuterLeft = isDuoOuterCompactLeftAlignedLayout(for: snapshot)
+        let usesLeftAligned = isPadSpatial || isDuoOuterLeft
+        let targetTitleAlignment: NSTextAlignment = usesLeftAligned ? .left : .center
+        let targetTextAlignment: NSTextAlignment = usesLeftAligned ? .left : .center
         let b = contentView.bounds
         let effectiveW = b.width > 1 ? b.width : snapshot.bounds.width
         let titleSpec = titleDimensions(for: snapshot)
 
         syncPadSpatialActionRowMounted(isPadSpatial)
 
-        let targetStackAlignment: UIStackView.Alignment = isPadSpatial ? .leading : .center
+        let targetStackAlignment: UIStackView.Alignment = usesLeftAligned ? .leading : .center
         let alignmentFlipped = (editorialStack.alignment != targetStackAlignment)
         if alignmentFlipped {
             editorialStack.alignment = targetStackAlignment
@@ -1141,6 +1164,58 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             if let c = overviewMaxWidthConstraint, abs(c.constant - targetOverviewW) > 0.5 {
                 c.constant = targetOverviewW
             }
+        } else if isDuoOuterLeft {
+            // V24 folded outer portrait (`.duoOuterCompact`) left-aligned editorial typography:
+            // collinear with top-left Logo (`leading = 20.0pt`), opposite edge strictly clearing
+            // the `56pt` vertical control rail band + `12pt` buffer.
+            let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
+                for: snapshot.metrics,
+                safeAreaLeft: Double(safeAreaInsets.left),
+                safeAreaRight: Double(max(trailingDockClearanceOverride, safeAreaInsets.right))
+            )
+            let leadingMargin = CGFloat(insets.leading)
+            let trailingMargin = CGFloat(insets.trailing)
+            let usableW = max(160.0, effectiveW - leadingMargin - trailingMargin)
+            let targetStackMaxW = max(160.0, min(420.0, usableW))
+            let targetOverviewW = max(160.0, min(320.0, usableW))
+
+            if editorialDuoPreferredWidthConstraint?.isActive == true {
+                editorialDuoPreferredWidthConstraint?.isActive = false
+            }
+            if editorialCenterXConstraint?.isActive == true {
+                editorialCenterXConstraint?.isActive = false
+            }
+            if let c = editorialLeadingFixedConstraint, abs(c.constant - leadingMargin) > 0.5 {
+                c.constant = leadingMargin
+            }
+            if editorialLeadingFixedConstraint?.isActive == false {
+                editorialLeadingFixedConstraint?.isActive = true
+            }
+            if let c = editorialLeadingConstraint, abs(c.constant - leadingMargin) > 0.5 {
+                c.constant = leadingMargin
+            }
+            if let c = editorialTrailingConstraint, abs(c.constant - (-trailingMargin)) > 0.5 {
+                c.constant = -trailingMargin
+            }
+            let preferredWidthDelta = -(leadingMargin + trailingMargin)
+            if let c = editorialPreferredWidthConstraint, abs(c.constant - preferredWidthDelta) > 0.5 {
+                c.constant = preferredWidthDelta
+            }
+            if editorialPreferredWidthConstraint?.isActive == false {
+                editorialPreferredWidthConstraint?.isActive = true
+            }
+            if let c = editorialMaxWidthConstraint, abs(c.constant - targetStackMaxW) > 0.5 {
+                c.constant = targetStackMaxW
+            }
+            if editorialCenterYConstraint?.isActive == true {
+                editorialCenterYConstraint?.isActive = false
+            }
+            if editorialBottomConstraint?.isActive == false {
+                editorialBottomConstraint?.isActive = true
+            }
+            if let c = overviewMaxWidthConstraint, abs(c.constant - targetOverviewW) > 0.5 {
+                c.constant = targetOverviewW
+            }
         } else {
             let leftClearance: CGFloat = snapshot.usesVerticalSideDock ? effectiveLeadingDockClearance(for: snapshot) : 0.0
             let rightClearance: CGFloat = snapshot.usesVerticalSideDock ? effectiveTrailingDockClearance(for: snapshot) : 0.0
@@ -1240,6 +1315,78 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
     }
 
+    /// Zeroes all 3-Plane CATransform3D parallax layers and synchronizes artwork `scaleAspectFill` /
+    /// `contentsRect` / mask frames inside `CATransaction.setDisableActions(true)` during rotation so folded
+    /// outer screen and unfolded transitions never stretch, squash, or bounce.
+    func prepareForRotationTransition(
+        targetBoundsSize: CGSize,
+        targetSnapshot: MarcoPostureSnapshot
+    ) {
+        isRotationTransitionInFlight = true
+        lastHorizontalRel = 0
+        lastVerticalOffset = 0
+        lastTilt = .zero
+        overscrollAmount = 0
+
+        let effectiveW = targetBoundsSize.width > 1.0 ? targetBoundsSize.width : max(contentView.bounds.width, 1.0)
+        let effectiveH = targetBoundsSize.height > 1.0 ? targetBoundsSize.height : max(contentView.bounds.height, 1.0)
+        let isDualCabin = isDualCabinLayout(for: targetSnapshot)
+        let artworkW = isDualCabin ? targetSnapshot.leadingPaneRect.width : effectiveW
+        let stageSize = CGSize(width: artworkW, height: effectiveH)
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        artworkView.layer.transform = CATransform3DIdentity
+        badgeRow.layer.transform = CATransform3DIdentity
+        metaLabel.layer.transform = CATransform3DIdentity
+        castLabel.layer.transform = CATransform3DIdentity
+        overviewLabel.layer.transform = CATransform3DIdentity
+        if isPadSpatialHeroMounted {
+            padHeroActionRow.layer.transform = CATransform3DIdentity
+        }
+        depthTitleView.applyPlane2Motion(
+            horizontalRelativeOffset: 0,
+            containerWidth: effectiveW,
+            verticalScrollOffset: 0,
+            tiltOffset: .zero,
+            tiltShadowOffset: .zero
+        )
+
+        artworkContainer.frame = CGRect(x: 0, y: 0, width: artworkW, height: effectiveH)
+        artworkView.bounds = CGRect(origin: .zero, size: stageSize)
+        artworkView.center = CGPoint(x: artworkW * 0.5, y: effectiveH * 0.5)
+        artworkAlphaMaskLayer.frame = artworkContainer.bounds
+        let safeTop = max(safeAreaInsets.top, window?.safeAreaInsets.top ?? 0)
+        topVignetteLayer.frame = CGRect(x: 0, y: 0, width: artworkW, height: safeTop + 86.0)
+        artworkView.contentMode = .scaleAspectFill
+        let stageBucket = HeroArtworkAspectBucket.classify(
+            aspectRatio: Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        )
+        let usesUpperThirdLandscapeCrop = (targetSnapshot.posture == .padLandscape
+            || targetSnapshot.posture == .duoInnerLandscape
+            || targetSnapshot.posture == .duoOuterLandscape
+            || stageBucket == .landscape)
+        if usesUpperThirdLandscapeCrop, let raw = rawArtworkImage {
+            PosterImageLoader.applyUpperThirdCinematicCrop(
+                to: artworkView,
+                image: raw,
+                stageSize: stageSize
+            )
+        } else {
+            let unitRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+            if artworkView.layer.contentsRect != unitRect {
+                artworkView.layer.contentsRect = unitRect
+            }
+        }
+        updateTraitMetrics()
+    }
+
+    func endRotationTransition() {
+        isRotationTransitionInFlight = false
+    }
+
     /// Pure-GPU 120Hz 3-plane CATransform3D parallax (Plane 0 poster, Plane 1 metadata, Plane 2 depth title + gyro tilt).
     func applyThreePlaneParallax(
         horizontalRelativeOffset clampedRel: CGFloat,
@@ -1288,7 +1435,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             }
         }
 
-        if UIAccessibility.isReduceMotionEnabled {
+        if UIAccessibility.isReduceMotionEnabled || isRotationTransitionInFlight {
             artworkView.layer.transform = CATransform3DIdentity
             badgeRow.layer.transform = CATransform3DIdentity
             metaLabel.layer.transform = CATransform3DIdentity
@@ -1352,6 +1499,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let snapshot = resolvedPostureSnapshot()
         let isDualCabin = isDualCabinLayout(for: snapshot)
         let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
+        let usesLeftAligned = usesLeftAlignedEditorialHero(for: snapshot)
         let overscroll = max(0, -lastVerticalOffset)
         overscrollAmount = overscroll
         let stretchedH = b.height + overscroll
@@ -1408,7 +1556,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             var glowRect = stackFrame.insetBy(dx: -44, dy: -28)
             if glowRect.minX < boundMinX || glowRect.maxX > boundMaxX {
                 let clampedWidth = min(glowRect.width, boundWidth)
-                glowRect.origin.x = isPadSpatial ? boundMinX : (boundMinX + floor((boundWidth - clampedWidth) * 0.5))
+                glowRect.origin.x = usesLeftAligned ? boundMinX : (boundMinX + floor((boundWidth - clampedWidth) * 0.5))
                 glowRect.size.width = clampedWidth
             }
             if glowRect.maxY > b.height {
@@ -1454,13 +1602,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         let snapshot = resolvedPostureSnapshot()
         let stageSize = currentArtworkStageSize(for: snapshot)
+        let stageBucket = HeroArtworkAspectBucket.classify(
+            aspectRatio: Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        )
         let usesUpperThirdLandscapeCrop = (snapshot.posture == .padLandscape
             || snapshot.posture == .duoInnerLandscape
-            || snapshot.posture == .duoOuterLandscape)
-        // V22 IMG_0008 fix: NEVER run 3-panel widescreen collage compositing on iPhone Duo
-        // (`.duoInnerPortrait` forces 2:3 HD portrait poster/textless key art with direct `.scaleAspectFill`,
-        // `.duoInnerLandscape`/`.duoOuterLandscape`/`.padLandscape` use full-bleed upper-third crop,
-        // and Tabletop/Book/OuterCompact render direct full-bleed `.scaleAspectFill`).
+            || snapshot.posture == .duoOuterLandscape
+            || stageBucket == .landscape)
+        // V22/V24 fix: NEVER run 3-panel widescreen collage compositing on iPhone Duo or landscape-bucket stages
+        // (iPad Portrait `~1.46` & Tabletop `~1.47` use full-bleed upper-third crop on fallback while pulling
+        // aspect-matched widescreen artwork; Duo portrait/near-square renders direct full-bleed `.scaleAspectFill`).
         let shouldComposite = !isPlaceholder
             && !snapshot.isAnyDuoPosture
             && !usesUpperThirdLandscapeCrop
@@ -1475,7 +1626,12 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             lastWidescreenStageSize = stageSize
             if artworkView.image == nil {
                 artworkView.contentMode = .scaleAspectFill
-                artworkView.layer.contentsRect = unitRect
+                if artworkView.layer.contentsRect != unitRect {
+                    CATransaction.begin()
+                    CATransaction.setDisableActions(true)
+                    artworkView.layer.contentsRect = unitRect
+                    CATransaction.commit()
+                }
                 artworkView.image = rawImage
             }
             widescreenCompositeTask = Task { @MainActor [weak self] in
@@ -1492,7 +1648,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 let applyComposedState = {
                     self.artworkView.contentMode = .scaleAspectFill
                     if self.artworkView.layer.contentsRect != unitRect {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
                         self.artworkView.layer.contentsRect = unitRect
+                        CATransaction.commit()
                     }
                     self.artworkView.image = composed
                 }
@@ -1510,7 +1669,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 } else {
                     self.artworkView.contentMode = .scaleAspectFill
                     if self.artworkView.layer.contentsRect != unitRect {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
                         self.artworkView.layer.contentsRect = unitRect
+                        CATransaction.commit()
                     }
                 }
             }
@@ -1527,7 +1689,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 } else {
                     self.artworkView.contentMode = .scaleAspectFill
                     if self.artworkView.layer.contentsRect != unitRect {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
                         self.artworkView.layer.contentsRect = unitRect
+                        CATransaction.commit()
                     }
                 }
             }
@@ -1556,9 +1721,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         guard hasLoadedRealImage, let raw = rawArtworkImage else { return }
         let snapshot = resolvedPostureSnapshot()
         let stageSize = currentArtworkStageSize(for: snapshot)
+        let stageBucket = HeroArtworkAspectBucket.classify(
+            aspectRatio: Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        )
         let usesUpperThirdLandscapeCrop = (snapshot.posture == .padLandscape
             || snapshot.posture == .duoInnerLandscape
-            || snapshot.posture == .duoOuterLandscape)
+            || snapshot.posture == .duoOuterLandscape
+            || stageBucket == .landscape)
         if usesUpperThirdLandscapeCrop {
             PosterImageLoader.applyUpperThirdCinematicCrop(
                 to: artworkView,
@@ -1571,6 +1740,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             return
         }
         if snapshot.isAnyDuoPosture {
+            let unitRect = CGRect(x: 0.0, y: 0.0, width: 1.0, height: 1.0)
+            artworkView.contentMode = .scaleAspectFill
+            if artworkView.layer.contentsRect != unitRect {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                artworkView.layer.contentsRect = unitRect
+                CATransaction.commit()
+            }
             if isUsingWidescreenComposite {
                 applyArtworkImage(raw, animated: false, isPlaceholder: false)
             }
@@ -1662,9 +1839,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             StylizedTitleLogoService.shared.clearMissCache(for: video, override: nil)
             StylizedTitleLogoService.shared.clearMissCache(for: cfg.video, override: effectiveOverride)
             let snapshot = resolvedPostureSnapshot()
-            let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
+            let usesLeftAligned = usesLeftAlignedEditorialHero(for: snapshot)
             let titleSpec = titleDimensions(for: snapshot)
-            let titleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
+            let titleAlignment: NSTextAlignment = usesLeftAligned ? .left : .center
             depthTitleView.configure(
                 video: cfg.video,
                 override: effectiveOverride,
@@ -1683,6 +1860,10 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
         let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
         let preferPortrait = currentPreferPortrait ?? (bounds.width <= bounds.height)
+        let targetAspectRatio = currentTargetAspectRatio ?? {
+            let stageSize = currentArtworkStageSize(for: snapshot)
+            return Double(max(stageSize.width, 1.0) / max(stageSize.height, 1.0))
+        }()
         let expectedId = video.id
 
         let animeDecision = AnimeContextResolver.resolve(video: video, override: effectiveOverride)
@@ -1720,7 +1901,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                     videoBackdropUrl: cleanBackdrop,
                     hasOriginalPoster: !trimmedPoster.isEmpty || !hdPosterUrl.isEmpty,
                     wantMotionComic: wantMotionComic,
-                    isAnime: isAnime
+                    isAnime: isAnime,
+                    targetAspectRatio: targetAspectRatio
                 ) { @MainActor [weak self] cleanImage in
                     guard let self = self,
                           self.currentVideoId == expectedId,
@@ -1785,7 +1967,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
     private func applyEditorialMetadata(video: CmsVideo) {
         let snapshot = resolvedPostureSnapshot()
-        let textAlignment: NSTextAlignment = isPadSpatialHeroLayout(for: snapshot) ? .left : .center
+        let textAlignment: NSTextAlignment = usesLeftAlignedEditorialHero(for: snapshot) ? .left : .center
         metaLabel.textAlignment = textAlignment
         castLabel.textAlignment = textAlignment
         overviewLabel.textAlignment = textAlignment
@@ -1883,17 +2065,31 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         isPrivate: Bool,
         preferPortrait explicitPreferPortrait: Bool? = nil,
         trailingDockInset: CGFloat = 0,
-        isFavorite: Bool = false
+        isFavorite: Bool = false,
+        targetAspectRatio explicitTargetAspectRatio: Double? = nil
     ) {
         trailingDockClearanceOverride = max(0.0, trailingDockInset)
         let snapshot = resolvedPostureSnapshot()
         let isDualCabin = snapshot.isDuoUnfoldedDualCabin
-        let isPadSpatial = isPadSpatialHeroLayout(for: snapshot)
-        let isPadLandscape = (snapshot.posture == .padLandscape)
+        let usesLeftAligned = usesLeftAlignedEditorialHero(for: snapshot)
+        let stageSize = currentArtworkStageSize(for: snapshot)
+        let resolvedAspectSpec: HeroArtworkAspectSpec = {
+            if let ratio = explicitTargetAspectRatio, ratio.isFinite, ratio > 0.0 {
+                return HeroArtworkAspectSpec(stageWidth: ratio * 1000.0, stageHeight: 1000.0)
+            }
+            return HeroArtworkAspectSpec(
+                stageWidth: Double(max(stageSize.width, 1.0)),
+                stageHeight: Double(max(stageSize.height, 1.0))
+            )
+        }()
+        let targetAspectRatio = resolvedAspectSpec.targetAspectRatio
+        let targetBucket = resolvedAspectSpec.bucket
         let preferPortrait: Bool = {
+            if let explicit = explicitPreferPortrait {
+                return explicit
+            }
             if isDualCabin { return true }
-            if isPadLandscape { return false }
-            return explicitPreferPortrait ?? (bounds.width <= bounds.height)
+            return resolvedAspectSpec.preferPortrait
         }()
         let isPad = snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad
         let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
@@ -1901,17 +2097,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let isSameVideoIdentity = (currentVideoId == video.id)
             && (currentPosterUrl == video.poster)
             && (currentPreferPortrait == preferPortrait)
+            && (currentArtworkAspectBucket == targetBucket)
             && (currentIsPrivate == isPrivate)
             && (currentIsDuoDualCabin == isDualCabin)
 
-        lastHeroConfig = (video, override, headers, tmdbApiKey, isPrivate, explicitPreferPortrait)
+        lastHeroConfig = (video, override, headers, tmdbApiKey, isPrivate, explicitPreferPortrait, targetAspectRatio)
         updatePadHeroFavoriteState(isFavorite: isFavorite)
 
         let rawBadge = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
         remarksPill.text = rawBadge.isEmpty ? "影院推荐" : rawBadge
 
         let titleSpec = titleDimensions(for: snapshot)
-        let titleAlignment: NSTextAlignment = isPadSpatial ? .left : .center
+        let titleAlignment: NSTextAlignment = usesLeftAligned ? .left : .center
         depthTitleView.preferredFallbackMaxFontSize = titleSpec.fallbackMaxFont
         lastAppliedTitleMaxWidth = titleSpec.maxWidth
         lastAppliedTitleMaxHeight = titleSpec.maxHeight
@@ -1930,8 +2127,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         applyEditorialMetadata(video: video)
         updateTraitMetrics()
 
-        // Zero in-flight cancellation guard: if video identity, poster URL, orientation mode, privacy,
-        // and Duo dual-cabin posture are unchanged, keep existing loaded artwork or in-flight requests alive!
+        // Zero in-flight cancellation guard: if video identity, poster URL, aspect bucket, orientation mode,
+        // privacy, and Duo dual-cabin posture are unchanged, keep existing loaded artwork or in-flight requests alive!
         if isSameVideoIdentity && (hasLoadedRealImage || imageToken != nil || textlessLoadToken != nil) {
             reevaluateWidescreenCompositeIfNeeded()
             return
@@ -1953,10 +2150,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             hasAppliedTextlessKeyArt = false
             hasLoadedRealImage = false
             needsArtworkReload = true
+        } else if currentArtworkAspectBucket != targetBucket {
+            hasAppliedTextlessKeyArt = false
         }
         currentVideoId = video.id
         currentPosterUrl = video.poster
         currentPreferPortrait = preferPortrait
+        currentTargetAspectRatio = targetAspectRatio
+        currentArtworkAspectBucket = targetBucket
         currentIsPrivate = isPrivate
         currentIsDuoDualCabin = isDualCabin
         lastHorizontalRel = 0
@@ -1976,7 +2177,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let wantMotionComic = animeDecision.isMotionComic
         let isAnime = animeDecision.isAnime
 
-        // 0. 0ms Clean Textless Key-Art memory cache fast-path (ZERO flicker, ZERO second network request)
+        // 0. 0ms Clean Textless Key-Art memory cache fast-path (bucketed by P/S/L; ZERO flicker, ZERO second network request)
         if !isPrivate,
            !lookupTitle.isEmpty,
            let cachedTextless = PosterImageLoader.shared.cachedTextlessKeyArt(
@@ -1984,13 +2185,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                year: lookupYear,
                preferPortrait: preferPortrait,
                wantMotionComic: wantMotionComic,
-               isAnime: isAnime
+               isAnime: isAnime,
+               targetAspectRatio: targetAspectRatio
            )
         {
             hasAppliedTextlessKeyArt = true
             hasLoadedRealImage = true
             needsArtworkReload = false
-            applyArtworkImage(cachedTextless, animated: false, isPlaceholder: false)
+            applyArtworkImage(cachedTextless, animated: preserveExistingArtwork, isPlaceholder: false)
             resolveCinemaBackdropColor(
                 for: cachedTextless,
                 videoId: expectedId,
@@ -2019,7 +2221,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 videoBackdropUrl: cleanBackdrop,
                 hasOriginalPoster: !trimmedPoster.isEmpty,
                 wantMotionComic: wantMotionComic,
-                isAnime: isAnime
+                isAnime: isAnime,
+                targetAspectRatio: targetAspectRatio
             ) { @MainActor [weak self] cleanImage in
                 guard let self = self,
                       self.currentVideoId == expectedId,
@@ -2108,7 +2311,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 title: video.title,
                 subtitle: video.remarks,
                 seed: video.id,
-                aspectRatio: isPadLandscape ? (16.0 / 9.0) : (4.0 / 5.0),
+                aspectRatio: targetBucket == .landscape ? (16.0 / 9.0) : (4.0 / 5.0),
                 includeText: false
             )
             applyArtworkImage(placeholder, animated: false, isPlaceholder: true)
@@ -2197,7 +2400,34 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             headers: cfg.headers,
             tmdbApiKey: cfg.tmdbApiKey,
             isPrivate: cfg.isPrivate,
-            preferPortrait: cfg.explicitPreferPortrait
+            preferPortrait: cfg.explicitPreferPortrait,
+            trailingDockInset: trailingDockClearanceOverride,
+            isFavorite: currentIsFavorite,
+            targetAspectRatio: cfg.targetAspectRatio
+        )
+    }
+
+    /// Re-fetches aspect-matched Hero artwork when a posture/rotation transition crosses aspect buckets
+    /// (`P` / `S` / `L`), keeping existing artwork on screen during the cross-dissolve for zero blank flash.
+    func refreshArtworkIfAspectBucketChanged(targetAspectRatio: Double, preferPortrait: Bool) {
+        guard targetAspectRatio.isFinite, targetAspectRatio > 0.0 else { return }
+        let nextBucket = HeroArtworkAspectBucket.classify(aspectRatio: targetAspectRatio)
+        guard nextBucket != currentArtworkAspectBucket,
+              let cfg = lastHeroConfig,
+              currentVideoId == cfg.video.id
+        else {
+            return
+        }
+        configure(
+            video: cfg.video,
+            override: cfg.override,
+            headers: cfg.headers,
+            tmdbApiKey: cfg.tmdbApiKey,
+            isPrivate: cfg.isPrivate,
+            preferPortrait: preferPortrait,
+            trailingDockInset: trailingDockClearanceOverride,
+            isFavorite: currentIsFavorite,
+            targetAspectRatio: targetAspectRatio
         )
     }
 
@@ -2385,11 +2615,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 // MARK: - Hero Supplementary Page Indicator Footer
 
 private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
+    enum AlignmentMode: Equatable {
+        case center
+        case leading(CGFloat)
+        case trailing(CGFloat)
+    }
+
     static let reuseIdentifier = "HomeHeroPageIndicatorFooterView"
     static let elementKind = "HomeHeroPageIndicatorFooter"
 
     private let pageControl = UIPageControl()
     private var centerXConstraint: NSLayoutConstraint?
+    private var leadingConstraint: NSLayoutConstraint?
     private var trailingConstraint: NSLayoutConstraint?
     var onPageSelected: ((Int) -> Void)?
 
@@ -2402,9 +2639,12 @@ private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
         addSubview(pageControl)
 
         let centerC = pageControl.centerXAnchor.constraint(equalTo: centerXAnchor)
+        let leadingC = pageControl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 20)
+        leadingC.isActive = false
         let trailingC = pageControl.trailingAnchor.constraint(equalTo: safeAreaLayoutGuide.trailingAnchor, constant: -36)
         trailingC.isActive = false
         centerXConstraint = centerC
+        leadingConstraint = leadingC
         trailingConstraint = trailingC
 
         NSLayoutConstraint.activate([
@@ -2418,21 +2658,45 @@ private final class HomeHeroPageIndicatorFooterView: UICollectionReusableView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(numberOfPages: Int, currentPage: Int, useLightInk: Bool, alignsTrailing: Bool = false) {
+    func configure(
+        numberOfPages: Int,
+        currentPage: Int,
+        useLightInk: Bool,
+        alignment: AlignmentMode = .center
+    ) {
         pageControl.numberOfPages = numberOfPages
         pageControl.currentPage = min(max(currentPage, 0), max(0, numberOfPages - 1))
-        updateAlignment(alignsTrailing: alignsTrailing)
+        updateAlignment(alignment)
         updateForegroundPolarity(useLightInk: useLightInk)
     }
 
-    func updateAlignment(alignsTrailing: Bool) {
-        if alignsTrailing {
-            centerXConstraint?.isActive = false
-            trailingConstraint?.isActive = true
-        } else {
+    func updateAlignment(_ mode: AlignmentMode) {
+        switch mode {
+        case .center:
+            leadingConstraint?.isActive = false
             trailingConstraint?.isActive = false
             centerXConstraint?.isActive = true
+        case .leading(let inset):
+            centerXConstraint?.isActive = false
+            trailingConstraint?.isActive = false
+            let clamped = max(0.0, inset)
+            if let c = leadingConstraint, abs(c.constant - clamped) > 0.25 {
+                c.constant = clamped
+            }
+            leadingConstraint?.isActive = true
+        case .trailing(let inset):
+            centerXConstraint?.isActive = false
+            leadingConstraint?.isActive = false
+            let clamped = -max(0.0, inset)
+            if let c = trailingConstraint, abs(c.constant - clamped) > 0.25 {
+                c.constant = clamped
+            }
+            trailingConstraint?.isActive = true
         }
+    }
+
+    func updateAlignment(alignsTrailing: Bool) {
+        updateAlignment(alignsTrailing ? .trailing(36.0) : .center)
     }
 
     func updateCurrentPage(_ page: Int) {
@@ -4103,6 +4367,7 @@ public final class HomeViewController: UIViewController,
     private var lastPrefetchedHeroSlideIndex: Int?
     private var lastPrefetchedHeroVersion: Int = -1
     private var isRegisteredWithTiltDriver: Bool = false
+    private var isRotationTransitionInFlight: Bool = false
     private var heroAutoScrollTimer: Timer?
     private var isHomeScreenVisible: Bool = false
     private var lastManualHeroSwipeAt: CFTimeInterval = 0
@@ -4219,7 +4484,7 @@ public final class HomeViewController: UIViewController,
         DeviceTiltParallaxDriver.shared.register(id: "home.hero") { @MainActor [weak self] tilt in
             guard let self = self else { return }
             self.currentHeroTiltOffset = tilt
-            guard self.hasActiveHero else { return }
+            guard self.hasActiveHero, !self.isRotationTransitionInFlight else { return }
             self.pushHeroThreePlaneParallaxToVisibleCells()
         }
     }
@@ -4249,6 +4514,10 @@ public final class HomeViewController: UIViewController,
         topEdgeFeatherLayer.frame = topEdgeFeatherView.bounds
         CATransaction.commit()
 
+        if isRotationTransitionInFlight {
+            return
+        }
+
         applyDuoSplitStageLayoutIfNeeded(targetSize: nil)
         updateCollectionInsets()
         updateBrandTitleVisibility()
@@ -4275,7 +4544,7 @@ public final class HomeViewController: UIViewController,
             collectionView.collectionViewLayout.invalidateLayout()
         }
         if widthChanged {
-            heroPageIndicatorView?.updateAlignment(alignsTrailing: currentHomePostureSnapshot().posture == .padLandscape)
+            heroPageIndicatorView?.updateAlignment(heroPageIndicatorAlignment(for: currentHomePostureSnapshot()))
             realignVisibleHeroCellsAfterWidthChange(targetWidth: currentWidth, scrollToActiveSlide: false)
         }
         syncRexAtmosphereConfiguration()
@@ -4287,26 +4556,59 @@ public final class HomeViewController: UIViewController,
     ) {
         super.viewWillTransition(to: size, with: coordinator)
         guard isViewLoaded else { return }
+        isRotationTransitionInFlight = true
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded, size.width > 1.0 else { return }
+            let targetSnapshot = self.currentHomePostureSnapshot(overrideSize: size)
+            let targetHeroH = self.heroHeight(forViewportSize: size)
             self.lastLayoutBoundsWidth = size.width
             self.lastHeroPageWidth = size.width
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * size.width
-            self.lastLayoutHeroHeight = self.heroHeight(forViewportSize: size)
+            self.lastLayoutHeroHeight = targetHeroH
             self.applyDuoSplitStageLayoutIfNeeded(targetSize: size)
             self.updateBrandTitleVisibility(targetSize: size)
             self.updateCollectionInsets(targetSize: size)
             self.updateFloatingHeaderControls()
+            self.heroPageIndicatorView?.updateAlignment(self.heroPageIndicatorAlignment(for: targetSnapshot))
             self.collectionView?.collectionViewLayout.invalidateLayout()
             self.view.layoutIfNeeded()
-            self.realignVisibleHeroCellsAfterWidthChange(targetWidth: size.width, scrollToActiveSlide: true)
+            if self.isDuoSplitStageActive {
+                let stageSize = self.duoSplitHeroHostView.bounds.size.width > 1.0
+                    ? self.duoSplitHeroHostView.bounds.size
+                    : CGSize(width: size.width, height: targetHeroH)
+                self.duoSplitHeroSlideView.prepareForRotationTransition(
+                    targetBoundsSize: stageSize,
+                    targetSnapshot: targetSnapshot
+                )
+            } else if let cv = self.collectionView {
+                let stageSize = CGSize(width: size.width, height: targetHeroH)
+                for cell in cv.visibleCells {
+                    if let heroCell = cell as? HomeHeroSlideCell {
+                        heroCell.applyTrailingDockClearance(self.view.safeAreaInsets.right)
+                        heroCell.prepareForRotationTransition(
+                            targetBoundsSize: stageSize,
+                            targetSnapshot: targetSnapshot
+                        )
+                    }
+                }
+            }
         }) { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
+            self.isRotationTransitionInFlight = false
+            self.duoSplitHeroSlideView.endRotationTransition()
+            if let cv = self.collectionView {
+                for cell in cv.visibleCells {
+                    if let heroCell = cell as? HomeHeroSlideCell {
+                        heroCell.endRotationTransition()
+                    }
+                }
+            }
             let finalSize: CGSize = (size.width > 1.0 && size.height > 1.0)
                 ? size
                 : self.view.bounds.size
             let finalWidth = finalSize.width
             guard finalWidth > 1.0 else { return }
+            let finalSnapshot = self.currentHomePostureSnapshot(overrideSize: finalSize)
             self.lastLayoutBoundsWidth = finalWidth
             self.lastHeroPageWidth = finalWidth
             self.lastHeroHorizontalOffsetX = CGFloat(self.activeHeroSlideIndex) * finalWidth
@@ -4314,12 +4616,11 @@ public final class HomeViewController: UIViewController,
             self.applyDuoSplitStageLayoutIfNeeded(targetSize: finalSize)
             self.updateBrandTitleVisibility(targetSize: finalSize)
             self.updateCollectionInsets(targetSize: finalSize)
-            self.heroPageIndicatorView?.updateAlignment(
-                alignsTrailing: self.currentHomePostureSnapshot(overrideSize: finalSize).posture == .padLandscape
-            )
+            self.heroPageIndicatorView?.updateAlignment(self.heroPageIndicatorAlignment(for: finalSnapshot))
             self.collectionView?.collectionViewLayout.invalidateLayout()
             self.collectionView?.layoutIfNeeded()
             self.realignVisibleHeroCellsAfterWidthChange(targetWidth: finalWidth, scrollToActiveSlide: true)
+            self.refreshVisibleHeroArtworkIfAspectBucketChanged(viewportSize: finalSize)
         }
     }
 
@@ -4556,15 +4857,17 @@ public final class HomeViewController: UIViewController,
                 doubanMeta: enrichedHeroDoubanMetaById[video.id]
             )
         let isFav = isHeroVideoFavorite(video, isCurated: slideIsCurated, isPrivate: effectivePrivate)
+        let aspectSpec = currentHeroArtworkAspectSpec()
         duoSplitHeroSlideView.configure(
             video: video,
             override: seriesOverride,
             headers: slideIsCurated ? [:] : activeHeaders,
             tmdbApiKey: cachedTmdbApiKey,
             isPrivate: effectivePrivate,
-            preferPortrait: isPortraitHeroLayout,
+            preferPortrait: aspectSpec.preferPortrait,
             trailingDockInset: 0.0,
-            isFavorite: isFav
+            isFavorite: isFav,
+            targetAspectRatio: aspectSpec.targetAspectRatio
         )
         duoSplitHeroSlideView.onDominantColorResolved = { [weak self] videoId, color in
             self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
@@ -4637,12 +4940,14 @@ public final class HomeViewController: UIViewController,
         configPill.isCompactOuterMode = compactOuterPills
 
         if snapshot.isAnyDuoPosture {
-            // V23 official iOS 27.1 calibrated 6-Posture Row-1 alignment:
+            // V24 calibrated 6-Posture Row-1 alignment (`48.0pt` Wi-Fi/clock hardware grid axis):
             // - Folded Outer Portrait/Landscape (`isDuoOuter`): hide horizontal `[多仓][源管理][配置]` pills and route
-            //   them into `MarcoVerticalSideDockView` (4 buttons on outer portrait, 3 compact buttons on outer landscape);
-            //   keep Logo aligned strictly to `rowCenterY = 46/40pt` and clear of `topRowTrailingAvoidance` (`208/100pt`).
-            // - Unfolded Inner Landscape, Inner Portrait, Book & Tabletop: align Logo + `[多仓][源管理][配置]`
-            //   strictly to `43pt` with `topRowTrailingAvoidance = 156pt` (expanded by `.occlusion` union).
+            //   them into `MarcoVerticalSideDockView`; keep Logo optical midline aligned to `48.0/40.0pt` and clear
+            //   of `topRowTrailingAvoidance` (`208/100pt`).
+            // - Unfolded Inner Landscape, Inner Portrait, Book & Tabletop: align `[多仓][源管理][配置]` capsules
+            //   strictly to `48.0pt` and apply official wordmark optical centerY compensation (`+2.5pt` compact /
+            //   `+3.0pt` standard) to `leftHeaderDuoCenterYConstraint` so `MarcoMovie` optical midline matches
+            //   system `10:07` / Wi-Fi / capsules within `< 0.5pt`.
             let header = snapshot.statusHeaderGeometry
             let hideHorizontalRightPills = snapshot.isDuoOuter
 
@@ -4654,6 +4959,11 @@ public final class HomeViewController: UIViewController,
             rightPillsContainer.isUserInteractionEnabled = !hideHorizontalRightPills
 
             let targetCenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : DuoPostureLayoutMath.duoTopRowTargetCenterY(for: snapshot.metrics))
+            let logoOpticalOffset = CGFloat(DuoPostureLayoutMath.duoBrandLogoOpticalCenterYOffset(
+                isCompact: brandHeaderView.compact,
+                usesOfficialWordmark: brandHeaderView.showsWordmark
+            ))
+            let targetLogoCenterY = targetCenterY + logoOpticalOffset
             let targetLeading = CGFloat(DuoPostureLayoutMath.duoTopRowLeadingAvoidance(
                 for: snapshot.metrics,
                 safeAreaLeft: Double(physicalInsets.left)
@@ -4672,7 +4982,7 @@ public final class HomeViewController: UIViewController,
             rightPillsTrailingConstraint?.isActive = false
 
             if let c = leftHeaderDuoCenterYConstraint {
-                if abs(c.constant - targetCenterY) > 0.25 { c.constant = targetCenterY }
+                if abs(c.constant - targetLogoCenterY) > 0.25 { c.constant = targetLogoCenterY }
                 c.isActive = true
             }
             if let c = rightPillsDuoCenterYConstraint {
@@ -4957,16 +5267,27 @@ public final class HomeViewController: UIViewController,
         collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.contentInset.top), animated: animated)
     }
 
-    /// QA verification accessors confirming centered Rex Hero on iPhone/Duo or valid Apple TV+ spatial Hero on iPad,
-    /// zero bottom dissolve seam, uniform top-right pills, and borderless floating header.
+    /// QA verification accessors confirming centered Rex Hero on iPhone/unfolded Duo, left-aligned editorial
+    /// Hero on folded Duo outer portrait (`.duoOuterCompact`), or Apple TV+ spatial Hero on iPad.
     public var isHeroCenteredForTesting: Bool {
         if isDuoSplitStageActive {
             return duoSplitHeroSlideView.isEditorialCentered
         }
         if let heroCell = collectionView?.visibleCells.compactMap({ $0 as? HomeHeroSlideCell }).first {
-            return heroCell.isEditorialCentered || heroCell.isPadSpatialHeroActive
+            return heroCell.isEditorialCentered || heroCell.isPadSpatialHeroActive || heroCell.isDuoOuterLeftAlignedHeroActive
         }
         return true
+    }
+
+    public var isDuoOuterLeftAlignedHeroActiveForTesting: Bool {
+        if let heroCell = activeHeroSlideCellForTesting as? HomeHeroSlideCell {
+            return heroCell.isDuoOuterLeftAlignedHeroActive
+        }
+        return currentHomePostureSnapshot().posture == .duoOuterCompact
+    }
+
+    public var currentHeroArtworkAspectSpecForTesting: HeroArtworkAspectSpec {
+        currentHeroArtworkAspectSpec()
     }
 
     public var isPadSpatialHeroActiveForTesting: Bool {
@@ -5400,10 +5721,10 @@ public final class HomeViewController: UIViewController,
             constant: -6
         )
 
-        // V22 iPhone Duo Row-1 exact centerY + physical edge constraints (inactive by default until Duo posture activates)
-        let duoLeftCenterY = leftHeaderStack.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
+        // V24 iPhone Duo Row-1 exact centerY + physical edge constraints (calibrated 48.0pt Wi-Fi/clock axis)
+        let duoLeftCenterY = leftHeaderStack.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
         duoLeftCenterY.isActive = false
-        let duoRightCenterY = rightPillsContainer.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 38.0)
+        let duoRightCenterY = rightPillsContainer.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
         duoRightCenterY.isActive = false
         let duoLeftLeading = leftHeaderStack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20.0)
         duoLeftLeading.isActive = false
@@ -5679,23 +6000,87 @@ public final class HomeViewController: UIViewController,
         return prefs.showHeroBanner && !heroSlides.isEmpty
     }
 
-    /// Unified portrait/landscape key rule shared with Stage-1 Detail so Home -> Detail hits 0ms textless cache.
-    /// V22: `.duoInnerPortrait`, `.duoBookFolded`, and `.duoOuterCompact` ALWAYS request 2:3 UHD vertical portrait
-    /// posters / textless key art (`scaleAspectFill` direct output, ZERO widescreen 3-panel collage strips).
+    /// Computes the true rendered Hero artwork stage aspect spec (`stageW / stageH`) and aspect bucket
+    /// (`P` / `S` / `L`) for the current posture/viewport, eliminating posture-to-aspect mismatches across
+    /// Tabletop (`~1.47`), iPad portrait Home (`~1.46`), Book Home (`~0.67`), Duo inner/outer portrait
+    /// (`~0.83–1.09`), straight iPhone portrait (`~0.61`), and widescreen landscapes (`~1.8–2.7`).
+    private func currentHeroArtworkAspectSpec(forViewportSize overrideSize: CGSize? = nil) -> HeroArtworkAspectSpec {
+        let viewportSize: CGSize = {
+            if let s = overrideSize, s.width > 1.0, s.height > 1.0 {
+                return s
+            }
+            if isViewLoaded, view.bounds.width > 1.0, view.bounds.height > 1.0 {
+                return view.bounds.size
+            }
+            return UIScreen.main.bounds.size
+        }()
+        let snapshot = currentHomePostureSnapshot(overrideSize: viewportSize)
+        if snapshot.isDuoTabletop,
+           snapshot.topCinemaPaneRect.width > 120.0,
+           snapshot.topCinemaPaneRect.height > 120.0
+        {
+            return HeroArtworkAspectSpec(
+                stageWidth: Double(snapshot.topCinemaPaneRect.width),
+                stageHeight: Double(snapshot.topCinemaPaneRect.height)
+            )
+        }
+        if snapshot.isDuoBook,
+           snapshot.leadingPaneRect.width > 120.0,
+           snapshot.leadingPaneRect.height > 120.0
+        {
+            return HeroArtworkAspectSpec(
+                stageWidth: Double(snapshot.leadingPaneRect.width),
+                stageHeight: Double(snapshot.leadingPaneRect.height)
+            )
+        }
+        let stageW = max(viewportSize.width, 1.0)
+        let stageH = max(heroHeight(forViewportSize: viewportSize), 1.0)
+        return HeroArtworkAspectSpec(stageWidth: Double(stageW), stageHeight: Double(stageH))
+    }
+
+    private func heroPageIndicatorAlignment(
+        for snapshot: MarcoPostureSnapshot
+    ) -> HomeHeroPageIndicatorFooterView.AlignmentMode {
+        if snapshot.posture == .padLandscape {
+            return .trailing(36.0)
+        }
+        if snapshot.posture == .duoOuterCompact {
+            let insets = DuoPostureLayoutMath.duoOuterCompactEditorialHorizontalInsets(
+                for: snapshot.metrics,
+                safeAreaLeft: Double(physicalSafeAreaInsets.left),
+                safeAreaRight: Double(physicalSafeAreaInsets.right)
+            )
+            return .leading(CGFloat(insets.leading))
+        }
+        return .center
+    }
+
+    private func refreshVisibleHeroArtworkIfAspectBucketChanged(viewportSize: CGSize?) {
+        let spec = currentHeroArtworkAspectSpec(forViewportSize: viewportSize)
+        if isDuoSplitStageActive {
+            duoSplitHeroSlideView.refreshArtworkIfAspectBucketChanged(
+                targetAspectRatio: spec.targetAspectRatio,
+                preferPortrait: spec.preferPortrait
+            )
+        }
+        if let cv = collectionView {
+            for cell in cv.visibleCells {
+                if let heroCell = cell as? HomeHeroSlideCell {
+                    heroCell.refreshArtworkIfAspectBucketChanged(
+                        targetAspectRatio: spec.targetAspectRatio,
+                        preferPortrait: spec.preferPortrait
+                    )
+                }
+            }
+        }
+        if hasActiveHero {
+            prefetchAdjacentHeroSlides(around: activeHeroSlideIndex)
+        }
+    }
+
+    /// Unified portrait/landscape preference derived from the real rendered Hero stage aspect ratio (`HeroArtworkAspectSpec`).
     private var isPortraitHeroLayout: Bool {
-        let snapshot = currentHomePostureSnapshot()
-        if snapshot.isDuoInnerPortrait || snapshot.isDuoBook || snapshot.isDuoOuterCompact {
-            return true
-        }
-        if snapshot.posture == .padLandscape || snapshot.isDuoInnerLandscape || snapshot.isDuoOuterLandscape {
-            return false
-        }
-        let size = view.bounds.size
-        if size.width > 1 && size.height > 1 {
-            return size.width <= size.height
-        }
-        let screen = UIScreen.main.bounds.size
-        return screen.width <= screen.height
+        currentHeroArtworkAspectSpec().preferPortrait
     }
 
     /// Rebuilds the 3 fixed uniform top-right glass pills (`多仓`, `源管理`, `配置`) on state or trait changes (NEVER called per-frame during scroll!).
@@ -6586,15 +6971,17 @@ public final class HomeViewController: UIViewController,
                         doubanMeta: self.enrichedHeroDoubanMetaById[video.id]
                     )
                 let isFav = self.isHeroVideoFavorite(video, isCurated: slideIsCurated, isPrivate: effectivePrivate)
+                let aspectSpec = self.currentHeroArtworkAspectSpec()
                 cell.configure(
                     video: video,
                     override: seriesOverride,
                     headers: slideIsCurated ? [:] : activeHeaders,
                     tmdbApiKey: self.cachedTmdbApiKey,
                     isPrivate: effectivePrivate,
-                    preferPortrait: self.isPortraitHeroLayout,
+                    preferPortrait: aspectSpec.preferPortrait,
                     trailingDockInset: self.view.safeAreaInsets.right,
-                    isFavorite: isFav
+                    isFavorite: isFav,
+                    targetAspectRatio: aspectSpec.targetAspectRatio
                 )
                 let heroWidth = max(self.lastHeroPageWidth, collectionView.bounds.width, 1.0)
                 let initialRel: CGFloat
@@ -6887,7 +7274,7 @@ public final class HomeViewController: UIViewController,
                     numberOfPages: self.heroSlides.count,
                     currentPage: self.activeHeroSlideIndex,
                     useLightInk: useLight,
-                    alignsTrailing: self.currentHomePostureSnapshot().posture == .padLandscape
+                    alignment: self.heroPageIndicatorAlignment(for: self.currentHomePostureSnapshot())
                 )
                 footer.applyInkFadeProgress(self.currentBackdropFadeProgress, traitCollection: self.traitCollection)
                 footer.onPageSelected = { [weak self] page in
@@ -7249,7 +7636,8 @@ public final class HomeViewController: UIViewController,
         lastPrefetchedHeroVersion = heroDataVersion
 
         let isPrivateSite = store.activeSite?.isEffectivelyPrivate ?? false
-        let preferPortrait = isPortraitHeroLayout
+        let aspectSpec = currentHeroArtworkAspectSpec()
+        let preferPortrait = aspectSpec.preferPortrait
         let tmdbKey = cachedTmdbApiKey
         var prefetchedIndices = Set<Int>([index])
 
@@ -7281,7 +7669,8 @@ public final class HomeViewController: UIViewController,
                 videoTag: item.tag,
                 hasOriginalPoster: !trimmedPoster.isEmpty,
                 wantMotionComic: animeDecision.isMotionComic,
-                isAnime: animeDecision.isAnime
+                isAnime: animeDecision.isAnime,
+                targetAspectRatio: aspectSpec.targetAspectRatio
             )
         }
     }
@@ -7581,8 +7970,9 @@ public final class HomeViewController: UIViewController,
         updateCollectionInsets()
         updateBrandTitleVisibility()
         updateFloatingHeaderControls()
-        heroPageIndicatorView?.updateAlignment(alignsTrailing: currentHomePostureSnapshot().posture == .padLandscape)
+        heroPageIndicatorView?.updateAlignment(heroPageIndicatorAlignment(for: currentHomePostureSnapshot()))
         realignVisibleHeroCellsAfterWidthChange(targetWidth: width, scrollToActiveSlide: false)
+        refreshVisibleHeroArtworkIfAspectBucketChanged(viewportSize: nil)
         collectionView?.collectionViewLayout.invalidateLayout()
         view.setNeedsLayout()
     }
@@ -8385,7 +8775,8 @@ public final class HomeViewController: UIViewController,
         heroPageIndicatorView?.configure(
             numberOfPages: heroSlides.count,
             currentPage: activeHeroSlideIndex,
-            useLightInk: currentBackdropFadeProgress < 0.55
+            useLightInk: currentBackdropFadeProgress < 0.55,
+            alignment: heroPageIndicatorAlignment(for: currentHomePostureSnapshot())
         )
         heroPageIndicatorView?.applyInkFadeProgress(currentBackdropFadeProgress, traitCollection: traitCollection)
         restartHeroAutoScrollTimer()

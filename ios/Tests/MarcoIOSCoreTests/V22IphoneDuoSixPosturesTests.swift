@@ -42,10 +42,10 @@ final class V22IphoneDuoSixPosturesTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(metrics.verticalSideDockTopClearance, 182.0)
         XCTAssertGreaterThanOrEqual(metrics.verticalSideDockRect.minY, 182.0)
 
-        // V23 calibrated Row-1 centerY = 46pt; trailing avoidance = 208pt -> left safe zone = 482 - 208 = 274pt
-        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 46.0, accuracy: 1e-6)
+        // V24 calibrated Row-1 centerY = 48.0pt; trailing avoidance = 208pt -> left safe zone = 482 - 208 = 274pt
+        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 48.0, accuracy: 1e-6)
         let row1Top = DuoPostureLayoutMath.duoTopRowPhysicalTop(for: metrics, safeAreaTop: 0.0, controlHeight: 34.0)
-        XCTAssertEqual(row1Top + 17.0, 46.0, accuracy: 1e-6)
+        XCTAssertEqual(row1Top + 17.0, 48.0, accuracy: 1e-6)
         let trailingAvoid = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics, safeAreaRight: 84.0)
         XCTAssertEqual(trailingAvoid, 208.0, accuracy: 1e-6)
         XCTAssertEqual(482.0 - trailingAvoid, DuoPostureLayoutMath.duoOuterPortraitSafeZoneMaxWidth, accuracy: 1e-6)
@@ -209,10 +209,10 @@ final class V22IphoneDuoSixPosturesTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(metrics.verticalSideDockTopClearance, 136.0)
             XCTAssertGreaterThanOrEqual(metrics.verticalSideDockRect.minY, 136.0)
 
-            // V23 calibrated Row-1 centerY = 43pt; right avoidance = 156pt
-            XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 43.0, accuracy: 1e-6)
+            // V24 calibrated Row-1 centerY = 48.0pt; right avoidance = 156pt
+            XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 48.0, accuracy: 1e-6)
             let row1Top = DuoPostureLayoutMath.duoTopRowPhysicalTop(for: metrics, safeAreaTop: 0.0, controlHeight: 40.0)
-            XCTAssertEqual(row1Top + 20.0, 43.0, accuracy: 1e-6)
+            XCTAssertEqual(row1Top + 20.0, 48.0, accuracy: 1e-6)
             XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics, safeAreaRight: safeRight), 156.0, accuracy: 1e-6)
 
             // Non-double-indented content inset equals exact 100pt physical clearance
@@ -266,10 +266,10 @@ final class V22IphoneDuoSixPosturesTests: XCTestCase {
         XCTAssertEqual(metrics.contentRightInsetForVerticalDock, 0.0, accuracy: 1e-6)
         XCTAssertEqual(metrics.contentLeftInsetForVerticalDock, 0.0, accuracy: 1e-6)
 
-        // V23 calibrated Row-1 centerY = 43pt; right avoidance = 156pt
-        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 43.0, accuracy: 1e-6)
+        // V24 calibrated Row-1 centerY = 48.0pt; right avoidance = 156pt
+        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 48.0, accuracy: 1e-6)
         let row1Top = DuoPostureLayoutMath.duoTopRowPhysicalTop(for: metrics, safeAreaTop: 32.0, controlHeight: 40.0)
-        XCTAssertEqual(row1Top + 20.0, 43.0, accuracy: 1e-6)
+        XCTAssertEqual(row1Top + 20.0, 48.0, accuracy: 1e-6)
         XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics), 156.0, accuracy: 1e-6)
         XCTAssertEqual(DuoPostureLayoutMath.duoInnerPortraitBottomDockMaxWidth, 430.0, accuracy: 1e-6)
     }
@@ -322,8 +322,8 @@ final class V22IphoneDuoSixPosturesTests: XCTestCase {
             XCTAssertFalse(metrics.singlePaneModalRect.intersects(metrics.hingeOcclusionRect))
             XCTAssertGreaterThanOrEqual(metrics.singlePaneModalRect.minY, 495.0)
 
-            // V23 calibrated Row-1 centerY = 43pt, right avoidance = 156pt
-            XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 43.0, accuracy: 1e-6)
+            // V24 calibrated Row-1 centerY = 48.0pt, right avoidance = 156pt
+            XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 48.0, accuracy: 1e-6)
             XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics), 156.0, accuracy: 1e-6)
 
             // Subtitles lifted strictly into top showcase pane >= 16pt above y=455
@@ -384,7 +384,7 @@ final class V22IphoneDuoSixPosturesTests: XCTestCase {
         XCTAssertEqual(metrics.verticalSideDockRect.width, 56.0, accuracy: 1e-6)
         XCTAssertEqual(951.0 - metrics.verticalSideDockRect.midX, 48.0, accuracy: 1e-6)
         XCTAssertGreaterThanOrEqual(metrics.verticalSideDockRect.minY, 136.0)
-        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 43.0, accuracy: 1e-6)
+        XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTargetCenterY(for: metrics), 48.0, accuracy: 1e-6)
         XCTAssertEqual(DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: metrics, safeAreaRight: 84.0), 156.0, accuracy: 1e-6)
 
         // Mirrored leading-edge Book posture

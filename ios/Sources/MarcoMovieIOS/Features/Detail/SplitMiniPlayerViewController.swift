@@ -1557,12 +1557,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
         applyDuoPostureLayoutIfNeeded(for: snapshot)
 
-        // V23 Full 6-Posture Duo Row-1 floating `<` Back alignment (`46pt` outer portrait, `40pt` outer landscape, `43pt` inner & hover).
+        // V24 Full 6-Posture Duo Row-1 floating `<` Back alignment (`48.0pt` Wi-Fi/clock axis, `40.0pt` outer landscape).
         if snapshot.isAnyDuoPosture {
             let header = snapshot.statusHeaderGeometry
             floatingBackTopConstraint?.isActive = false
             floatingBackLeadingConstraint?.isActive = false
-            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0))
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
             let leadX = max(20.0, CGFloat(header.topRowLeadingAvoidance))
             let backSize = CGFloat(header.leadingBackButtonSize)
             if let w = floatingBackWidthConstraint, abs(w.constant - backSize) > 0.5 { w.constant = backSize }
@@ -1623,7 +1623,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
 
         let rightTopPad: CGFloat = (snapshot.isDuoBook || snapshot.isDuoInnerLandscape)
-            ? max(CGFloat(snapshot.statusHeaderGeometry.contentBelowStatusMinY), 74.0)
+            ? max(CGFloat(snapshot.statusHeaderGeometry.contentBelowStatusMinY), 78.0)
             : (view.safeAreaInsets.top + 12.0)
         if abs(duoRightScrollView.contentInset.top - rightTopPad) > 0.5
             || abs(duoRightScrollView.contentInset.bottom - bottomPad) > 0.5
@@ -2036,7 +2036,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let backTop = floatingBackGlass.topAnchor.constraint(equalTo: miniPlayerOverlayControlsView.topAnchor, constant: 10)
         backTop.priority = .defaultHigh
         let backLeading = floatingBackGlass.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.safeAreaLayoutGuide.leadingAnchor, constant: 12)
-        let backDuoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: miniPlayerOverlayControlsView.topAnchor, constant: 38.0)
+        let backDuoCenterY = floatingBackGlass.centerYAnchor.constraint(equalTo: miniPlayerOverlayControlsView.topAnchor, constant: 48.0)
         backDuoCenterY.priority = .defaultHigh
         let backDuoLeading = floatingBackGlass.leadingAnchor.constraint(equalTo: miniPlayerOverlayControlsView.leadingAnchor, constant: 16.0)
         floatingBackTopConstraint = backTop

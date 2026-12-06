@@ -48,8 +48,8 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
             let info = Bundle.main.infoDictionary
             let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedVer = (ver?.isEmpty == false) ? ver! : "0.8.4"
-            let resolvedBuild = (build?.isEmpty == false) ? build! : "111"
+            let resolvedVer = (ver?.isEmpty == false) ? ver! : "0.8.5"
+            let resolvedBuild = (build?.isEmpty == false) ? build! : "112"
             return "版本 \(resolvedVer) (\(resolvedBuild))、更新与数据迁移"
         }
     }
@@ -821,12 +821,12 @@ public final class SettingsSplitViewController: UIViewController,
             inlineSearchBar.trailingAnchor.constraint(equalTo: guide.trailingAnchor, constant: -12),
         ]
 
-        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 46.0)
+        let duoCY = inlineHeaderView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 48.0)
         let duoHeaderH = inlineHeaderView.heightAnchor.constraint(equalToConstant: 54.0)
         duoHeaderH.priority = UILayoutPriority(999)
         let duoLead = inlineHeaderView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16.0)
         let duoTrail = inlineHeaderView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -156.0)
-        let duoSearchTop = inlineSearchBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 86.0)
+        let duoSearchTop = inlineSearchBar.topAnchor.constraint(equalTo: view.topAnchor, constant: 88.0)
         let duoSearchLead = inlineSearchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12.0)
         let duoSearchTrail = inlineSearchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -100.0)
         duoHeaderCenterYConstraint = duoCY
@@ -906,10 +906,10 @@ public final class SettingsSplitViewController: UIViewController,
             detailContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ]
 
-        // V22/V23 Duo Book (Vertical crease x=455..495pt: left 0..455pt categories, empty 40pt crease, right detail top >= 74pt clearing status bar & camera)
+        // V22/V24 Duo Book (Vertical crease x=455..495pt: left 0..455pt categories, empty 40pt crease, right detail top >= 78pt clearing status bar & camera)
         let bookMasterLead = masterTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
         let bookMasterW = masterTableView.widthAnchor.constraint(equalToConstant: 455.0)
-        let bookDetailTop = detailContainerView.topAnchor.constraint(equalTo: view.topAnchor, constant: 74.0)
+        let bookDetailTop = detailContainerView.topAnchor.constraint(equalTo: view.topAnchor, constant: 78.0)
         let bookDetailLead = detailContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 495.0)
         let bookDetailTrail = detailContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -84.0)
         duoBookMasterLeadingConstraint = bookMasterLead
@@ -929,11 +929,11 @@ public final class SettingsSplitViewController: UIViewController,
             detailContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ]
 
-        // V22/V23 Duo Inner Landscape (Two-column master-detail with dock clearance, right pane top >= 74pt clearing status/camera band)
+        // V22/V24 Duo Inner Landscape (Two-column master-detail with dock clearance, right pane top >= 78pt clearing status/camera band)
         let innerMasterLead = masterTableView.leadingAnchor.constraint(equalTo: view.leadingAnchor)
         let innerMasterW = masterTableView.widthAnchor.constraint(equalToConstant: 290.0)
-        let innerDividerTop = verticalDivider.topAnchor.constraint(equalTo: view.topAnchor, constant: 74.0)
-        let innerDetailTop = detailContainerView.topAnchor.constraint(equalTo: view.topAnchor, constant: 74.0)
+        let innerDividerTop = verticalDivider.topAnchor.constraint(equalTo: view.topAnchor, constant: 78.0)
+        let innerDetailTop = detailContainerView.topAnchor.constraint(equalTo: view.topAnchor, constant: 78.0)
         let innerDetailTrail = detailContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -84.0)
         duoInnerMasterLeadingConstraint = innerMasterLead
         duoInnerMasterWidthConstraint = innerMasterW
@@ -984,7 +984,7 @@ public final class SettingsSplitViewController: UIViewController,
             let dockGap = CGFloat(DuoPostureLayoutMath.defaultVerticalDockContentGap)
             let totalW = snapshot.bounds.width > 1 ? snapshot.bounds.width : max(view.bounds.width, 1.0)
             let headerGeo = snapshot.statusHeaderGeometry
-            let row1CenterY = headerGeo.rowCenterY > 0 ? CGFloat(headerGeo.rowCenterY) : (snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 43.0)
+            let row1CenterY = headerGeo.rowCenterY > 0 ? CGFloat(headerGeo.rowCenterY) : (snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0)
             let headerBandH = max(44.0, CGFloat(headerGeo.statusBandHeight))
             let searchTopY = max(CGFloat(headerGeo.contentBelowStatusMinY), row1CenterY + headerBandH * 0.5 + 8.0)
 
@@ -1039,7 +1039,7 @@ public final class SettingsSplitViewController: UIViewController,
                 let trailRect = snapshot.trailingPaneRect
                 let leftTrailingInset = max(16.0, totalW - leadRect.maxX + 12.0)
                 let leftLeadInset = max(16.0, leadRect.minX + 16.0)
-                let rightDetailTop = max(searchTopY, 74.0)
+                let rightDetailTop = max(searchTopY, 78.0)
 
                 duoHeaderLeadingConstraint?.constant = leftLeadInset
                 duoHeaderTrailingConstraint?.constant = -leftTrailingInset
@@ -1073,7 +1073,7 @@ public final class SettingsSplitViewController: UIViewController,
                 let dockLeftBand: CGFloat = isLeadingDock ? max(physSafeLeft, dockBand) : 0.0
                 let dockRightBand: CGFloat = isLeadingDock ? 0.0 : max(physSafeRight, dockBand)
                 let masterW: CGFloat = min(310.0, max(250.0, floor((totalW - dockLeftBand - dockRightBand) * 0.34)))
-                let rightDetailTop = max(searchTopY, 74.0)
+                let rightDetailTop = max(searchTopY, 78.0)
 
                 let headerLead = isLeadingDock ? (dockLeftBand + dockGap) : 16.0
                 let masterRightInset = max(16.0, totalW - (dockLeftBand + masterW) + 12.0)
@@ -1229,7 +1229,7 @@ public final class SettingsSplitViewController: UIViewController,
         case .about:
             let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (ver?.isEmpty == false) ? ver! : "0.8.4"
+            return (ver?.isEmpty == false) ? ver! : "0.8.5"
         }
     }
 

@@ -26,6 +26,98 @@ public enum TmdbHostKind: String, Sendable {
     }
 }
 
+/// Three-way Hero stage aspect bucket driving smart artwork matching, quality gating, and `P/S/L` cache isolation:
+/// - `.portrait`:   `aspectRatio < 0.82`   (tall iPhone portrait, Duo Book Home left pane) -> cache key `"P"`
+/// - `.nearSquare`: `0.82...1.22`          (Duo outer/inner portrait `0.90–0.99`, Duo Book detail `~1.08–1.10`) -> cache key `"S"`
+/// - `.landscape`:  `aspectRatio > 1.22`   (iPad portrait/landscape Hero `1.46–2.06`, Tabletop `1.47–1.49`, Duo landscapes) -> cache key `"L"`
+public enum HeroArtworkAspectBucket: String, CaseIterable, Hashable, Sendable {
+    case portrait = "P"
+    case nearSquare = "S"
+    case landscape = "L"
+
+    public static let portraitUpperBound: Double = 0.82
+    public static let landscapeLowerBound: Double = 1.22
+
+    /// Short canonical cache-key token (`"P"`, `"S"`, or `"L"`).
+    public var cacheKeyToken: String { rawValue }
+
+    /// Canonical fallback aspect ratio for each bucket when an exact stage ratio is unavailable.
+    public var canonicalTargetAspectRatio: Double {
+        switch self {
+        case .portrait:
+            return 2.0 / 3.0
+        case .nearSquare:
+            return 1.0
+        case .landscape:
+            return 16.0 / 9.0
+        }
+    }
+
+    public static func classify(aspectRatio: Double) -> HeroArtworkAspectBucket {
+        guard aspectRatio.isFinite, aspectRatio > 0.0 else {
+            return .portrait
+        }
+        if aspectRatio < portraitUpperBound {
+            return .portrait
+        }
+        if aspectRatio > landscapeLowerBound {
+            return .landscape
+        }
+        return .nearSquare
+    }
+
+    /// Symmetric logarithmic aspect-fill crop loss `abs(log(imageAspect / targetAspect))`.
+    /// Zero indicates an exact ratio match; smaller values produce less edge cropping under `.scaleAspectFill`.
+    public static func logarithmicCropLoss(imageAspect: Double, targetAspect: Double) -> Double {
+        guard imageAspect.isFinite, imageAspect > 0.0,
+              targetAspect.isFinite, targetAspect > 0.0
+        else {
+            return Double.greatestFiniteMagnitude
+        }
+        return abs(log(imageAspect / targetAspect))
+    }
+}
+
+/// Real Hero rendering stage aspect specification derived from actual `(stageWidth, stageHeight)`.
+public struct HeroArtworkAspectSpec: Equatable, Hashable, Sendable {
+    public let stageWidth: Double
+    public let stageHeight: Double
+    public let targetAspectRatio: Double
+    public let bucket: HeroArtworkAspectBucket
+
+    /// Compatibility boolean projection (`true` for `.portrait` or portrait-leaning `.nearSquare`, `false` for `.landscape`).
+    public var preferPortrait: Bool {
+        switch bucket {
+        case .portrait:
+            return true
+        case .landscape:
+            return false
+        case .nearSquare:
+            return targetAspectRatio <= 1.0
+        }
+    }
+
+    public init(stageWidth: Double, stageHeight: Double) {
+        let w = (stageWidth.isFinite && stageWidth > 0.0) ? stageWidth : 390.0
+        let h = (stageHeight.isFinite && stageHeight > 0.0) ? stageHeight : 585.0
+        let ratio = min(max(w / h, 0.25), 4.0)
+        self.stageWidth = w
+        self.stageHeight = h
+        self.targetAspectRatio = ratio
+        self.bucket = HeroArtworkAspectBucket.classify(aspectRatio: ratio)
+    }
+
+    public init(targetAspectRatio: Double) {
+        let clamped = (targetAspectRatio.isFinite && targetAspectRatio > 0.0)
+            ? min(max(targetAspectRatio, 0.25), 4.0)
+            : (2.0 / 3.0)
+        self.stageWidth = clamped
+        self.stageHeight = 1.0
+        self.targetAspectRatio = clamped
+        self.bucket = HeroArtworkAspectBucket.classify(aspectRatio: clamped)
+    }
+}
+
 /// Coordinates TMDB API and image requests with:
 /// - Optional user-configured reverse-proxy mirrors (`tmdbApiMirror` / `tmdbImageMirror`)
 /// - 2.6s direct probe timeout + bounded DoH direct-IP & official `api.tmdb.org` fallback before tripping breaker
@@ -2519,40 +2611,60 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
     }
 
     /// Pure, deterministic selector for clean textless TMDB key-art (`posters` & `backdrops`)
-    /// with strict orientation gating:
+    /// with V24 display-stage aspect-ratio matching (`HeroArtworkAspectBucket` + logarithmic crop loss):
+    /// - When `targetAspectRatio` is `nil`: preserves strict legacy orientation gating (`.portrait` -> `posters[]`
+    ///   ONLY; `.landscape` -> `backdrops[]` with `aspect >= 1.35` ONLY).
+    /// - When `targetAspectRatio` is provided:
+    ///   - `.portrait` (`< 0.82`): selects from `posters[]` scored by `abs(log(imgAspect / targetAspect))`.
+    ///   - `.nearSquare` (`0.82...1.22`, e.g. Duo outer/inner portrait `0.90–0.98`, Book detail `1.10`): evaluates
+    ///     combined `posters[]` + `backdrops[]` (`0.55...2.0` aspect) by `abs(log(imgAspect / targetAspect))`,
+    ///     naturally preferring `1:1` / `4:5` / `4:3` or least-cropped covers while keeping textless first.
+    ///   - `.landscape` (`> 1.22`, e.g. iPad portrait `1.46`, Tabletop `1.47`, landscape stages): selects from
+    ///     `backdrops[]` (`aspect >= 1.25`) scored by `abs(log(imgAspect / targetAspect))`.
     /// - When `preferPortrait == true && requirePureTextlessPortrait == true`: ONLY selects entries
     ///   in `posters[]` where `iso_639_1` is `nil`/`NSNull`/empty (pure textless) AND
     ///   `Double(height) >= Double(width) * 1.12` (never returns text-bearing posters or landscape stills).
-    /// - When `preferPortrait == true && preferAnime == true && requirePureTextlessPortrait == false`:
-    ///   ranks portrait posters strictly by anime language priority `zh/zh-*/cn` (4) > `ja/ja-*` (3) >
-    ///   `null/xx`/textless (2) > `en/en-*` (1) > other (0), breaking ties by resolution/aspect/vote score.
-    /// - When `preferPortrait == true && preferAnime == false && requirePureTextlessPortrait == false`:
-    ///   strictly selects portrait posters (`textlessPosters` -> `taggedPosters` ordered by `zh`/`cn` -> `en` -> other),
-    ///   NEVER falling back to horizontal backdrops.
-    /// - When `preferPortrait == false`: strictly selects landscape backdrops (`textlessBackdrops` ->
-    ///   `taggedBackdrops`), NEVER falling back to portrait posters.
     public static func selectBestTextlessKeyArtPath(
         fromImagesJson root: [String: Any],
         preferPortrait: Bool,
         requirePureTextlessPortrait: Bool = false,
-        preferAnime: Bool = false
+        preferAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) -> String? {
         let rawPosters = (root["posters"] as? [[String: Any]]) ?? []
         let rawBackdrops = (root["backdrops"] as? [[String: Any]]) ?? []
 
-        let posterCandidates = extractKeyArtCandidates(from: rawPosters, isBackdrop: false)
-        let backdropCandidates = extractKeyArtCandidates(from: rawBackdrops, isBackdrop: true)
+        let hasExplicitAspect = (targetAspectRatio != nil && targetAspectRatio!.isFinite && targetAspectRatio! > 0.0)
+        let resolvedBucket: HeroArtworkAspectBucket = hasExplicitAspect
+            ? HeroArtworkAspectBucket.classify(aspectRatio: targetAspectRatio!)
+            : (preferPortrait ? .portrait : .landscape)
+        let resolvedTargetAspect: Double = hasExplicitAspect
+            ? min(max(targetAspectRatio!, 0.25), 4.0)
+            : (preferPortrait ? (2.0 / 3.0) : (16.0 / 9.0))
 
-        let textlessPosters = posterCandidates.filter { $0.isTextless }
-        let textlessBackdrops = backdropCandidates.filter { $0.isTextless }
-        let taggedPosters = posterCandidates.filter { !$0.isTextless }
-        let taggedBackdrops = backdropCandidates.filter { !$0.isTextless }
+        if preferPortrait && requirePureTextlessPortrait {
+            let posterCandidates = extractKeyArtCandidates(
+                from: rawPosters,
+                isBackdrop: false,
+                targetAspect: resolvedTargetAspect,
+                allowNearSquareRange: false,
+                minLandscapeAspect: 1.35
+            )
+            let strictTextlessPosters = posterCandidates.filter { $0.isTextless && $0.isStrictPortraitAspect }
+            return pickHighestQualityCandidate(in: strictTextlessPosters)?.filePath
+        }
 
-        if preferPortrait {
-            if requirePureTextlessPortrait {
-                let strictTextlessPosters = textlessPosters.filter { $0.isStrictPortraitAspect }
-                return pickHighestQualityCandidate(in: strictTextlessPosters)?.filePath
-            }
+        switch resolvedBucket {
+        case .portrait:
+            let posterCandidates = extractKeyArtCandidates(
+                from: rawPosters,
+                isBackdrop: false,
+                targetAspect: resolvedTargetAspect,
+                allowNearSquareRange: false,
+                minLandscapeAspect: 1.35
+            )
+            let textlessPosters = posterCandidates.filter { $0.isTextless }
+            let taggedPosters = posterCandidates.filter { !$0.isTextless }
             if preferAnime {
                 return pickBestAnimeCandidate(in: posterCandidates)?.filePath
             }
@@ -2563,7 +2675,40 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
                 return best.filePath
             }
             return nil
-        } else {
+
+        case .nearSquare:
+            let combinedEntries = rawPosters + rawBackdrops
+            let nearSquareCandidates = extractKeyArtCandidates(
+                from: combinedEntries,
+                isBackdrop: false,
+                targetAspect: resolvedTargetAspect,
+                allowNearSquareRange: true,
+                minLandscapeAspect: 1.25
+            )
+            let textlessAll = nearSquareCandidates.filter { $0.isTextless }
+            let taggedAll = nearSquareCandidates.filter { !$0.isTextless }
+            if preferAnime {
+                return pickBestAnimeCandidate(in: nearSquareCandidates)?.filePath
+            }
+            if let best = pickHighestQualityCandidate(in: textlessAll) {
+                return best.filePath
+            }
+            if let best = pickBestTaggedCandidate(in: taggedAll) {
+                return best.filePath
+            }
+            return nil
+
+        case .landscape:
+            let minLandscape = hasExplicitAspect ? 1.25 : 1.35
+            let backdropCandidates = extractKeyArtCandidates(
+                from: rawBackdrops,
+                isBackdrop: true,
+                targetAspect: resolvedTargetAspect,
+                allowNearSquareRange: false,
+                minLandscapeAspect: minLandscape
+            )
+            let textlessBackdrops = backdropCandidates.filter { $0.isTextless }
+            let taggedBackdrops = backdropCandidates.filter { !$0.isTextless }
             if let best = pickHighestQualityCandidate(in: textlessBackdrops) {
                 return best.filePath
             }
@@ -2591,7 +2736,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         apiKey: String,
         session: URLSession,
         storage: IOSStorageManager = .shared,
-        preferAnime: Bool = false
+        preferAnime: Bool = false,
+        targetAspectRatio: Double? = nil
     ) async -> String? {
         if Task.isCancelled { return nil }
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2618,7 +2764,8 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             fromImagesJson: imagesRoot,
             preferPortrait: preferPortrait,
             requirePureTextlessPortrait: requirePureTextlessPortrait,
-            preferAnime: preferAnime
+            preferAnime: preferAnime,
+            targetAspectRatio: targetAspectRatio
         ) else {
             return nil
         }
@@ -2688,9 +2835,11 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
     private static func extractKeyArtCandidates(
         from entries: [[String: Any]],
-        isBackdrop: Bool
+        isBackdrop: Bool,
+        targetAspect: Double,
+        allowNearSquareRange: Bool,
+        minLandscapeAspect: Double
     ) -> [KeyArtCandidate] {
-        let targetAspect: Double = isBackdrop ? (16.0 / 9.0) : (2.0 / 3.0)
         let pixelCap: Double = 4_000_000.0
         var seen = Set<String>()
         var out: [KeyArtCandidate] = []
@@ -2712,13 +2861,24 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             let height = max(0, (entry["height"] as? NSNumber)?.intValue ?? 0)
             let explicitAspect = (entry["aspect_ratio"] as? NSNumber)?.doubleValue ?? 0.0
 
-            // Strict orientation filter whenever geometry metadata is provided:
-            // Backdrops MUST satisfy widescreen landscape ratio `width >= height * 1.35`.
-            if isBackdrop {
+            let computedAspect: Double
+            if explicitAspect > 0.0 {
+                computedAspect = explicitAspect
+            } else if width > 0 && height > 0 {
+                computedAspect = Double(width) / Double(height)
+            } else {
+                computedAspect = 0.0
+            }
+
+            if allowNearSquareRange {
+                if computedAspect > 0.0 {
+                    guard computedAspect >= 0.55 && computedAspect <= 2.0 else { continue }
+                }
+            } else if isBackdrop {
                 if width > 0 && height > 0 {
-                    guard Double(width) >= Double(height) * 1.35 else { continue }
+                    guard Double(width) >= Double(height) * minLandscapeAspect else { continue }
                 } else if explicitAspect > 0.0 {
-                    guard explicitAspect >= 1.35 else { continue }
+                    guard explicitAspect >= minLandscapeAspect else { continue }
                 }
             } else {
                 if width > 0 && height > 0 {
@@ -2741,28 +2901,22 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
 
             let pixels = Double(width) * Double(height)
             let cappedPixels = min(pixels, pixelCap)
-            let resolutionScore: Double = (cappedPixels / pixelCap) * 40.0
-
-            let computedAspect: Double
-            if explicitAspect > 0.0 {
-                computedAspect = explicitAspect
-            } else if width > 0 && height > 0 {
-                computedAspect = Double(width) / Double(height)
-            } else {
-                computedAspect = 0.0
-            }
+            let resolutionScore: Double = (cappedPixels / pixelCap) * 35.0
 
             let aspectScore: Double
             if computedAspect > 0.0 {
-                let aspectDiff = abs(computedAspect - targetAspect)
-                aspectScore = max(0.0, 25.0 - aspectDiff * 35.0)
+                let cropLoss = HeroArtworkAspectBucket.logarithmicCropLoss(
+                    imageAspect: computedAspect,
+                    targetAspect: targetAspect
+                )
+                aspectScore = max(0.0, 55.0 - cropLoss * 75.0)
             } else {
                 aspectScore = 0.0
             }
 
             let rawVoteAvg = (entry["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
             let clampedVoteAvg = min(max(rawVoteAvg, 0.0), 10.0)
-            let voteAvgScore: Double = clampedVoteAvg * 2.5
+            let voteAvgScore: Double = clampedVoteAvg * 2.0
 
             let rawVoteCount = max(0, (entry["vote_count"] as? NSNumber)?.intValue ?? 0)
             let voteCountScore: Double = min(log10(Double(rawVoteCount) + 1.0) * 6.0, 12.0)

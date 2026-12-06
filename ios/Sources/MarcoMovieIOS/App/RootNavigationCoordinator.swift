@@ -227,6 +227,16 @@ public final class RootNavigationCoordinator: UIViewController,
     private var isHandlingPostureNotification = false
     private var hasScheduledTabPrewarm = false
 
+    // V24 rotation-transition debounce guard: prevents mid-rotation orientation-policy feedback loops
+    // and converges `applyPostureChrome` + `.marcoDevicePostureDidChange` to strictly once in
+    // `alongsideTransition` + once in `completion`.
+    private var isRotationTransitionInFlight = false
+    private var pendingRotationTransitionCount = 0
+    private var pendingOrientationPolicyRefreshAfterTransition = false
+    private var rotationTransitionTargetSize: CGSize?
+    private var rotationTransitionTargetTraits: UITraitCollection?
+    private var hasDispatchedRotationAlongsideApply = false
+
     // Persistent cached root pages (NEVER wiped across posture or orientation transitions)
     private var cachedControllers: [AppSection: UIViewController] = [:]
 
@@ -268,6 +278,10 @@ public final class RootNavigationCoordinator: UIViewController,
         activeSection
     }
 
+    public var isRotationTransitionInFlightForTesting: Bool {
+        isRotationTransitionInFlight
+    }
+
     // MARK: - Lifecycle
 
     deinit {
@@ -288,6 +302,7 @@ public final class RootNavigationCoordinator: UIViewController,
                     UITraitUserInterfaceIdiom.self,
                 ]
             ) { (self: RootNavigationCoordinator, _: UITraitCollection) in
+                guard !self.isRotationTransitionInFlight else { return }
                 self.applyPostureChrome(overrideSize: nil, traits: self.traitCollection, animated: false, force: true)
             }
         }
@@ -312,6 +327,7 @@ public final class RootNavigationCoordinator: UIViewController,
 
     public override func viewSafeAreaInsetsDidChange() {
         super.viewSafeAreaInsetsDidChange()
+        guard !isRotationTransitionInFlight else { return }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: false)
     }
 
@@ -324,13 +340,14 @@ public final class RootNavigationCoordinator: UIViewController,
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        // Live re-query on every layout pass (never skips due to cached empty reservedRegions).
+        guard !isRotationTransitionInFlight else { return }
+        // Live re-query on every settled layout pass (never skips due to cached empty reservedRegions).
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: false)
     }
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
-        guard isViewLoaded else { return }
+        guard isViewLoaded, !isRotationTransitionInFlight else { return }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
     }
 
@@ -340,15 +357,11 @@ public final class RootNavigationCoordinator: UIViewController,
     ) {
         super.willTransition(to: newCollection, with: coordinator)
         guard isViewLoaded else { return }
-        suppressNonDraggingScrollCollapseUntil = CACurrentMediaTime() + 0.65
-        coordinator.animate(alongsideTransition: { [weak self] _ in
-            guard let self = self, self.isViewLoaded else { return }
-            self.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
-            self.view.layoutIfNeeded()
-        }) { [weak self] _ in
-            guard let self = self, self.isViewLoaded else { return }
-            self.applyPostureChrome(overrideSize: nil, traits: newCollection, animated: false, force: true)
-        }
+        beginCoalescedRotationTransition(
+            targetSize: nil,
+            targetTraits: newCollection,
+            coordinator: coordinator
+        )
     }
 
     public override func viewWillTransition(
@@ -357,19 +370,60 @@ public final class RootNavigationCoordinator: UIViewController,
     ) {
         super.viewWillTransition(to: size, with: coordinator)
         guard isViewLoaded else { return }
+        beginCoalescedRotationTransition(
+            targetSize: size,
+            targetTraits: nil,
+            coordinator: coordinator
+        )
+    }
+
+    private func beginCoalescedRotationTransition(
+        targetSize: CGSize?,
+        targetTraits: UITraitCollection?,
+        coordinator: UIViewControllerTransitionCoordinator
+    ) {
+        if let targetSize, targetSize.width > 0, targetSize.height > 0 {
+            rotationTransitionTargetSize = targetSize
+        }
+        if let targetTraits {
+            rotationTransitionTargetTraits = targetTraits
+        }
         suppressNonDraggingScrollCollapseUntil = CACurrentMediaTime() + 0.65
+
+        let isFirstRegistration = !isRotationTransitionInFlight
+        isRotationTransitionInFlight = true
+        pendingRotationTransitionCount += 1
+        if isFirstRegistration {
+            hasDispatchedRotationAlongsideApply = false
+        }
+
         coordinator.animate(alongsideTransition: { [weak self] _ in
             guard let self = self, self.isViewLoaded else { return }
-            self.applyPostureChrome(overrideSize: size, traits: self.traitCollection, animated: false, force: true)
+            guard !self.hasDispatchedRotationAlongsideApply else { return }
+            self.hasDispatchedRotationAlongsideApply = true
+            let effectiveSize = self.rotationTransitionTargetSize
+            let effectiveTraits = self.rotationTransitionTargetTraits ?? self.traitCollection
+            self.applyPostureChrome(overrideSize: effectiveSize, traits: effectiveTraits, animated: false, force: true)
             self.view.layoutIfNeeded()
         }) { [weak self] _ in
-            guard let self = self, self.isViewLoaded else { return }
-            self.applyPostureChrome(overrideSize: nil, traits: self.traitCollection, animated: false, force: true)
+            guard let self = self else { return }
+            self.pendingRotationTransitionCount = max(0, self.pendingRotationTransitionCount - 1)
+            guard self.pendingRotationTransitionCount == 0 else { return }
+            let finalTraits = self.rotationTransitionTargetTraits ?? self.traitCollection
+            self.rotationTransitionTargetSize = nil
+            self.rotationTransitionTargetTraits = nil
+            self.hasDispatchedRotationAlongsideApply = false
+            self.isRotationTransitionInFlight = false
+            guard self.isViewLoaded else { return }
+            self.applyPostureChrome(overrideSize: nil, traits: finalTraits, animated: false, force: true)
+            let needsDeferredRefresh = self.pendingOrientationPolicyRefreshAfterTransition
+            self.pendingOrientationPolicyRefreshAfterTransition = false
+            self.refreshSupportedInterfaceOrientationsIfNeeded(force: needsDeferredRefresh)
         }
     }
 
     @objc private func handleDevicePostureDidChange() {
-        guard isViewLoaded, view.window != nil, !isHandlingPostureNotification else { return }
+        guard isViewLoaded, view.window != nil, !isHandlingPostureNotification, !isRotationTransitionInFlight else { return }
         isHandlingPostureNotification = true
         defer { isHandlingPostureNotification = false }
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
@@ -380,6 +434,10 @@ public final class RootNavigationCoordinator: UIViewController,
     // MARK: - Status Bar & Orientation Policy
 
     private func refreshSupportedInterfaceOrientationsIfNeeded(force: Bool = false) {
+        if isRotationTransitionInFlight {
+            pendingOrientationPolicyRefreshAfterTransition = true
+            return
+        }
         let posture = resolveCurrentPostureSnapshot()
         let policy = DuoPostureLayoutMath.supportedOrientationPolicy(
             for: posture.metrics,

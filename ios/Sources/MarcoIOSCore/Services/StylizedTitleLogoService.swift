@@ -1,6 +1,9 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 
 import Foundation
+#if canImport(CoreFoundation)
+import CoreFoundation
+#endif
 #if canImport(CoreGraphics)
 import CoreGraphics
 #endif
@@ -557,7 +560,61 @@ public enum LogoScriptVerifier {
         }
     }
 
+    public enum ChineseScriptVariant: String, Equatable, Hashable, Sendable {
+        case simplified
+        case traditional
+        case neutral
+    }
+
     private static let ocrMaxPixelSize = 640
+
+    /// Classifies Chinese Han text into `.simplified`, `.traditional`, or `.neutral` via `CFStringTransform`
+    /// (`Traditional-Simplified` vs `Simplified-Traditional`) so regionless TMDB `zh` logos prefer
+    /// Simplified Chinese wordmarks over Traditional variants during Phase 1 OCR evaluation.
+    public static func classifyChineseScriptVariant(_ text: String) -> ChineseScriptVariant {
+        let hanScalars = text.unicodeScalars.filter { scalar in
+            let v = scalar.value
+            return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+        }
+        guard !hanScalars.isEmpty else { return .neutral }
+        let hanOnly = String(String.UnicodeScalarView(hanScalars))
+        let toSimplified: String
+        let toTraditional: String
+        #if canImport(CoreFoundation)
+        let simpMutable = NSMutableString(string: hanOnly)
+        CFStringTransform(simpMutable as CFMutableString, nil, "Traditional-Simplified" as CFString, false)
+        toSimplified = simpMutable as String
+        let tradMutable = NSMutableString(string: hanOnly)
+        CFStringTransform(tradMutable as CFMutableString, nil, "Simplified-Traditional" as CFString, false)
+        toTraditional = tradMutable as String
+        #else
+        toSimplified = hanOnly.applyingTransform(StringTransform(rawValue: "Traditional-Simplified"), reverse: false) ?? hanOnly
+        toTraditional = hanOnly.applyingTransform(StringTransform(rawValue: "Simplified-Traditional"), reverse: false) ?? hanOnly
+        #endif
+
+        let origChars = Array(hanOnly)
+        let simpChars = Array(toSimplified)
+        let tradChars = Array(toTraditional)
+        var tradOnlyDiffs = 0
+        var simpOnlyDiffs = 0
+        for i in 0..<origChars.count {
+            let orig = origChars[i]
+            let s = i < simpChars.count ? simpChars[i] : orig
+            let t = i < tradChars.count ? tradChars[i] : orig
+            if s != orig {
+                tradOnlyDiffs += 1
+            } else if t != orig {
+                simpOnlyDiffs += 1
+            }
+        }
+        if tradOnlyDiffs > 0 && tradOnlyDiffs >= simpOnlyDiffs {
+            return .traditional
+        }
+        if simpOnlyDiffs > 0 && simpOnlyDiffs > tradOnlyDiffs {
+            return .simplified
+        }
+        return .neutral
+    }
 
     /// Deterministic script classifier over OCR text. Rejects English-only logos (`latinCount >= 3 && hanCount == 0`)
     /// when `expectsChineseScript == true`.
@@ -4399,13 +4456,67 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return comps.url?.absoluteString ?? trimmed
     }
 
-    /// Pure, deterministic TMDB `/images` `logos[]` ranker.
+    /// V24 Bayesian popularity score combining TMDB `vote_average` and `vote_count` so a 1-vote `10.0`
+    /// noise outlier cannot beat a widely upvoted official ClearLogo (e.g. 20 votes @ 5.5).
+    /// Entries omitting `vote_count` (`<= 0`, e.g. read-only web scrape or synthetic tests) stay deterministically
+    /// ordered by `vote_average` while ranking below verified multi-vote entries.
+    public static func tmdbLogoBayesianPopularityScore(
+        voteAverage: Double,
+        voteCount: Int
+    ) -> Double {
+        let v = Double(max(0, voteCount))
+        let r = min(max(voteAverage.isFinite ? voteAverage : 0.0, 0.0), 10.0)
+        if v <= 0.0 {
+            return r * 0.45
+        }
+        let m = 5.0
+        let prior = 5.0
+        let bayesianRating = (v / (v + m)) * r + (m / (v + m)) * prior
+        let popularityBonus = min(log10(v + 1.0) * 1.8, 4.5)
+        return bayesianRating + popularityBonus
+    }
+
+    private static func isExplicitSimplifiedChineseTag(rawLang: String, rawRegion: String) -> Bool {
+        if rawLang == "cn"
+            || rawLang == "zh-cn"
+            || rawLang == "zh-sg"
+            || rawLang == "zh-hans"
+            || rawLang.hasPrefix("zh-hans-")
+        {
+            return true
+        }
+        if rawLang == "zh" && (rawRegion == "CN" || rawRegion == "SG") {
+            return true
+        }
+        return false
+    }
+
+    private static func isExplicitTraditionalChineseTag(rawLang: String, rawRegion: String) -> Bool {
+        if rawLang == "tw"
+            || rawLang == "hk"
+            || rawLang == "mo"
+            || rawLang == "yue"
+            || rawLang == "zh-tw"
+            || rawLang == "zh-hk"
+            || rawLang == "zh-mo"
+            || rawLang == "zh-hant"
+            || rawLang.hasPrefix("zh-hant-")
+        {
+            return true
+        }
+        if rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK" || rawRegion == "MO") {
+            return true
+        }
+        return false
+    }
+
+    /// Pure, deterministic TMDB `/images` `logos[]` ranker with V24 Simplified-first Chinese ordering
+    /// and `vote_count` Bayesian popularity tie-breaking:
+    /// - Strict Chinese order: `zh-CN/zh-SG/zh-Hans/cn` > regionless `zh` > `zh-TW/zh-HK/zh-Hant/yue`.
     /// - When `isAnime == true`: retains `zh`, `ja`, `null`, and `en` candidates even when `expectsChineseScript == true`,
-    ///   strictly ranking `zh-CN/zh-SG/cn` (9) > `zh-TW/zh-HK/tw/hk` (8) > `zh/yue/zh-*` (7) >
-    ///   `ja/ja-*` (6) > `null`/empty (5) > `en/en-*` (4) > other (0).
-    /// - When `isAnime == false`: preserves exact non-anime ordering:
-    ///   `zh-CN/zh-SG` (7) > `zh-TW/zh-HK` (6) > `zh` (5) > non-Chinese `originalLanguage` (4) >
-    ///   `en` (3) > `ja` (2) > `null` (1) > other (0) (filtering non-Chinese when `expectsChineseScript == true`).
+    ///   ranking `zh-CN/SG/Hans/cn` (10) > regionless `zh` (9) > `zh-TW/HK/Hant` (8) > `ja` (6) > `null` (5) > `en` (4) > other (0).
+    /// - When `isAnime == false`: ranks `zh-CN/SG/Hans/cn` (8) > regionless `zh` (7) > `zh-TW/HK/Hant` (6) >
+    ///   non-Chinese `originalLanguage` (4) > `en` (3) > `ja` (2) > `null` (1) > other (0) (filtering non-Chinese when `expectsChineseScript == true`).
     public static func rankTmdbLogoFilePaths(
         from logos: [[String: Any]],
         expectsChineseScript: Bool = false,
@@ -4418,7 +4529,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             let isTransparentFormat: Bool
             let aspectTier: Int
             let widthTier: Int
-            let voteAverage: Double
+            let bayesianScore: Double
+            let voteCount: Int
             let width: Int
             let index: Int
         }
@@ -4470,29 +4582,24 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 || rawLang == "yue"
                 || rawLang == "tw"
                 || rawLang == "hk"
+                || rawLang == "mo"
                 || rawLang.hasPrefix("zh-"))
 
             if !isAnime && expectsChineseScript && !rawLang.isEmpty && !isChineseLang {
                 continue
             }
 
+            let isExplicitSimplified = isExplicitSimplifiedChineseTag(rawLang: rawLang, rawRegion: rawRegion)
+            let isExplicitTraditional = isExplicitTraditionalChineseTag(rawLang: rawLang, rawRegion: rawRegion)
+
             let langRank: Int
             if isAnime {
-                if (rawLang == "zh" && (rawRegion == "CN" || rawRegion == "SG"))
-                    || rawLang == "zh-cn"
-                    || rawLang == "zh-sg"
-                    || rawLang == "cn"
-                {
+                if isExplicitSimplified {
+                    langRank = 10
+                } else if isChineseLang && !isExplicitTraditional {
                     langRank = 9
-                } else if (rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK"))
-                    || rawLang == "zh-tw"
-                    || rawLang == "zh-hk"
-                    || rawLang == "tw"
-                    || rawLang == "hk"
-                {
+                } else if isExplicitTraditional {
                     langRank = 8
-                } else if rawLang == "zh" || rawLang == "yue" || rawLang.hasPrefix("zh-") {
-                    langRank = 7
                 } else if rawLang == "ja" || rawLang.hasPrefix("ja-") {
                     langRank = 6
                 } else if rawLang.isEmpty {
@@ -4503,21 +4610,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     langRank = 0
                 }
             } else {
-                if (rawLang == "zh" && (rawRegion == "CN" || rawRegion == "SG"))
-                    || rawLang == "zh-cn"
-                    || rawLang == "zh-sg"
-                    || rawLang == "cn"
-                {
+                if isExplicitSimplified {
+                    langRank = 8
+                } else if isChineseLang && !isExplicitTraditional {
                     langRank = 7
-                } else if (rawLang == "zh" && (rawRegion == "TW" || rawRegion == "HK"))
-                    || rawLang == "zh-tw"
-                    || rawLang == "zh-hk"
-                    || rawLang == "tw"
-                    || rawLang == "hk"
-                {
+                } else if isExplicitTraditional {
                     langRank = 6
-                } else if rawLang == "zh" || rawLang == "yue" || rawLang.hasPrefix("zh-") {
-                    langRank = 5
                 } else if hasNonChineseOriginalLang && !baseLang.isEmpty && baseLang == normOriginalLang {
                     langRank = 4
                 } else if rawLang == "en" || rawLang.hasPrefix("en-") {
@@ -4562,6 +4660,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
 
             let voteAverage = (entry["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
+            let voteCount = max(0, (entry["vote_count"] as? NSNumber)?.intValue ?? 0)
+            let bayesianScore = tmdbLogoBayesianPopularityScore(voteAverage: voteAverage, voteCount: voteCount)
 
             scored.append(
                 ScoredTmdbLogo(
@@ -4570,7 +4670,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     isTransparentFormat: isTransparentFormat,
                     aspectTier: aspectTier,
                     widthTier: widthTier,
-                    voteAverage: voteAverage,
+                    bayesianScore: bayesianScore,
+                    voteCount: voteCount,
                     width: width,
                     index: idx
                 )
@@ -4585,7 +4686,135 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 }
                 if lhs.aspectTier != rhs.aspectTier { return lhs.aspectTier > rhs.aspectTier }
                 if lhs.widthTier != rhs.widthTier { return lhs.widthTier > rhs.widthTier }
-                if lhs.voteAverage != rhs.voteAverage { return lhs.voteAverage > rhs.voteAverage }
+                if abs(lhs.bayesianScore - rhs.bayesianScore) > 1e-9 {
+                    return lhs.bayesianScore > rhs.bayesianScore
+                }
+                if lhs.voteCount != rhs.voteCount { return lhs.voteCount > rhs.voteCount }
+                if lhs.width != rhs.width { return lhs.width > rhs.width }
+                return lhs.index < rhs.index
+            }
+            .map(\.path)
+    }
+
+    /// V24 Phase 2 non-Chinese ClearLogo fallback ranker used when no valid Chinese logo exists.
+    /// Ranks non-Chinese candidates by combining Bayesian vote popularity (`vote_count` + `vote_average`)
+    /// with international readability & official original-language preference so high-popularity English (`en`)
+    /// or official original-language logos win over 1-vote obscure-language noise.
+    public static func rankTmdbFallbackLogoFilePaths(
+        from logos: [[String: Any]],
+        originalLanguage: String? = nil,
+        isAnime: Bool = false
+    ) -> [String] {
+        struct ScoredFallbackLogo {
+            let path: String
+            let isTransparentFormat: Bool
+            let aspectTier: Int
+            let widthTier: Int
+            let compositeScore: Double
+            let voteCount: Int
+            let width: Int
+            let index: Int
+        }
+
+        let normOriginalLang: String = {
+            let cleaned = (originalLanguage ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased()
+            guard !cleaned.isEmpty, cleaned != "null", cleaned != "xx" else { return "" }
+            return cleaned.split(separator: "-").first.map(String.init) ?? cleaned
+        }()
+        let hasNonChineseOriginalLang = !normOriginalLang.isEmpty
+            && !chineseOriginalLanguages.contains(normOriginalLang)
+            && normOriginalLang != "zh"
+
+        var scored: [ScoredFallbackLogo] = []
+        var seen = Set<String>()
+
+        for (idx, entry) in logos.enumerated() {
+            guard let rawPath = entry["file_path"] as? String else { continue }
+            let path = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !path.isEmpty else { continue }
+            guard seen.insert(path).inserted else { continue }
+
+            let rawLang: String
+            if let langStr = entry["iso_639_1"] as? String {
+                let cleaned = langStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                rawLang = (cleaned == "null" || cleaned == "xx") ? "" : cleaned
+            } else {
+                rawLang = ""
+            }
+            let baseLang = rawLang.split(separator: "-").first.map(String.init) ?? rawLang
+            let isChineseLang = (rawLang == "zh"
+                || rawLang == "cn"
+                || rawLang == "yue"
+                || rawLang == "tw"
+                || rawLang == "hk"
+                || rawLang == "mo"
+                || rawLang.hasPrefix("zh-"))
+            if isChineseLang {
+                continue
+            }
+
+            let lowerPath = path.lowercased()
+            let isTransparentFormat = lowerPath.hasSuffix(".png") || lowerPath.hasSuffix(".svg")
+
+            let width = max(0, (entry["width"] as? NSNumber)?.intValue ?? 0)
+            let height = max(0, (entry["height"] as? NSNumber)?.intValue ?? 0)
+            let explicitAspect = (entry["aspect_ratio"] as? NSNumber)?.doubleValue ?? 0.0
+            let effectiveAspect: Double
+            if explicitAspect > 0.0 {
+                effectiveAspect = explicitAspect
+            } else if width > 0 && height > 0 {
+                effectiveAspect = Double(width) / Double(height)
+            } else {
+                effectiveAspect = 0.0
+            }
+
+            let aspectTier: Int = effectiveAspect >= 1.3 ? 2 : (effectiveAspect == 0.0 ? 1 : 0)
+            let widthTier: Int = width >= 200 ? 2 : (width == 0 ? 1 : 0)
+
+            let voteAverage = (entry["vote_average"] as? NSNumber)?.doubleValue ?? 0.0
+            let voteCount = max(0, (entry["vote_count"] as? NSNumber)?.intValue ?? 0)
+            let bayesian = tmdbLogoBayesianPopularityScore(voteAverage: voteAverage, voteCount: voteCount)
+
+            let readabilityBonus: Double
+            if baseLang == "en" {
+                readabilityBonus = (normOriginalLang == "en") ? 4.0 : 3.2
+            } else if hasNonChineseOriginalLang && !baseLang.isEmpty && baseLang == normOriginalLang {
+                readabilityBonus = (isAnime && baseLang == "ja") ? 3.6 : 3.2
+            } else if isAnime && baseLang == "ja" {
+                readabilityBonus = 3.2
+            } else if rawLang.isEmpty {
+                readabilityBonus = 1.4
+            } else {
+                readabilityBonus = 0.0
+            }
+
+            scored.append(
+                ScoredFallbackLogo(
+                    path: path,
+                    isTransparentFormat: isTransparentFormat,
+                    aspectTier: aspectTier,
+                    widthTier: widthTier,
+                    compositeScore: bayesian + readabilityBonus,
+                    voteCount: voteCount,
+                    width: width,
+                    index: idx
+                )
+            )
+        }
+
+        return scored
+            .sorted { lhs, rhs in
+                if lhs.isTransparentFormat != rhs.isTransparentFormat {
+                    return lhs.isTransparentFormat && !rhs.isTransparentFormat
+                }
+                if lhs.aspectTier != rhs.aspectTier { return lhs.aspectTier > rhs.aspectTier }
+                if lhs.widthTier != rhs.widthTier { return lhs.widthTier > rhs.widthTier }
+                if abs(lhs.compositeScore - rhs.compositeScore) > 1e-9 {
+                    return lhs.compositeScore > rhs.compositeScore
+                }
+                if lhs.voteCount != rhs.voteCount { return lhs.voteCount > rhs.voteCount }
                 if lhs.width != rhs.width { return lhs.width > rhs.width }
                 return lhs.index < rhs.index
             }
@@ -5587,6 +5816,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         guard !logos.isEmpty else { return nil }
 
         var explicitLangByPath: [String: String] = [:]
+        var explicitRegionByPath: [String: String] = [:]
         for item in logos {
             guard let fp = (item["file_path"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !fp.isEmpty
@@ -5597,6 +5827,12 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                iso != "null"
             {
                 explicitLangByPath[fp] = iso
+            }
+            if let reg = (item["iso_3166_1"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+               !reg.isEmpty,
+               reg != "NULL"
+            {
+                explicitRegionByPath[fp] = reg
             }
         }
 
@@ -5611,6 +5847,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         )
         let isChineseWorkByTmdb = Self.chineseOriginalLanguages.contains(baseOrigLang)
             || !upperCountries.isDisjoint(with: Self.chineseOriginCountryCodes)
+        let combinedAreaTag = "\(videoArea) \(videoTag)".lowercased()
+        let isExplicitChineseRegionMeta = Self.chineseRegionAreaTagCues.contains(where: { combinedAreaTag.contains($0) })
         let useJapaneseOcr = includeJapaneseRecognition
             || effectiveIsAnime
             || baseOrigLang == "ja"
@@ -5632,16 +5870,32 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let downloadBudget = TmdbNetworkCoordinator.clearLogoImageDownloadTimeoutSeconds
         let downloadStart = CFAbsoluteTimeGetCurrent()
 
+        func isChineseTagPath(_ path: String) -> Bool {
+            guard let lang = explicitLangByPath[path] else { return false }
+            return lang == "zh" || lang == "cn" || lang == "yue" || lang == "tw" || lang == "hk" || lang == "mo" || lang.hasPrefix("zh-")
+        }
+
         func tryCandidatePaths(
             _ candidatePaths: [String],
             requireChineseScript: Bool,
+            preferSimplifiedChineseOcr: Bool,
+            allowExplicitOriginalOrEnglishOcrBypass: Bool,
             targetTitleForOcr: String,
             originalTitleForOcr: String?
         ) async -> StylizedLogoResolved? {
+            var bestTraditionalFallback: StylizedLogoResolved?
             for path in candidatePaths {
-                if Task.isCancelled { return nil }
+                if Task.isCancelled { return bestTraditionalFallback }
+                let pathIsChinese = isChineseTagPath(path)
+                // Never drop below a verified Traditional Chinese logo to a non-Chinese candidate.
+                if let trad = bestTraditionalFallback, !pathIsChinese {
+                    return trad
+                }
                 let remainingForW500 = downloadBudget - (CFAbsoluteTimeGetCurrent() - downloadStart)
                 guard remainingForW500 >= 0.15 else {
+                    if let trad = bestTraditionalFallback {
+                        return trad
+                    }
                     transientFailureBox?.markTransientFailure()
                     return nil
                 }
@@ -5696,21 +5950,32 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
                 guard let data = fetchedData, !Task.isCancelled else {
                     if !coordinator.isImageLikelyReachable() {
+                        if let trad = bestTraditionalFallback {
+                            return trad
+                        }
                         transientFailureBox?.markTransientFailure()
                         return nil
                     }
                     continue
                 }
 
-                // Enable calligraphy tolerance ONLY for high-match language-tagged authoritative TMDB logos
-                // (never for untagged `iso_639_1 == null` blank graphics).
-                let hasExplicitLanguageTag = explicitLangByPath[path] != nil
+                let explicitLang = explicitLangByPath[path] ?? ""
+                let explicitRegion = explicitRegionByPath[path] ?? ""
+                let explicitBaseLang = explicitLang.split(separator: "-").first.map(String.init) ?? explicitLang
+                let hasExplicitLanguageTag = !explicitLang.isEmpty
                 let allowCalligraphyTolerance = isHighConfidenceTmdbMatch && hasExplicitLanguageTag
+                let isExplicitOriginalOrEnglish = !explicitBaseLang.isEmpty
+                    && (explicitBaseLang == "en"
+                        || (!baseOrigLang.isEmpty && explicitBaseLang == baseOrigLang))
+                let effectiveExplicitFallbackBypass = allowExplicitOriginalOrEnglishOcrBypass
+                    && !requireChineseScript
+                    && isHighConfidenceTmdbMatch
+                    && isExplicitOriginalOrEnglish
 
-                let trimmed = await self.runLogoValidationOffPool(
+                let validated = await self.runLogoValidationOffPool(
                     needsVision: true,
                     isAuthoritative: true
-                ) { () -> (data: Data, width: Int, height: Int)? in
+                ) { () -> (data: Data, width: Int, height: Int, recognizedText: String)? in
                     guard let valid = TransparentLogoValidator.validateTrimAndEncodePngWithSize(
                         imageData: data,
                         strict: false
@@ -5730,7 +5995,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         allowCalligraphyEmptyOcrBypass: allowCalligraphyTolerance,
                         targetTitle: targetTitleForOcr,
                         originalTitle: originalTitleForOcr,
-                        akaTitles: akaTitles
+                        akaTitles: akaTitles,
+                        allowHighConfidenceExplicitOriginalOrEnglishBypass: effectiveExplicitFallbackBypass
                     ) else {
                         return nil
                     }
@@ -5741,19 +6007,35 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                         )
                         guard scriptOutcome.accepted else { return nil }
                     }
-                    return valid
+                    return (valid.data, valid.width, valid.height, titleOutcome.recognizedText)
                 }
-                if let trimmed = trimmed {
-                    return StylizedLogoResolved(
+                if let trimmed = validated {
+                    let resolvedCandidate = StylizedLogoResolved(
                         imageData: trimmed.data,
                         sourceUrl: effectiveUrl,
                         tier: 2,
                         pixelWidth: trimmed.width,
                         pixelHeight: trimmed.height
                     )
+                    if preferSimplifiedChineseOcr && pathIsChinese {
+                        let isExplicitSimp = Self.isExplicitSimplifiedChineseTag(rawLang: explicitLang, rawRegion: explicitRegion)
+                        if isExplicitSimp {
+                            return resolvedCandidate
+                        }
+                        let isExplicitTrad = Self.isExplicitTraditionalChineseTag(rawLang: explicitLang, rawRegion: explicitRegion)
+                        let ocrVariant = LogoScriptVerifier.classifyChineseScriptVariant(trimmed.recognizedText)
+                        if isExplicitTrad || ocrVariant == .traditional {
+                            if bestTraditionalFallback == nil {
+                                bestTraditionalFallback = resolvedCandidate
+                            }
+                            continue
+                        }
+                        return resolvedCandidate
+                    }
+                    return resolvedCandidate
                 }
             }
-            return nil
+            return bestTraditionalFallback
         }
 
         let primaryPaths = Array(
@@ -5762,46 +6044,46 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 expectsChineseScript: expectsZh,
                 originalLanguage: tmdbOrigLang,
                 isAnime: effectiveIsAnime
-            ).prefix(effectiveIsAnime ? 6 : 5)
+            ).prefix(effectiveIsAnime ? 6 : 6)
         )
-        // For anime, `rankTmdbLogoFilePaths(..., isAnime: true)` already tries `zh` first, then `ja` > `null` > `en`;
+        // Phase 1: Strictly prefer Simplified Chinese (`zh-CN/SG/Hans/cn` > regionless `zh` via CFStringTransform OCR > `zh-TW/HK/Hant`).
+        // For anime, `rankTmdbLogoFilePaths(..., isAnime: true)` retains `ja`/`null`/`en` after `zh`;
         // do not reject verified `ja`/`en` anime ClearLogos when TMDB does not confirm Chinese origin.
         let primaryRequireZh = effectiveIsAnime ? (expectsZh && isChineseWorkByTmdb) : expectsZh
         if let resolved = await tryCandidatePaths(
             primaryPaths,
             requireChineseScript: primaryRequireZh,
+            preferSimplifiedChineseOcr: true,
+            allowExplicitOriginalOrEnglishOcrBypass: !primaryRequireZh,
             targetTitleForOcr: cleanedTitle,
             originalTitleForOcr: tmdbOrigTitle
         ) {
             return resolved
         }
 
-        // Foreign drama / movie original-language ClearLogo fallback:
-        // If Chinese script was preferred initially but no valid Chinese ClearLogo existed and TMDB
-        // confirms this is a foreign-origin work (e.g. English/Japanese/Korean/European drama), try the
-        // work's official original-language ClearLogo verified via OCR against `tmdbOrigTitle`.
-        let isForeignWorkByTmdb = !isChineseWorkByTmdb && (
-            (!baseOrigLang.isEmpty && !Self.chineseOriginalLanguages.contains(baseOrigLang))
-                || !upperCountries.isDisjoint(with: Self.foreignOriginCountryCodes)
-        )
-
-        if expectsZh && isForeignWorkByTmdb && !Task.isCancelled {
+        // Phase 2 (V24): When no valid Chinese ClearLogo exists, do NOT block fallback on missing `origin_country`.
+        // Unless explicitly confirmed as a domestic Chinese-origin work, fall back cleanly by Bayesian vote popularity
+        // + international readability to official English (`en`) or highest-popularity official original/international logo,
+        // enabling high-confidence explicit-language English/original OCR acceptance.
+        let allowPhase2Fallback = !isChineseWorkByTmdb && !isExplicitChineseRegionMeta
+        if allowPhase2Fallback && !Task.isCancelled {
             let triedSet = Set(primaryPaths)
             let fallbackPaths = Array(
-                Self.rankTmdbLogoFilePaths(
+                Self.rankTmdbFallbackLogoFilePaths(
                     from: logos,
-                    expectsChineseScript: false,
                     originalLanguage: tmdbOrigLang,
                     isAnime: effectiveIsAnime
                 )
                 .filter { !triedSet.contains($0) }
-                .prefix(4)
+                .prefix(5)
             )
             if !fallbackPaths.isEmpty {
                 let fallbackTarget = (tmdbOrigTitle?.isEmpty == false) ? tmdbOrigTitle! : cleanedTitle
                 if let resolved = await tryCandidatePaths(
                     fallbackPaths,
                     requireChineseScript: false,
+                    preferSimplifiedChineseOcr: false,
+                    allowExplicitOriginalOrEnglishOcrBypass: true,
                     targetTitleForOcr: fallbackTarget,
                     originalTitleForOcr: cleanedTitle
                 ) {
@@ -7361,24 +7643,27 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     /// Evaluates title OCR outcome with optional heavy-calligraphy tolerance ONLY for high-confidence
     /// authoritative sources (TMDB high-match explicit-language logos, Bilibili / Tencent / iQIYI / Youku
-    /// `title_logo` / `image_title` / `titleImg` / `name_pic`):
+    /// `title_logo` / `image_title` / `titleImg` / `name_pic`), plus V24 high-confidence explicit-language
+    /// TMDB English/original logo acceptance:
     /// - Empty OCR passes ONLY if `passesStrictWideWordmarkConnectedComponentCheck(imageData:)`.
-    /// - Partial OCR passes ONLY if 100% of recognized characters belong to the drama title subset
-    ///   with zero conflicting outside characters (`isSubsetZeroConflictCalligraphyMatch`).
-    /// Any conflicting outside text or festival/watermark OCR text is ALWAYS 100% rejected.
+    /// - Partial Chinese calligraphy OCR passes ONLY if 100% of recognized characters belong to the drama title
+    ///   subset with zero conflicting outside characters (`isSubsetZeroConflictCalligraphyMatch`).
+    /// - High-confidence explicit-language TMDB English / original-language logos (`allowHighConfidenceExplicitOriginalOrEnglishBypass == true`)
+    ///   pass when OCR detects a clean, concise wordmark (`2...48` non-whitespace chars, `<= 8` tokens) free of any
+    ///   festival/watermark/spam blacklist terms (so `"SPIRITED AWAY"` / `"DEMON SLAYER"` / `"BLACK MIRROR"` are accepted
+    ///   even when `original_title` is absent or in another script).
+    /// Any festival/watermark/spam OCR text or `ocr_unavailable` failure is ALWAYS 100% rejected.
     public static func shouldAcceptTitleVerificationOutcome(
         _ titleOutcome: LogoTitleVerificationResult,
         imageData: Data,
         allowCalligraphyEmptyOcrBypass: Bool,
         targetTitle: String = "",
         originalTitle: String? = nil,
-        akaTitles: [String] = []
+        akaTitles: [String] = [],
+        allowHighConfidenceExplicitOriginalOrEnglishBypass: Bool = false
     ) -> Bool {
         if titleOutcome.accepted {
             return true
-        }
-        guard allowCalligraphyEmptyOcrBypass else {
-            return false
         }
         guard !titleOutcome.reason.hasPrefix("watermark_or_spam_rejected"),
               titleOutcome.reason != "ocr_unavailable"
@@ -7386,6 +7671,36 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return false
         }
         let trimmedRecognized = titleOutcome.recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if allowHighConfidenceExplicitOriginalOrEnglishBypass {
+            guard titleOutcome.reason != "excessive_non_title_text" else {
+                return false
+            }
+            if trimmedRecognized.isEmpty {
+                return TransparentLogoValidator.passesStrictWideWordmarkConnectedComponentCheck(imageData: imageData)
+            }
+            let lowerRec = trimmedRecognized.lowercased()
+            let compactRec = lowerRec.replacingOccurrences(of: " ", with: "")
+            for bad in LogoTitleContentVerifier.watermarkBlacklist {
+                let normBad = bad.lowercased().replacingOccurrences(of: " ", with: "")
+                if !normBad.isEmpty && (lowerRec.contains(normBad) || compactRec.contains(normBad)) {
+                    return false
+                }
+            }
+            let nonWhitespaceCount = trimmedRecognized.unicodeScalars.filter {
+                !CharacterSet.whitespacesAndNewlines.contains($0)
+            }.count
+            let wordTokens = trimmedRecognized
+                .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+                .filter { !$0.isEmpty }
+            if nonWhitespaceCount >= 2 && nonWhitespaceCount <= 48 && wordTokens.count <= 8 {
+                return true
+            }
+        }
+
+        guard allowCalligraphyEmptyOcrBypass else {
+            return false
+        }
         if trimmedRecognized.isEmpty {
             return TransparentLogoValidator.passesStrictWideWordmarkConnectedComponentCheck(imageData: imageData)
         }

@@ -348,13 +348,13 @@ final class V21VpnCrashClearLogoAndDuoTests: XCTestCase {
         let avoidanceWithCamera = DuoPostureLayoutMath.duoTopRowTrailingAvoidance(for: innerLandscape)
         XCTAssertGreaterThanOrEqual(avoidanceWithCamera, (820.0 - cameraRect.minX) + 10.0 - 1e-6)
 
-        // Row-1 physical top aligns horizontally level with V23 Inner Landscape status/camera axis (centerY = 43pt)
+        // Row-1 physical top aligns horizontally level with V24 Inner Landscape status/camera axis (centerY = 48.0pt)
         let row1Top = DuoPostureLayoutMath.duoTopRowPhysicalTop(
             for: innerLandscape,
             safeAreaTop: 32.0,
             controlHeight: 40.0
         )
-        XCTAssertEqual(row1Top + 20.0, 43.0, accuracy: 1.0)
+        XCTAssertEqual(row1Top + 20.0, 48.0, accuracy: 1.0)
 
         // Flat unfolded Duo Inner Portrait: bottom dock (maxWidth 430pt), no top capsule, no vertical dock, 156pt right avoidance
         let innerPortrait = DuoPostureLayoutMath.resolvePosture(

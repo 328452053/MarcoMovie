@@ -29,6 +29,12 @@ public final class MarcoFormFactorPostureCoordinator {
     /// Launch-argument / automated test-driven posture override.
     public private(set) var simulatedOverride: MarcoSimulatedPostureOverride?
 
+    /// Process-level hardware foldable session latch: once real iPhone Duo hardware is positively confirmed
+    /// (live `UIHingeInteraction`, active `.division` fold crease/hinge, asymmetric vertical bar edge, or natural
+    /// Duo outer/inner screen geometry without a `simulatedOverride`), stays `true` for the session so mid-rotation
+    /// near-square intermediate frames never drop transiently to `.compactPhone`.
+    public private(set) var hasConfirmedFoldableHardwareSession: Bool = false
+
     /// Active posture override applied during geometry resolution (test/CLI harness only; never user preference).
     public var effectiveOverride: MarcoSimulatedPostureOverride? {
         simulatedOverride
@@ -39,6 +45,16 @@ public final class MarcoFormFactorPostureCoordinator {
             arguments: ProcessInfo.processInfo.arguments,
             environment: ProcessInfo.processInfo.environment
         )
+    }
+
+    /// Resets the process-level foldable hardware session latch (strictly for deterministic unit & simulator tests).
+    public func resetConfirmedFoldableHardwareSessionForTesting() {
+        hasConfirmedFoldableHardwareSession = false
+    }
+
+    /// Explicitly toggles the foldable hardware session latch in simulator / hosted UI tests.
+    public func setConfirmedFoldableHardwareSessionForTesting(_ confirmed: Bool) {
+        hasConfirmedFoldableHardwareSession = confirmed
     }
 
     /// Sets or clears a runtime simulated posture override (automated simulator tests) and broadcasts `.marcoDevicePostureDidChange`.
@@ -77,6 +93,7 @@ public final class MarcoFormFactorPostureCoordinator {
             }
         }
         if let attached {
+            hasConfirmedFoldableHardwareSession = true
             objc_setAssociatedObject(
                 view,
                 &Self.hingeInteractionAssociatedKey,
@@ -161,6 +178,17 @@ public final class MarcoFormFactorPostureCoordinator {
             bounds: size
         )
 
+        let activeOverride = effectiveOverride
+        if activeOverride == nil && !isPadIdiom {
+            let hasFoldDivision = detectedRegions.contains {
+                $0.kind == .horizontalFoldCrease || $0.kind == .verticalFoldHinge
+            }
+            let hasHardwareBarEdge = (detectedVerticalBarEdge != nil && detectedVerticalBarEdge != .none)
+            if hasFoldDivision || hasHardwareBarEdge {
+                hasConfirmedFoldableHardwareSession = true
+            }
+        }
+
         let metrics = DuoPostureLayoutMath.resolvePosture(
             boundsWidth: Double(size.width),
             boundsHeight: Double(size.height),
@@ -174,8 +202,12 @@ public final class MarcoFormFactorPostureCoordinator {
             hingeWidth: DuoPostureLayoutMath.defaultVerticalHingeWidth,
             detectedVerticalBarEdge: detectedVerticalBarEdge,
             detectedReservedRegions: detectedRegions,
-            simulatedOverride: effectiveOverride
+            simulatedOverride: activeOverride,
+            confirmedDuoHardwareSession: (activeOverride == nil) ? hasConfirmedFoldableHardwareSession : false
         )
+        if activeOverride == nil && !isPadIdiom && metrics.isAnyDuoPosture {
+            hasConfirmedFoldableHardwareSession = true
+        }
         return MarcoPostureSnapshot(metrics: metrics)
     }
 
