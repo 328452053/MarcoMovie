@@ -304,7 +304,23 @@ public final class SearchCaseProbe extends Instrumentation {
                         a.config = cfg;
                     });
             if (keyboardOnly) {
-                runOnMainSync(() -> a.openSearch(""));
+                runOnMainSync(
+                        () -> {
+                            // Leave the real device's welcome notice unread when testing after an
+                            // upgrade.
+                            AppDialog notice = a.appDialog;
+                            if (notice != null
+                                    && notice.isShowing()
+                                    && notice.getWindow() != null
+                                    && notice.getWindow()
+                                                    .getDecorView()
+                                                    .findViewWithTag("tv-first-launch-notice-body")
+                                            != null) {
+                                notice.setOnDismissListener(null);
+                                notice.dismiss();
+                            }
+                            a.openSearch("");
+                        });
                 checkKeyboardFocus(a.searchScreen);
             }
             checkLegacyMatchModes(fixture);
