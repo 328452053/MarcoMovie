@@ -1527,6 +1527,7 @@ public enum LogoTitleContentVerifier {
     /// Untagged solid-box blank graphics with zero horizontal or vertical glyph structure return `("", false)`.
     public static func recognizeLightweightTextForOfficialLogo(
         imageData: Data,
+        targetNeedsCjk: Bool = true,
         includeJapaneseRecognition: Bool = false,
         includeKoreanRecognition: Bool = false
     ) -> (recognizedText: String, hasGlyphStructure: Bool) {
@@ -1543,7 +1544,7 @@ public enum LogoTitleContentVerifier {
         }
         let primaryText = recognizeAccurateText(
             in: primaryImage,
-            targetNeedsCjk: true,
+            targetNeedsCjk: targetNeedsCjk,
             includeJapaneseRecognition: includeJapaneseRecognition,
             includeKoreanRecognition: includeKoreanRecognition
         ) ?? ""
@@ -1556,7 +1557,7 @@ public enum LogoTitleContentVerifier {
            let secondaryImage = compositeOnBacking(cgImage: decoded.cgImage, darkBacking: !primaryBackingDark),
            let secondaryText = recognizeAccurateText(
                in: secondaryImage,
-               targetNeedsCjk: true,
+               targetNeedsCjk: targetNeedsCjk,
                includeJapaneseRecognition: includeJapaneseRecognition,
                includeKoreanRecognition: includeKoreanRecognition
            ),
@@ -4302,7 +4303,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         let refreshId = UUID()
         var previous: BackgroundTmdbRefreshEntry?
         lock.lock()
-        let refreshTask = Task.detached(priority: .utility) { [weak self] in
+        let refreshTask = Task.detached(priority: .userInitiated) { [weak self] in
             defer {
                 self?.removeBackgroundTmdbRefreshTask(forKey: key, id: refreshId)
             }
@@ -6463,7 +6464,29 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
                 let explicitLang = explicitLangByPath[path] ?? ""
                 let explicitRegion = explicitRegionByPath[path] ?? ""
+                let explicitBaseLang = explicitLang.split(separator: "-").first.map(String.init) ?? explicitLang
                 let hasExplicitLanguageTag = !explicitLang.isEmpty
+                let targetCombinedForOcr = ([targetTitleForOcr, originalTitleForOcr ?? ""] + ocrAkaTitles).joined(separator: " ")
+                let targetHasHan = targetCombinedForOcr.unicodeScalars.contains { scalar in
+                    let v = scalar.value
+                    return (0x4E00...0x9FFF).contains(v) || (0x3400...0x4DBF).contains(v)
+                }
+                let targetHasKana = AnimeContextResolver.containsJapaneseKana(targetCombinedForOcr)
+                let targetHasHangul = targetCombinedForOcr.unicodeScalars.contains { scalar in
+                    (0xAC00...0xD7AF).contains(scalar.value)
+                }
+                let effectiveUseJapaneseOcr = useJapaneseOcr || explicitBaseLang == "ja" || targetHasKana
+                let effectiveUseKoreanOcr = useKoreanOcr || explicitBaseLang == "ko" || targetHasHangul
+                // Do NOT include bare `preferSimplifiedChineseOcr`: Phase 1 passes `true` unconditionally
+                // (including for English titles with explicit `"en"` logos like V16 `"AURORA"`), and
+                // Simplified-vs-Traditional buffering activates only when `pathIsChinese == true`.
+                let needsCjkForOfficialOcr = requireChineseScript
+                    || pathIsChinese
+                    || Self.chineseOriginalLanguages.contains(explicitBaseLang)
+                    || !hasExplicitLanguageTag
+                    || effectiveUseJapaneseOcr
+                    || effectiveUseKoreanOcr
+                    || targetHasHan
 
                 let validated = await self.runLogoValidationOffPool(
                     needsVision: true,
@@ -6477,8 +6500,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     }
                     let lightweightOcr = LogoTitleContentVerifier.recognizeLightweightTextForOfficialLogo(
                         imageData: valid.data,
-                        includeJapaneseRecognition: useJapaneseOcr,
-                        includeKoreanRecognition: useKoreanOcr
+                        targetNeedsCjk: needsCjkForOfficialOcr,
+                        includeJapaneseRecognition: effectiveUseJapaneseOcr,
+                        includeKoreanRecognition: effectiveUseKoreanOcr
                     )
                     let eval = Self.evaluateTmdbOfficialLogoOcr(
                         recognizedText: lightweightOcr.recognizedText,
