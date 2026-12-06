@@ -802,10 +802,15 @@ final class V24DuoRotationWifiAxisAndSmartArtworkTests: XCTestCase {
         let backroomsPng = try makeCoreTextWordmarkPng(
             text: "BACKROOMS",
             fontName: "HelveticaNeue-Bold",
-            fontSize: 78.0,
-            kern: 8.0,
+            fontSize: 72.0,
+            kern: 2.0,
             width: 640,
-            height: 160
+            height: 180
+        )
+        let backroomsValidation = TransparentLogoValidator.validate(imageData: backroomsPng, strict: false)
+        XCTAssertTrue(
+            backroomsValidation.isValid,
+            "Synthetic BACKROOMS wordmark PNG must pass non-strict TransparentLogoValidator (reason: \(backroomsValidation.reason), aspect: \(backroomsValidation.trimmedAspectRatio))"
         )
         TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         TmdbNetworkCoordinator.shared.setMirrorOverrides(

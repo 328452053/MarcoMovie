@@ -261,7 +261,7 @@ public enum TransparentLogoValidator {
             )
         }
 
-        let aspectRange: ClosedRange<Double> = strict ? 1.05...8.5 : 1.0...9.0
+        let aspectRange: ClosedRange<Double> = strict ? 1.05...8.5 : 1.0...12.0
         guard aspectRange.contains(trimmedAspectRatio) else {
             return TransparentLogoValidationResult(
                 isValid: false,
@@ -6067,7 +6067,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         // enabling high-confidence explicit-language English/original OCR acceptance.
         let allowPhase2Fallback = !isChineseWorkByTmdb && !isExplicitChineseRegionMeta
         if allowPhase2Fallback && !Task.isCancelled {
-            let triedSet = Set(primaryPaths)
+            let triedSet = primaryRequireZh
+                ? Set(primaryPaths.filter { isChineseTagPath($0) })
+                : Set(primaryPaths)
             let fallbackPaths = Array(
                 Self.rankTmdbFallbackLogoFilePaths(
                     from: logos,
@@ -7672,18 +7674,26 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
         let trimmedRecognized = titleOutcome.recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if allowHighConfidenceExplicitOriginalOrEnglishBypass {
+        if allowHighConfidenceExplicitOriginalOrEnglishBypass && !trimmedRecognized.isEmpty {
             guard titleOutcome.reason != "excessive_non_title_text" else {
                 return false
-            }
-            if trimmedRecognized.isEmpty {
-                return TransparentLogoValidator.passesStrictWideWordmarkConnectedComponentCheck(imageData: imageData)
             }
             let lowerRec = trimmedRecognized.lowercased()
             let compactRec = lowerRec.replacingOccurrences(of: " ", with: "")
             for bad in LogoTitleContentVerifier.watermarkBlacklist {
                 let normBad = bad.lowercased().replacingOccurrences(of: " ", with: "")
                 if !normBad.isEmpty && (lowerRec.contains(normBad) || compactRec.contains(normBad)) {
+                    return false
+                }
+            }
+            let festivalLaurelBlacklist = [
+                "official selection", "film festival", "festival", "cannes",
+                "sundance", "venice film", "berlinale", "academy award",
+                "golden globe", "emmy award", "bafta", "palme d'or",
+                "nominee", "award winner", "in competition",
+            ]
+            for laurel in festivalLaurelBlacklist {
+                if lowerRec.contains(laurel) {
                     return false
                 }
             }
