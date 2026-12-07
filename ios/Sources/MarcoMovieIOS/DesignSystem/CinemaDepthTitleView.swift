@@ -675,6 +675,7 @@ public final class CinemaDepthTitleView: UIView {
 
     public private(set) var currentDisplayTitle: String = ""
     public private(set) var isShowingClearLogo: Bool = false
+    public var isResolvingClearLogo: Bool { resolveTask != nil }
     public private(set) var currentArchetype: TypographyArchetype = .geometricSciFiAction
 
     private var configuredMaxWidth: CGFloat = 320
@@ -914,14 +915,16 @@ public final class CinemaDepthTitleView: UIView {
         let trimmedTmdbKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let tmdbApiKeyChanged = (!activeNormalizedTitleKey.isEmpty && trimmedTmdbKey != activeTmdbApiKey)
         let effectiveIgnoreMissCache = ignoreMissCache || tmdbApiKeyChanged
+        let forceFullRefresh = forceRetryWithEnrichedMetadata && ignoreMissCache
 
         // No-self-cancel guard: when normalizedTitle, directLogoUrl, privacy scope & TMDB API key are unchanged
         // (e.g. geometry update), preserve active logo / in-flight task with zero flash!
         // When `forceRetryWithEnrichedMetadata == true` and ClearLogo is NOT yet shown, or when `tmdbApiKeyChanged`,
-        // allow re-triggering resolution with the updated metadata / API key.
+        // or when an explicit pull-to-refresh (`forceFullRefresh`) is triggered, allow re-triggering resolution.
         let hasValidIdentity = !keys.normalizedTitle.isEmpty || !keys.directLogoUrl.isEmpty
         if hasValidIdentity,
            !tmdbApiKeyChanged,
+           !forceFullRefresh,
            keys.normalizedTitle == activeNormalizedTitleKey,
            keys.directLogoUrl == activeDirectLogoUrl,
            keys.wantMotionComic == activeWantMotionComic,
@@ -979,6 +982,7 @@ public final class CinemaDepthTitleView: UIView {
 
         // 0ms fast-path synchronous hit from pre-decoded UIImage NSCache (ZERO main-thread PNG decode!)
         if !tmdbApiKeyChanged,
+           !forceFullRefresh,
            let decodedHit = cacheStore.cachedDecodedPayload(for: keys, isPrivate: isPrivate)
         {
             applyClearLogoPayload(decodedHit, animated: false)
@@ -1002,7 +1006,7 @@ public final class CinemaDepthTitleView: UIView {
 
         let displayScale = max(window?.screen.scale ?? UIScreen.main.scale, 1.0)
         let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year)
-        let rawCached: StylizedLogoResolved? = tmdbApiKeyChanged ? nil : (
+        let rawCached: StylizedLogoResolved? = (tmdbApiKeyChanged || forceFullRefresh) ? nil : (
             StylizedTitleLogoService.shared.cachedLogo(
                 for: video,
                 override: override,

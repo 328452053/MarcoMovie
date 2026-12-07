@@ -994,8 +994,8 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         )
         #endif
 
-        // 2C. ClearLogo cache schema v4 migration (marco.clearlogo.cache_schema_version)
-        XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 4)
+        // 2C. ClearLogo cache schema v5 migration (marco.clearlogo.cache_schema_version)
+        XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 5)
         let primaryCacheDir = tempRoot.appendingPathComponent("MarcoClearLogos", isDirectory: true)
         let legacyCacheDir = tempRoot.appendingPathComponent("MarcoTitleLogos", isDirectory: true)
         try FileManager.default.createDirectory(at: primaryCacheDir, withIntermediateDirectories: true)
@@ -1012,13 +1012,13 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         let migrationSuiteName = "com.pilipala.marcoMovie.v10.schema.\(UUID().uuidString)"
         let migrationDefaults = try XCTUnwrap(UserDefaults(suiteName: migrationSuiteName))
         defer { migrationDefaults.removePersistentDomain(forName: migrationSuiteName) }
-        migrationDefaults.set(3, forKey: StylizedTitleLogoService.cacheSchemaVersionKey)
+        migrationDefaults.set(4, forKey: StylizedTitleLogoService.cacheSchemaVersionKey)
 
         let didMigrate = StylizedTitleLogoService.migrateCacheDirectoryIfNeeded(
             directories: [primaryCacheDir, legacyCacheDir],
             userDefaults: migrationDefaults
         )
-        XCTAssertTrue(didMigrate, "Migration must run when stored schema version (3) < 4")
+        XCTAssertTrue(didMigrate, "Migration must run when stored schema version (4) < 5")
         XCTAssertFalse(FileManager.default.fileExists(atPath: stalePng.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: staleMeta.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: legacyPng.path))
@@ -1030,14 +1030,14 @@ final class V10RealDeviceAndPrivacyDualProfileTests: XCTestCase {
         )
 
         // Subsequent migration call is a no-op and preserves fresh files
-        let freshPng = primaryCacheDir.appendingPathComponent("fresh_v4.png")
+        let freshPng = primaryCacheDir.appendingPathComponent("fresh_v5.png")
         try Data("fresh".utf8).write(to: freshPng)
         let didMigrateSecond = StylizedTitleLogoService.migrateCacheDirectoryIfNeeded(
             directories: [primaryCacheDir, legacyCacheDir],
             userDefaults: migrationDefaults
         )
-        XCTAssertFalse(didMigrateSecond, "Second migration call must return false once at schema v4")
-        XCTAssertTrue(FileManager.default.fileExists(atPath: freshPng.path), "Fresh v4 cache file must survive")
+        XCTAssertFalse(didMigrateSecond, "Second migration call must return false once at schema v5")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: freshPng.path), "Fresh v5 cache file must survive")
 
         // 2D. Read-only TMDB web parsers & isV4BearerToken
         let searchHtml = """

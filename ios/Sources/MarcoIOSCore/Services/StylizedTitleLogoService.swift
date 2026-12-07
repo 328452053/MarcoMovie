@@ -981,6 +981,25 @@ public enum LogoTitleContentVerifier {
         options: []
     )
 
+    /// Chinese idiom, dictionary, pinyin, and calligraphy practice grid markers rejected when absent from
+    /// target/original/aka titles so dramas sharing names with idioms (e.g. "疾风劲草") never match dictionary PNGs.
+    public static let idiomDictionaryBlacklist: [String] = [
+        "成语", "汉语成语", "拼音", "米字格", "田字格", "字帖",
+        "释义", "词典", "字典", "笔顺", "部首", "近义词",
+        "反义词", "造句", "读音", "出处", "基本解释", "汉语词典",
+        "成语词典", "现代汉语", "书法练习", "练字", "写字",
+    ]
+
+    /// Mandarin pinyin tone-marked vowels (`āáǎà ēéěè īíǐì ōóǒò ūúǔù ǖǘǚǜ`) that never appear in normal
+    /// film/TV ClearLogos unless the title itself contains them; blocks idiom-card PNGs such as `"jí fēng jìn cǎo 疾风劲草"`.
+    private static let chinesePinyinDiacriticChars: Set<UnicodeScalar> = Set(
+        "āáǎàēéěèīíǐìōóǒòūúǔùǖǘǚǜĀÁǍÀĒÉĚÈĪÍǏÌŌÓǑÒŪÚǓÙǕǗǙǛ".unicodeScalars
+    )
+
+    public static func containsChinesePinyinDiacritic(_ text: String) -> Bool {
+        text.unicodeScalars.contains { chinesePinyinDiacriticChars.contains($0) }
+    }
+
     private static let ocrMaxPixelSize = 680
 
     private static let englishStopwords: Set<String> = [
@@ -1214,6 +1233,29 @@ public enum LogoTitleContentVerifier {
                     recognizedText: recognizedText,
                     matchedRatio: 0.0,
                     reason: "watermark_or_spam_rejected:\(term)"
+                )
+            }
+        }
+
+        if containsChinesePinyinDiacritic(recognizedText) && !containsChinesePinyinDiacritic(targetRawJoined) {
+            return LogoTitleVerificationResult(
+                accepted: false,
+                recognizedText: recognizedText,
+                matchedRatio: 0.0,
+                reason: "idiom_pinyin_or_dictionary_rejected:pinyin_diacritic"
+            )
+        }
+        for term in idiomDictionaryBlacklist {
+            let normTerm = compactWithoutNoiseStripping(term)
+            guard !normTerm.isEmpty else { continue }
+            if (rawCompact.contains(normTerm) || recognizedNorm.contains(normTerm))
+                && !targetRawCombined.contains(normTerm)
+            {
+                return LogoTitleVerificationResult(
+                    accepted: false,
+                    recognizedText: recognizedText,
+                    matchedRatio: 0.0,
+                    reason: "idiom_pinyin_or_dictionary_rejected:\(term)"
                 )
             }
         }
@@ -1529,8 +1571,17 @@ public enum LogoTitleContentVerifier {
         let trimmed = recognizedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
         let lowerRaw = trimmed.lowercased()
+        let rawTargetJoined = ([targetTitle, originalTitle ?? ""] + akaTitles).joined(separator: " ")
+        if containsChinesePinyinDiacritic(trimmed) && !containsChinesePinyinDiacritic(rawTargetJoined) {
+            return false
+        }
         for bad in watermarkBlacklist {
-            if lowerRaw.contains(bad) {
+            if lowerRaw.contains(bad) && !rawTargetJoined.lowercased().contains(bad) {
+                return false
+            }
+        }
+        for bad in idiomDictionaryBlacklist {
+            if lowerRaw.contains(bad) && !rawTargetJoined.lowercased().contains(bad) {
                 return false
             }
         }
@@ -1650,6 +1701,7 @@ public enum LogoTitleContentVerifier {
         if primaryResult.accepted
             || primaryResult.reason.hasPrefix("watermark_or_spam_rejected")
             || primaryResult.reason.hasPrefix("corporate_trademark_rejected")
+            || primaryResult.reason.hasPrefix("idiom_pinyin_or_dictionary_rejected")
         {
             return primaryResult
         }
@@ -1682,6 +1734,7 @@ public enum LogoTitleContentVerifier {
             }
             if secondaryResult.reason.hasPrefix("watermark_or_spam_rejected")
                 || secondaryResult.reason.hasPrefix("corporate_trademark_rejected")
+                || secondaryResult.reason.hasPrefix("idiom_pinyin_or_dictionary_rejected")
             {
                 return secondaryResult
             }
@@ -2263,7 +2316,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     public static let shared = StylizedTitleLogoService()
 
     public static let cacheSchemaVersionKey = "marco.clearlogo.cache_schema_version"
-    public static let currentCacheSchemaVersion = 4
+    public static let currentCacheSchemaVersion = 5
     public static let defaultCacheDirectoryName = "MarcoClearLogos"
     private static let legacyCacheDirectoryName = "MarcoTitleLogos"
 
@@ -2293,7 +2346,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private static let maxIqiyiCandidatesToProbe = 4
     private static let maxYoukuCandidatesToProbe = 4
     private static let maxWikimediaCandidatesToProbe = 6
-    private static let candidateDownloadTimeoutSeconds: TimeInterval = 1.8
+    private static let candidateDownloadTimeoutSeconds: TimeInterval = 3.2
     private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
     private static let wikimediaUserAgent = "MarcoMovie/1.0 (iOS Media Client)"
 
@@ -3511,6 +3564,53 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         lock.unlock()
     }
 
+    /// Invalidates cached RAM, miss, and disk ClearLogo entries for a specific `(video, override)` so
+    /// explicit Home pull-to-refresh fetches fresh official transparent title logos.
+    public func invalidateCachedLogo(
+        for video: CmsVideo,
+        override: SeriesScrapeOverride? = nil,
+        isPrivate: Bool = false
+    ) {
+        let keys = Self.cacheKeys(for: video, override: override)
+        let allKeys = [keys.primaryKey, keys.titleKey, keys.yearlessKey].filter { !$0.isEmpty }
+        guard !allKeys.isEmpty else { return }
+
+        let cache = isPrivate ? privateMemoryCache : publicMemoryCache
+        for k in allKeys {
+            cache.removeObject(forKey: k as NSString)
+        }
+
+        clearMissCache(for: video, override: override)
+
+        guard !isPrivate, let dir = diskCacheDirectory else { return }
+        let uniqueKeys = Array(Set(allKeys))
+        diskWriteQueue.async { [weak self] in
+            guard let self = self else { return }
+            let fm = FileManager.default
+            var removedPngNames: [String] = []
+            for k in uniqueKeys {
+                let hash = Self.sha256Hex(k)
+                let pngName = "\(hash).png"
+                let pngUrl = dir.appendingPathComponent(pngName)
+                let metaUrl = dir.appendingPathComponent("\(hash).meta.json")
+                if fm.fileExists(atPath: pngUrl.path) {
+                    try? fm.removeItem(at: pngUrl)
+                }
+                if fm.fileExists(atPath: metaUrl.path) {
+                    try? fm.removeItem(at: metaUrl)
+                }
+                removedPngNames.append(pngName)
+            }
+            if !removedPngNames.isEmpty {
+                self.lock.lock()
+                for name in removedPngNames {
+                    self.diskFilenameIndex?.remove(name)
+                }
+                self.lock.unlock()
+            }
+        }
+    }
+
     /// Canonical normalized title/year/work-form cache key shared across Home Hero and Detail
     /// so navigating from Home Hero to Detail gets a 0ms instant memory hit without cross-polluting
     /// motion-comic (`mc1`), anime (`mc0|an1`), and live-action (`mc0`) caches.
@@ -4533,6 +4633,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         "教育", "培训", "有限公司", "有限责任公司", "股份有限公司", "集团", "科技", "学校", "学院", "医院", "招聘",
         "银行", "房产", "律师", "地产", "建材", "医疗", "装修", "餐饮", "物流",
         "航运", "海运", "企业", "商标", "实业", "商贸",
+        "成语", "汉语成语", "拼音", "米字格", "田字格", "字帖", "释义", "词典", "字典", "笔顺", "部首",
+        "近义词", "反义词", "造句", "书法练习", "练字",
+        "微博追剧团", "路透", "生图", "发布会", "首映礼", "sinaimg.cn", "xhscdn.com",
         "maritime", "holdings", "logistics", "corporation", "trademark", "consulting", "industries", "manufacturing", "pharmaceutical", "supermarket", "wholesale",
         "素材", "模板", "千图", "摄图", "昵图", "包图", "我图", "觅知", "千库",
         "58pic", "ibaotu", "699pic", "nipic", "51miz", "pngtree", "vecteezy",
@@ -6449,26 +6552,31 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             excluding: excludedTitles
         )
         let cjkCorpNegClause = buildBingCorporateNegativeClause(
-            tokens: bingCjkCorporateNegativeTokens,
+            tokens: bingCjkCorporateNegativeTokens + ["成语", "拼音", "米字格", "田字格", "字帖", "词典"],
+            excluding: excludedTitles
+        )
+        let idiomNegClause = buildBingCorporateNegativeClause(
+            tokens: ["成语", "拼音", "米字格", "田字格", "字帖", "词典"],
             excluding: excludedTitles
         )
         let corpNegSuffix = corpNegClause.isEmpty ? "" : " \(corpNegClause)"
         let cjkCorpNegSuffix = cjkCorpNegClause.isEmpty ? "" : " \(cjkCorpNegClause)"
+        let idiomNegSuffix = idiomNegClause.isEmpty ? "" : " \(idiomNegClause)"
 
         var queries: [String] = []
         if wantMotionComic {
             if !trimmedYear.isEmpty {
-                queries.append("\"\(trimmedTitle)\" 动态漫画 \(trimmedYear) (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
+                queries.append("\"\(trimmedTitle)\" 动态漫画 \(trimmedYear) (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(idiomNegSuffix)\(corpNegSuffix)")
             } else {
-                queries.append("\"\(trimmedTitle)\" 动态漫画 (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
+                queries.append("\"\(trimmedTitle)\" 动态漫画 (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(idiomNegSuffix)\(corpNegSuffix)")
             }
             queries.append("\"\(trimmedTitle)\" 动态漫画 剧名 logo 透明 png -水印 -素材\(cjkCorpNegSuffix)")
             queries.append("\"\(trimmedTitle)\" 动态漫画 (movie OR film OR tv series) clearlogo transparent png\(corpNegSuffix)")
         } else {
             if !trimmedYear.isEmpty {
-                queries.append("\"\(trimmedTitle)\" \(trimmedYear) (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
+                queries.append("\"\(trimmedTitle)\" \(trimmedYear) (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(idiomNegSuffix)\(corpNegSuffix)")
             } else {
-                queries.append("\"\(trimmedTitle)\" (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(corpNegSuffix)")
+                queries.append("\"\(trimmedTitle)\" (电影 OR 电视剧 OR 剧集) 透明 png logo -教育 -培训 -公司\(idiomNegSuffix)\(corpNegSuffix)")
             }
             queries.append("\"\(trimmedTitle)\" (电影 OR 电视剧 OR 剧集) 剧名 logo 透明 png -水印 -素材\(cjkCorpNegSuffix)")
             queries.append("\"\(trimmedTitle)\" (movie OR film OR tv series) clearlogo transparent png\(corpNegSuffix)")
@@ -6620,12 +6728,35 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                 targetParts.append(orig)
             }
             targetParts.append(contentsOf: akaTitles)
-            let lowerTargetCombined = targetParts.joined(separator: " ").lowercased()
+            let rawTargetJoined = targetParts.joined(separator: " ")
+            let lowerTargetCombined = rawTargetJoined.lowercased()
             let compactTargetCombined = lowerTargetCombined.replacingOccurrences(of: " ", with: "")
             let normalizedTargetCombined = targetParts
                 .map { LogoTitleContentVerifier.normalizeForTitleComparison($0) }
                 .filter { !$0.isEmpty }
                 .joined(separator: " ")
+
+            if LogoTitleContentVerifier.containsChinesePinyinDiacritic(trimmed)
+                && !LogoTitleContentVerifier.containsChinesePinyinDiacritic(rawTargetJoined)
+            {
+                return (false, "tmdb_idiom_pinyin_rejected")
+            }
+
+            for term in LogoTitleContentVerifier.idiomDictionaryBlacklist {
+                let lowerTerm = term.lowercased()
+                let compactTerm = lowerTerm.replacingOccurrences(of: " ", with: "")
+                let normTerm = LogoTitleContentVerifier.normalizeForTitleComparison(term)
+                let matchedRec = (!lowerTerm.isEmpty && lowerRec.contains(lowerTerm))
+                    || (!compactTerm.isEmpty && compactRec.contains(compactTerm))
+                    || (!normTerm.isEmpty && normalizedRec.contains(normTerm))
+                guard matchedRec else { continue }
+                let inTarget = (!lowerTerm.isEmpty && lowerTargetCombined.contains(lowerTerm))
+                    || (!compactTerm.isEmpty && compactTargetCombined.contains(compactTerm))
+                    || (!normTerm.isEmpty && normalizedTargetCombined.contains(normTerm))
+                if !inTarget {
+                    return (false, "tmdb_idiom_pinyin_rejected:\(term)")
+                }
+            }
 
             for term in LogoTitleContentVerifier.watermarkBlacklist {
                 let lowerTerm = term.lowercased()
@@ -8748,6 +8879,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return true
         }
         guard !titleOutcome.reason.hasPrefix("watermark_or_spam_rejected"),
+              !titleOutcome.reason.hasPrefix("corporate_trademark_rejected"),
+              !titleOutcome.reason.hasPrefix("idiom_pinyin_or_dictionary_rejected"),
               titleOutcome.reason != "ocr_unavailable"
         else {
             return false

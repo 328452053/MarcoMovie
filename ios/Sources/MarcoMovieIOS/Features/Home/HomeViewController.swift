@@ -2105,7 +2105,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         preferPortrait explicitPreferPortrait: Bool? = nil,
         trailingDockInset: CGFloat = 0,
         isFavorite: Bool = false,
-        targetAspectRatio explicitTargetAspectRatio: Double? = nil
+        targetAspectRatio explicitTargetAspectRatio: Double? = nil,
+        forceReload: Bool = false
     ) {
         trailingDockClearanceOverride = max(0.0, trailingDockInset)
         let snapshot = resolvedPostureSnapshot()
@@ -2134,7 +2135,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         let heroMaxPixelDim: CGFloat = isPad ? 2800 : 2600
 
         let normalizedTmdbApiKey = tmdbApiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isSameVideoIdentity = (currentVideoId == video.id)
+        let isSameVideoIdentity = !forceReload
+            && (currentVideoId == video.id)
             && (currentPosterUrl == video.poster)
             && (currentPreferPortrait == preferPortrait)
             && (currentArtworkAspectBucket == targetBucket)
@@ -2164,14 +2166,16 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             maxWidth: titleSpec.maxWidth,
             maxHeight: titleSpec.maxHeight,
             alignment: titleAlignment,
-            ignoreMissCache: tmdbKeyChanged
+            forceRetryWithEnrichedMetadata: forceReload,
+            ignoreMissCache: tmdbKeyChanged || forceReload
         )
 
         applyEditorialMetadata(video: video)
         updateTraitMetrics()
 
         // Zero in-flight cancellation guard: if video identity, poster URL, aspect bucket, orientation mode,
-        // privacy, Duo dual-cabin posture, and TMDB key are unchanged, keep existing loaded artwork or in-flight requests alive!
+        // privacy, Duo dual-cabin posture, and TMDB key are unchanged (and not an explicit force reload),
+        // keep existing loaded artwork or in-flight requests alive!
         if isSameVideoIdentity && (hasLoadedRealImage || imageToken != nil || textlessLoadToken != nil) {
             currentTmdbApiKey = normalizedTmdbApiKey
             reevaluateWidescreenCompositeIfNeeded()
@@ -2194,7 +2198,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             hasAppliedTextlessKeyArt = false
             hasLoadedRealImage = false
             needsArtworkReload = true
-        } else if currentArtworkAspectBucket != targetBucket || tmdbKeyChanged {
+        } else if forceReload || currentArtworkAspectBucket != targetBucket || tmdbKeyChanged {
             hasAppliedTextlessKeyArt = false
         }
         currentVideoId = video.id
@@ -2507,19 +2511,112 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     }
 
     func reloadArtworkIfNeeded(forceRestartInFlight: Bool = false) {
-        guard needsArtworkReload,
-              !hasLoadedRealImage,
-              let cfg = lastHeroConfig,
+        guard let cfg = lastHeroConfig,
               currentVideoId == cfg.video.id
         else {
             return
         }
-        if !forceRestartInFlight && (imageToken != nil || textlessLoadToken != nil) {
-            guard hasCachedArtworkInMemory(for: cfg) else {
-                return
-            }
+
+        // Always allow missing ClearLogo or missing textless key-art to self-heal when network recovers
+        // or the user returns to Home / manually refreshes — never block on `hasLoadedRealImage`,
+        // and never cancel an active in-flight ClearLogo fetch during passive `.marcoPosterArtworkDidResolve` reloads.
+        let missingClearLogo = !cfg.isPrivate && !depthTitleView.isShowingClearLogo && (forceRestartInFlight || !depthTitleView.isResolvingClearLogo)
+        let missingCleanKeyArt = !cfg.isPrivate && !hasAppliedTextlessKeyArt && (forceRestartInFlight || textlessLoadToken == nil)
+        let needsAnyArtwork = (needsArtworkReload && !hasLoadedRealImage) || missingClearLogo || missingCleanKeyArt
+        guard needsAnyArtwork else {
+            return
         }
-        currentPosterUrl = ""
+
+        if forceRestartInFlight {
+            configure(
+                video: cfg.video,
+                override: cfg.override,
+                headers: cfg.headers,
+                tmdbApiKey: cfg.tmdbApiKey,
+                isPrivate: cfg.isPrivate,
+                preferPortrait: cfg.explicitPreferPortrait,
+                trailingDockInset: trailingDockClearanceOverride,
+                isFavorite: currentIsFavorite,
+                targetAspectRatio: cfg.targetAspectRatio,
+                forceReload: true
+            )
+            return
+        }
+
+        if needsArtworkReload && !hasLoadedRealImage {
+            if imageToken != nil || textlessLoadToken != nil {
+                if hasCachedArtworkInMemory(for: cfg) {
+                    currentPosterUrl = ""
+                    configure(
+                        video: cfg.video,
+                        override: cfg.override,
+                        headers: cfg.headers,
+                        tmdbApiKey: cfg.tmdbApiKey,
+                        isPrivate: cfg.isPrivate,
+                        preferPortrait: cfg.explicitPreferPortrait,
+                        trailingDockInset: trailingDockClearanceOverride,
+                        isFavorite: currentIsFavorite,
+                        targetAspectRatio: cfg.targetAspectRatio
+                    )
+                }
+            } else {
+                currentPosterUrl = ""
+                configure(
+                    video: cfg.video,
+                    override: cfg.override,
+                    headers: cfg.headers,
+                    tmdbApiKey: cfg.tmdbApiKey,
+                    isPrivate: cfg.isPrivate,
+                    preferPortrait: cfg.explicitPreferPortrait,
+                    trailingDockInset: trailingDockClearanceOverride,
+                    isFavorite: currentIsFavorite,
+                    targetAspectRatio: cfg.targetAspectRatio
+                )
+            }
+            return
+        }
+
+        if missingClearLogo {
+            let snapshot = resolvedPostureSnapshot()
+            let usesLeftAligned = usesLeftAlignedEditorialHero(for: snapshot)
+            let titleSpec = titleDimensions(for: snapshot)
+            let titleAlignment: NSTextAlignment = usesLeftAligned ? .left : .center
+            depthTitleView.configure(
+                video: cfg.video,
+                override: cfg.override,
+                headers: cfg.headers,
+                tmdbApiKey: cfg.tmdbApiKey,
+                isPrivate: cfg.isPrivate,
+                maxWidth: titleSpec.maxWidth,
+                maxHeight: titleSpec.maxHeight,
+                alignment: titleAlignment,
+                forceRetryWithEnrichedMetadata: true,
+                ignoreMissCache: true
+            )
+        }
+
+        if missingCleanKeyArt && textlessLoadToken == nil {
+            configure(
+                video: cfg.video,
+                override: cfg.override,
+                headers: cfg.headers,
+                tmdbApiKey: cfg.tmdbApiKey,
+                isPrivate: cfg.isPrivate,
+                preferPortrait: cfg.explicitPreferPortrait,
+                trailingDockInset: trailingDockClearanceOverride,
+                isFavorite: currentIsFavorite,
+                targetAspectRatio: cfg.targetAspectRatio,
+                forceReload: true
+            )
+        }
+    }
+
+    func forceReloadArtworkAndLogo() {
+        guard let cfg = lastHeroConfig,
+              currentVideoId == cfg.video.id
+        else {
+            return
+        }
         configure(
             video: cfg.video,
             override: cfg.override,
@@ -2529,7 +2626,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             preferPortrait: cfg.explicitPreferPortrait,
             trailingDockInset: trailingDockClearanceOverride,
             isFavorite: currentIsFavorite,
-            targetAspectRatio: cfg.targetAspectRatio
+            targetAspectRatio: cfg.targetAspectRatio,
+            forceReload: true
         )
     }
 
@@ -5362,13 +5460,52 @@ public final class HomeViewController: UIViewController,
         studioLogoPrewarmTask?.cancel()
         enrichedHeroVideoKeys.removeAll()
         enrichedHeroDoubanMetaById.removeAll()
+        TmdbNetworkCoordinator.shared.resetCircuitBreakers()
         StylizedTitleLogoService.shared.resetTransientStateForSiteChangeOrRefresh()
         PosterImageLoader.shared.clearTransientFailureCachesForRefresh()
+        CinemaDepthTitleView.clearAllDecodedLogoCaches()
+
+        // Invalidate current Hero slides' cached ClearLogo & textless key-art entries so explicit
+        // user pull-to-refresh genuinely pulls fresh official posters and transparent title logos.
+        let aspectSpec = currentHeroArtworkAspectSpec()
+        for slide in heroSlides {
+            let slideIsCurated = heroSlidesAreCuratedFallback || slide.id.hasPrefix("curated:")
+            let isPrivateSlide = slideIsCurated ? false : (store.activeSite?.isEffectivelyPrivate ?? false)
+            guard !isPrivateSlide else { continue }
+            StylizedTitleLogoService.shared.invalidateCachedLogo(for: slide, override: nil, isPrivate: false)
+            let animeDecision = AnimeContextResolver.resolve(video: slide, override: nil)
+            let cleanTitle = CanonicalTitleCleaner.clean(slide.title)
+            let lookupTitle = cleanTitle.isEmpty ? slide.title : cleanTitle
+            let lookupYear = CanonicalTitleCleaner.extractYear(from: slide.title, fallbackYear: slide.year)
+            PosterImageLoader.shared.invalidateTextlessKeyArt(
+                title: lookupTitle,
+                year: lookupYear,
+                preferPortrait: aspectSpec.preferPortrait,
+                wantMotionComic: animeDecision.isMotionComic,
+                isAnime: animeDecision.isAnime,
+                targetAspectRatio: aspectSpec.targetAspectRatio
+            )
+        }
+        heroDataVersion &+= 1
+        forceRefreshVisibleHeroCells()
+
         hydrateCuratedDiscovery(forceRefresh: true)
         if (!selectedCategoryId.isEmpty && selectedCategoryId != "all") || !activeFilters.isEmpty {
             loadCategory(categoryId: selectedCategoryId, filters: activeFilters, page: 1)
         } else {
             loadInitialData()
+        }
+    }
+
+    private func forceRefreshVisibleHeroCells() {
+        if isDuoSplitStageActive {
+            duoSplitHeroSlideView.forceReloadArtworkAndLogo()
+        }
+        guard let cv = collectionView else { return }
+        for cell in cv.visibleCells {
+            if let heroCell = cell as? HomeHeroSlideCell {
+                heroCell.forceReloadArtworkAndLogo()
+            }
         }
     }
 

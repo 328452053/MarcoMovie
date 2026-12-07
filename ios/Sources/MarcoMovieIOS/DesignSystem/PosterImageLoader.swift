@@ -479,6 +479,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     public static let keyArtCacheSchemaV2UserDefaultsKey = "marco.poster.keyart_cache_schema_v2"
     /// UserDefaults marker tracking one-time migration to poster enhancement cache schema v3 (`textless_v3|`, work-form isolated).
     public static let keyArtCacheSchemaV3UserDefaultsKey = "marco.poster.keyart_cache_schema_v3"
+    /// UserDefaults marker tracking one-time V26.2 migration purging pre-purity/character-poster disk caches while preserving `textless_v3|` keys.
+    public static let keyArtCacheSchemaV4UserDefaultsKey = "marco.poster.keyart_cache_schema_v4"
 
     private static let iqiyiSearchHost = "so.iqiyi.com"
     private static let iqiyiWebHost = "www.iqiyi.com"
@@ -492,10 +494,10 @@ public final class PosterImageLoader: @unchecked Sendable {
     private static let textlessKeyArtMissTtlSeconds: TimeInterval = 20
     private static let minUhdPixelWidth: Int = 960
     private static let padMinUhdPixelWidth: Int = 1440
-    private static let minUhdPortraitPixelWidth: Int = 900
-    private static let padMinUhdPortraitPixelWidth: Int = 900
-    private static let minUhdPortraitLongSide: Int = 1100
-    private static let padMinUhdPortraitLongSide: Int = 1100
+    private static let minUhdPortraitPixelWidth: Int = 680
+    private static let padMinUhdPortraitPixelWidth: Int = 680
+    private static let minUhdPortraitLongSide: Int = 960
+    private static let padMinUhdPortraitLongSide: Int = 960
     private static let bilibiliBuvidCookie = "buvid3=MARCOMOVIE-IOS-CLIENT-BUVID3-INFOC;"
 
     /// Evaluates whether a source's own original portrait poster is already upright and clear enough
@@ -1101,12 +1103,96 @@ public final class PosterImageLoader: @unchecked Sendable {
         cancelAllPrefetches()
     }
 
-    /// One-time upgrade migration to poster enhancement cache schema v3 (`textless_v3|`, work-form isolated).
+    /// Invalidates cached RAM, URL, miss, and disk textless key-art entries for a specific title so explicit
+    /// user pull-to-refresh can re-fetch fresh official artwork without wiping unrelated cached posters.
+    public func invalidateTextlessKeyArt(
+        title: String,
+        year: String?,
+        preferPortrait: Bool,
+        wantMotionComic: Bool = false,
+        isAnime: Bool = false,
+        targetAspectRatio: Double? = nil
+    ) {
+        let rawTitle = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawTitle.isEmpty else { return }
+        let flags = Self.effectiveWorkFormFlags(
+            title: rawTitle,
+            wantMotionComic: wantMotionComic,
+            isAnime: isAnime
+        )
+        let parsed = CanonicalTitleCleaner.parse(rawTitle, year: year)
+        let cleanTitle = parsed.cleanedTitle.isEmpty ? rawTitle : parsed.cleanedTitle
+        let effectiveYear = CanonicalTitleCleaner.extractYear(from: rawTitle, fallbackYear: year)
+            ?? parsed.extractedYear
+        let primaryKey = Self.textlessKeyArtCacheKey(
+            title: cleanTitle,
+            year: effectiveYear,
+            preferPortrait: preferPortrait,
+            wantMotionComic: flags.wantMotionComic,
+            isAnime: flags.isAnime,
+            targetAspectRatio: targetAspectRatio
+        )
+        let yearlessKey = Self.textlessKeyArtCacheKey(
+            title: cleanTitle,
+            year: nil,
+            preferPortrait: preferPortrait,
+            includeExtractedYear: false,
+            wantMotionComic: flags.wantMotionComic,
+            isAnime: flags.isAnime,
+            targetAspectRatio: targetAspectRatio
+        )
+        let keys = [primaryKey, yearlessKey].compactMap { $0 }.filter { !$0.isEmpty }
+        guard !keys.isEmpty else { return }
+
+        var tasksToCancel: [Task<Void, Never>] = []
+        textlessLock.lock()
+        for k in keys {
+            textlessKeyArtCache.removeObject(forKey: k as NSString)
+            textlessKeyArtUrlCache.removeValue(forKey: k)
+            if let entry = inFlightTextlessKeyArt.removeValue(forKey: k), let task = entry.asyncTask {
+                tasksToCancel.append(task)
+            }
+        }
+        textlessKeyArtMissUntil = textlessKeyArtMissUntil.filter { entry in
+            !keys.contains { k in entry.key.hasPrefix("\(k)|") }
+        }
+        textlessLock.unlock()
+
+        for task in tasksToCancel {
+            task.cancel()
+        }
+
+        let diskKeys = keys.map { Self.textlessDiskCacheKey($0) }
+        if diskCacheURL != nil {
+            diskQueue.async { [weak self] in
+                guard let self = self else { return }
+                let fm = FileManager.default
+                var removedNames: [String] = []
+                for dk in diskKeys {
+                    guard let fileUrl = self.diskFileURL(for: dk) else { continue }
+                    if fm.fileExists(atPath: fileUrl.path) {
+                        try? fm.removeItem(at: fileUrl)
+                    }
+                    removedNames.append(fileUrl.lastPathComponent)
+                }
+                if !removedNames.isEmpty {
+                    self.diskIndexLock.lock()
+                    for name in removedNames {
+                        self.diskFilenameIndex?.remove(name)
+                    }
+                    self.diskIndexLock.unlock()
+                }
+            }
+        }
+    }
+
+    /// One-time upgrade migration to poster enhancement cache schema v4 (preserving `textless_v3|` disk key
+    /// compatibility while purging pre-V26.2 unisolated / character-poster / gossip-polluted disk entries).
     /// Eagerly clears in-memory textless key-art caches, purges legacy disk files under `marco_ios_poster_cache`,
-    /// resets the disk filename index, and clears `URLCache` so previously cached unisolated or low-authority posters are invalidated.
+    /// resets the disk filename index, and clears `URLCache` so previously cached low-authority posters are invalidated.
     @discardableResult
     public func migrateKeyArtCacheSchemaIfNeeded(userDefaults: UserDefaults = .standard) -> Bool {
-        guard !userDefaults.bool(forKey: Self.keyArtCacheSchemaV3UserDefaultsKey) else {
+        guard !userDefaults.bool(forKey: Self.keyArtCacheSchemaV4UserDefaultsKey) else {
             return false
         }
 
@@ -1132,6 +1218,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         standardUrlCache.removeAllCachedResponses()
         userDefaults.set(true, forKey: Self.keyArtCacheSchemaV2UserDefaultsKey)
         userDefaults.set(true, forKey: Self.keyArtCacheSchemaV3UserDefaultsKey)
+        userDefaults.set(true, forKey: Self.keyArtCacheSchemaV4UserDefaultsKey)
         return true
     }
 
@@ -7008,11 +7095,21 @@ public final class PosterImageLoader: @unchecked Sendable {
         let topCandidates = Array(candidateUrls.prefix(resolvedPool == .officialPosterR ? 3 : 6))
         guard !topCandidates.isEmpty, !Task.isCancelled else { return nil }
 
-        // 3. Parallel-race top pool-filtered candidates (`/view/photo/l/public/` + forced `Referer: https://movie.douban.com/`)
-        return await withTaskGroup(of: StillRaceOutcome.self) { group in
-            for urlString in topCandidates {
+        // 3. Priority-aware parallel race of top pool-filtered candidates (`/view/photo/l/public/` + forced Referer):
+        //    For `.officialPosterR`, `index 0` (`subject_suggest` / `pic.large`) is the official ensemble main poster
+        //    while higher indices (`type=R`) can be single-actor character posters. Give higher-priority indices a
+        //    bounded 450ms grace window so the official main poster always wins when reachable.
+        enum IndexedStillRaceEvent: Sendable {
+            case image(index: Int, result: TextlessKeyArtResult)
+            case failed(index: Int)
+            case graceExpired
+            case timedOut
+        }
+        let enforceIndexPriority = (resolvedPool == .officialPosterR && topCandidates.count > 1)
+        return await withTaskGroup(of: IndexedStillRaceEvent.self) { group in
+            for (idx, urlString) in topCandidates.enumerated() {
                 group.addTask { [weak self] in
-                    guard let self = self, !Task.isCancelled else { return .failed }
+                    guard let self = self, !Task.isCancelled else { return .failed(index: idx) }
                     let attempts = Self.buildFetchAttempts(
                         rawUrlString: urlString,
                         callerHeaders: [:],
@@ -7029,7 +7126,7 @@ public final class PosterImageLoader: @unchecked Sendable {
                               autoCorrectSidewaysPortrait: false
                           )
                     else {
-                        return .failed
+                        return .failed(index: idx)
                     }
                     guard await Self.isAcceptableAndUprightKeyArtAsync(
                         fetched.image,
@@ -7037,9 +7134,12 @@ public final class PosterImageLoader: @unchecked Sendable {
                         isRegularOrPad: isPad,
                         targetAspectRatio: targetAspectRatio
                     ) else {
-                        return .failed
+                        return .failed(index: idx)
                     }
-                    return .image(TextlessKeyArtResult(image: fetched.image, data: fetched.data, resolvedUrl: urlString))
+                    return .image(
+                        index: idx,
+                        result: TextlessKeyArtResult(image: fetched.image, data: fetched.data, resolvedUrl: urlString)
+                    )
                 }
             }
 
@@ -7048,24 +7148,60 @@ public final class PosterImageLoader: @unchecked Sendable {
                 return .timedOut
             }
 
-            var remainingFetches = topCandidates.count
+            var pendingIndices = Set(0..<topCandidates.count)
+            var bestWinner: (index: Int, result: TextlessKeyArtResult)?
+            var graceScheduled = false
+
             for await outcome in group {
                 switch outcome {
-                case .image(let winner):
-                    group.cancelAll()
-                    return winner
+                case .image(let idx, let candidate):
+                    pendingIndices.remove(idx)
+                    if !enforceIndexPriority || idx == 0 {
+                        group.cancelAll()
+                        return candidate
+                    }
+                    if bestWinner == nil || idx < bestWinner!.index {
+                        bestWinner = (idx, candidate)
+                    }
+                    let hasHigherPriorityPending = pendingIndices.contains { $0 < bestWinner!.index }
+                    if !hasHigherPriorityPending {
+                        group.cancelAll()
+                        return bestWinner?.result
+                    }
+                    if !graceScheduled {
+                        graceScheduled = true
+                        group.addTask {
+                            try? await Task.sleep(nanoseconds: 450_000_000)
+                            return .graceExpired
+                        }
+                    }
+
+                case .failed(let idx):
+                    pendingIndices.remove(idx)
+                    if let currentBest = bestWinner {
+                        let hasHigherPriorityPending = pendingIndices.contains { $0 < currentBest.index }
+                        if !hasHigherPriorityPending {
+                            group.cancelAll()
+                            return currentBest.result
+                        }
+                    }
+                    if pendingIndices.isEmpty {
+                        group.cancelAll()
+                        return bestWinner?.result
+                    }
+
+                case .graceExpired:
+                    if let currentBest = bestWinner {
+                        group.cancelAll()
+                        return currentBest.result
+                    }
+
                 case .timedOut:
                     group.cancelAll()
-                    return nil
-                case .failed:
-                    remainingFetches -= 1
-                    if remainingFetches <= 0 {
-                        group.cancelAll()
-                        return nil
-                    }
+                    return bestWinner?.result
                 }
             }
-            return nil
+            return bestWinner?.result
         }
     }
 
@@ -8259,7 +8395,8 @@ public final class PosterImageLoader: @unchecked Sendable {
     }
 
     /// Strict orientation, aspect-bucket, and minimum UHD pixel gate for Hero/Detail key-art candidates:
-    /// - Portrait (`.portrait`): `width >= 900` AND portrait aspect `height >= width * 1.15`.
+    /// - Portrait (`.portrait`): `width >= 680`, `height >= 960` AND portrait aspect `height >= width * 1.15`
+    ///   (aligns standard Douban 720–800px official main posters across straight iPhone & Duo while rejecting 600x900).
     /// - Near-Square (`.nearSquare`, `0.82...1.22` stage aspect): opens high-quality cover gate
     ///   (`width >= 720 && height >= 720 && max(width, height) >= 960 && aspect in 0.58...1.85`)
     ///   so Duo portrait (`~0.90–0.98`) and Book Detail (`~1.10`) accept crisp matched artwork without distortion.
@@ -8280,6 +8417,7 @@ public final class PosterImageLoader: @unchecked Sendable {
         switch bucket {
         case .portrait:
             return width >= minUhdPortraitPixelWidth
+                && height >= minUhdPortraitLongSide
                 && Double(height) >= Double(width) * 1.15
         case .nearSquare:
             let aspect = Double(width) / Double(height)

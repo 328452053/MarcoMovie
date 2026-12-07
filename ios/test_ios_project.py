@@ -2109,7 +2109,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             '"国际电影节"',
             "parseTencentOfficialLogoUrls",
             "parseIqiyiOfficialLogoUrls",
-            "currentCacheSchemaVersion = 4",
+            "currentCacheSchemaVersion = 5",
         ):
             self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
 
@@ -4177,6 +4177,64 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             v26_test_src,
             "V26 test suite must cover V26.1 Duo player HUD, Detail left-rail, and Outer Landscape mini-player split math",
         )
+        self.assertIn(
+            "testV26_2IdiomPinyinClearLogoRejectionSchemaV5AndRefreshInvalidation",
+            v26_test_src,
+            "V26 test suite must cover V26.2 idiom/pinyin ClearLogo rejection, schema v5 migration, and refresh invalidation",
+        )
+
+        # 8. V26.2 Real-Device Player Toolbar Alignment, iPhone 17 Pro Max vs Duo Artwork Parity & Duo Search Symmetric Layout
+        for token in (
+            "bottomActionsScroll.contentInsetAdjustmentBehavior = .never",
+            "specBadgeScrollView.contentInsetAdjustmentBehavior = .never",
+            "tabletopDeckScrollView.contentInsetAdjustmentBehavior = .never",
+            "resetBottomActionsScrollOriginIfNeeded()",
+        ):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing V26.2 token {token}")
+
+        for token in (
+            "SafeAreaNeutralHostView",
+            "searchBarHost.neutralizesSafeAreaInsets = isDuoManaged",
+            "siteFilterScroll.contentInsetAdjustmentBehavior = .never",
+            "aiSuggestionsScroll.contentInsetAdjustmentBehavior = .never",
+            "snapshot.isDuoOuterLandscape",
+            "CmsVideo.sanitizeNonDirectoryLabel(",
+        ):
+            self.assertIn(token, search_src, f"SearchViewController.swift missing V26.2 token {token}")
+
+        for token in (
+            "currentCacheSchemaVersion = 5",
+            "idiomDictionaryBlacklist",
+            "containsChinesePinyinDiacritic(",
+            "invalidateCachedLogo(",
+            "candidateDownloadTimeoutSeconds: TimeInterval = 3.2",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing V26.2 token {token}")
+
+        for token in (
+            "keyArtCacheSchemaV4UserDefaultsKey",
+            "minUhdPortraitPixelWidth: Int = 680",
+            "invalidateTextlessKeyArt(",
+            "IndexedStillRaceEvent",
+        ):
+            self.assertIn(token, loader_src, f"PosterImageLoader.swift missing V26.2 token {token}")
+
+        for token in (
+            "TmdbNetworkCoordinator.shared.resetCircuitBreakers()",
+            "forceReloadArtworkAndLogo()",
+            "forceRefreshVisibleHeroCells()",
+            "depthTitleView.isResolvingClearLogo",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing V26.2 token {token}")
+
+        depth_title_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "CinemaDepthTitleView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "isResolvingClearLogo",
+            "let forceFullRefresh = forceRetryWithEnrichedMetadata && ignoreMissCache",
+        ):
+            self.assertIn(token, depth_title_src, f"CinemaDepthTitleView.swift missing V26.2 token {token}")
 
 
 if __name__ == "__main__":

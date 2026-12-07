@@ -397,14 +397,15 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         lastConfig = (group, expanded, headers, isPrivate)
         titleLabel.text = group.displayTitle
 
-        let metaParts = [group.year, group.area, group.tag].filter { !$0.isEmpty }
+        let primaryVideo = group.primarySource.video
+        let cleanTag = CmsVideo.sanitizeNonDirectoryLabel(group.tag, isDirectory: primaryVideo.isDirectoryItem)
+        let metaParts = [group.year, group.area, cleanTag].filter { !$0.isEmpty }
         metaLabel.text = metaParts.joined(separator: " · ")
         metaLabel.isHidden = metaParts.isEmpty
 
         actorLabel.text = group.actor
         actorLabel.isHidden = group.actor.isEmpty
 
-        let primaryVideo = group.primarySource.video
         badgeRow.configure(video: primaryVideo, line: primaryVideo.lines.first, maxBadges: 4, compact: true)
 
         let multi = group.sourceCount > 1
@@ -412,8 +413,9 @@ private final class AggregatedWorkCardCell: UICollectionViewCell, UIPointerInter
         sourceCountBadge.backgroundColor = multi ? MarcoColors.accentTint.withAlphaComponent(0.16) : MarcoColors.subtleFill
         sourceCountBadge.textColor = multi ? MarcoColors.accentTint : MarcoColors.secondaryText
 
-        if !group.remarks.isEmpty {
-            remarksBadge.text = "  \(group.remarks)  "
+        let cleanRemarks = CmsVideo.sanitizeNonDirectoryLabel(group.remarks, isDirectory: primaryVideo.isDirectoryItem)
+        if !cleanRemarks.isEmpty {
+            remarksBadge.text = "  \(cleanRemarks)  "
             remarksBadge.isHidden = false
         } else {
             remarksBadge.isHidden = true
@@ -756,12 +758,29 @@ public final class SearchViewController: UIViewController,
     private var needsStateRefreshWhenVisible = false
     private var lastKnownPrivacyUnlocked = false
 
+    private final class SafeAreaNeutralHostView: UIView {
+        var neutralizesSafeAreaInsets: Bool = false {
+            didSet {
+                guard oldValue != neutralizesSafeAreaInsets else { return }
+                setNeedsLayout()
+                for sub in subviews {
+                    sub.setNeedsLayout()
+                }
+            }
+        }
+
+        override var safeAreaInsets: UIEdgeInsets {
+            neutralizesSafeAreaInsets ? .zero : super.safeAreaInsets
+        }
+    }
+
     // MARK: - UI Controls
 
     private let inlineHeaderView = MarcoInlinePageHeaderView(title: "搜索")
     private var duoBackGlassButton: UIView?
     private var duoFilterGlassButton: UIView?
     private let topControlsStack = UIStackView()
+    private let searchBarHost = SafeAreaNeutralHostView()
     private let searchBar = UISearchBar()
     private let modeAndAiRow = UIStackView()
     private let modeSegment = UISegmentedControl(items: ["智能聚合", "全部海报"])
@@ -1009,7 +1028,8 @@ public final class SearchViewController: UIViewController,
         let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let baseBottom: CGFloat = snapshot.usesBottomFloatingDock ? 96.0 : (isRegular ? 36 : 24)
-        let bottomInset = max(baseBottom, keyboardBottomOverlap + 12)
+        let extraSafeBottom: CGFloat = isDuoLayoutActive ? view.safeAreaInsets.bottom : 0.0
+        let bottomInset = max(baseBottom + extraSafeBottom, keyboardBottomOverlap + extraSafeBottom + 12)
         if abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
             collectionView.contentInset.bottom = bottomInset
             collectionView.verticalScrollIndicatorInsets.bottom = bottomInset
@@ -1104,6 +1124,13 @@ public final class SearchViewController: UIViewController,
         let isDuoManaged = snapshot.isAnyDuoPosture && !isPadRegularNav
         let modeChanged = (isDuoLayoutActive != isDuoManaged)
         isDuoLayoutActive = isDuoManaged
+        searchBarHost.neutralizesSafeAreaInsets = isDuoManaged
+        if let cv = collectionView {
+            let desiredInsetBehavior: UIScrollView.ContentInsetAdjustmentBehavior = isDuoManaged ? .never : .automatic
+            if cv.contentInsetAdjustmentBehavior != desiredInsetBehavior {
+                cv.contentInsetAdjustmentBehavior = desiredInsetBehavior
+            }
+        }
 
         if let nav = navigationController, nav.topViewController === self {
             if nav.isNavigationBarHidden != isDuoManaged {
@@ -1125,9 +1152,6 @@ public final class SearchViewController: UIViewController,
             let header = snapshot.statusHeaderGeometry
             let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
             let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + 22.0)
-            let physSafeLeft = view.window?.safeAreaInsets.left ?? view.safeAreaInsets.left
-            let physSafeRight = view.window?.safeAreaInsets.right ?? view.safeAreaInsets.right
-            let dockBand = CGFloat(DuoPostureLayoutMath.defaultVerticalDockPhysicalBandWidth)
 
             let headerLead = max(20.0, CGFloat(header.topRowLeadingAvoidance))
             let headerTrail = max(20.0, CGFloat(header.topRowTrailingAvoidance))
@@ -1135,12 +1159,11 @@ public final class SearchViewController: UIViewController,
             duoBackGlassButton?.isHidden = !isPushed
             let titleLead = isPushed ? (headerLead + 46.0) : headerLead
 
-            let dockLeftClear: CGFloat = (snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .leading)
-                ? max(physSafeLeft, dockBand)
-                : 0.0
-            let dockRightClear: CGFloat = (snapshot.usesVerticalSideDock && snapshot.verticalBarEdge == .trailing)
-                ? max(physSafeRight, dockBand)
-                : 0.0
+            // RootNavigationCoordinator unconditionally hides the vertical side dock on SearchViewController
+            // (`dockOwner = .hidden`), so search controls, source strip, and result cards span symmetrically
+            // with equal 16pt left/right margins across outer landscape, outer portrait, and inner landscape.
+            let dockLeftClear: CGFloat = 0.0
+            let dockRightClear: CGFloat = 0.0
 
             if let backCY = duoBackCenterYConstraint, abs(backCY.constant - row1CenterY) > 0.5 {
                 backCY.constant = row1CenterY
@@ -1202,17 +1225,18 @@ public final class SearchViewController: UIViewController,
         topControlsStack.alignment = .fill
         view.addSubview(topControlsStack)
 
-        // 1. Search bar (leading-aligned and width-bounded <= 460pt on iPad regular width)
+        // 1. Search bar (leading-aligned at 16pt visual margin and width-bounded <= 480pt on wide screens)
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         searchBar.searchBarStyle = .minimal
         searchBar.placeholder = "搜索片名、演员、导演..."
         searchBar.delegate = self
         searchBar.returnKeyType = .search
-        let searchBarHost = UIView()
+        searchBar.insetsLayoutMarginsFromSafeArea = false
         searchBarHost.translatesAutoresizingMaskIntoConstraints = false
         searchBarHost.backgroundColor = .clear
+        searchBarHost.insetsLayoutMarginsFromSafeArea = false
         searchBarHost.addSubview(searchBar)
-        let maxSearchWidth = searchBar.widthAnchor.constraint(lessThanOrEqualToConstant: 460)
+        let maxSearchWidth = searchBar.widthAnchor.constraint(lessThanOrEqualToConstant: 480)
         let fullSearchWidth = searchBar.trailingAnchor.constraint(equalTo: searchBarHost.trailingAnchor, constant: -8)
         fullSearchWidth.priority = .defaultHigh
         NSLayoutConstraint.activate([
@@ -1259,6 +1283,7 @@ public final class SearchViewController: UIViewController,
 
         // 3. AI Suggestions Strip (hidden until AI returns recommendations)
         aiSuggestionsScroll.showsHorizontalScrollIndicator = false
+        aiSuggestionsScroll.contentInsetAdjustmentBehavior = .never
         aiSuggestionsScroll.isHidden = true
         aiSuggestionsScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
         aiSuggestionsStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1313,6 +1338,7 @@ public final class SearchViewController: UIViewController,
 
         // 5. Dynamic Per-Site Hit Filter Strip (`全部 (N)`, `玩偶 (6)`, ...)
         siteFilterScroll.showsHorizontalScrollIndicator = false
+        siteFilterScroll.contentInsetAdjustmentBehavior = .never
         siteFilterScroll.isHidden = true
         siteFilterScroll.heightAnchor.constraint(equalToConstant: 34).isActive = true
         siteFilterStack.translatesAutoresizingMaskIntoConstraints = false
@@ -1390,7 +1416,8 @@ public final class SearchViewController: UIViewController,
             }
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let isCompactLandscape = env.traitCollection.verticalSizeClass == .compact
-            let margin = MarcoSpacing.horizontalMargin(for: env.traitCollection)
+            let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
+            let margin: CGFloat = self.isDuoLayoutActive ? 16.0 : MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let availW = max(env.container.effectiveContentSize.width - margin * 2, 280)
 
             switch section {
@@ -1437,7 +1464,9 @@ public final class SearchViewController: UIViewController,
                 return sec
 
             case .aggregated:
-                let cols = (isRegular && availW >= 760) ? 2 : 1
+                let useTwoColumns = (isRegular && availW >= 700)
+                    || ((snapshot.isDuoOuterLandscape || isCompactLandscape) && availW >= 520)
+                let cols = useTwoColumns ? 2 : 1
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / CGFloat(cols)), heightDimension: .estimated(206))
                 )
@@ -1446,7 +1475,7 @@ public final class SearchViewController: UIViewController,
                     subitem: item,
                     count: cols
                 )
-                group.interItemSpacing = .fixed(14)
+                group.interItemSpacing = .fixed(12)
 
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.interGroupSpacing = 12
@@ -1585,11 +1614,12 @@ public final class SearchViewController: UIViewController,
                 let cleanedTitle = CanonicalTitleCleaner.clean(video.title)
                 let displayTitle = cleanedTitle.isEmpty ? video.title : cleanedTitle
                 let extractedYear = CanonicalTitleCleaner.extractYear(from: video.title, fallbackYear: video.year) ?? video.year
+                let cleanRemarks = video.sanitizedRemarks
                 cell.configure(with: PosterCardModel(
                     id: "hot|\(siteKey)|\(video.id)",
                     title: displayTitle,
-                    subtitle: video.remarks.isEmpty ? extractedYear : video.remarks,
-                    badge: video.remarks.isEmpty ? nil : video.remarks,
+                    subtitle: cleanRemarks.isEmpty ? extractedYear : cleanRemarks,
+                    badge: cleanRemarks.isEmpty ? nil : cleanRemarks,
                     rating: rating,
                     posterURL: video.poster,
                     headers: headers,
@@ -1633,11 +1663,12 @@ public final class SearchViewController: UIViewController,
                 let cleanedTitle = CanonicalTitleCleaner.clean(hit.video.title)
                 let displayTitle = cleanedTitle.isEmpty ? hit.video.title : cleanedTitle
                 let extractedYear = CanonicalTitleCleaner.extractYear(from: hit.video.title, fallbackYear: hit.video.year) ?? hit.video.year
+                let cleanRemarks = hit.video.sanitizedRemarks
                 cell.configure(with: PosterCardModel(
                     id: "hit|\(hit.siteKey)|\(hit.video.id)",
                     title: displayTitle,
-                    subtitle: hit.video.remarks.isEmpty ? extractedYear : hit.video.remarks,
-                    badge: hit.siteName.isEmpty ? hit.video.remarks : hit.siteName,
+                    subtitle: cleanRemarks.isEmpty ? extractedYear : cleanRemarks,
+                    badge: hit.siteName.isEmpty ? (cleanRemarks.isEmpty ? nil : cleanRemarks) : hit.siteName,
                     rating: rating,
                     posterURL: hit.video.poster,
                     headers: hit.headers,

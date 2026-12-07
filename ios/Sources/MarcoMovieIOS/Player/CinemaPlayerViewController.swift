@@ -505,6 +505,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private let epgProgressBar = UIProgressView(progressViewStyle: .default)
 
     private let bottomActionsScroll = UIScrollView()
+    private var lastBottomActionsScrollBoundsWidth: CGFloat = 0
     private let bottomActionsStack = UIStackView()
     private let bottomPlayPauseButton = CinemaHudButton(symbolName: "play.fill", pointSize: 13, diameter: 34)
     private let nextEpisodeButton = CinemaHudPillButton(title: "下一集", symbolName: "forward.end.fill")
@@ -1067,6 +1068,10 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
         updateResponsiveHudMetrics()
+        if abs(bottomActionsScroll.bounds.width - lastBottomActionsScrollBoundsWidth) > 1.0 {
+            lastBottomActionsScrollBoundsWidth = bottomActionsScroll.bounds.width
+            resetBottomActionsScrollOriginIfNeeded()
+        }
         updateStageLayoutForPresentationMode()
         updateScrimFramesForCurrentPosture()
         updatePlayerClearLogoLayout()
@@ -1925,6 +1930,7 @@ public final class CinemaPlayerViewController: UIViewController,
             bottomBarPhysicalTrailingConstraint?.isActive = true
             bottomBarPhysicalBottomConstraint?.isActive = true
         }
+        resetBottomActionsScrollOriginIfNeeded()
     }
 
     private func reparentSubtitleAndDanmakuForPresentationMode(
@@ -2323,6 +2329,7 @@ public final class CinemaPlayerViewController: UIViewController,
         specBadgeScrollView.accessibilityIdentifier = "marco.player.spec_bar"
         specBadgeScrollView.showsHorizontalScrollIndicator = false
         specBadgeScrollView.alwaysBounceHorizontal = false
+        specBadgeScrollView.contentInsetAdjustmentBehavior = .never
         specBadgeScrollView.clipsToBounds = true
         topHudContainer.addSubview(specBadgeScrollView)
 
@@ -2791,6 +2798,7 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomActionsScroll.translatesAutoresizingMaskIntoConstraints = false
         bottomActionsScroll.showsHorizontalScrollIndicator = false
         bottomActionsScroll.alwaysBounceHorizontal = true
+        bottomActionsScroll.contentInsetAdjustmentBehavior = .never
         bottomActionsScroll.clipsToBounds = true
         bottomActionsScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
 
@@ -2877,6 +2885,7 @@ public final class CinemaPlayerViewController: UIViewController,
         tabletopDeckScrollView.translatesAutoresizingMaskIntoConstraints = false
         tabletopDeckScrollView.showsHorizontalScrollIndicator = false
         tabletopDeckScrollView.alwaysBounceHorizontal = true
+        tabletopDeckScrollView.contentInsetAdjustmentBehavior = .never
         tabletopDeckScrollView.clipsToBounds = true
         duoTabletopDeckAccessoryBar.contentView.addSubview(tabletopDeckScrollView)
 
@@ -3109,6 +3118,19 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func resetBottomActionsScrollOriginIfNeeded() {
+        if !bottomActionsScroll.isDragging && !bottomActionsScroll.isTracking && !bottomActionsScroll.isDecelerating {
+            if abs(bottomActionsScroll.contentOffset.x) > 0.5 || abs(bottomActionsScroll.contentOffset.y) > 0.5 {
+                bottomActionsScroll.setContentOffset(.zero, animated: false)
+            }
+        }
+        if !specBadgeScrollView.isDragging && !specBadgeScrollView.isTracking && !specBadgeScrollView.isDecelerating {
+            if abs(specBadgeScrollView.contentOffset.x) > 0.5 || abs(specBadgeScrollView.contentOffset.y) > 0.5 {
+                specBadgeScrollView.setContentOffset(.zero, animated: false)
+            }
+        }
+    }
+
     private func configureLiveBottomActions() {
         for sub in bottomActionsStack.arrangedSubviews {
             bottomActionsStack.removeArrangedSubview(sub)
@@ -3129,6 +3151,7 @@ public final class CinemaPlayerViewController: UIViewController,
             control.setContentHuggingPriority(.required, for: .horizontal)
             bottomActionsStack.addArrangedSubview(control)
         }
+        resetBottomActionsScrollOriginIfNeeded()
     }
 
     private func rebuildCustomizableBottomToolbar() {
@@ -3162,6 +3185,7 @@ public final class CinemaPlayerViewController: UIViewController,
         refreshDanmakuButtonAppearance()
         bindLazyMenusOnceIfSupported(rebindVodToolbar: true)
         refreshHudButtonLabelsOnly()
+        resetBottomActionsScrollOriginIfNeeded()
     }
 
     private func makeVodToolbarButton(for id: String, compact: Bool) -> CinemaHudPillButton {

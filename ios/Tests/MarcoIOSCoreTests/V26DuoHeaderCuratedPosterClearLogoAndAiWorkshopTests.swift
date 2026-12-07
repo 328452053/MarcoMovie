@@ -1567,4 +1567,109 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
         XCTAssertEqual(copilot["Editor-Version"], "MarcoMovie/0.8.7")
         XCTAssertEqual(copilot["Editor-Plugin-Version"], "MarcoMovie/0.8.7")
     }
+
+    // MARK: - 8. V26.2 Real-Device Idiom/Pinyin ClearLogo Rejection, Schema v5 Migration & Targeted Cache Invalidation
+
+    func testV26_2IdiomPinyinClearLogoRejectionSchemaV5AndRefreshInvalidation() throws {
+        // 8A. Schema bumped to v5 so upgraded devices (e.g. iPhone 17 Pro Max) automatically purge pre-V26 polluted ClearLogos
+        XCTAssertEqual(StylizedTitleLogoService.currentCacheSchemaVersion, 5)
+
+        // 8B. Tone-marked Mandarin pinyin diacritics (`jí fēng jìn cǎo 疾风劲草`) & idiom dictionary cues MUST be rejected
+        XCTAssertTrue(LogoTitleContentVerifier.containsChinesePinyinDiacritic("jí fēng jìn cǎo 疾风劲草"))
+        XCTAssertFalse(LogoTitleContentVerifier.containsChinesePinyinDiacritic("疾风劲草"))
+
+        let pinyinCardOutcome = LogoTitleContentVerifier.evaluateTitleMatch(
+            recognizedText: "jí fēng jìn cǎo 疾风劲草",
+            targetTitle: "疾风劲草"
+        )
+        XCTAssertFalse(pinyinCardOutcome.accepted, "Idiom card with tone-marked pinyin must be rejected")
+        XCTAssertTrue(pinyinCardOutcome.reason.hasPrefix("idiom_pinyin_or_dictionary_rejected"))
+        XCTAssertFalse(
+            StylizedTitleLogoService.shouldAcceptTitleVerificationOutcome(
+                pinyinCardOutcome,
+                imageData: Data(),
+                allowCalligraphyEmptyOcrBypass: true,
+                targetTitle: "疾风劲草",
+                allowHighConfidenceExplicitOriginalOrEnglishBypass: true
+            ),
+            "shouldAcceptTitleVerificationOutcome must never bypass idiom/pinyin rejections"
+        )
+
+        let mizhigeOutcome = LogoTitleContentVerifier.evaluateTitleMatch(
+            recognizedText: "疾风劲草 汉语成语 米字格",
+            targetTitle: "疾风劲草"
+        )
+        XCTAssertFalse(mizhigeOutcome.accepted, "Idiom/米字格 dictionary text must be rejected")
+        XCTAssertTrue(mizhigeOutcome.reason.hasPrefix("idiom_pinyin_or_dictionary_rejected"))
+
+        XCTAssertFalse(
+            LogoTitleContentVerifier.isSubsetZeroConflictCalligraphyMatch(
+                recognizedText: "jí fēng jìn cǎo 疾风劲草",
+                targetTitle: "疾风劲草"
+            ),
+            "Calligraphy subset bypass must reject tone-marked pinyin"
+        )
+
+        let tmdbPinyinEval = StylizedTitleLogoService.evaluateTmdbOfficialLogoOcr(
+            recognizedText: "jí fēng jìn cǎo 疾风劲草",
+            hasGlyphStructure: true,
+            hasExplicitLanguageTag: true,
+            requireChineseScript: true,
+            targetTitle: "疾风劲草"
+        )
+        XCTAssertFalse(tmdbPinyinEval.accepted)
+        XCTAssertTrue(tmdbPinyinEval.reason.hasPrefix("tmdb_idiom_pinyin_rejected"))
+
+        let cleanDramaEval = LogoTitleContentVerifier.evaluateTitleMatch(
+            recognizedText: "疾风劲草",
+            targetTitle: "疾风劲草"
+        )
+        XCTAssertTrue(cleanDramaEval.accepted, "Clean Chinese ClearLogo matching drama title must remain accepted")
+
+        // 8C. Bing fallback queries must include negative idiom/pinyin/grid qualifiers & parser must reject idiom/gossip cards
+        let queries = StylizedTitleLogoService.buildBingFallbackQueries(cleanedTitle: "疾风劲草", year: "2026")
+        XCTAssertFalse(queries.isEmpty)
+        XCTAssertTrue(queries[0].contains("-成语"))
+        XCTAssertTrue(queries[0].contains("-拼音"))
+        XCTAssertTrue(queries[0].contains("-米字格"))
+        XCTAssertTrue(queries[0].contains("-田字格"))
+
+        let poisonedBingHtml = """
+        <a class="iusc" m="{&quot;murl&quot;:&quot;https://dict.marco.test/jifengjincao_pinyin.png&quot;,&quot;turl&quot;:&quot;https://thumb1.marco.test/th?id=OIP.idiom1&quot;,&quot;t&quot;:&quot;疾风劲草 拼音 米字格 成语&quot;,&quot;desc&quot;:&quot;汉语成语释义&quot;,&quot;purl&quot;:&quot;https://dict.marco.test/chengyu&quot;}"></a>
+        <a class="iusc" m="{&quot;murl&quot;:&quot;https://cdn.marco.test/sinaimg.cn/jifengjincao_loutou.png&quot;,&quot;turl&quot;:&quot;https://thumb1.marco.test/th?id=OIP.weibo1&quot;,&quot;t&quot;:&quot;疾风劲草 微博追剧团 路透&quot;,&quot;desc&quot;:&quot;发布会生图&quot;,&quot;purl&quot;:&quot;https://social.marco.test/123&quot;}"></a>
+        <a class="iusc" m="{&quot;murl&quot;:&quot;https://media.marco.test/jifengjincao_drama_clearlogo.png&quot;,&quot;turl&quot;:&quot;https://thumb2.marco.test/th?id=OIP.drama1&quot;,&quot;t&quot;:&quot;疾风劲草 电视剧 官方片名 clearlogo&quot;,&quot;desc&quot;:&quot;电视剧 2026&quot;,&quot;purl&quot;:&quot;https://media.marco.test/drama&quot;}"></a>
+        """
+        let parsedCandidates = StylizedTitleLogoService.parseBingTransparentLogoCandidates(
+            html: poisonedBingHtml,
+            targetTitle: "疾风劲草"
+        )
+        XCTAssertFalse(parsedCandidates.contains(where: { $0.contains("pinyin") || $0.contains("OIP.idiom1") }))
+        XCTAssertFalse(parsedCandidates.contains(where: { $0.contains("sinaimg.cn") || $0.contains("OIP.weibo1") }))
+        XCTAssertTrue(parsedCandidates.contains(where: { $0.contains("jifengjincao_drama_clearlogo.png") }))
+
+        // 8D. Targeted `invalidateCachedLogo` clears stale disk cache without wiping unrelated cached titles
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_v26_2_logo_invalidate_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let service = StylizedTitleLogoService(cacheDirectory: tempDir)
+        let videoA = CmsVideo(id: "curated:douban:1001", title: "疾风劲草", year: "2026")
+        let videoB = CmsVideo(id: "curated:douban:1002", title: "两京十五日", year: "2026")
+        let keysA = StylizedTitleLogoService.cacheKeys(for: videoA)
+        let keysB = StylizedTitleLogoService.cacheKeys(for: videoB)
+        let pngA = tempDir.appendingPathComponent("\(StylizedTitleLogoService.sha256Hex(keysA.primaryKey)).png")
+        let pngB = tempDir.appendingPathComponent("\(StylizedTitleLogoService.sha256Hex(keysB.primaryKey)).png")
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: pngA)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: pngB)
+
+        service.invalidateCachedLogo(for: videoA, override: nil, isPrivate: false)
+        // Allow async diskWriteQueue removal to complete
+        let deadline = Date().addingTimeInterval(2.0)
+        while FileManager.default.fileExists(atPath: pngA.path) && Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: pngA.path), "Invalidated Hero ClearLogo disk file must be deleted")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: pngB.path), "Unrelated cached ClearLogo disk file must survive")
+    }
 }
