@@ -110,9 +110,8 @@ final class TvExoLoadControl extends DefaultLoadControl {
         // Some progressive sources first publish duration after tracks. Consult the refreshed
         // timeline when needed, without carrying any data across source changes.
         if (durationUs <= 0) durationUs = movieDurationUs(p);
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (rate.fillingAhead(now, playoutUs)
-                || rate.sustained(now, playoutUs, durationUs, selectedBps)) {
+        if (rate.sustained(
+                android.os.SystemClock.elapsedRealtime(), playoutUs, durationUs, selectedBps)) {
             rate.abandon();
             AppLog.i(
                     "TvExoLoadControl",

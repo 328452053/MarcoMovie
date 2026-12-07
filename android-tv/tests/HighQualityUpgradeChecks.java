@@ -117,21 +117,6 @@ public final class HighQualityUpgradeChecks {
         final long length = 312_500_000, durationUs = 100_000_000, videoBps = 25_000_000;
         final long reserve = 1_000_000;
         Object stream = new Object();
-        StartupTransferRate velocity = new StartupTransferRate();
-        velocity.open(stream, true, length);
-        sendRate(velocity, stream, 0, 600, 40_000_000);
-        check(!velocity.fillingAhead(600, 305_000), "one position cannot establish playout growth");
-        sendRate(velocity, stream, 610, 900, 40_000_000);
-        check(
-                !velocity.fillingAhead(900, 602_000),
-                "real-time buffer growth keeps the conservative start");
-        sendRate(velocity, stream, 910, 1000, 40_000_000);
-        check(
-                velocity.fillingAhead(1000, 850_000),
-                "playable media filling faster than consumption can start early");
-        check(
-                !velocity.fillingAhead(1350, 1_350_000),
-                "stale transfer cannot establish playable headroom");
         StartupTransferRate rate = new StartupTransferRate();
         rate.open(stream, true, length);
         sendRate(rate, stream, 0, 600, 40_000_000);

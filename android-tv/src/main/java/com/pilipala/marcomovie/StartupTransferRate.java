@@ -12,7 +12,6 @@ final class StartupTransferRate {
     private volatile Object active;
     private boolean opened;
     private long fileLength;
-    private long bufferSampleMs = -1, bufferSampleUs;
     private long previousWindowBps, lastWindowBps;
     private long startMs, lastMs = -1, windowBytes, totalBytes;
 
@@ -74,7 +73,6 @@ final class StartupTransferRate {
                 // Discard the first arriving block and any buffered burst after a gap.
                 lastMs = startMs = now;
                 previousWindowBps = lastWindowBps = windowBytes = totalBytes = 0;
-                bufferSampleMs = -1;
                 return;
             }
             windowBytes += count;
@@ -87,38 +85,6 @@ final class StartupTransferRate {
                 windowBytes = 0;
             }
         }
-    }
-
-    // Buffer growth counts actual playable media, even for a VBR scene whose instantaneous
-    // bitrate differs from the file average. Measure a full interval after the first samples.
-    synchronized boolean fillingAhead(long now, long reserveUs) {
-        if (active == null
-                || lastMs < 0
-                || now < lastMs
-                || now - lastMs > MAX_GAP_MS
-                || reserveUs <= 0
-                || totalBytes < MIN_BYTES) {
-            bufferSampleMs = -1;
-            return false;
-        }
-        if (bufferSampleMs < 0 || now <= bufferSampleMs || reserveUs < bufferSampleUs) {
-            if (now != bufferSampleMs || reserveUs < bufferSampleUs) {
-                bufferSampleMs = now;
-                bufferSampleUs = reserveUs;
-            }
-            return false;
-        }
-        long elapsed = now - bufferSampleMs;
-        if (elapsed < 240) return false;
-        boolean ahead =
-                elapsed <= 800
-                        && reserveUs >= 450_000
-                        && reserveUs - bufferSampleUs >= elapsed * 1300;
-        if (elapsed >= 400 || ahead) {
-            bufferSampleMs = now;
-            bufferSampleUs = reserveUs;
-        }
-        return ahead;
     }
 
     synchronized boolean sustained(long now, long reserveUs, long durationUs, long selectedBps) {
