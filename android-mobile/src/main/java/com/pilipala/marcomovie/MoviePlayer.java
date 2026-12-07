@@ -942,6 +942,16 @@ public class MoviePlayer {
         return onMain(() -> unsupportedDvProfile5);
     }
 
+    /**
+     * Whether this backend passes native HDR PQ/HLG/DV buffers directly through its SurfaceView.
+     * Tone-mapped GLES renderers (such as {@link MpvPlayer} under {@code gpu-context=android}
+     * OpenGL ES) output sRGB/BT.709 and override this to {@code false} so the Activity window does
+     * not enter {@code COLOR_MODE_HDR} on top of already tone-mapped video.
+     */
+    public boolean outputsHdrSurface() {
+        return true;
+    }
+
     public String activeVideoMimeType() {
         if (exo == null) return "";
         return onMain(

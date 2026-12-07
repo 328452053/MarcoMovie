@@ -152,14 +152,15 @@ final class SourceController {
                                         s,
                                         () -> {
                                             ensureProxy(a, siteCfg);
-                                            return new CspEngine(a.getApplication(), siteCfg, s);
+                                            return new CspEngine(
+                                                    a.getApplication(), siteCfg, s, requestedSite);
                                         });
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && !JsEngine.eligible(s)
                             && CspEngine.eligible(s)
                             && siteCfg != null) {
                         ensureProxy(a, siteCfg);
-                        raw = new CspEngine(a.getApplication(), siteCfg, s);
+                        raw = new CspEngine(a.getApplication(), siteCfg, s, requestedSite);
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && NativePythonEngine.eligible(s)
                             && a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)

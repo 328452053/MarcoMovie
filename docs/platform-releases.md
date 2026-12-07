@@ -1,5 +1,9 @@
 # Independent platform releases
 
+2026-12-07 Android TV 0.7.10 (122) adds a widescreen launcher icon, fixes keyboard focus, episode cards, seek thumbnails, AList details and WebDAV library preservation, and updates playback to Media3 1.10.0. [Android TV 0.7.10](releases/android-tv-v0.7.10.md)
+
+2026-12-07 Android Mobile 0.7.15 (115) adds Frame-0 Dolby Vision Profile 5 GPU color restoration, seamless inline-to-fullscreen live handoff, Quark `.iso` Blu-ray proxy playback, customizable fullscreen transparent artistic title watermarks, a multi-level More Tools drawer, one-click floating HUD toggle (including battery) with follow-controls auto-hide (#243), unified iOS capsule switches, artistic ClearLogo hero & multi-posture continuity, and fixes for global skip intro/outro fallback (#240), AList/JAR mutable lists (#237), tall plugin dialog scrolling (#246), netdisk QR layout (#224), and search pagination & update route switching (#214). [Android Mobile 0.7.15](releases/android-mobile-v0.7.15.md)
+
 2026-12-06 Android TV 0.7.6 (118) prioritizes Simplified Chinese title artwork, adds a pause screensaver setting, fixes search keyboard focus, supports batch import of local sources and displays AList folder names. [Android TV 0.7.6](releases/android-tv-v0.7.6.md)
 
 2026-12-06 Android TV 0.7.5 (117) fixes remote scrolling in long release notes and refreshes Android 6 regression coverage for home-screen focus, remote navigation and switching saved subscriptions. [Android TV 0.7.5](releases/android-tv-v0.7.5.md)

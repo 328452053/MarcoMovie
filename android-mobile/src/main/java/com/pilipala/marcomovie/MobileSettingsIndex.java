@@ -149,7 +149,13 @@ final class MobileSettingsIndex {
                 "ms-corner-hud",
                 "播放与触控手势",
                 "播放状态与角落信息",
-                "网速 电量 时间 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下");
+                "网速 电量 时间 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭 同步隐藏");
+        add(
+                SUB_PLAYBACK,
+                "ms-artistic-watermark",
+                "播放与触控手势",
+                "播放页透明艺术字",
+                "艺术字 水印 片名 logo 常显 渐隐 不显 左上角 左下角 右下角 大小 滑轨");
         add(SUB_PLAYBACK, "ms-mini-bar", "播放与触控手势", "隐藏按钮时保留进度线", "迷你进度条 底部 进度线");
         add(SUB_PLAYBACK, "ms-foldable-split", "播放与触控手势", "折叠屏半折分屏", "折叠 折叠屏 悬停 分屏 半折 控制栏 hud");
         add(

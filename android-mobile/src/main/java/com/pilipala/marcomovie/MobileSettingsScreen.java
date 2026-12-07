@@ -1209,6 +1209,30 @@ final class MobileSettingsScreen {
                                 hudSummary,
                                 () -> showCornerHudConfigSheet(shell, sv)),
                         "ms-corner-hud"));
+        String wmSummary =
+                MobilePlayerOverlay.describeWatermarkSummary(
+                        a.mobilePrefs()
+                                .getInt(
+                                        Prefs.PLAYER_ARTISTIC_WATERMARK_MODE,
+                                        MobilePlayerOverlay.WATERMARK_MODE_ALWAYS),
+                        a.mobilePrefs()
+                                .getInt(
+                                        Prefs.PLAYER_ARTISTIC_WATERMARK_POS,
+                                        MobilePlayerOverlay.WATERMARK_POS_TOP_LEFT),
+                        a.mobilePrefs()
+                                .getInt(
+                                        Prefs.PLAYER_ARTISTIC_WATERMARK_SCALE,
+                                        MobilePlayerOverlay.WATERMARK_SCALE_DEFAULT));
+        hudGestureRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_SPARKLE,
+                                TINT_VIOLET,
+                                "播放页透明艺术字",
+                                wmSummary,
+                                () -> showArtisticWatermarkConfigSheet(shell, sv)),
+                        "ms-artistic-watermark"));
         hudGestureRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
@@ -3677,10 +3701,26 @@ final class MobileSettingsScreen {
                         a, "弹幕源管理与测速", "支持自定义 LogVar 兼容弹幕源并自动择优排序", null, null, box, true);
     }
 
+    private static void showArtisticWatermarkConfigSheet(
+            final MobileRootShell shell, final ScrollView sv) {
+        final MainActivity a = shell.a;
+        LinearLayout content =
+                PlaybackControls.buildArtisticWatermarkConfigContent(a, false, "MARCO 影院", null);
+        MobileBottomSheet.SheetHandle handle =
+                MobileBottomSheet.showHandle(
+                        a, "播放页透明艺术字", "自定义常显 / 渐隐 / 不显、角落位置与线性大小", null, null, content, true);
+        if (handle != null && handle.dialog != null) {
+            handle.dialog.setOnDismissListener(d -> reloadPreservingScroll(shell, sv));
+        }
+    }
+
     private static void showCornerHudConfigSheet(final MobileRootShell shell, final ScrollView sv) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
-        final int[] mask = {a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)};
+        final int[] mask = {
+            a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)
+                    & MobilePlayerOverlay.REAL_CORNER_HUD_MASK
+        };
         final int[] flags = {
             Prefs.HUD_CLOCK, Prefs.HUD_BATTERY, Prefs.HUD_NET_SPEED, Prefs.HUD_RESOLUTION
         };
@@ -3693,11 +3733,85 @@ final class MobileSettingsScreen {
         final int[] tints = {TINT_BLUE, TINT_GREEN, TINT_TEAL, TINT_VIOLET};
         final String[] names = {"系统时间 (HH:mm)", "实时电池电量 (%)", "实时网速 (KB/s · MB/s)", "视频分辨率"};
 
+        final UiWidgets.IosSwitchView[] masterSwRef = new UiWidgets.IosSwitchView[1];
+        final UiWidgets.IosSwitchView[] subSwRefs = new UiWidgets.IosSwitchView[flags.length];
+        final TextView[] previewPillRef = new TextView[1];
+
+        final Runnable updatePreviewPillText =
+                () -> {
+                    if (previewPillRef[0] == null) return;
+                    String line =
+                            MobilePlayerOverlay.formatCornerStatusLine(
+                                    mask[0], "12.4 MB/s", "4K", 86, "20:30");
+                    if (line.isEmpty()) {
+                        previewPillRef[0].setText("悬浮状态信息已全部关闭");
+                        previewPillRef[0].setAlpha(0.55f);
+                    } else {
+                        previewPillRef[0].setText(line);
+                        previewPillRef[0].setAlpha(1f);
+                    }
+                };
+
+        final Runnable persistMaskAndSync =
+                () -> {
+                    int m = mask[0] & MobilePlayerOverlay.REAL_CORNER_HUD_MASK;
+                    android.content.SharedPreferences.Editor ed =
+                            a.mobilePrefs().edit().putInt(Prefs.PLAYER_CORNER_HUD, m);
+                    if (m != 0) {
+                        ed.putInt(Prefs.PLAYER_CORNER_HUD_SAVED_MASK, m);
+                    }
+                    ed.apply();
+                    boolean clockOn = (m & Prefs.HUD_CLOCK) != 0;
+                    a.prefs.edit().putBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, clockOn).apply();
+                    boolean animate = !MobileMotion.isReduced(a);
+                    if (masterSwRef[0] != null && masterSwRef[0].isChecked() != (m != 0)) {
+                        masterSwRef[0].setChecked(m != 0, animate);
+                    }
+                    for (int idx = 0; idx < flags.length; idx++) {
+                        boolean bitOn = (m & flags[idx]) != 0;
+                        if (subSwRefs[idx] != null && subSwRefs[idx].isChecked() != bitOn) {
+                            subSwRefs[idx].setChecked(bitOn, animate);
+                        }
+                    }
+                    updatePreviewPillText.run();
+                    if (a.mobilePlayerOverlay != null) {
+                        a.mobilePlayerOverlay.syncControlsVisibility();
+                    }
+                    if (a.playerChrome != null) {
+                        a.playerChrome.syncClockViews();
+                    }
+                };
+
         List<View> rows = new ArrayList<>();
+        View masterRow =
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_INFO,
+                        TINT_AMBER,
+                        "显示小悬浮窗状态信息（一键总开关）",
+                        mask[0] != 0,
+                        checked -> {
+                            int prev = mask[0] & MobilePlayerOverlay.REAL_CORNER_HUD_MASK;
+                            if (!checked && prev != 0) {
+                                a.mobilePrefs()
+                                        .edit()
+                                        .putInt(Prefs.PLAYER_CORNER_HUD_SAVED_MASK, prev)
+                                        .apply();
+                            }
+                            int saved =
+                                    a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_SAVED_MASK, 7);
+                            mask[0] =
+                                    MobilePlayerOverlay.toggleCornerHudMasterMask(
+                                            prev, saved, checked);
+                            persistMaskAndSync.run();
+                        });
+        masterSwRef[0] = MobileSectionGroup.findSwitch(masterRow);
+        rows.add(masterRow);
+
         for (int i = 0; i < flags.length; i++) {
             final int bit = flags[i];
             boolean on = (mask[0] & bit) != 0;
-            rows.add(
+            View subRow =
                     MobileSectionGroup.toggleRow(
                             a,
                             icons[i],
@@ -3707,27 +3821,32 @@ final class MobileSettingsScreen {
                             checked -> {
                                 if (checked) mask[0] |= bit;
                                 else mask[0] &= ~bit;
-                                a.mobilePrefs()
-                                        .edit()
-                                        .putInt(Prefs.PLAYER_CORNER_HUD, mask[0])
-                                        .apply();
-                                boolean clockOn = (mask[0] & Prefs.HUD_CLOCK) != 0;
-                                a.prefs
-                                        .edit()
-                                        .putBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, clockOn)
-                                        .apply();
-                                if (a.mobilePlayerOverlay != null) {
-                                    a.mobilePlayerOverlay.syncControlsVisibility();
-                                }
-                                if (a.playerChrome != null) {
-                                    a.playerChrome.syncClockViews();
-                                }
-                            }));
+                                persistMaskAndSync.run();
+                            });
+            subSwRefs[i] = MobileSectionGroup.findSwitch(subRow);
+            rows.add(subRow);
         }
+
+        rows.add(
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_EXIT_FULLSCREEN,
+                        TINT_SLATE,
+                        "隐藏播放栏时同步隐藏状态栏",
+                        a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false),
+                        checked -> {
+                            a.mobilePrefs()
+                                    .edit()
+                                    .putBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, checked)
+                                    .apply();
+                            if (a.mobilePlayerOverlay != null) {
+                                a.mobilePlayerOverlay.syncControlsVisibility();
+                            }
+                        }));
 
         final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
         LinearLayout content = a.vertical();
-        TextView desc = a.text("点击开关即刻生效并自动保存，下方可自定义显示角落与坐标偏移。", 12.5f, p.textSecondary);
+        TextView desc = a.text("开启总开关可一键切换全部状态项（含电量），下方可自定义显示角落与坐标偏移。", 12.5f, p.textSecondary);
         desc.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
         content.addView(desc);
         content.addView(MobileSectionGroup.create(a, null, null, rows));
@@ -3755,6 +3874,8 @@ final class MobileSettingsScreen {
         final FrameLayout previewStage = new FrameLayout(a);
         previewStage.setBackground(a.bg(0xFF0C1018, 12));
         final TextView previewPill = a.text("12.4 MB/s · 86% · 20:30", 10f, Color.WHITE);
+        previewPillRef[0] = previewPill;
+        updatePreviewPillText.run();
         previewPill.setPadding(a.dp(8), a.dp(3), a.dp(8), a.dp(3));
         previewPill.setBackground(a.bg(0xAA182030, 999));
         FrameLayout.LayoutParams pvPillLp =
