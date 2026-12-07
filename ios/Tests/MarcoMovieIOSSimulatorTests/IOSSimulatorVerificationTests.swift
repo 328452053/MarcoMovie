@@ -5814,11 +5814,12 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             if let presented = window.rootViewController?.presentedViewController {
                 presented.dismiss(animated: false)
             }
-            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
             UIView.performWithoutAnimation {
                 window.frame = prevFrame
                 window.bounds = CGRect(origin: .zero, size: prevFrame.size)
             }
+            MarcoFormFactorPostureCoordinator.shared.resetConfirmedFoldableHardwareSessionForTesting()
+            MarcoFormFactorPostureCoordinator.shared.clearSimulatedOverride()
         }
 
         // 4a. Duo Outer Cover Portrait (482 × 678) — V22 Right-edge 56pt vertical Liquid Glass dock aligned to 48pt axis (`trailing = -20pt`, y >= 182pt) + bottom dock hidden

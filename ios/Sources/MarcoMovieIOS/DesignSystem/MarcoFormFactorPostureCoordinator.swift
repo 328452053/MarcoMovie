@@ -230,7 +230,18 @@ public final class MarcoFormFactorPostureCoordinator {
             confirmedDuoHardwareSession: (activeOverride == nil) ? hasConfirmedFoldableHardwareSession : false,
             interfaceOrientation: orientationHint
         )
-        if activeOverride == nil && !isPadIdiom && metrics.isAnyDuoPosture {
+        let screenSize = resolvedWindowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
+        let screenShort = min(screenSize.width, screenSize.height)
+        let screenLong = max(screenSize.width, screenSize.height)
+        let screenIsNaturallyFoldableGeometry = screenLong > 0.0
+            && Double(screenShort / screenLong) >= DuoPostureLayoutMath.duoOuterMinPortraitAspectRatio
+        let matchesFullWindowBounds: Bool = {
+            guard let winSize = window?.bounds.size, winSize.width > 1.0, winSize.height > 1.0 else {
+                return true
+            }
+            return abs(size.width - winSize.width) <= 24.0 && abs(size.height - winSize.height) <= 24.0
+        }()
+        if activeOverride == nil && !isPadIdiom && metrics.isAnyDuoPosture && matchesFullWindowBounds && screenIsNaturallyFoldableGeometry {
             hasConfirmedFoldableHardwareSession = true
         }
         return MarcoPostureSnapshot(metrics: metrics)
