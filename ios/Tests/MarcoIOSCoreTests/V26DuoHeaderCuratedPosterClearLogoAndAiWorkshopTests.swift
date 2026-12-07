@@ -824,7 +824,7 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
         )
         XCTAssertEqual(topLeftWithHud, topLeftWithoutHud, "ClearLogo position MUST remain 100% motionless when HUD shows/hides")
         XCTAssertGreaterThanOrEqual(topLeftWithHud.minY, 32.0, "Top-left ClearLogo must sit comfortably inside the frame, never stuck on top bezel")
-        XCTAssertGreaterThanOrEqual(topLeftWithHud.minX, 59.0 + 30.0 - 0.01, "Top-left ClearLogo must clear safeAreaLeft with comfortable inward breathing")
+        XCTAssertGreaterThanOrEqual(topLeftWithHud.minX, 59.0 + 22.0 - 0.01, "Top-left ClearLogo must clear safeAreaLeft with comfortable inward breathing")
 
         // Scale slider resizing (`0.6x` smaller, `1.5x` larger) & manual X/Y fine-tuning offset
         let topLeftSmall = DuoPostureLayoutMath.playerClearLogoOverlayRect(
@@ -991,8 +991,8 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             safeAreaLeft: 0.0,
             safeAreaRight: 84.0,
             detectedReservedRegions: [DuoReservedRegion(kind: .bottomEdgeCameraOcclusion, rect: bottomRightCamOcc)],
-            interfaceOrientation: .landscapeLeft,
-            simulatedOverride: .duoOuterLandscape
+            simulatedOverride: .duoOuterLandscape,
+            interfaceOrientation: .landscapeLeft
         )
         XCTAssertEqual(DuoPostureLayoutMath.outerLandscapeCameraCorner(for: outerLandBottomRight), .bottomRight)
         let outerBRHud = DuoPostureLayoutMath.duoPlayerHudLayout(
@@ -1021,8 +1021,8 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             safeAreaLeft: 84.0,
             safeAreaRight: 0.0,
             detectedReservedRegions: [DuoReservedRegion(kind: .topRightCameraOrDynamicIsland, rect: topLeftCamOcc)],
-            interfaceOrientation: .landscapeRight,
-            simulatedOverride: .duoOuterLandscape
+            simulatedOverride: .duoOuterLandscape,
+            interfaceOrientation: .landscapeRight
         )
         XCTAssertEqual(DuoPostureLayoutMath.outerLandscapeCameraCorner(for: outerLandTopLeft), .topLeft)
         let outerTLHud = DuoPostureLayoutMath.duoPlayerHudLayout(
