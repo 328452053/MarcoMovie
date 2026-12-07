@@ -152,14 +152,15 @@ final class SourceController {
                                         s,
                                         () -> {
                                             ensureProxy(a, siteCfg);
-                                            return new CspEngine(a.getApplication(), siteCfg, s);
+                                            return new CspEngine(
+                                                    a.getApplication(), siteCfg, s, requestedSite);
                                         });
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && !JsEngine.eligible(s)
                             && CspEngine.eligible(s)
                             && siteCfg != null) {
                         ensureProxy(a, siteCfg);
-                        raw = new CspEngine(a.getApplication(), siteCfg, s);
+                        raw = new CspEngine(a.getApplication(), siteCfg, s, requestedSite);
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && NativePythonEngine.eligible(s)
                             && a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)
@@ -215,7 +216,7 @@ final class SourceController {
                                                 a.config, a.privateMode, a.engineEpoch))) {
                             if (raw instanceof JsEngine) ((JsEngine) raw).activate();
                             a.engines.put(s.key, created);
-                            int maxRetained = isConstrainedHeap(a) ? 20 : 36;
+                            int maxRetained = isConstrainedHeap(a) ? 20 : 48;
                             evicted = collectEvictableEnginesLocked(a, maxRetained);
                             if (!evicted.isEmpty()) {
                                 final List<SourceEngine> toClose = evicted;
@@ -264,6 +265,16 @@ final class SourceController {
             if (eng != null) evicted.add(eng);
         }
         return evicted;
+    }
+
+    static boolean hasWarmEngine(MainActivity a, Cms.Site s) {
+        if (a == null || s == null || s.key == null || s.key.isEmpty()) return false;
+        synchronized (a) {
+            SourceEngine existing = a.engines.get(s.key);
+            if (existing == null || existing.isClosed()) return false;
+            return !(existing instanceof QueuedSourceEngine)
+                    || !((QueuedSourceEngine) existing).isWedged();
+        }
     }
 
     static void trimIdleSearchEngines(MainActivity a) {
@@ -644,10 +655,13 @@ final class SourceController {
                             try {
                                 timing.dispatched = SystemClock.elapsedRealtime();
                                 String raw = a.detailCache.get(key);
+                                Cms.Listing parsedListing = null;
                                 if (raw != null) {
                                     Cms.Listing memListing = Cms.listing(raw);
-                                    if (memListing.videos.isEmpty()
-                                            || !hasPlayableDetailLines(memListing.videos.get(0))) {
+                                    if (!memListing.videos.isEmpty()
+                                            && hasPlayableDetailLines(memListing.videos.get(0))) {
+                                        parsedListing = memListing;
+                                    } else {
                                         raw = null;
                                     }
                                 }
@@ -659,6 +673,7 @@ final class SourceController {
                                                 && hasPlayableDetailLines(
                                                         diskListing.videos.get(0))) {
                                             raw = disk;
+                                            parsedListing = diskListing;
                                             if (detailContext.matches(
                                                     a.config, a.privateMode, a.engineEpoch)) {
                                                 a.detailCache.put(key, disk);
@@ -694,7 +709,8 @@ final class SourceController {
                                     timing.engineReady =
                                             timing.returned = SystemClock.elapsedRealtime();
                                 if (Thread.currentThread().isInterrupted()) return;
-                                Cms.Listing listing = Cms.listing(raw);
+                                Cms.Listing listing =
+                                        parsedListing != null ? parsedListing : Cms.listing(raw);
                                 if (listing.videos.isEmpty()) throw new IOException("来源没有返回影片详情");
                                 timing.parsed = SystemClock.elapsedRealtime();
                                 Cms.Video video = listing.videos.get(0);

@@ -4,8 +4,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.*;
 
-/** Probes at most three sources concurrently. Only playable detail responses can win. */
+/** Probes up to six prioritized sources concurrently with fast-fail search budgets. */
 final class CuratedSourceRace {
+    static final int MAX_CONCURRENCY = 6;
+
     static final class Match {
         final Cms.Site site;
         final Cms.Video video;
@@ -29,12 +31,14 @@ final class CuratedSourceRace {
         Match best = null;
         int next = 0, pending = 0;
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs);
+        long probeBudgetMs = Math.min(8000L, Math.max(2500L, timeoutMs / 2L));
         try {
             while (pending > 0 || next < sites.size()) {
                 RequestScope.checkCurrent();
-                while (pending < 3 && next < sites.size()) {
+                while (pending < MAX_CONCURRENCY && next < sites.size()) {
                     Cms.Site site = sites.get(next++);
                     RequestScope scope = new RequestScope();
+                    scope.configureSearchBudget(probeBudgetMs);
                     scopes.add(scope);
                     futures.add(queue.submit(() -> scope.call(() -> probe.run(site))));
                     pending++;
@@ -50,7 +54,7 @@ final class CuratedSourceRace {
                                     || (result.score == best.score
                                             && sites.indexOf(result.site)
                                                     < sites.indexOf(best.site)))) best = result;
-                    if (best != null && best.score == 100) break;
+                    if (best != null && best.score >= 90) break;
                 } catch (ExecutionException ignored) {
                     /* Another source can still match. */
                 }

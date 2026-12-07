@@ -189,12 +189,16 @@ final class MobileBottomSheet {
         backdrop.setOnClickListener(v -> dlg.dismissByUser());
 
         boolean portrait = a.isPortrait();
-        int winW = a.windowWidth();
+        int dmW = a.getResources().getDisplayMetrics().widthPixels;
+        int winW =
+                a.windowWidth() > 0 && dmW > 0
+                        ? Math.min(a.windowWidth(), dmW)
+                        : Math.max(a.windowWidth(), dmW);
         int winH = a.windowHeight();
         int sheetWidth =
                 portrait
                         ? ViewGroup.LayoutParams.MATCH_PARENT
-                        : Math.min(Math.max(a.dp(320), winW - a.dp(48)), a.dp(520));
+                        : Math.min(Math.max(a.dp(300), winW - a.dp(48)), a.dp(520));
         int navInset = a.navigationBarHeight();
         int maxH = computeSafeSheetMaxHeightPx(winH, a.statusBarHeight(), navInset);
 
@@ -504,11 +508,29 @@ final class MobileBottomSheet {
      */
     static Dialog showPlayerSheet(
             MainActivity a, String title, View content, boolean preferSideInLandscape) {
-        return showPlayerHandle(a, title, content, preferSideInLandscape).dialog;
+        return showPlayerHandle(a, title, content, preferSideInLandscape, null).dialog;
+    }
+
+    static Dialog showPlayerSheet(
+            MainActivity a,
+            String title,
+            View content,
+            boolean preferSideInLandscape,
+            Runnable onBack) {
+        return showPlayerHandle(a, title, content, preferSideInLandscape, onBack).dialog;
     }
 
     static SheetHandle showPlayerHandle(
             MainActivity a, String title, View content, boolean preferSideInLandscape) {
+        return showPlayerHandle(a, title, content, preferSideInLandscape, null);
+    }
+
+    static SheetHandle showPlayerHandle(
+            MainActivity a,
+            String title,
+            View content,
+            boolean preferSideInLandscape,
+            final Runnable onBack) {
         if (isActivityGone(a)) {
             return new SheetHandle(null, null, null, null);
         }
@@ -564,6 +586,24 @@ final class MobileBottomSheet {
         if (title != null && !title.isEmpty()) {
             LinearLayout header = a.row();
             header.setGravity(Gravity.CENTER_VERTICAL);
+            if (onBack != null) {
+                FrameLayout backBtn = new FrameLayout(a);
+                backBtn.setTag("mobile-sheet-back-btn");
+                backBtn.setContentDescription("返回上一级");
+                backBtn.setBackground(a.bg(0x22FFFFFF, 999));
+                backBtn.addView(
+                        MobileIcons.create(a, MobileIcons.IC_BACK, 16f, 0xFFF3F5F9),
+                        new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
+                MobileMotion.bindPress(backBtn, 0.90f);
+                backBtn.setOnClickListener(
+                        v -> {
+                            dlg.dismiss();
+                            onBack.run();
+                        });
+                LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(30), a.dp(30));
+                blp.rightMargin = a.dp(10);
+                header.addView(backBtn, blp);
+            }
             TextView titleView = a.text(title, 16.5f, 0xFFF3F5F9);
             titleView.setTypeface(null, Typeface.BOLD);
             titleView.setSingleLine(true);
@@ -652,6 +692,7 @@ final class MobileBottomSheet {
         }
         if (allowScroll) {
             MaxHeightScrollView scroll = new MaxHeightScrollView(a);
+            scroll.setFillViewport(true);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             scroll.addView(

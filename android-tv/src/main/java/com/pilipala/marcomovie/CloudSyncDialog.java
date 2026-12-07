@@ -1518,10 +1518,7 @@ final class CloudSyncDialog {
                         "cloud-sync-subs-toggle",
                         a.prefs.getBoolean(Prefs.WEBDAV_SYNC_SUBS, true),
                         checked ->
-                                a.prefs
-                                        .edit()
-                                        .putBoolean(Prefs.WEBDAV_SYNC_SUBS, checked)
-                                        .apply());
+                                a.prefs.edit().putBoolean(Prefs.WEBDAV_SYNC_SUBS, checked).apply());
         panel.addView(subsToggle.row, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 10);
 

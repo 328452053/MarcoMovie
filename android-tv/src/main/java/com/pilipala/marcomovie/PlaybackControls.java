@@ -42,10 +42,15 @@ final class PlaybackControls {
     static final int ICON_ASPECT = 16;
 
     final MainActivity a;
+    private TvSeekFramePreview seekFramePreview;
+    private TvSeekPreviewAnchor seekPreviewAnchor;
+    private final TvSeekPreviewPreference seekPreviewPreference;
+    private boolean sliderCancelled;
     final boolean modernTv;
     final Cms.Site site;
     final Cms.Video video;
     final Cms.Episode resolved;
+    boolean playWhenPrepared = true;
     final LinearLayout dockOverlay;
     final SeekBar timeline;
     final SubtitleOverlayView subtitle;
@@ -69,6 +74,7 @@ final class PlaybackControls {
     private TvFirstPlayGuideOverlay tvFirstPlayGuide;
     boolean currentMobileLandscape;
     final Map<String, Button> buttons = new LinkedHashMap<>();
+    private String renderedTvToolbarOrder;
     Button lastFocusedModernButton;
     String lastFocusedActionKey = "";
     private HorizontalScrollView classicDockScroller;
@@ -365,6 +371,7 @@ final class PlaybackControls {
     private boolean tvMuteHintShownForEpisode = false;
 
     void onSwitchingAway() {
+        if (seekPreviewPreference != null) seekPreviewPreference.close();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
         if (danmaku != null) {
@@ -493,6 +500,12 @@ final class PlaybackControls {
 
     private static boolean shouldEnableNativeRepeatOne(int repeatMode, boolean noOutroSkip) {
         return repeatMode == 1 && noOutroSkip && !SESSION_SLEEP_TIMER.isEndOfEpisodeMode();
+    }
+
+    boolean startsFromBeginning() {
+        if (a.resumeAt > 0 || (a.playingBookmark != null && a.playingBookmark.position > 0))
+            return false;
+        return a.resumeAt < 0 || introPosition(0) == 0;
     }
 
     private int introPosition(int duration) {
@@ -949,6 +962,10 @@ final class PlaybackControls {
         a.playbackLayer.addView(sleepWarningPill, sleepLp);
 
         timeline = new SeekBar(a);
+        seekPreviewPreference =
+                a.isTvDevice()
+                        ? new TvSeekPreviewPreference(a.prefs, this::setSeekPreviewEnabled)
+                        : null;
         timeline.setTag("timeline");
         timeline.setBackgroundColor(Color.TRANSPARENT);
         UiCompat.setDefaultFocusHighlightEnabled(timeline, false);
@@ -985,6 +1002,19 @@ final class PlaybackControls {
             timeline.setKeyProgressIncrement(15000);
             progress.addView(timeline, new LinearLayout.LayoutParams(-1, a.dp(32)));
         }
+        if (a.isTvDevice()) {
+            // SeekBar reports ACTION_CANCEL through the same stop callback as ACTION_UP.
+            timeline.setOnTouchListener(
+                    (view, event) -> {
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
+                            sliderCancelled = false;
+                        if (event.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) {
+                            sliderCancelled = true;
+                            cancelSeekPreview();
+                        }
+                        return false;
+                    });
+        }
         timeline.setOnSeekBarChangeListener(
                 new SeekBar.OnSeekBarChangeListener() {
                     public void onStartTrackingTouch(SeekBar b) {
@@ -994,13 +1024,18 @@ final class PlaybackControls {
                         sliderSeeking = true;
                         onDanmuSeekInitiated();
                         a.finishSeek(false);
+                        if (a.prepared && a.player != null)
+                            updateTouchSeekPreview(b.getProgress(), a.player.getDuration());
                         a.scheduleHide();
                     }
 
                     public void onStopTrackingTouch(SeekBar b) {
                         boolean wasDragging = sliderSeeking;
                         sliderSeeking = false;
-                        if (wasDragging && a.prepared && a.player != null) {
+                        cancelSeekPreview();
+                        boolean commit = !sliderCancelled;
+                        sliderCancelled = false;
+                        if (wasDragging && commit && a.prepared && a.player != null) {
                             int target = b.getProgress();
                             recordUserSeek(target);
                             a.player.seekTo(target);
@@ -1023,6 +1058,7 @@ final class PlaybackControls {
                     public void onProgressChanged(SeekBar b, int position, boolean user) {
                         if (user && a.prepared && a.player != null) {
                             if (sliderSeeking) {
+                                updateTouchSeekPreview(position, a.player.getDuration());
                                 if (a.playClock != null && a.player.getDuration() > 0) {
                                     a.playClock.setText(
                                             PlaybackController.formatTime(position)
@@ -1042,8 +1078,7 @@ final class PlaybackControls {
         currentMobileLandscape = mobileLandscape;
         LinearLayout row = a.row();
         boolean live = "live".equals(site.key);
-        String savedToolbarOrder =
-                a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
+        String savedToolbarOrder = a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
         if (a.isTvDevice()) {
             populateTvToolbarButtons(row, savedToolbarOrder, live);
         } else {
@@ -1164,6 +1199,7 @@ final class PlaybackControls {
 
     private void populateTvToolbarButtons(
             LinearLayout row, String savedToolbarOrder, boolean live) {
+        renderedTvToolbarOrder = savedToolbarOrder;
         List<String> keys = TvPlayerToolbarOrder.resolveOrder(savedToolbarOrder, modernTv, live);
         for (String actionKey : keys) {
             addTvToolbarAction(row, actionKey, live);
@@ -1177,17 +1213,14 @@ final class PlaybackControls {
         if (!buttons.containsKey(TvPlayerToolbarOrder.KEY_SUBTITLES)) {
             registerHiddenAction(TvPlayerToolbarOrder.KEY_SUBTITLES, this::subtitleQuickMenu);
         }
-        if (!buttons.containsKey(TvPlayerToolbarOrder.KEY_DANMAKU)) {
-            registerHiddenAction(TvPlayerToolbarOrder.KEY_DANMAKU, this::danmaku);
-        }
+        // The More menu invokes danmaku directly when it is absent from the dock.
     }
 
     /** Rebuilds the TV toolbar buttons in-place after custom order changes without interrupting playback. */
     void rebuildTvToolbarFromPrefs() {
         if (!a.isTvDevice() || dockOverlay == null) return;
         boolean live = "live".equals(site.key);
-        String savedToolbarOrder =
-                a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
+        String savedToolbarOrder = a.prefs != null ? TvPlayerToolbarOrder.saved(a.prefs, live) : "";
         hideButtonTooltip(true);
         buttons.clear();
         lastFocusedModernButton = null;
@@ -1286,11 +1319,7 @@ final class PlaybackControls {
                 break;
             case TvPlayerToolbarOrder.KEY_ASPECT:
                 addModernIcon(
-                        row,
-                        "画面比例",
-                        TvPlayerToolbarOrder.KEY_ASPECT,
-                        ICON_ASPECT,
-                        this::aspect);
+                        row, "画面比例", TvPlayerToolbarOrder.KEY_ASPECT, ICON_ASPECT, this::aspect);
                 break;
             case TvPlayerToolbarOrder.KEY_EPG:
                 addModernIcon(
@@ -1425,7 +1454,8 @@ final class PlaybackControls {
                 || a.playerChrome == null
                 || a.playerChrome.overlay == null
                 || anchor == null
-                || key == null) {
+                || buttons.get(key) != anchor
+                || !anchor.hasFocus()) {
             return;
         }
         if (!modernTv) {
@@ -1746,7 +1776,47 @@ final class PlaybackControls {
         }
     }
 
+    private void setSeekPreviewEnabled(boolean enabled) {
+        if (enabled) {
+            seekPreviewAnchor = new TvSeekPreviewAnchor(a, timeline);
+            seekFramePreview = TvSeekFramePreview.create(a, site, resolved, seekPreviewAnchor);
+        } else {
+            if (seekFramePreview != null) seekFramePreview.close();
+            if (seekPreviewAnchor != null) seekPreviewAnchor.close();
+            seekFramePreview = null;
+            seekPreviewAnchor = null;
+        }
+    }
+
+    void updateRemoteSeekPreview(SeekGesture gesture) {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.update(gesture.target, gesture.duration);
+        if (seekFramePreview != null) seekFramePreview.requestRemote(gesture);
+    }
+
+    void settleSeekPreview(int target, int duration) {
+        if (seekFramePreview != null) seekFramePreview.settle(target, duration);
+        else if (seekPreviewAnchor != null) seekPreviewAnchor.end();
+    }
+
+    void cancelCommittedSeekPreview() {
+        if (seekFramePreview != null) seekFramePreview.endCommit();
+    }
+
+    void updateTouchSeekPreview(int target, int duration) {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.update(target, duration);
+        if (seekFramePreview != null) seekFramePreview.request(target, duration);
+    }
+
+    void cancelSeekPreview() {
+        if (seekPreviewAnchor != null) seekPreviewAnchor.end();
+        if (seekFramePreview != null) seekFramePreview.cancel();
+    }
+
     private void styleModernTimeline(boolean focused) {
+        styleTvTimeline(a, timeline, focused);
+    }
+
+    static void styleTvTimeline(MainActivity a, SeekBar timeline, boolean focused) {
         float u = PlayerChrome.modernUnit(a);
         final int barH = Math.max(2, Math.round(u * (focused ? 3.8f : 2.4f)));
         GradientDrawable trackBg = new GradientDrawable();
@@ -2319,7 +2389,9 @@ final class PlaybackControls {
             b.setHorizontallyScrolling(false);
             b.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
             b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 12.2f);
-            b.setTypeface(android.graphics.Typeface.create("sans-serif-medium", android.graphics.Typeface.BOLD));
+            b.setTypeface(
+                    android.graphics.Typeface.create(
+                            "sans-serif-medium", android.graphics.Typeface.BOLD));
             b.setTextColor(0xfff5f7fb);
             b.setPadding(pillPadLeft, 0, pillPadRight, 0);
         }
@@ -2727,10 +2799,14 @@ final class PlaybackControls {
                         // Top-left & bottom-right aspect frame corner ticks
                         float tk = r * .13f;
                         float pad = r * .10f;
-                        c.drawLine(cx - hw + pad, cy - hh + pad, cx - hw + pad + tk, cy - hh + pad, p);
-                        c.drawLine(cx - hw + pad, cy - hh + pad, cx - hw + pad, cy - hh + pad + tk, p);
-                        c.drawLine(cx + hw - pad, cy + hh - pad, cx + hw - pad - tk, cy + hh - pad, p);
-                        c.drawLine(cx + hw - pad, cy + hh - pad, cx + hw - pad, cy + hh - pad - tk, p);
+                        c.drawLine(
+                                cx - hw + pad, cy - hh + pad, cx - hw + pad + tk, cy - hh + pad, p);
+                        c.drawLine(
+                                cx - hw + pad, cy - hh + pad, cx - hw + pad, cy - hh + pad + tk, p);
+                        c.drawLine(
+                                cx + hw - pad, cy + hh - pad, cx + hw - pad - tk, cy + hh - pad, p);
+                        c.drawLine(
+                                cx + hw - pad, cy + hh - pad, cx + hw - pad, cy + hh - pad - tk, p);
                         break;
                     }
                 case ICON_MORE:
@@ -3010,6 +3086,28 @@ final class PlaybackControls {
         Cms.Line line = video.lines.get(l);
         int total = line.episodes.size();
         int current = episodeIndex();
+        if (a.isTvDevice() && total > 0 && a.prefs.getBoolean(Prefs.TV_EPISODE_CARDS, true)) {
+            int page =
+                    EpisodeSelection.pageFor(
+                            Math.max(0, current),
+                            total,
+                            a.prefs.getBoolean(Prefs.EPISODES_DESCENDING, false));
+            dialogOpen = true;
+            TvDetailHost.showEpisodesDialog(
+                    a,
+                    site,
+                    video,
+                    l,
+                    page,
+                    () -> {
+                        dialogOpen = false;
+                        if (a.playbackControls == this) {
+                            restoreToolbarFocusAfterSubmenu();
+                            a.scheduleHide();
+                        }
+                    });
+            return;
+        }
         if (total <= EPISODE_GROUP_SIZE) {
             String[] labels = buildEpisodePickerLabels(line, 0, total);
             choose(
@@ -3393,7 +3491,9 @@ final class PlaybackControls {
     }
 
     void openExternalPlayer() {
-        if (resolved == null || !Cms.isHttp(resolved.url) || resolved.media.optJSONObject("drm") != null
+        if (resolved == null
+                || !Cms.isHttp(resolved.url)
+                || resolved.media.optJSONObject("drm") != null
                 || !resolved.media.optString("drmScheme", "").isEmpty()) {
             message("当前资源需要应用内播放");
             return;
@@ -3403,12 +3503,15 @@ final class PlaybackControls {
             message("该资源使用应用内专用连接");
             return;
         }
-        if (!resolved.headers.isEmpty() || (site != null && !Cms.inheritedHeaders(site.api, resolved.url, site.headers).isEmpty())) {
+        if (!resolved.headers.isEmpty()
+                || (site != null
+                        && !Cms.inheritedHeaders(site.api, resolved.url, site.headers).isEmpty())) {
             message("该线路需要专用请求头，请选择内置播放器");
             return;
         }
-        android.content.Intent intent = new android.content.Intent(android.content.Intent.ACTION_VIEW)
-                .setDataAndType(uri, "video/*");
+        android.content.Intent intent =
+                new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                        .setDataAndType(uri, "video/*");
         if (intent.resolveActivity(a.getPackageManager()) == null) {
             message("电视上没有能打开此视频的其他播放器");
             return;
@@ -4264,6 +4367,7 @@ final class PlaybackControls {
     }
 
     void close() {
+        if (seekPreviewPreference != null) seekPreviewPreference.close();
         cancelPendingSkipTap();
         hideButtonTooltip(true);
         if (buttonTooltip != null && buttonTooltip.getParent() instanceof ViewGroup) {
@@ -4286,7 +4390,8 @@ final class PlaybackControls {
                 preserveSleepTimerForInPlaceSwitch
                         && !a.isFinishing()
                         && (android.os.Build.VERSION.SDK_INT < 17 || !a.isDestroyed());
-        SESSION_SLEEP_TIMER.onPlayerSessionClosed(preserveSleep);
+        boolean suspended = a.stoppedTvPlayback != null && a.stoppedTvPlayback.screen == a.current;
+        SESSION_SLEEP_TIMER.onPlayerSessionClosed(preserveSleep || suspended);
         if (preserveSleep && a.ui != null) {
             // If an in-place switch was aborted or left playback before constructing a replacement
             // PlaybackControls, clear the sleep timer on the very next UI frame.
@@ -4819,7 +4924,8 @@ final class PlaybackControls {
             tvPanel.setPadding(a.dp(22), a.dp(16), a.dp(22), a.dp(16));
             android.graphics.drawable.GradientDrawable bg = a.bg(0xe4141c19, 22);
             bg.setStroke(a.dp(1), 0x40ffffff);
-            tvPanel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
+            tvPanel.setBackground(
+                    TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)));
 
             LinearLayout headerRow = a.row();
             headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -5749,7 +5855,10 @@ final class PlaybackControls {
                         new int[] {0xf723252d, 0xfa15161c});
         bg.setCornerRadius(a.dp(20));
         bg.setStroke(Math.max(1, a.dp(0.9f)), 0x36ffffff);
-        card.setBackground(a.isTvDevice() ? TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a)) : bg);
+        card.setBackground(
+                a.isTvDevice()
+                        ? TvGlassTier.createLiquidPanel(a, a.dp(20), TvGlassTier.currentTier(a))
+                        : bg);
 
         // Header row: compact title + live time readout
         LinearLayout headRow = a.row();
@@ -6165,9 +6274,7 @@ final class PlaybackControls {
             }
         }
         a.playing = false;
-        if (a.getWindow() != null) {
-            a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        }
+        if (a.playbackLayer != null) a.playbackLayer.setKeepScreenOn(false);
         if (a.playerChrome != null) a.playerChrome.syncSleepHudPill(0L);
         if (a.playStatus != null) {
             a.playStatus.setText("定时关闭已触发 · 已停止播放");
@@ -6252,6 +6359,53 @@ final class PlaybackControls {
 
     void more() {
         more(0);
+    }
+
+    private void titleLogoMenu(int focus, Runnable back) {
+        boolean enabled = a.prefs.getBoolean(Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, false);
+        int position =
+                PlayerChrome.logoOption(
+                        a.prefs.getInt(Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION, 0), 0);
+        int size = PlayerChrome.logoOption(a.prefs.getInt(Prefs.TV_PLAYBACK_TITLE_LOGO_SIZE, 1), 1);
+        choose(
+                "常显片名艺术字",
+                new String[] {
+                    "常显片名艺术字 · " + (enabled ? "开启" : "关闭"),
+                    "位置 · " + PlayerChrome.LOGO_POSITIONS[position],
+                    "大小 · " + PlayerChrome.LOGO_SIZES[size]
+                },
+                focus,
+                i -> {
+                    if (i == 0) {
+                        a.prefs
+                                .edit()
+                                .putBoolean(Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, !enabled)
+                                .apply();
+                        if (a.playerChrome != null) a.playerChrome.applyPersistentLogoSettings();
+                        titleLogoMenu(0, back);
+                        return;
+                    }
+                    boolean pickPosition = i == 1;
+                    choose(
+                            pickPosition ? "艺术字位置" : "艺术字大小",
+                            pickPosition ? PlayerChrome.LOGO_POSITIONS : PlayerChrome.LOGO_SIZES,
+                            pickPosition ? position : size,
+                            option -> {
+                                a.prefs
+                                        .edit()
+                                        .putInt(
+                                                pickPosition
+                                                        ? Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION
+                                                        : Prefs.TV_PLAYBACK_TITLE_LOGO_SIZE,
+                                                option)
+                                        .apply();
+                                if (a.playerChrome != null)
+                                    a.playerChrome.applyPersistentLogoSettings();
+                                titleLogoMenu(i, back);
+                            },
+                            () -> titleLogoMenu(i, back));
+                },
+                back);
     }
 
     private void toggleTopRightHudPref(String clockKey, boolean nextClock) {
@@ -6502,6 +6656,15 @@ final class PlaybackControls {
                         alwaysClock));
         actions.add(() -> toggleTopRightHudPref(clockKey, !alwaysClock));
 
+        if (a.isTvDevice()) {
+            final int logoIdx = idx++;
+            boolean logoEnabled = a.prefs.getBoolean(Prefs.TV_PLAYBACK_TITLE_LOGO_ENABLED, false);
+            rows.add(
+                    PlayerBubble.Row.item(
+                            logoIdx, "常显片名艺术字 · " + (logoEnabled ? "开启" : "关闭"), logoEnabled));
+            actions.add(() -> titleLogoMenu(0, () -> more(logoIdx)));
+        }
+
         final int slimIdx = idx++;
         rows.add(
                 PlayerBubble.Row.item(
@@ -6645,7 +6808,10 @@ final class PlaybackControls {
         if (classicPillTextChanged && a.isTvDevice() && !modernTv && a.playerChrome != null) {
             a.playerChrome.scheduleLayout();
         }
-        if (modernTv && a.isTvDevice() && activeTooltipButton != null && activeTooltipButton.hasFocus()) {
+        if (modernTv
+                && a.isTvDevice()
+                && activeTooltipButton != null
+                && activeTooltipButton.hasFocus()) {
             refreshTooltipForCurrentFocus();
         }
         refreshDanmuBadgeIcon();
@@ -7358,7 +7524,8 @@ final class PlaybackControls {
             int max = Math.max(duration, position);
             if (timeline.getMax() != max) timeline.setMax(max);
             int clamped = Math.max(0, Math.min(position, max));
-            if (timeline.getProgress() != clamped) timeline.setProgress(clamped);
+            if ((seekFramePreview == null || !seekFramePreview.holdingCommit())
+                    && timeline.getProgress() != clamped) timeline.setProgress(clamped);
         } else {
             if (timeline.isEnabled()) timeline.setEnabled(false);
             if (timeline.getMax() != 100) timeline.setMax(100);
@@ -7367,6 +7534,15 @@ final class PlaybackControls {
     }
 
     void visible(boolean visible) {
+        if (visible
+                && a.isTvDevice()
+                && a.playbackControls == this
+                && !dialogOpen
+                && renderedTvToolbarOrder != null
+                && !renderedTvToolbarOrder.equals(
+                        TvPlayerToolbarOrder.saved(a.prefs, a.isLive()))) {
+            rebuildTvToolbarFromPrefs();
+        }
         if (visible
                 && a.player != null
                 && a.prepared

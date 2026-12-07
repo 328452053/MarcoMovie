@@ -630,6 +630,19 @@ final class ImageLoader {
         void onBitmap(Bitmap bitmap);
     }
 
+    interface FocusSizedPoster {
+        boolean reservesFocusPixels();
+    }
+
+    private static boolean reservesFocusPixels(Object target) {
+        return target instanceof FocusSizedPoster
+                && ((FocusSizedPoster) target).reservesFocusPixels();
+    }
+
+    interface BitmapFallbackCallback extends BitmapCallback {
+        void onUnavailable();
+    }
+
     /**
      * Lightweight off-thread poster loader for custom Canvas views (such as {@code
      * CatalogScreen.TvHistoryCardView} and {@code GlobalSearchScreen.TvSearchPosterArtView}) using
@@ -680,13 +693,20 @@ final class ImageLoader {
                 && !isLocalArtworkAddress(normalized)) {
             return;
         }
-        Bitmap immediate = cachedPosterBitmap(a, normalized, targetWidth, targetHeight);
-        if (immediate != null) {
-            callback.onBitmap(immediate);
-            return;
+        boolean focusSized = reservesFocusPixels(ownerToken);
+        if (focusSized) {
+            targetWidth = TvV17PosterCard.focusedArtPixels(targetWidth);
+            targetHeight = TvV17PosterCard.focusedArtPixels(targetHeight);
         }
         final int width = ImageDecodePolicy.targetWidth(targetWidth, false);
         final int height = ImageDecodePolicy.targetHeight(targetHeight, false);
+        Bitmap immediate = cachedPosterBitmap(a, normalized, width, height);
+        if (immediate != null
+                && (!focusSized
+                        || (immediate.getWidth() >= width && immediate.getHeight() >= height))) {
+            callback.onBitmap(immediate);
+            return;
+        }
         final String key = ImageDecodePolicy.cacheKey(normalized, width, height, true, false);
         final int bindToken = NEXT_BIND_TOKEN.incrementAndGet();
         final Waiter selfWaiter = new Waiter(ownerToken, callback, bindToken, scopeToken, ticket);
@@ -823,9 +843,7 @@ final class ImageLoader {
                                         });
                             } catch (Throwable ignored) {
                             } finally {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
-                                }
+                                finishFailedArtwork(a, key, owned);
                             }
                         });
         boolean cancelImmediately = false;
@@ -844,6 +862,25 @@ final class ImageLoader {
             if (f.isDone() || f.isCancelled()) it.remove();
         }
         a.artworkRequests.add(request);
+    }
+
+    // Successful decodes already removed this entry. Report a failure only to still-bound
+    // callers that explicitly requested a fallback, including those sharing the same download.
+    private static void finishFailedArtwork(MainActivity a, String key, InFlightEntry owned) {
+        synchronized (IN_FLIGHT) {
+            if (IN_FLIGHT.get(key) != owned) return;
+            IN_FLIGHT.remove(key);
+        }
+        // After removal, new binds and cancellation can no longer mutate this entry's waiters.
+        for (Waiter waiter : owned.waiters) {
+            if (waiter.callback instanceof BitmapFallbackCallback) {
+                a.ui.post(
+                        () -> {
+                            if (!a.isFinishing() && isBitmapWaiterStillValid(waiter, a.generation))
+                                ((BitmapFallbackCallback) waiter.callback).onUnavailable();
+                        });
+            }
+        }
     }
 
     static void poster(MainActivity a, String address, ImageView image, boolean detail) {
@@ -879,6 +916,11 @@ final class ImageLoader {
                 if (rawViewW <= 64 && lp.width > 64) rawViewW = lp.width;
                 if (rawViewH <= 64 && lp.height > 64) rawViewH = lp.height;
             }
+        }
+        boolean focusSized = !detail && reservesFocusPixels(image);
+        if (focusSized) {
+            rawViewW = TvV17PosterCard.focusedArtPixels(rawViewW);
+            rawViewH = TvV17PosterCard.focusedArtPixels(rawViewH);
         }
         int initialW = ImageDecodePolicy.targetWidth(rawViewW, detail);
         int initialH = ImageDecodePolicy.targetHeight(rawViewH, detail);
@@ -921,11 +963,13 @@ final class ImageLoader {
             if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(preview);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
-            if (!detail || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
+            if ((!detail && !focusSized)
+                    || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
                 return;
             }
         }
-        startPosterLoad(a, address, image, detail, ticket, bindToken, scopeToken);
+        startPosterLoad(
+                a, address, image, detail, ticket, bindToken, scopeToken, initialW, initialH);
     }
 
     /**
@@ -1087,9 +1131,7 @@ final class ImageLoader {
                                         });
                             } catch (Throwable ignored) {
                             } finally {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
-                                }
+                                finishFailedArtwork(a, key, owned);
                             }
                         });
         boolean cancelImmediately = false;
@@ -1171,24 +1213,15 @@ final class ImageLoader {
             boolean detail,
             final int ticket,
             final int bindToken,
-            final int scopeToken) {
+            final int scopeToken,
+            final int width,
+            final int height) {
         if (ticket != a.generation
                 || isScopeCancelled(scopeToken)
                 || !address.equals(image.getTag())
                 || !Integer.valueOf(bindToken).equals(image.getTag(TAG_BIND_TOKEN))) {
             return;
         }
-        int rawViewW = image.getWidth();
-        int rawViewH = image.getHeight();
-        if (rawViewW <= 64 || rawViewH <= 64) {
-            android.view.ViewGroup.LayoutParams lp = image.getLayoutParams();
-            if (lp != null) {
-                if (rawViewW <= 64 && lp.width > 64) rawViewW = lp.width;
-                if (rawViewH <= 64 && lp.height > 64) rawViewH = lp.height;
-            }
-        }
-        final int width = ImageDecodePolicy.targetWidth(rawViewW, detail);
-        final int height = ImageDecodePolicy.targetHeight(rawViewH, detail);
         final boolean crop = image.getScaleType() == ImageView.ScaleType.CENTER_CROP;
         final String key = ImageDecodePolicy.cacheKey(address, width, height, crop, detail);
         Bitmap cached = a.images.get(key);
@@ -1348,9 +1381,7 @@ final class ImageLoader {
                                 }
                             } catch (Throwable ignored) {
                             } finally {
-                                synchronized (IN_FLIGHT) {
-                                    if (IN_FLIGHT.get(key) == owned) IN_FLIGHT.remove(key);
-                                }
+                                finishFailedArtwork(a, key, owned);
                                 if (connection != null) {
                                     RequestScope.detach(connection);
                                     connection.disconnect();
@@ -1632,7 +1663,8 @@ final class ImageLoader {
                             connection.disconnect();
                         }
                         URL u = new URL(currentUrl);
-                        boolean useDoh = forceDoh || TvTmdbArtworkClient.shouldUseDohForHost(u.getHost());
+                        boolean useDoh =
+                                forceDoh || TvTmdbArtworkClient.shouldUseDohForHost(u.getHost());
                         connection =
                                 useDoh
                                         ? TvTmdbArtworkClient.openDohConnection(
@@ -1648,8 +1680,7 @@ final class ImageLoader {
                         }
                         connection.setRequestProperty(
                                 "Accept", "image/webp,image/png,image/jpeg,*/*;q=0.8");
-                        Map<String, String> embyHeaders =
-                                resolveEmbyImageHeaders(a, currentUrl);
+                        Map<String, String> embyHeaders = resolveEmbyImageHeaders(a, currentUrl);
                         for (Map.Entry<String, String> h : embyHeaders.entrySet()) {
                             connection.setRequestProperty(h.getKey(), h.getValue());
                         }
@@ -1668,9 +1699,7 @@ final class ImageLoader {
                         if (lastCode >= 300 && lastCode < 400 && lastCode != 304) {
                             String loc = connection.getHeaderField("Location");
                             if (loc == null || loc.trim().isEmpty()) break;
-                            currentUrl =
-                                    Cms.normalizeHttp(
-                                            new URL(u, loc.trim()).toString());
+                            currentUrl = Cms.normalizeHttp(new URL(u, loc.trim()).toString());
                             continue;
                         }
                         break;
@@ -1705,7 +1734,10 @@ final class ImageLoader {
                         }
                     }
                     break;
-                } catch (UnknownHostException | ConnectException | SocketTimeoutException | SSLException e) {
+                } catch (UnknownHostException
+                        | ConnectException
+                        | SocketTimeoutException
+                        | SSLException e) {
                     lastError = e;
                     if (!candHost.isEmpty() && TvTmdbArtworkClient.shouldUseDohForHost(candHost)) {
                         TvTmdbArtworkClient.markLastHostIpFailed(candHost);

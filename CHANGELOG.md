@@ -1,9 +1,37 @@
+## 2026-12-07 Android 手机 / 平板 0.7.16
+
+重构手机/平板端全局搜索速度与调度逻辑（对齐影视仓 / OK影视 `quickSearch` 与快源优先并发，缓存 JAR 摘要与快速失败预算）；搜索过程双列表可自由滑动、新内容默认追加到底部不再弹回顶部，新增暂停 / 继续 / 结束按钮；加速详情页选集拉取与多源竞速早停；TMDB 设置补齐 API/图片反代域名与连通测试（对齐 TV 版）；修复详情页简介弹窗右边缘文字裁剪及部分首页推荐进入后变成「未命名影片」的问题。[手机端发布说明](docs/releases/android-mobile-v0.7.16.md)
+
+## 2026-12-07 Android 电视 / 盒子 0.7.10
+
+新增启动入口横图标兼容，修复搜索键盘切换、播放器选集卡和快进预览，升级 Media3 并改善切回续播，修复 AList 详情和 WebDAV 媒体库同步。[电视端发布说明](docs/releases/android-tv-v0.7.10.md)
+
+## 2026-12-07 Android 手机 / 平板 0.7.15
+
+新增杜比视界 Profile 5 零帧 GPU 色彩还原、小窗↔全屏实时接续与夸克 `.iso` 蓝光原盘代理播放；播放页新增可调位置与线性大小滑轨的透明艺术字水印，并将全屏「更多工具」重构为多层级面板；小悬浮窗支持一键关闭全部内容（含电量）与随控栏隐藏（#243），开关统一升级为 iOS 胶囊样式；同步升级艺术字英雄页与折叠屏多形态连续性，修复全局跳片头片尾兜底（#240）、AList/JAR 列表可变性（#237）、高屏弹窗滚动（#246）、网盘二维码排版（#224）及聚合搜索与更新线路切换（#214）。[手机端发布说明](docs/releases/android-mobile-v0.7.15.md)
+
+## 2026-12-06 Android 电视 / 盒子 0.7.6
+
+优先显示简体中文艺术字，新增暂停屏保开关，修复搜索键盘横向移动时意外收起。支持批量导入本地 ZIP、Python 脚本和 JSON，并修复 AList 挂载目录名称显示。[电视端发布说明](docs/releases/android-tv-v0.7.6.md)
+
+## 2026-12-06 Android 电视 / 盒子 0.7.5
+
+修复旧配置升级时左侧导航设置被覆盖，以及长篇更新说明的遥控滚动和底部焦点，更新 Android 6 电视的首页导航与订阅切换回归验证。[电视端发布说明](docs/releases/android-tv-v0.7.5.md)
+
+## 2026-12-06 Android 电视 / 盒子 0.7.4
+
+TMDB 艺术字优先选择明确标记的简体中文版。电视体验版中的首页推荐、原站搜索、选集卡和进度条小窗同步进入正式版。[电视端发布说明](docs/releases/android-tv-v0.7.4.md)
+
 ## 2026-12-03 iOS / iPadOS 0.8.0 纯原生 Swift / UIKit 重构、ClearLogo 与净洗刮削、iPad 空间视觉与 iPhone Duo 全姿态及 Apple Silicon Mac 安装兼容（iOS 0.8.0）
 
 - [iOS / iPadOS 0.8.0](docs/releases/ios-v0.8.0.md)
 - **纯原生客户端与全链路剧名净洗 / ClearLogo 修复**：独立 `ios/` 原生 Swift / UIKit + C/ObjC++ 客户端（内置 `CPython`、`QuickJS`、`NodeMobile` 与 `AVPlayer` + `libmpv` 双引擎，保持 `com.pilipala.marcoMovie` 无损覆盖升级）；新增 `CanonicalTitleCleaner` 全链路净洗、修复 TMDB ClearLogo `original -> w500` 直出与 HTTP 400/404 误熔断，并在详情页「换源 ↔ 选集」正中间新增 `SourceResourceTitleBarView` 展示原始未裁剪片源名称并支持复制。
 - **多网盘/脚本源加固、iPad 空间视觉与 iPhone Duo 全姿态适配**：补齐多网盘 Cookie 透传、全格式提取码识别、夸克匿名退避重试、Guard 静态提取器扩展与视频站 `HTTP 412` 自愈；落地 iPadOS 16:9 宽屏 Hero、60/40 分屏小窗与 34pt 胶囊选集，以及 iPhone Duo 合盖外屏/横屏内屏右侧竖直液态玻璃 Dock、书本态折痕避让与帐篷态上下分屏播放；引入 `FranchiseAttributionEngine` 并修复播放器铺满/拉伸全屏解锁。
 - **Apple Silicon（M 系列）Mac `.ipa` 直接安装与运行兼容**：开启 `SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD` 与应用分类声明、弱链接 `OpenGLES`、移除阻塞免费自签/Sideloadly/PlayCover 的受限多播权限、完善嵌套 `.dylib`/`.so` 重签与 `SystemKeychainStore` AES-256-GCM 本地加密保险库降级，并适配 Mac 窗口缩放、方向放开与直控音量。
+
+## 2026-12-03 Android 电视 / 盒子 0.7.3
+
+片源未返回可播放地址时，电视版会有限次尝试同一集的备用线路。片源明确要求登录时会显示对应提示。已经扫过码的用户可先在账号页选择「同步到全部源」，确认后再重试播放。[电视端发布说明](docs/releases/android-tv-v0.7.3.md)
 
 ## 2026-12-03 Android 电视 / 盒子 0.7.2
 

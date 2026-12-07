@@ -518,13 +518,34 @@ final class SourcePicker {
         EditText extInput =
                 addLabeledInput(a, form, "扩展参数 Ext（可选）", extInitial, "自定义扩展参数或规则地址", true);
 
-        CheckBox searchableCheck = new CheckBox(a);
-        searchableCheck.setText("允许参与全站聚合搜索");
-        searchableCheck.setTextColor(Color.WHITE);
-        searchableCheck.setChecked(site.searchable);
-        LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(-1, -2);
-        chkLp.topMargin = a.dp(8);
-        form.addView(searchableCheck, chkLp);
+        final boolean[] searchableVal = {site.searchable};
+        if (a.isTvDevice()) {
+            CheckBox searchableCheck = new CheckBox(a);
+            searchableCheck.setText("允许参与全站聚合搜索");
+            searchableCheck.setTextColor(Color.WHITE);
+            searchableCheck.setChecked(site.searchable);
+            searchableCheck.setOnCheckedChangeListener((b, c) -> searchableVal[0] = c);
+            LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(-1, -2);
+            chkLp.topMargin = a.dp(8);
+            form.addView(searchableCheck, chkLp);
+        } else {
+            LinearLayout swRow = a.row();
+            swRow.setGravity(Gravity.CENTER_VERTICAL);
+            swRow.setPadding(a.dp(4), a.dp(10), a.dp(4), a.dp(10));
+            TextView swLabel = a.text("允许参与全站聚合搜索", 14f, Color.WHITE);
+            swRow.addView(swLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+            final UiWidgets.IosSwitchView iosSw = new UiWidgets.IosSwitchView(a, searchableVal[0]);
+            iosSw.setForceDarkSurface(true);
+            swRow.addView(iosSw, new LinearLayout.LayoutParams(a.dp(48), a.dp(28)));
+            swRow.setOnClickListener(
+                    v -> {
+                        searchableVal[0] = !searchableVal[0];
+                        iosSw.setChecked(searchableVal[0], !MobileMotion.isReduced(a));
+                    });
+            LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(-1, -2);
+            chkLp.topMargin = a.dp(8);
+            form.addView(swRow, chkLp);
+        }
 
         AppDialog.Builder builder =
                 new AppDialog.Builder(a)
@@ -545,7 +566,7 @@ final class SourcePicker {
                                     String newApi = apiInput.getText().toString().trim();
                                     String newPlayUrl = playUrlInput.getText().toString().trim();
                                     String newExt = extInput.getText().toString();
-                                    boolean newSearchable = searchableCheck.isChecked();
+                                    boolean newSearchable = searchableVal[0];
                                     if (newName.isEmpty() || newApi.isEmpty()) {
                                         a.notice("线路名称与接口地址不能为空");
                                         return;

@@ -38,9 +38,7 @@ public final class R6NavLiveChecks {
     }
 
     private static String readSrc(String name) throws Exception {
-        Path p =
-                Paths.get("android-tv/src/main/java/com/pilipala/marcomovie")
-                        .resolve(name);
+        Path p = Paths.get("android-tv/src/main/java/com/pilipala/marcomovie").resolve(name);
         return new String(Files.readAllBytes(p), StandardCharsets.UTF_8);
     }
 
@@ -118,10 +116,11 @@ public final class R6NavLiveChecks {
                         && !Character.isHighSurrogate(emojiTrunc.charAt(emojiTrunc.length() - 1)),
                 "TvNavConfig.sanitizeLabel does not split UTF-16 surrogate pairs at boundary");
 
-        String multiEmoji = TvNavConfig.sanitizeLabel("\uD83C\uDFAC\uD83C\uDFAC\uD83C\uDFAC\uD83C\uDFAC\uD83C\uDFAC", "默认");
+        String multiEmoji =
+                TvNavConfig.sanitizeLabel(
+                        "\uD83C\uDFAC\uD83C\uDFAC\uD83C\uDFAC\uD83C\uDFAC\uD83C\uDFAC", "默认");
         check(
-                multiEmoji.length() == 8
-                        && multiEmoji.codePointCount(0, multiEmoji.length()) == 4,
+                multiEmoji.length() == 8 && multiEmoji.codePointCount(0, multiEmoji.length()) == 4,
                 "TvNavConfig.sanitizeLabel preserves complete surrogate pairs up to MAX_LABEL_LEN");
 
         String[] labels = HomeDock.tvNavLabels();
@@ -176,8 +175,7 @@ public final class R6NavLiveChecks {
         favs = LivePreferences.toggleFavorite(favs, "CCTV-1");
         Set<String> blocked = new LinkedHashSet<>(Collections.singletonList("测试隐藏"));
 
-        List<LiveCatalog.Group> groups =
-                LivePreferences.buildDisplayGroups(raw, favs, blocked, "");
+        List<LiveCatalog.Group> groups = LivePreferences.buildDisplayGroups(raw, favs, blocked, "");
         check(groups.size() == 3, "Blocked group excluded and ★ 收藏频道 prepended");
         LiveCatalog.Group favGroup = groups.get(0);
         check(
@@ -289,7 +287,9 @@ public final class R6NavLiveChecks {
         List<LiveCatalog.Channel> reorderedDups =
                 LivePreferences.applyGroupChannelOrder(dupList, dupOrders.get("体育"));
         check(
-                reorderedDups.get(0) == d3 && reorderedDups.get(1) == d1 && reorderedDups.get(2) == d2,
+                reorderedDups.get(0) == d3
+                        && reorderedDups.get(1) == d1
+                        && reorderedDups.get(2) == d2,
                 "Duplicate channel entries reorder cleanly without collapsing or swapping wrong item");
     }
 
@@ -355,11 +355,13 @@ public final class R6NavLiveChecks {
                         && TvV17LiveScreen.resolveActiveGroupIndex(
                                         noFavGroups, LivePreferences.FAVORITES_GROUP_NAME, 0)
                                 == 0
-                        && TvV17LiveScreen.resolveActiveGroupIndex(Collections.emptyList(), "央视频道", 3)
+                        && TvV17LiveScreen.resolveActiveGroupIndex(
+                                        Collections.emptyList(), "央视频道", 3)
                                 == 0,
                 "TvV17LiveScreen.resolveActiveGroupIndex eliminates activeGroupIdx jump on first/last favorite");
 
-        // Favorite channel with empty streams in group 1 must not shadow playable duplicate in group 2
+        // Favorite channel with empty streams in group 1 must not shadow playable duplicate in
+        // group 2
         LiveCatalog.Catalog shadowCat = new LiveCatalog.Catalog();
         LiveCatalog.Group emptyGrp = new LiveCatalog.Group();
         emptyGrp.name = "组1";
@@ -449,25 +451,30 @@ public final class R6NavLiveChecks {
         a.playerChrome = chrome;
 
         check(
-                !LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)),
+                !LiveController.liveKey(
+                        a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT)),
                 "LiveController.liveKey yields DPAD_LEFT during terminalError");
         check(
                 !LiveController.liveKey(
                         a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)),
                 "LiveController.liveKey yields DPAD_CENTER during terminalError");
         check(
-                !LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)),
+                !LiveController.liveKey(
+                        a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER)),
                 "LiveController.liveKey yields ENTER during terminalError");
         check(
-                !LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)),
+                !LiveController.liveKey(
+                        a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_UP)),
                 "LiveController.liveKey yields DPAD_UP during terminalError");
         check(
-                !LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)),
+                !LiveController.liveKey(
+                        a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN)),
                 "LiveController.liveKey yields DPAD_DOWN during terminalError");
 
         a.playerChrome = null;
         check(
-                LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT)),
+                LiveController.liveKey(
+                        a, makeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_LEFT)),
                 "LiveController.liveKey intercepts DPAD_LEFT when !terminalError && !controlsVisible");
         check(
                 LiveController.liveKey(
@@ -476,7 +483,8 @@ public final class R6NavLiveChecks {
 
         boolean leftOpenedDrawer = false;
         try {
-            LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT));
+            LiveController.liveKey(
+                    a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_LEFT));
         } catch (RuntimeException stubHit) {
             leftOpenedDrawer =
                     stackContains(stubHit, "LiveController", "chooseLiveChannel")
@@ -499,10 +507,12 @@ public final class R6NavLiveChecks {
                 centerOpenedDrawer,
                 "LiveController.liveKey DPAD_CENTER opens TvLiveChannelDrawer when !terminalError");
 
-        // KEYCODE_MENU opens translucent quick channel drawer during live playback (even when controls visible)
+        // KEYCODE_MENU opens translucent quick channel drawer during live playback (even when
+        // controls visible)
         a.controlsVisible = true;
         check(
-                LiveController.liveKey(a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU)),
+                LiveController.liveKey(
+                        a, makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU)),
                 "LiveController.liveKey consumes KEYCODE_MENU ACTION_DOWN cleanly without leaking");
         boolean menuOpenedDrawer = false;
         try {
@@ -541,7 +551,12 @@ public final class R6NavLiveChecks {
         LiveCatalog.Channel zappedCh = cat.groups.get(0).channels.get(2); // CCTV-5
         TvV17LiveScreen.ReturnFocusState staleGroupState =
                 new TvV17LiveScreen.ReturnFocusState(
-                        src.url, "卫视频道", "", zappedCh.name, zappedCh.id, zappedCh.streams.get(0).url);
+                        src.url,
+                        "卫视频道",
+                        "",
+                        zappedCh.name,
+                        zappedCh.id,
+                        zappedCh.streams.get(0).url);
         TvV17LiveScreen.ReturnFocusMatch matchZapped =
                 TvV17LiveScreen.resolveReturnFocus(cat.groups, staleGroupState);
         check(
@@ -554,7 +569,8 @@ public final class R6NavLiveChecks {
 
         // Time-slot EPG formatting for translucent drawer channel subtitle
         long baseMs = 1700000000000L;
-        LiveEpgService.Program nowP = new LiveEpgService.Program("新闻联播", "", baseMs, baseMs + 1800000L);
+        LiveEpgService.Program nowP =
+                new LiveEpgService.Program("新闻联播", "", baseMs, baseMs + 1800000L);
         LiveEpgService.Program nextP =
                 new LiveEpgService.Program("焦点访谈", "", baseMs + 1800000L, baseMs + 3600000L);
         String nowSlot = TvLiveChannelDrawer.formatRecentTimeSlotEpg(nowP, nextP, "", "");
@@ -627,8 +643,10 @@ public final class R6NavLiveChecks {
                 focusListenerStart >= 0 && focusListenerEnd > focusListenerStart
                         ? drawerSrc.substring(focusListenerStart, focusListenerEnd)
                         : "";
-        int renderListStart = drawerSrc.indexOf("private void renderChannelList(boolean moveFocus)");
-        int renderListEnd = drawerSrc.indexOf("private LinearLayout buildChannelRow(", renderListStart);
+        int renderListStart =
+                drawerSrc.indexOf("private void renderChannelList(boolean moveFocus)");
+        int renderListEnd =
+                drawerSrc.indexOf("private LinearLayout buildChannelRow(", renderListStart);
         String renderListBody =
                 renderListStart >= 0 && renderListEnd > renderListStart
                         ? drawerSrc.substring(renderListStart, renderListEnd)
@@ -726,7 +744,9 @@ public final class R6NavLiveChecks {
             saveConn.setRequestMethod("POST");
             saveConn.setDoOutput(true);
             saveConn.setRequestProperty("Content-Type", "application/json");
-            byte[] payload = "{\"keys\":[\"cctv-5\",\"cctv-1\",\"cctv-2\"]}".getBytes(StandardCharsets.UTF_8);
+            byte[] payload =
+                    "{\"keys\":[\"cctv-5\",\"cctv-1\",\"cctv-2\"]}"
+                            .getBytes(StandardCharsets.UTF_8);
             try (OutputStream os = saveConn.getOutputStream()) {
                 os.write(payload);
             }
@@ -787,8 +807,7 @@ public final class R6NavLiveChecks {
         List<LiveCatalog.Channel> allDefaults =
                 TvLiveChannelDrawer.defaultGroupChannels(dummyActivity, catWithEmpty, "央视频道");
         List<LiveCatalog.Channel> playableDefaults =
-                TvLiveChannelDrawer.defaultGroupChannels(
-                        dummyActivity, catWithEmpty, "央视频道", true);
+                TvLiveChannelDrawer.defaultGroupChannels(dummyActivity, catWithEmpty, "央视频道", true);
         check(
                 allDefaults != null
                         && allDefaults.size() == 3
@@ -844,10 +863,7 @@ public final class R6NavLiveChecks {
             int eIdx5 = htmlAfterEmpty.indexOf("\"key\":\"cctv-5\"");
             int eIdx1 = htmlAfterEmpty.indexOf("\"key\":\"cctv-1\"");
             check(
-                    emptyCode == 400
-                            && savedKeys.get() == null
-                            && eIdx5 > 0
-                            && eIdx1 > eIdx5,
+                    emptyCode == 400 && savedKeys.get() == null && eIdx5 > 0 && eIdx1 > eIdx5,
                     "LiveOrderServer POST /save with empty keys returns 400, keeps custom order, and skips onOrderSaved");
 
             HttpURLConnection bogusConn =
@@ -856,7 +872,9 @@ public final class R6NavLiveChecks {
             bogusConn.setDoOutput(true);
             bogusConn.setRequestProperty("Content-Type", "application/json");
             try (OutputStream os = bogusConn.getOutputStream()) {
-                os.write("{\"keys\":[\"unknown-1\",\"unknown-2\"]}".getBytes(StandardCharsets.UTF_8));
+                os.write(
+                        "{\"keys\":[\"unknown-1\",\"unknown-2\"]}"
+                                .getBytes(StandardCharsets.UTF_8));
             }
             int bogusCode = bogusConn.getResponseCode();
             if (bogusConn.getErrorStream() != null) readAll(bogusConn.getErrorStream());
@@ -882,7 +900,8 @@ public final class R6NavLiveChecks {
                             && Arrays.asList("cctv-2", "cctv-5", "cctv-1").equals(savedKeys.get()),
                     "LiveOrderServer POST /save delivers normalized nextKeys instead of raw keys");
 
-            // Concurrent /save + /reset stress check: final GET order always matches final listener event
+            // Concurrent /save + /reset stress check: final GET order always matches final listener
+            // event
             boolean allMatched = true;
             String mismatchDetail = "";
             for (int round = 0; round < 40; round++) {
