@@ -479,7 +479,6 @@ final class MobileRootShell {
             case TAB_SETTINGS:
                 out.add(new DockQuickAction("toggle_theme", "切换日夜模式", MobileIcons.IC_MOON));
                 out.add(new DockQuickAction("settings_playback", "播放与画质", MobileIcons.IC_PLAY));
-                out.add(new DockQuickAction("privacy_space", "隐私空间", MobileIcons.IC_PRIVACY));
                 out.add(new DockQuickAction("replay_onboarding", "新手引导", MobileIcons.IC_SPARKLE));
                 break;
             case TAB_SEARCH:
@@ -569,6 +568,9 @@ final class MobileRootShell {
     private MobileIcons.IconView searchBubbleIcon;
     private MobileIcons.IconView collapsedSearchIcon;
     private int renderedHomeSectionsRev = -1;
+    private long renderedHistoryRev = -1L;
+    private int lastRenderedSettingsSub = 0;
+    private View exitingPageView;
 
     MobileRootShell(MainActivity activity) {
         this.a = activity;
@@ -755,7 +757,14 @@ final class MobileRootShell {
         expandDock();
         if (activeTab == TAB_HOME && renderedHomeSectionsRev != MobileHomeSections.revision()) {
             renderedHomeSectionsRev = MobileHomeSections.revision();
+            renderedHistoryRev = WatchHistory.revision();
             switchTab(TAB_HOME);
+            return true;
+        }
+        if ((activeTab == TAB_HOME || activeTab == TAB_LIBRARY)
+                && renderedHistoryRev != WatchHistory.revision()) {
+            renderedHistoryRev = WatchHistory.revision();
+            switchTab(activeTab);
             return true;
         }
         ImageLoader.resumeMissingPosters(a, shellRoot);
@@ -1840,8 +1849,6 @@ final class MobileRootShell {
             if ("toggle_theme".equals(act.id)) {
                 iconId = p.isDark ? MobileIcons.IC_SUN : MobileIcons.IC_MOON;
                 label = p.isDark ? "切换浅色日间" : "切换深色夜间";
-            } else if ("privacy_space".equals(act.id) && a.privateMode) {
-                label = "退出隐私空间";
             }
             MobileIcons.IconView ic = MobileIcons.create(a, iconId, 16.5f, p.textSecondary);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f));
@@ -2023,9 +2030,6 @@ final class MobileRootShell {
                 settingsSubPage = MobileSettingsIndex.SUB_PLAYBACK;
                 switchTab(TAB_SETTINGS);
                 break;
-            case "privacy_space":
-                PrivacySpace.openOrExit(a);
-                break;
             case "replay_onboarding":
                 OnboardingScreen.resetForReplay(a);
                 a.showOnboarding(true);
@@ -2083,9 +2087,11 @@ final class MobileRootShell {
         final LinearLayout cardsHost = a.vertical();
         content.addView(cardsHost, new LinearLayout.LayoutParams(-1, -2));
 
+        final int[] buildSerial = {0};
         final Runnable[] rebuildCards = new Runnable[1];
         rebuildCards[0] =
                 () -> {
+                    final int mySerial = ++buildSerial[0];
                     cardsHost.removeAllViews();
                     if (a.config == null || a.config.sites.isEmpty()) {
                         TextView empty = a.text("尚未导入片源配置，可先导入订阅源或查看推荐榜单。", 13f, p.textSecondary);
@@ -2115,74 +2121,108 @@ final class MobileRootShell {
                         activeSite = fallback;
                     }
 
+                    final List<Cms.Site> availableSites = new ArrayList<>();
+                    for (Cms.Site cand : a.config.sites) {
+                        if (cand != null && a.available(cand)) {
+                            availableSites.add(cand);
+                        }
+                    }
+
                     float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
                     float fontScale = a.getResources().getConfiguration().fontScale;
                     float windowWidthDp = a.windowWidth() / density;
                     float availWidthDp =
                             SourcePickerLayout.computeQuickSwitchContentWidthDp(
                                     windowWidthDp, a.isPortrait());
-                    int cols =
+                    final int cols =
                             SourcePickerLayout.resolveQuickSwitchColumns(availWidthDp, fontScale);
-                    int gapPx = a.dp(8);
+                    final int gapPx = a.dp(8);
+                    final int initialBatch = 24;
+                    final int chunkBatch = 16;
 
-                    LinearLayout row = null;
-                    int colIdx = 0;
-                    for (final Cms.Site s : a.config.sites) {
-                        if (s == null || !a.available(s)) continue;
-                        if (row == null || colIdx == cols) {
-                            row = a.row();
-                            row.setBaselineAligned(false);
-                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-                            rlp.bottomMargin = gapPx;
-                            cardsHost.addView(row, rlp);
-                            colIdx = 0;
-                        }
-                        final boolean isCur = activeSite != null && s.key.equals(activeSite.key);
-                        final boolean isPref = SourcePreferences.isPreferred(a, s);
-                        LinearLayout card =
-                                SourcePickerLayout.buildMobileSourceCard(
-                                        a,
-                                        s,
-                                        isCur,
-                                        isPref,
-                                        true,
-                                        () -> {
-                                            if (handleRef[0] != null) handleRef[0].dismiss();
-                                            SourcePicker.commitSelectedSiteForCrashGuard(a, s.key);
-                                            activeSite = s;
-                                            switchTab(TAB_HOME);
-                                        },
-                                        () -> {
-                                            a.prefs
-                                                    .edit()
-                                                    .putString(
-                                                            Prefs.PREFERRED_SITE,
-                                                            isPref
-                                                                    ? ""
-                                                                    : SourcePreferences.identity(s))
-                                                    .apply();
-                                            a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
-                                            if (rebuildCards[0] != null) rebuildCards[0].run();
-                                        },
-                                        anchorView ->
-                                                SourcePicker.showAnchoredSiteBubble(
-                                                        a,
-                                                        a.config,
-                                                        s,
-                                                        anchorView,
-                                                        rebuildCards[0]));
-                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
-                        if (colIdx + 1 < cols) clp.rightMargin = gapPx;
-                        row.addView(card, clp);
-                        colIdx++;
-                    }
-                    if (row != null && colIdx > 0 && colIdx < cols) {
-                        for (int pad = colIdx; pad < cols; pad++) {
-                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
-                            if (pad + 1 < cols) plp.rightMargin = gapPx;
-                            row.addView(new View(a), plp);
-                        }
-                    }
+                    final int[] cursor = {0};
+                    final Runnable[] appendChunk = new Runnable[1];
+                    appendChunk[0] =
+                            () -> {
+                                if (mySerial != buildSerial[0] || a.isFinishing()) return;
+                                int start = cursor[0];
+                                if (start >= availableSites.size()) return;
+                                int limit =
+                                        Math.min(
+                                                availableSites.size(),
+                                                start + (start == 0 ? initialBatch : chunkBatch));
+                                LinearLayout row = null;
+                                int colIdx = 0;
+                                for (int idx = start; idx < limit; idx++) {
+                                    final Cms.Site s = availableSites.get(idx);
+                                    if (row == null || colIdx == cols) {
+                                        row = a.row();
+                                        row.setBaselineAligned(false);
+                                        LinearLayout.LayoutParams rlp =
+                                                new LinearLayout.LayoutParams(-1, -2);
+                                        rlp.bottomMargin = gapPx;
+                                        cardsHost.addView(row, rlp);
+                                        colIdx = 0;
+                                    }
+                                    final boolean isCur =
+                                            activeSite != null && s.key.equals(activeSite.key);
+                                    final boolean isPref = SourcePreferences.isPreferred(a, s);
+                                    LinearLayout card =
+                                            SourcePickerLayout.buildMobileSourceCard(
+                                                    a,
+                                                    s,
+                                                    isCur,
+                                                    isPref,
+                                                    true,
+                                                    () -> {
+                                                        if (handleRef[0] != null)
+                                                            handleRef[0].dismiss();
+                                                        SourcePicker.commitSelectedSiteForCrashGuard(
+                                                                a, s.key);
+                                                        activeSite = s;
+                                                        switchTab(TAB_HOME);
+                                                    },
+                                                    () -> {
+                                                        a.prefs
+                                                                .edit()
+                                                                .putString(
+                                                                        Prefs.PREFERRED_SITE,
+                                                                        isPref
+                                                                                ? ""
+                                                                                : SourcePreferences
+                                                                                        .identity(s))
+                                                                .apply();
+                                                        a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
+                                                        if (rebuildCards[0] != null)
+                                                            rebuildCards[0].run();
+                                                    },
+                                                    anchorView ->
+                                                            SourcePicker.showAnchoredSiteBubble(
+                                                                    a,
+                                                                    a.config,
+                                                                    s,
+                                                                    anchorView,
+                                                                    rebuildCards[0]));
+                                    LinearLayout.LayoutParams clp =
+                                            new LinearLayout.LayoutParams(0, -2, 1f);
+                                    if (colIdx + 1 < cols) clp.rightMargin = gapPx;
+                                    row.addView(card, clp);
+                                    colIdx++;
+                                }
+                                if (row != null && colIdx > 0 && colIdx < cols) {
+                                    for (int pad = colIdx; pad < cols; pad++) {
+                                        LinearLayout.LayoutParams plp =
+                                                new LinearLayout.LayoutParams(0, 1, 1f);
+                                        if (pad + 1 < cols) plp.rightMargin = gapPx;
+                                        row.addView(new View(a), plp);
+                                    }
+                                }
+                                cursor[0] = limit;
+                                if (cursor[0] < availableSites.size()) {
+                                    cardsHost.post(appendChunk[0]);
+                                }
+                            };
+                    appendChunk[0].run();
                 };
         rebuildCards[0].run();
 
@@ -2331,9 +2371,41 @@ final class MobileRootShell {
         }
 
         if (contentContainer == null) return;
+        if (exitingPageView != null) {
+            exitingPageView.animate().cancel();
+            if (exitingPageView.getParent() == contentContainer) {
+                contentContainer.removeView(exitingPageView);
+            }
+            ImageLoader.detachImageViews(exitingPageView);
+            exitingPageView = null;
+        }
+        int settingsSubDir =
+                (!switched && index == TAB_SETTINGS)
+                        ? MobileSettingsScreen.computeTransitionDirection(
+                                lastRenderedSettingsSub, settingsSubPage)
+                        : 0;
+        lastRenderedSettingsSub = index == TAB_SETTINGS ? settingsSubPage : 0;
+        boolean wantCrossSwap =
+                (switched || settingsSubDir != 0)
+                        && contentContainer.getChildCount() > 0
+                        && !MobileMotion.isReduced(a);
+        final View outgoingPage =
+                wantCrossSwap
+                        ? contentContainer.getChildAt(contentContainer.getChildCount() - 1)
+                        : null;
+
         setStatusBarVeilAlpha(1f);
         a.applyMobileSystemBars(false, false);
-        contentContainer.removeAllViews();
+        if (outgoingPage != null) {
+            for (int c = contentContainer.getChildCount() - 1; c >= 0; c--) {
+                View child = contentContainer.getChildAt(c);
+                if (child != outgoingPage) {
+                    contentContainer.removeViewAt(c);
+                }
+            }
+        } else {
+            contentContainer.removeAllViews();
+        }
         resolveActiveSite();
 
         switch (index) {
@@ -2341,6 +2413,7 @@ final class MobileRootShell {
                 MobileLivePage.render(this, contentContainer);
                 break;
             case TAB_LIBRARY:
+                renderedHistoryRev = WatchHistory.revision();
                 MobileLibraryPage.render(this, contentContainer);
                 break;
             case TAB_SETTINGS:
@@ -2352,14 +2425,33 @@ final class MobileRootShell {
             case TAB_HOME:
             default:
                 renderedHomeSectionsRev = MobileHomeSections.revision();
+                renderedHistoryRev = WatchHistory.revision();
                 MobileHomePage.render(this, contentContainer);
                 break;
         }
 
-        if (switched && contentContainer.getChildCount() > 0) {
+        if (contentContainer.getChildCount() > 0) {
             View nextPage = contentContainer.getChildAt(contentContainer.getChildCount() - 1);
-            int dir = index > prevTab ? 1 : -1;
-            MobileMotion.animatePageSwap(nextPage, dir, 10f);
+            if (outgoingPage != null && nextPage != outgoingPage) {
+                int dir = switched ? (index > prevTab ? 1 : -1) : settingsSubDir;
+                float slideDp = switched ? 14f : 24f;
+                exitingPageView = outgoingPage;
+                MobileMotion.animateCrossSwap(
+                        contentContainer,
+                        outgoingPage,
+                        nextPage,
+                        dir,
+                        slideDp,
+                        () -> {
+                            if (exitingPageView == outgoingPage) {
+                                exitingPageView = null;
+                            }
+                            ImageLoader.detachImageViews(outgoingPage);
+                        });
+            } else if (switched) {
+                int dir = index > prevTab ? 1 : -1;
+                MobileMotion.animatePageSwap(nextPage, dir, 12f);
+            }
         }
     }
 

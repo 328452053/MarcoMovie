@@ -2274,36 +2274,50 @@ final class MobileDetailScreen {
             a.artwork.execute(
                     () -> {
                         int extracted = extractAmbientColor(bmp, ambientColor);
-                        Bitmap small = Bitmap.createScaledBitmap(bmp, 84, 126, true);
-                        int[] pixels = new int[84 * 126];
-                        small.getPixels(pixels, 0, 84, 0, 0, 84, 126);
+                        final int bw = 84, bh = 126, r = 4;
+                        Bitmap small = Bitmap.createScaledBitmap(bmp, bw, bh, true);
+                        int[] pixels = new int[bw * bh];
+                        small.getPixels(pixels, 0, bw, 0, 0, bw, bh);
                         if (small != bmp) small.recycle();
-                        for (int pass = 0; pass < 4; pass++) {
-                            int[] next = new int[pixels.length];
-                            for (int y = 0; y < 126; y++) {
-                                for (int x = 0; x < 84; x++) {
-                                    int r = 0, g = 0, b = 0, count = 0;
-                                    for (int dy = -4; dy <= 4; dy++) {
-                                        for (int dx = -4; dx <= 4; dx++) {
-                                            int c =
-                                                    pixels[
-                                                            Math.max(0, Math.min(125, y + dy)) * 84
-                                                                    + Math.max(
-                                                                            0,
-                                                                            Math.min(83, x + dx))];
-                                            r += Color.red(c);
-                                            g += Color.green(c);
-                                            b += Color.blue(c);
-                                            count++;
-                                        }
+                        int[] tmp = new int[bw * bh];
+                        // 3-pass separable box blur: O(w*h*(2r+1)) instead of O(w*h*(2r+1)^2) (~8x faster)
+                        for (int pass = 0; pass < 3; pass++) {
+                            for (int y = 0; y < bh; y++) {
+                                int row = y * bw;
+                                for (int x = 0; x < bw; x++) {
+                                    int sr = 0, sg = 0, sb = 0;
+                                    for (int dx = -r; dx <= r; dx++) {
+                                        int nx = x + dx;
+                                        if (nx < 0) nx = 0;
+                                        else if (nx >= bw) nx = bw - 1;
+                                        int c = pixels[row + nx];
+                                        sr += (c >> 16) & 0xFF;
+                                        sg += (c >> 8) & 0xFF;
+                                        sb += c & 0xFF;
                                     }
-                                    next[y * 84 + x] = Color.rgb(r / count, g / count, b / count);
+                                    tmp[row + x] =
+                                            0xFF000000 | ((sr / 9) << 16) | ((sg / 9) << 8) | (sb / 9);
                                 }
                             }
-                            pixels = next;
+                            for (int x = 0; x < bw; x++) {
+                                for (int y = 0; y < bh; y++) {
+                                    int sr = 0, sg = 0, sb = 0;
+                                    for (int dy = -r; dy <= r; dy++) {
+                                        int ny = y + dy;
+                                        if (ny < 0) ny = 0;
+                                        else if (ny >= bh) ny = bh - 1;
+                                        int c = tmp[ny * bw + x];
+                                        sr += (c >> 16) & 0xFF;
+                                        sg += (c >> 8) & 0xFF;
+                                        sb += c & 0xFF;
+                                    }
+                                    pixels[y * bw + x] =
+                                            0xFF000000 | ((sr / 9) << 16) | ((sg / 9) << 8) | (sb / 9);
+                                }
+                            }
                         }
                         final Bitmap soft =
-                                Bitmap.createBitmap(pixels, 84, 126, Bitmap.Config.ARGB_8888);
+                                Bitmap.createBitmap(pixels, bw, bh, Bitmap.Config.ARGB_8888);
                         a.ui.post(
                                 () -> {
                                     if (token != revision
@@ -2312,8 +2326,12 @@ final class MobileDetailScreen {
                                         soft.recycle();
                                         return;
                                     }
+                                    Bitmap prev = blurredBitmap;
                                     ambientColor = extracted;
                                     blurredBitmap = soft;
+                                    if (prev != null && prev != soft && !prev.isRecycled()) {
+                                        prev.recycle();
+                                    }
                                     if (onAmbientChanged != null) onAmbientChanged.run();
                                     invalidate();
                                 });
@@ -3938,27 +3956,52 @@ final class MobileDetailScreen {
                             null);
                 }
             } else {
-                a.loadDetail(
-                        s,
-                        listing.id,
-                        present,
-                        err -> {
-                            if (a.isFinishing()
-                                    || a.current != screen
-                                    || ticket != a.generation
-                                    || !recoverCtx.matches(
-                                            a.config, a.privateMode, a.engineEpoch)) {
-                                return;
+                // Synchronous memory-cache fast-path: if prefetched or recently visited, render
+                // immediately on frame 1 (0ms wait) without hopping through the thread pool.
+                Cms.Video memCached = null;
+                if (s != null && s.key != null && listing.id != null && !listing.id.isEmpty()) {
+                    String cacheKey =
+                            a.engineEpoch + ":" + s.key.length() + ":" + s.key + listing.id;
+                    String rawCached = a.detailCache.get(cacheKey);
+                    if (rawCached != null) {
+                        try {
+                            List<Cms.Video> parsed = Cms.listing(rawCached).videos;
+                            if (!parsed.isEmpty() && hasPlayableLines(parsed.get(0))) {
+                                memCached = parsed.get(0);
                             }
-                            if (openingBookmark != null
-                                    && s.searchable
-                                    && !sameSiteHistoryRetried[0]) {
-                                trySameSiteRecoverRef[0].run();
-                                return;
-                            }
-                            loadingState.setVisibility(View.VISIBLE);
-                            loadingState.setText(a.message(err));
-                        });
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+                if (memCached != null) {
+                    try {
+                        present.accept(memCached);
+                    } catch (Exception e) {
+                        AppLog.w("MobileDetailScreen", "present cached detail failed", e);
+                    }
+                } else {
+                    a.loadDetail(
+                            s,
+                            listing.id,
+                            present,
+                            err -> {
+                                if (a.isFinishing()
+                                        || a.current != screen
+                                        || ticket != a.generation
+                                        || !recoverCtx.matches(
+                                                a.config, a.privateMode, a.engineEpoch)) {
+                                    return;
+                                }
+                                if (openingBookmark != null
+                                        && s.searchable
+                                        && !sameSiteHistoryRetried[0]) {
+                                    trySameSiteRecoverRef[0].run();
+                                    return;
+                                }
+                                loadingState.setVisibility(View.VISIBLE);
+                                loadingState.setText(a.message(err));
+                            });
+                }
             }
         } else {
             try {
@@ -3985,36 +4028,27 @@ final class MobileDetailScreen {
             final LinearLayout detailsBody,
             final MainActivity.Done<Cms.Video> present) {
         final MobileTheme.Palette p = MobileTheme.of(a);
-        final List<Cms.Site> rawCandidates = new ArrayList<>();
-        final List<Cms.Site> fallbackCandidates = new ArrayList<>();
-        final String prefKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
-        final java.util.Set<String> warmKeys = new java.util.LinkedHashSet<>();
-        if (a.config != null && a.config.sites != null) {
-            for (Cms.Site cand : a.config.sites) {
-                if (cand == null
-                        || !a.available(cand)
-                        || !cand.searchable
-                        || MobileCuratedDiscovery.isCuratedSite(cand)) {
-                    continue;
-                }
-                if (SourceController.hasWarmEngine(a, cand)) {
-                    warmKeys.add(cand.key);
-                }
-                if (cand.changeable) {
-                    rawCandidates.add(cand);
-                } else {
-                    fallbackCandidates.add(cand);
-                }
+        // Instant 0ms fast-path: return cached or background-prefetched curated match immediately.
+        CuratedSourceRace.Match cachedHit =
+                CuratedSourceRace.getCached(a.engineEpoch, targetVideo.title, a.config);
+        if (cachedHit != null
+                && cachedHit.site != null
+                && cachedHit.video != null
+                && a.available(cachedHit.site)
+                && hasPlayableLines(cachedHit.video)) {
+            activeSiteRef[0] = cachedHit.site;
+            siteBadge.setText(cachedHit.site.name);
+            sourceTopBtn.setText(cachedHit.site.name);
+            syncFavStyle.run();
+            try {
+                present.accept(cachedHit.video);
+            } catch (Exception e) {
+                AppLog.w("MobileDetailScreen", "present cached curated failed", e);
             }
+            return;
         }
-        List<Cms.Site> sourcePool = rawCandidates.isEmpty() ? fallbackCandidates : rawCandidates;
-        List<Cms.Site> ordered =
-                MobileSearchPage.orderSitesForFastSearch(sourcePool, prefKey, warmKeys, true);
-        if (ordered.isEmpty() && !sourcePool.isEmpty()) {
-            ordered =
-                    MobileSearchPage.orderSitesForFastSearch(sourcePool, prefKey, warmKeys, false);
-        }
-        final List<Cms.Site> candidates = ordered;
+
+        final List<Cms.Site> candidates = collectCuratedSearchCandidates(a);
         if (candidates.isEmpty()) {
             playBtnWrap.removeAllViews();
             Button noSrcPlay = new Button(a);
@@ -4041,64 +4075,183 @@ final class MobileDetailScreen {
         }
 
         final int ticket = a.generation;
-        final String query =
-                targetVideo.title == null
-                        ? ""
-                        : targetVideo.title.replaceAll("\\s+第[一二三四五六七八九十0-9]+季$", "").trim();
-        final String effectiveQuery = query.isEmpty() ? targetVideo.title : query;
+        final List<String> queries = CuratedSourceRace.buildSearchQueries(targetVideo.title);
         final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
-        final List<Cms.Site> searchTargets = candidates.subList(0, Math.min(12, candidates.size()));
+        final List<Cms.Site> searchTargets = candidates.subList(0, Math.min(16, candidates.size()));
 
-        a.submitPage(
-                () -> {
-                    CuratedSourceRace.Match match =
-                            CuratedSourceRace.find(
-                                    searchTargets,
-                                    a.details,
-                                    candidate ->
-                                            matchPlayable(
-                                                    a,
-                                                    context,
-                                                    candidate,
-                                                    effectiveQuery,
-                                                    targetVideo),
-                                    20000);
-                    final Cms.Site finalSite = match == null ? null : match.site;
-                    final Cms.Video finalVideo = match == null ? null : match.video;
-                    a.ui.post(
-                            () -> {
-                                if (a.isFinishing()
-                                        || ticket != a.generation
-                                        || !context.matches(a.config, a.privateMode, a.engineEpoch))
-                                    return;
-                                if (finalSite != null && finalVideo != null) {
-                                    activeSiteRef[0] = finalSite;
-                                    siteBadge.setText(finalSite.name);
-                                    sourceTopBtn.setText(finalSite.name);
-                                    syncFavStyle.run();
-                                    try {
-                                        present.accept(finalVideo);
-                                    } catch (Exception e) {
-                                        AppLog.w("MobileDetailScreen", "present curated failed", e);
-                                    }
-                                    return;
-                                }
-                                loadingState.setText(
-                                        "您已添加的订阅源中暂未找到《" + targetVideo.title + "》的播放资源");
-                                TextView searchCta = a.text("全源手动搜索", 13.5f, p.accentOnFill);
-                                searchCta.setTypeface(null, Typeface.BOLD);
-                                searchCta.setGravity(Gravity.CENTER);
-                                searchCta.setPadding(a.dp(20), a.dp(10), a.dp(20), a.dp(10));
-                                searchCta.setBackground(MobileTheme.accentPillBg(a, 999));
-                                MobileMotion.bindPress(searchCta, 0.94f);
-                                searchCta.setOnClickListener(
-                                        v -> MobileRootShell.openSearch(a, targetVideo.title));
-                                LinearLayout.LayoutParams lp =
-                                        new LinearLayout.LayoutParams(-2, -2);
-                                lp.gravity = Gravity.CENTER_HORIZONTAL;
-                                detailsBody.addView(searchCta, lp);
-                            });
-                });
+        java.util.concurrent.Future<?> raceFuture =
+                RequestScope.submit(
+                        a.raceCoord,
+                        () -> {
+                            CuratedSourceRace.Match match =
+                                    CuratedSourceRace.find(
+                                            searchTargets,
+                                            a.details,
+                                            candidate ->
+                                                    matchPlayable(
+                                                            a,
+                                                            context,
+                                                            candidate,
+                                                            queries,
+                                                            targetVideo),
+                                            9000);
+                            if (match != null) {
+                                CuratedSourceRace.putCached(
+                                        context.engineEpoch, targetVideo.title, match);
+                            }
+                            final Cms.Site finalSite = match == null ? null : match.site;
+                            final Cms.Video finalVideo = match == null ? null : match.video;
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing()
+                                                || ticket != a.generation
+                                                || !context.matches(
+                                                        a.config, a.privateMode, a.engineEpoch))
+                                            return;
+                                        if (finalSite != null && finalVideo != null) {
+                                            activeSiteRef[0] = finalSite;
+                                            siteBadge.setText(finalSite.name);
+                                            sourceTopBtn.setText(finalSite.name);
+                                            syncFavStyle.run();
+                                            try {
+                                                present.accept(finalVideo);
+                                            } catch (Exception e) {
+                                                AppLog.w(
+                                                        "MobileDetailScreen",
+                                                        "present curated failed",
+                                                        e);
+                                            }
+                                            return;
+                                        }
+                                        loadingState.setText(
+                                                "您已添加的订阅源中暂未找到《"
+                                                        + targetVideo.title
+                                                        + "》的播放资源");
+                                        TextView searchCta =
+                                                a.text("全源手动搜索", 13.5f, p.accentOnFill);
+                                        searchCta.setTypeface(null, Typeface.BOLD);
+                                        searchCta.setGravity(Gravity.CENTER);
+                                        searchCta.setPadding(
+                                                a.dp(20), a.dp(10), a.dp(20), a.dp(10));
+                                        searchCta.setBackground(MobileTheme.accentPillBg(a, 999));
+                                        MobileMotion.bindPress(searchCta, 0.94f);
+                                        searchCta.setOnClickListener(
+                                                v ->
+                                                        MobileRootShell.openSearch(
+                                                                a, targetVideo.title));
+                                        LinearLayout.LayoutParams lp =
+                                                new LinearLayout.LayoutParams(-2, -2);
+                                        lp.gravity = Gravity.CENTER_HORIZONTAL;
+                                        detailsBody.addView(searchCta, lp);
+                                    });
+                        });
+        synchronized (a.pageRequests) {
+            a.pageRequests.add(raceFuture);
+        }
+    }
+
+    private static final java.util.concurrent.ExecutorService CURATED_PREFETCH_EXEC =
+            java.util.concurrent.Executors.newFixedThreadPool(
+                    2,
+                    r -> {
+                        Thread t = new Thread(r, "curated-prefetch");
+                        t.setDaemon(true);
+                        t.setPriority(Thread.MIN_PRIORITY);
+                        return t;
+                    });
+
+    private static List<Cms.Site> collectCuratedSearchCandidates(MainActivity a) {
+        if (a == null || a.config == null || a.config.sites == null) {
+            return java.util.Collections.emptyList();
+        }
+        final List<Cms.Site> rawCandidates = new ArrayList<>();
+        final List<Cms.Site> fallbackCandidates = new ArrayList<>();
+        final String prefKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
+        final java.util.Set<String> warmKeys = new java.util.LinkedHashSet<>();
+        for (Cms.Site cand : a.config.sites) {
+            if (cand == null
+                    || !a.available(cand)
+                    || !cand.searchable
+                    || MobileCuratedDiscovery.isCuratedSite(cand)) {
+                continue;
+            }
+            if (SourceController.hasWarmEngine(a, cand)) {
+                warmKeys.add(cand.key);
+            }
+            if (cand.changeable) {
+                rawCandidates.add(cand);
+            } else {
+                fallbackCandidates.add(cand);
+            }
+        }
+        List<Cms.Site> sourcePool = rawCandidates.isEmpty() ? fallbackCandidates : rawCandidates;
+        List<Cms.Site> ordered =
+                MobileSearchPage.orderSitesForFastSearch(sourcePool, prefKey, warmKeys, true);
+        if (ordered.isEmpty() && !sourcePool.isEmpty()) {
+            ordered =
+                    MobileSearchPage.orderSitesForFastSearch(sourcePool, prefKey, warmKeys, false);
+        }
+        return CuratedSourceRace.prioritizeHealthy(ordered);
+    }
+
+    /**
+     * Silently pre-resolves the top visible curated gallery cards in the background so tapping a
+     * superhero/curated card hits the in-memory match cache in 0ms.
+     */
+    static void prefetchCuratedItems(
+            final MainActivity a, final List<Cms.Video> items, int maxItems) {
+        if (a == null
+                || a.privateMode
+                || a.isFinishing()
+                || items == null
+                || items.isEmpty()
+                || a.config == null) {
+            return;
+        }
+        final List<Cms.Site> candidates = collectCuratedSearchCandidates(a);
+        if (candidates.isEmpty()) return;
+        final List<Cms.Site> topSites = candidates.subList(0, Math.min(8, candidates.size()));
+        final TvSearchContext context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
+        final int count = Math.min(Math.max(1, maxItems), items.size());
+        final List<Cms.Video> toWarm = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            Cms.Video v = items.get(i);
+            if (v == null || v.title == null || v.title.trim().isEmpty()) continue;
+            if (CuratedSourceRace.getCached(context.engineEpoch, v.title, a.config) != null) {
+                continue;
+            }
+            toWarm.add(v);
+        }
+        if (toWarm.isEmpty()) return;
+        for (final Cms.Video item : toWarm) {
+            final List<String> queries = CuratedSourceRace.buildSearchQueries(item.title);
+            CURATED_PREFETCH_EXEC.execute(
+                    () -> {
+                        if (a.isFinishing()
+                                || !context.matches(a.config, a.privateMode, a.engineEpoch)) {
+                            return;
+                        }
+                        if (CuratedSourceRace.getCached(
+                                        context.engineEpoch, item.title, a.config)
+                                != null) {
+                            return;
+                        }
+                        try {
+                            CuratedSourceRace.Match hit =
+                                    CuratedSourceRace.find(
+                                            topSites,
+                                            a.details,
+                                            cand ->
+                                                    matchPlayable(a, context, cand, queries, item),
+                                            4500);
+                            if (hit != null
+                                    && context.matches(a.config, a.privateMode, a.engineEpoch)) {
+                                CuratedSourceRace.putCached(context.engineEpoch, item.title, hit);
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        }
     }
 
     static boolean hasPlayableLines(Cms.Video video) {
@@ -4113,65 +4266,84 @@ final class MobileDetailScreen {
             MainActivity a,
             TvSearchContext context,
             Cms.Site site,
-            String query,
+            List<String> queries,
             Cms.Video targetVideo)
             throws Exception {
-        SourceEngine engine = SourceController.engine(a, site, context);
-        Cms.Video best = null;
-        int score = 0;
-        for (Cms.Video item : Cms.listing(engine.search(query, 1, site.quickSearch)).videos) {
-            int value = MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
-            if (value >= 60 && value > score) {
-                best = item;
-                score = value;
+        long t0 = android.os.SystemClock.elapsedRealtime();
+        boolean okOutcome = false;
+        try {
+            SourceEngine engine = SourceController.engine(a, site, context);
+            Cms.Video best = null;
+            int score = 0;
+            for (int qi = 0; qi < queries.size(); qi++) {
+                String q = queries.get(qi);
+                if (q == null || q.isEmpty()) continue;
+                RequestScope.checkCurrent();
+                List<Cms.Video> found = Cms.listing(engine.search(q, 1, site.quickSearch)).videos;
+                okOutcome = true;
+                for (Cms.Video item : found) {
+                    int value = MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
+                    if (value >= 60 && value > score) {
+                        best = item;
+                        score = value;
+                    }
+                }
+                if (best != null && score >= CuratedSourceRace.SCORE_HIGH) break;
+                if (best != null && qi == 0 && queries.size() > 1) {
+                    // Already found a partial match; skip second round-trip to keep latency low.
+                    break;
+                }
             }
-        }
-        if (best == null) return null;
-        RequestScope.checkCurrent();
-        Cms.Video detailed;
-        if (hasPlayableLines(best)) {
-            detailed = best;
-        } else {
-            String id = best.id;
-            String key = context.engineEpoch + ":" + site.key.length() + ":" + site.key + id;
-            String raw = a.detailCache.get(key);
-            if (raw == null) raw = a.detailFlights.get(key, () -> engine.detail(id));
-            List<Cms.Video> result = Cms.listing(raw).videos;
-            if (result.isEmpty()) return null;
-            detailed = result.get(0);
+            if (best == null) return null;
+            RequestScope.checkCurrent();
+            Cms.Video detailed;
+            if (hasPlayableLines(best)) {
+                detailed = best;
+            } else {
+                String id = best.id;
+                String key = context.engineEpoch + ":" + site.key.length() + ":" + site.key + id;
+                String raw = a.detailCache.get(key);
+                if (raw == null) raw = a.detailFlights.get(key, () -> engine.detail(id));
+                List<Cms.Video> result = Cms.listing(raw).videos;
+                if (result.isEmpty()) return null;
+                detailed = result.get(0);
+                RequestScope.checkCurrent();
+                if (!context.matches(a.config, a.privateMode, a.engineEpoch)) return null;
+                if (hasPlayableLines(detailed)) {
+                    a.detailCache.put(key, raw);
+                }
+            }
+            for (java.util.Iterator<Cms.Line> it = detailed.lines.iterator(); it.hasNext(); )
+                if (it.next().episodes.isEmpty()) it.remove();
+            if (detailed.lines.isEmpty()) return null;
             RequestScope.checkCurrent();
             if (!context.matches(a.config, a.privateMode, a.engineEpoch)) return null;
-            if (hasPlayableLines(detailed)) {
-                a.detailCache.put(key, raw);
+            detailed.title =
+                    Cms.resolveBestTitle(
+                            detailed.title, Cms.resolveBestTitle(best.title, targetVideo.title));
+            if (detailed.poster == null || detailed.poster.trim().isEmpty()) {
+                detailed.poster = targetVideo.poster;
             }
+            if (detailed.year == null || detailed.year.trim().isEmpty()) {
+                detailed.year = targetVideo.year;
+            }
+            if (detailed.area == null || detailed.area.trim().isEmpty()) {
+                detailed.area = targetVideo.area;
+            }
+            if (detailed.actor == null || detailed.actor.trim().isEmpty()) {
+                detailed.actor = targetVideo.actor;
+            }
+            if (detailed.description == null || detailed.description.trim().isEmpty()) {
+                detailed.description = targetVideo.description;
+            }
+            if (detailed.remarks == null || detailed.remarks.trim().isEmpty()) {
+                detailed.remarks = targetVideo.remarks;
+            }
+            return new CuratedSourceRace.Match(site, detailed, score);
+        } finally {
+            long elapsed = android.os.SystemClock.elapsedRealtime() - t0;
+            CuratedSourceRace.recordOutcome(site != null ? site.key : "", okOutcome, elapsed);
         }
-        for (java.util.Iterator<Cms.Line> it = detailed.lines.iterator(); it.hasNext(); )
-            if (it.next().episodes.isEmpty()) it.remove();
-        if (detailed.lines.isEmpty()) return null;
-        RequestScope.checkCurrent();
-        if (!context.matches(a.config, a.privateMode, a.engineEpoch)) return null;
-        detailed.title =
-                Cms.resolveBestTitle(
-                        detailed.title, Cms.resolveBestTitle(best.title, targetVideo.title));
-        if (detailed.poster == null || detailed.poster.trim().isEmpty()) {
-            detailed.poster = targetVideo.poster;
-        }
-        if (detailed.year == null || detailed.year.trim().isEmpty()) {
-            detailed.year = targetVideo.year;
-        }
-        if (detailed.area == null || detailed.area.trim().isEmpty()) {
-            detailed.area = targetVideo.area;
-        }
-        if (detailed.actor == null || detailed.actor.trim().isEmpty()) {
-            detailed.actor = targetVideo.actor;
-        }
-        if (detailed.description == null || detailed.description.trim().isEmpty()) {
-            detailed.description = targetVideo.description;
-        }
-        if (detailed.remarks == null || detailed.remarks.trim().isEmpty()) {
-            detailed.remarks = targetVideo.remarks;
-        }
-        return new CuratedSourceRace.Match(site, detailed, score);
     }
 
     static String sanitizeSynopsisText(String raw) {

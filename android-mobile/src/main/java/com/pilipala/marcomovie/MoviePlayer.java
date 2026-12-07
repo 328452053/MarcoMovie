@@ -1139,11 +1139,16 @@ public class MoviePlayer {
                     new DefaultDataSource.Factory(
                             context, new ChunkedProxyDataSource.Factory(http, startupState));
             mediaMime = resolvedMime;
+            boolean localTsFile =
+                    address != null
+                            && "file".equalsIgnoreCase(address.getScheme())
+                            && address.toString().toLowerCase(Locale.ROOT).endsWith(".ts");
             androidx.media3.extractor.DefaultExtractorsFactory extractors =
                     new androidx.media3.extractor.DefaultExtractorsFactory()
                             .setConstantBitrateSeekingEnabled(true)
-                            .setTsExtractorTimestampSearchBytes((ijkMode ? 3600 : 1500) * 188);
-            if (ijkMode) {
+                            .setTsExtractorTimestampSearchBytes(
+                                    ((ijkMode || localTsFile) ? 3600 : 1500) * 188);
+            if (ijkMode || localTsFile) {
                 extractors.setTsExtractorFlags(
                         androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                         .FLAG_ALLOW_NON_IDR_KEYFRAMES

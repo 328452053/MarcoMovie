@@ -376,9 +376,6 @@ final class AppDialog extends Dialog {
         WindowManager.LayoutParams attrs = w.getAttributes();
         attrs.dimAmount = tv ? .5f : (p.isDark ? .62f : .42f);
         w.setAttributes(attrs);
-        if (!tv) {
-            MobileTheme.applyWindowBlurIfSupported(w, a.isReducedTransparency(), 24);
-        }
         if (tv) {
             w.getDecorView().setSystemUiVisibility(5894);
             w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);

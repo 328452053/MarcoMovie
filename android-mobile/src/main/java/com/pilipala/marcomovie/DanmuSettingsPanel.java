@@ -732,7 +732,6 @@ public final class DanmuSettingsPanel {
                 MainActivity ma = (MainActivity) context;
                 MobileTheme.Palette mp = MobileTheme.of(ma);
                 win.setDimAmount(mp.isDark ? 0.62f : 0.42f);
-                MobileTheme.applyWindowBlurIfSupported(win, ma.isReducedTransparency(), 24);
             } else {
                 win.setDimAmount(isTv ? 0.48f : 0.54f);
             }
