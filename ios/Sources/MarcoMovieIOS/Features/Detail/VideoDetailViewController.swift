@@ -1076,6 +1076,7 @@ public final class VideoDetailViewController: UIViewController,
     private var heroContentPhysicalMaxWidthConstraint: NSLayoutConstraint?
     private var heroContentPhysicalFillWidthConstraint: NSLayoutConstraint?
     private var heroContentTopMinConstraint: NSLayoutConstraint?
+    private var heroContentBottomConstraint: NSLayoutConstraint?
     private let depthTitleView = CinemaDepthTitleView()
     private let mediaBadgeRow = MediaBadgeRowView(layoutMode: .wrappingFlow)
     private let heroMetaLabel = UILabel()
@@ -1998,6 +1999,12 @@ public final class VideoDetailViewController: UIViewController,
         if snapshot.isDuoOuterLandscape {
             return min(max(round(viewportH * 0.72), 300.0), 420.0)
         }
+        if snapshot.posture == .duoOuterCompact {
+            return round(viewportH * 0.89)
+        }
+        if snapshot.isDuoInnerLandscape {
+            return round(viewportH * 0.87)
+        }
         let isPadOrLandscape = snapshot.isPad
             || UIDevice.current.userInterfaceIdiom == .pad
             || traitCollection.verticalSizeClass == .compact
@@ -2245,8 +2252,17 @@ public final class VideoDetailViewController: UIViewController,
         return CGSize(width: cardW, height: stillH + 86.0)
     }
 
-    private func updateStillsCollectionLayout(for snapshot: MarcoPostureSnapshot, margin: CGFloat) {
+    private func updateStillsCollectionLayout(
+        for snapshot: MarcoPostureSnapshot,
+        margin: CGFloat,
+        leadingMargin: CGFloat? = nil
+    ) {
         guard let stillsFlow = stillsFlowLayout, let stillsCV = stillsCollectionView else { return }
+        let effectiveLeadingMargin: CGFloat = {
+            if let explicit = leadingMargin { return explicit }
+            let spec = DuoPostureLayoutMath.duoDetailOuterLandscapeLayout(for: snapshot.metrics, baseMargin: Double(margin))
+            return spec.alignsBackButtonWithLeftRail ? CGFloat(spec.lowerContentLeadingMargin) : margin
+        }()
         if snapshot.isDuoBook {
             // V22 Book right pane: Detail hides right vertical dock, so pane spans `detailTrailingPaneRect` (495..927pt).
             let trailingRect = snapshot.detailTrailingPaneRect.width > 1
@@ -2342,7 +2358,7 @@ public final class VideoDetailViewController: UIViewController,
             let rightSafeExtra: CGFloat = snapshot.isAnyDuoPosture ? 0.0 : view.safeAreaInsets.right
             let targetInset = UIEdgeInsets(
                 top: 0,
-                left: margin,
+                left: effectiveLeadingMargin,
                 bottom: 0,
                 right: margin + rightSafeExtra
             )
@@ -2535,6 +2551,12 @@ public final class VideoDetailViewController: UIViewController,
         if let topMin = heroContentTopMinConstraint, abs(topMin.constant - targetTopMin) > 0.5 {
             topMin.constant = targetTopMin
         }
+        let targetHeroBottom: CGFloat = (snapshot.posture == .duoOuterCompact || snapshot.isDuoInnerLandscape)
+            ? -6.0
+            : -14.0
+        if let botC = heroContentBottomConstraint, abs(botC.constant - targetHeroBottom) > 0.5 {
+            botC.constant = targetHeroBottom
+        }
 
         if useLeftAlignedPadHero {
             heroContentPhysicalCenterXConstraint?.isActive = false
@@ -2672,25 +2694,38 @@ public final class VideoDetailViewController: UIViewController,
         // V23/V24: On folded outer cover (`isDuoOuter`), hide horizontal `[下载][收藏]` and route them into the
         // lightweight `detailVerticalActionRail` locked to the `48pt` camera axis (56/52pt wide, lower-biased).
         // On inner landscape/portrait & hover postures, keep horizontal `[下载][收藏]` visible and aligned at `48.0pt`
-        // clearing `topRowTrailingAvoidance = 156pt`.
+        // clearing `topRowTrailingAvoidance = 116pt`.
         let useOuterVerticalActionRail = snapshot.isDuoOuter
         topRightGlassContainer.isHidden = useOuterVerticalActionRail
         topRightGlassContainer.isUserInteractionEnabled = !useOuterVerticalActionRail
         detailVerticalActionRail.isHidden = !useOuterVerticalActionRail
 
+        // Requirement #6: Folded outer landscape with leading (left) vertical rail aligns `<` Back coaxially above the
+        // 3-button left rail and shifts lower content rightward (`lowerLeadingMargin`) so buttons never cover content.
+        let outerLandDetailSpec = DuoPostureLayoutMath.duoDetailOuterLandscapeLayout(
+            for: snapshot.metrics,
+            baseMargin: Double(margin)
+        )
+        let lowerLeadingMargin: CGFloat = outerLandDetailSpec.alignsBackButtonWithLeftRail
+            ? CGFloat(outerLandDetailSpec.lowerContentLeadingMargin)
+            : margin
+        let lowerTrailingMargin: CGFloat = outerLandDetailSpec.alignsBackButtonWithLeftRail
+            ? CGFloat(outerLandDetailSpec.lowerContentTrailingMargin)
+            : margin
+
         // V22/V23: On all Duo postures (vertical dock hidden on pushed Detail), use physical symmetric `margin`
-        // (24pt on expanded landscape, 20pt on portrait/Book/Tabletop, 16pt on outer) so asymmetric `safeRight=84`
-        // NEVER produces the IMG_0009 right black bar!
+        // (24pt on expanded landscape, 20pt on portrait/Book/Tabletop, 16pt on outer — or 88pt leading clearance when
+        // outer landscape hosts the 3-button rail on the left edge) so asymmetric `safeRight=84` NEVER produces a black bar.
         let usePhysicalWrapperMargins = snapshot.isAnyDuoPosture
         if usePhysicalWrapperMargins {
             NSLayoutConstraint.deactivate(wrapperSafeLeadingConstraints)
             NSLayoutConstraint.deactivate(wrapperSafeTrailingConstraints)
             for leading in marginPhysicalLeadingConstraints {
-                if abs(leading.constant - margin) > 0.5 { leading.constant = margin }
+                if abs(leading.constant - lowerLeadingMargin) > 0.5 { leading.constant = lowerLeadingMargin }
                 leading.isActive = true
             }
             for trailing in marginPhysicalTrailingConstraints {
-                if abs(trailing.constant - (-margin)) > 0.5 { trailing.constant = -margin }
+                if abs(trailing.constant - (-lowerTrailingMargin)) > 0.5 { trailing.constant = -lowerTrailingMargin }
                 trailing.isActive = true
             }
         } else {
@@ -2706,44 +2741,54 @@ public final class VideoDetailViewController: UIViewController,
             }
         }
 
-        for leading in marginLeadingConstraints where abs(leading.constant - margin) > 0.5 {
-            leading.constant = margin
+        for leading in marginLeadingConstraints where abs(leading.constant - lowerLeadingMargin) > 0.5 {
+            leading.constant = lowerLeadingMargin
         }
-        for trailing in marginTrailingConstraints where abs(trailing.constant - (-margin)) > 0.5 {
-            trailing.constant = -margin
+        for trailing in marginTrailingConstraints where abs(trailing.constant - (-lowerTrailingMargin)) > 0.5 {
+            trailing.constant = -lowerTrailingMargin
         }
         if let backLeading = floatingBackLeadingConstraint, abs(backLeading.constant - margin) > 0.5 {
             backLeading.constant = margin
         }
 
         if snapshot.isAnyDuoPosture {
-            // V24 calibrated 6-posture Row-1 alignment (`48.0pt` Wi-Fi/clock axis, `40.0pt` outer landscape).
+            // V24/V26.1 calibrated 6-posture Row-1 alignment (`48.0pt` Wi-Fi/clock axis, `40.0pt` outer landscape,
+            // or coaxial left-rail stacking beneath top-left camera on folded outer landscape).
             let header = snapshot.statusHeaderGeometry
             floatingBackTopConstraint?.isActive = false
             floatingBackMinTopConstraint?.isActive = false
             floatingBackLeadingConstraint?.isActive = false
             topRightGlassTrailingConstraint?.isActive = false
 
-            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
-            let backSize = CGFloat(header.leadingBackButtonSize)
-            if let bw = floatingBackWidthConstraint, abs(bw.constant - backSize) > 0.5 { bw.constant = backSize }
-            if let bh = floatingBackHeightConstraint, abs(bh.constant - backSize) > 0.5 { bh.constant = backSize }
-
+            let row1CenterY: CGFloat
+            let backSize: CGFloat
             let leadingAvoid: CGFloat
             let trailingAvoid: CGFloat
-            if snapshot.isDuoOuterLandscape {
-                leadingAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
-                trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
-            } else if snapshot.isDuoBook {
-                let leftMin = snapshot.verticalBarEdge == .leading
-                    ? max(20.0, CGFloat(header.topRowLeadingAvoidance))
-                    : max(20.0, snapshot.leadingPaneRect.minX + 20.0)
-                leadingAvoid = leftMin
+            if outerLandDetailSpec.alignsBackButtonWithLeftRail {
+                row1CenterY = CGFloat(outerLandDetailSpec.backButtonCenterY)
+                backSize = CGFloat(outerLandDetailSpec.backButtonSize)
+                leadingAvoid = CGFloat(outerLandDetailSpec.backButtonLeading)
                 trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
             } else {
-                leadingAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
-                trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
+                row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
+                backSize = CGFloat(header.leadingBackButtonSize)
+                if snapshot.isDuoOuterLandscape {
+                    leadingAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                    trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
+                } else if snapshot.isDuoBook {
+                    let leftMin = snapshot.verticalBarEdge == .leading
+                        ? max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                        : max(20.0, snapshot.leadingPaneRect.minX + 20.0)
+                    leadingAvoid = leftMin
+                    trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
+                } else {
+                    leadingAvoid = max(20.0, CGFloat(header.topRowLeadingAvoidance))
+                    trailingAvoid = max(20.0, CGFloat(header.topRowTrailingAvoidance))
+                }
             }
+
+            if let bw = floatingBackWidthConstraint, abs(bw.constant - backSize) > 0.5 { bw.constant = backSize }
+            if let bh = floatingBackHeightConstraint, abs(bh.constant - backSize) > 0.5 { bh.constant = backSize }
 
             if let cy = floatingBackDuoCenterYConstraint {
                 if abs(cy.constant - row1CenterY) > 0.5 { cy.constant = row1CenterY }
@@ -2788,15 +2833,20 @@ public final class VideoDetailViewController: UIViewController,
 
                 let effectiveH = targetSize?.height ?? (view.bounds.height > 1 ? view.bounds.height : snapshot.bounds.height)
                 let estimatedRailH = 12.0 + btnSize * 3.0 + detailVerticalActionStack.spacing * 2.0
-                let topClearance = CGFloat(header.verticalRailTopClearance)
                 let baseBottomMargin: CGFloat = isCompactRail
                     ? (max(view.safeAreaInsets.bottom, 12.0) + 8.0)
                     : (max(view.safeAreaInsets.bottom, 16.0) + 12.0)
                 let bottomMargin = max(baseBottomMargin, CGFloat(header.verticalRailBottomClearance))
-                let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
                 let maxRailTopY = max(8.0, effectiveH - bottomMargin - estimatedRailH)
-                let rawRailTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
-                let railTopY = min(rawRailTopY, maxRailTopY)
+                let railTopY: CGFloat
+                if outerLandDetailSpec.alignsBackButtonWithLeftRail {
+                    railTopY = min(CGFloat(outerLandDetailSpec.verticalRailTopY), maxRailTopY)
+                } else {
+                    let topClearance = CGFloat(header.verticalRailTopClearance)
+                    let availableBandH = max(0.0, effectiveH - topClearance - bottomMargin)
+                    let rawRailTopY = topClearance + max(0.0, (availableBandH - estimatedRailH) * CGFloat(header.verticalRailLowerBias))
+                    railTopY = min(rawRailTopY, maxRailTopY)
+                }
                 if let rTop = detailVerticalRailTopConstraint, abs(rTop.constant - railTopY) > 0.5 {
                     rTop.constant = railTopY
                 }
@@ -2830,22 +2880,29 @@ public final class VideoDetailViewController: UIViewController,
         if let pillsFlow = pillsFlowLayout {
             let targetPillInset = UIEdgeInsets(
                 top: 0,
-                left: margin,
+                left: lowerLeadingMargin,
                 bottom: 0,
-                right: margin + horizontalScrollRightSafeInset
+                right: lowerTrailingMargin + horizontalScrollRightSafeInset
             )
             if pillsFlow.sectionInset != targetPillInset {
                 pillsFlow.sectionInset = targetPillInset
                 pillsFlow.invalidateLayout()
             }
         }
-        if abs(seasonScroll.contentInset.right - horizontalScrollRightSafeInset) > 0.5 {
+        let seasonLeftExtra: CGFloat = outerLandDetailSpec.alignsBackButtonWithLeftRail ? (lowerLeadingMargin - margin) : 0.0
+        if abs(seasonScroll.contentInset.left - seasonLeftExtra) > 0.5
+            || abs(seasonScroll.contentInset.right - horizontalScrollRightSafeInset) > 0.5
+        {
+            seasonScroll.contentInset.left = seasonLeftExtra
             seasonScroll.contentInset.right = horizontalScrollRightSafeInset
         }
-        if abs(paginationScroll.contentInset.right - horizontalScrollRightSafeInset) > 0.5 {
+        if abs(paginationScroll.contentInset.left - seasonLeftExtra) > 0.5
+            || abs(paginationScroll.contentInset.right - horizontalScrollRightSafeInset) > 0.5
+        {
+            paginationScroll.contentInset.left = seasonLeftExtra
             paginationScroll.contentInset.right = horizontalScrollRightSafeInset
         }
-        updateStillsCollectionLayout(for: snapshot, margin: margin)
+        updateStillsCollectionLayout(for: snapshot, margin: lowerTrailingMargin, leadingMargin: lowerLeadingMargin)
 
         let isCompactVertical = traitCollection.verticalSizeClass == .compact
         let bottomPad: CGFloat = view.safeAreaInsets.bottom + (snapshot.isPad ? 44.0 : (isCompactVertical ? 24.0 : 34.0))
@@ -3274,6 +3331,8 @@ public final class VideoDetailViewController: UIViewController,
 
         let heroTopMin = heroContentStack.topAnchor.constraint(greaterThanOrEqualTo: heroContainer.topAnchor, constant: 120)
         heroContentTopMinConstraint = heroTopMin
+        let heroBottom = heroContentStack.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor, constant: -14)
+        heroContentBottomConstraint = heroBottom
 
         NSLayoutConstraint.activate([
             heroStageGuide.topAnchor.constraint(equalTo: heroContainer.topAnchor),
@@ -3289,7 +3348,7 @@ public final class VideoDetailViewController: UIViewController,
             maxSafeTrailing,
             fillContentWidth,
             heroTopMin,
-            heroContentStack.bottomAnchor.constraint(equalTo: heroContainer.bottomAnchor, constant: -14),
+            heroBottom,
 
             depthTitleView.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
             mediaBadgeRow.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),

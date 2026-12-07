@@ -762,21 +762,37 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
         XCTAssertFalse(PlayerClearLogoVisibilityMode.fadeWithHud.labelZh.isEmpty)
         XCTAssertFalse(PlayerClearLogoVisibilityMode.hidden.labelZh.isEmpty)
 
-        // Legacy `{}` JSON decode must default safely to (.topLeft, .fadeWithHud)
+        // Legacy `{}` JSON decode must default safely to (.topLeft, .fadeWithHud, scale=1.0, offset=0/0)
         let legacyDecoded = try JSONDecoder().decode(PlaybackPreferences.self, from: Data("{}".utf8))
         XCTAssertEqual(legacyDecoded.playerClearLogoPosition, .topLeft)
         XCTAssertEqual(legacyDecoded.playerClearLogoVisibilityMode, .fadeWithHud)
+        XCTAssertEqual(legacyDecoded.playerClearLogoScale, 1.0, accuracy: 1e-6)
+        XCTAssertEqual(legacyDecoded.playerClearLogoOffsetX, 0.0, accuracy: 1e-6)
+        XCTAssertEqual(legacyDecoded.playerClearLogoOffsetY, 0.0, accuracy: 1e-6)
 
-        // Full Codable round-trip
+        // Scale & offset clamping guards
+        XCTAssertEqual(PlaybackPreferences.clampPlayerClearLogoScale(0.1), PlaybackPreferences.playerClearLogoMinScale, accuracy: 1e-6)
+        XCTAssertEqual(PlaybackPreferences.clampPlayerClearLogoScale(4.0), PlaybackPreferences.playerClearLogoMaxScale, accuracy: 1e-6)
+        XCTAssertEqual(PlaybackPreferences.clampPlayerClearLogoOffset(-500.0), -PlaybackPreferences.playerClearLogoMaxOffsetPt, accuracy: 1e-6)
+        XCTAssertEqual(PlaybackPreferences.clampPlayerClearLogoOffset(500.0), PlaybackPreferences.playerClearLogoMaxOffsetPt, accuracy: 1e-6)
+
+        // Full Codable round-trip including scale & manual offsets
         var prefs = PlaybackPreferences()
         prefs.playerClearLogoPosition = .bottomRight
         prefs.playerClearLogoVisibilityMode = .alwaysVisible
+        prefs.playerClearLogoScale = 1.35
+        prefs.playerClearLogoOffsetX = 24.0
+        prefs.playerClearLogoOffsetY = -18.0
         let encoded = try JSONEncoder().encode(prefs)
         let roundTripped = try JSONDecoder().decode(PlaybackPreferences.self, from: encoded)
         XCTAssertEqual(roundTripped.playerClearLogoPosition, .bottomRight)
         XCTAssertEqual(roundTripped.playerClearLogoVisibilityMode, .alwaysVisible)
+        XCTAssertEqual(roundTripped.playerClearLogoScale, 1.35, accuracy: 1e-6)
+        XCTAssertEqual(roundTripped.playerClearLogoOffsetX, 24.0, accuracy: 1e-6)
+        XCTAssertEqual(roundTripped.playerClearLogoOffsetY, -18.0, accuracy: 1e-6)
 
-        // Avoidance math: topLeft avoids top HUD & top-left Dynamic Island / Duo camera occlusion
+        // Req #2: ClearLogo MUST NOT jump/move when HUD toggles on/off, sits comfortably away from raw screen edge,
+        // and responds cleanly to display size slider (`scale`) & manual X/Y offset fine-tuning!
         let stage = DuoLayoutRect(x: 0.0, y: 0.0, width: 852.0, height: 393.0)
         let topHudMaxY = 74.0
         let bottomHudMinY = 292.0
@@ -793,8 +809,57 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             topHudMaxY: topHudMaxY,
             bottomHudMinY: bottomHudMinY
         )
-        XCTAssertGreaterThanOrEqual(topLeftWithHud.minY, topHudMaxY + 10.0 - 0.01)
-        XCTAssertGreaterThanOrEqual(topLeftWithHud.minX, 59.0 + 16.0 - 0.01)
+        let topLeftWithoutHud = DuoPostureLayoutMath.playerClearLogoOverlayRect(
+            position: .topLeft,
+            stageRect: stage,
+            logoAspectRatio: 3.2,
+            isPad: false,
+            safeAreaTop: 0.0,
+            safeAreaBottom: 21.0,
+            safeAreaLeft: 59.0,
+            safeAreaRight: 59.0,
+            isHudVisible: false,
+            topHudMaxY: 0.0,
+            bottomHudMinY: stage.height
+        )
+        XCTAssertEqual(topLeftWithHud, topLeftWithoutHud, "ClearLogo position MUST remain 100% motionless when HUD shows/hides")
+        XCTAssertGreaterThanOrEqual(topLeftWithHud.minY, 32.0, "Top-left ClearLogo must sit comfortably inside the frame, never stuck on top bezel")
+        XCTAssertGreaterThanOrEqual(topLeftWithHud.minX, 59.0 + 30.0 - 0.01, "Top-left ClearLogo must clear safeAreaLeft with comfortable inward breathing")
+
+        // Scale slider resizing (`0.6x` smaller, `1.5x` larger) & manual X/Y fine-tuning offset
+        let topLeftSmall = DuoPostureLayoutMath.playerClearLogoOverlayRect(
+            position: .topLeft,
+            stageRect: stage,
+            logoAspectRatio: 3.2,
+            isPad: false,
+            safeAreaLeft: 59.0,
+            safeAreaRight: 59.0,
+            scale: 0.6
+        )
+        let topLeftLarge = DuoPostureLayoutMath.playerClearLogoOverlayRect(
+            position: .topLeft,
+            stageRect: stage,
+            logoAspectRatio: 3.2,
+            isPad: false,
+            safeAreaLeft: 59.0,
+            safeAreaRight: 59.0,
+            scale: 1.5
+        )
+        XCTAssertLessThan(topLeftSmall.width, topLeftWithHud.width)
+        XCTAssertGreaterThan(topLeftLarge.width, topLeftWithHud.width)
+
+        let topLeftShifted = DuoPostureLayoutMath.playerClearLogoOverlayRect(
+            position: .topLeft,
+            stageRect: stage,
+            logoAspectRatio: 3.2,
+            isPad: false,
+            safeAreaLeft: 59.0,
+            safeAreaRight: 59.0,
+            manualOffsetX: 40.0,
+            manualOffsetY: 25.0
+        )
+        XCTAssertEqual(topLeftShifted.minX, topLeftWithHud.minX + 40.0, accuracy: 0.5)
+        XCTAssertEqual(topLeftShifted.minY, topLeftWithHud.minY + 25.0, accuracy: 0.5)
 
         // Top-left Duo camera occlusion avoidance
         let topCameraOcc = DuoLayoutRect(x: 12.0, y: 12.0, width: 92.0, height: 54.0)
@@ -855,6 +920,157 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
         XCTAssertFalse(bottomRightAvoidCam.intersects(bottomCamOcc), "Bottom-right ClearLogo must avoid bottom camera occlusion")
         XCTAssertFalse(bottomRightAvoidCam.intersects(verticalHinge), "Bottom-right ClearLogo must stay clear of Book vertical hinge")
         XCTAssertGreaterThanOrEqual(bottomRightAvoidCam.minX, verticalHinge.maxX)
+    }
+
+    // MARK: - 5B. V26.1 Duo Fullscreen Player HUD, Detail Left-Rail & Outer Landscape Split Mini-Player Math (Req #3–#7)
+
+    func testDuoPlayerHudDetailLeftRailAndOuterLandscapeMiniPlayerSplitMath() {
+        // 1. Req #3: Unfolded Inner Landscape (950x678) -> right-edge vertical 3-button capsule + AI on 48pt axis,
+        //    top-left Back+Title aligned to 48pt system time, elongated bottom bar with equal left/right margins (20/20).
+        let innerMetrics = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 950.0,
+            boundsHeight: 678.0,
+            isPadIdiom: false,
+            horizontalRegular: true,
+            verticalCompact: false,
+            safeAreaTop: 0.0,
+            safeAreaBottom: 0.0,
+            safeAreaLeft: 0.0,
+            safeAreaRight: 84.0,
+            simulatedOverride: .duoInnerLandscape
+        )
+        let innerHud = DuoPostureLayoutMath.duoPlayerHudLayout(
+            for: innerMetrics,
+            boundsWidth: 950.0,
+            boundsHeight: 678.0
+        )
+        XCTAssertEqual(innerHud.mode, .duoRightVerticalAxis)
+        XCTAssertTrue(innerHud.usesRightVerticalCapsuleAndAi)
+        XCTAssertFalse(innerHud.usesMergedTopRightMoreButton)
+        XCTAssertEqual(innerHud.rightVerticalAxisFromTrailing, 48.0, accuracy: 1e-6)
+        XCTAssertEqual(innerHud.topPrimaryRowCenterY, 48.0, accuracy: 1e-6)
+        XCTAssertEqual(innerHud.bottomBarLeading, innerHud.bottomBarTrailing, accuracy: 1e-6)
+        XCTAssertEqual(innerHud.bottomBarLeading, 20.0, accuracy: 1e-6)
+
+        // 2. Req #4a: Folded Outer Portrait (482x720) -> identical vertical right-axis HUD design to Unfolded Inner Landscape
+        let outerPortraitMetrics = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 482.0,
+            boundsHeight: 720.0,
+            isPadIdiom: false,
+            horizontalRegular: false,
+            verticalCompact: false,
+            safeAreaTop: 0.0,
+            safeAreaBottom: 0.0,
+            safeAreaLeft: 0.0,
+            safeAreaRight: 84.0,
+            simulatedOverride: .duoOuter
+        )
+        let outerPortraitHud = DuoPostureLayoutMath.duoPlayerHudLayout(
+            for: outerPortraitMetrics,
+            boundsWidth: 482.0,
+            boundsHeight: 720.0
+        )
+        XCTAssertEqual(outerPortraitHud.mode, .duoRightVerticalAxis)
+        XCTAssertTrue(outerPortraitHud.usesRightVerticalCapsuleAndAi)
+        XCTAssertEqual(outerPortraitHud.rightVerticalAxisFromTrailing, 48.0, accuracy: 1e-6)
+        XCTAssertEqual(outerPortraitHud.topPrimaryRowCenterY, 48.0, accuracy: 1e-6)
+        XCTAssertEqual(outerPortraitHud.bottomBarLeading, outerPortraitHud.bottomBarTrailing, accuracy: 1e-6)
+        XCTAssertGreaterThanOrEqual(outerPortraitHud.rightVerticalTopClearance, 182.0)
+
+        // 3. Req #4b: Folded Outer Landscape (720x482) with camera at bottom-right -> shorter symmetric bottom bar
+        //    clearing bottom-right camera; top-right & AI shifted right (20pt) flush & symmetric with left Back & Lock (20pt).
+        let bottomRightCamOcc = DuoLayoutRect(x: 642.0, y: 398.0, width: 64.0, height: 64.0)
+        let outerLandBottomRight = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 720.0,
+            boundsHeight: 482.0,
+            isPadIdiom: false,
+            horizontalRegular: false,
+            verticalCompact: true,
+            safeAreaTop: 0.0,
+            safeAreaBottom: 0.0,
+            safeAreaLeft: 0.0,
+            safeAreaRight: 84.0,
+            detectedReservedRegions: [DuoReservedRegion(kind: .bottomEdgeCameraOcclusion, rect: bottomRightCamOcc)],
+            interfaceOrientation: .landscapeLeft,
+            simulatedOverride: .duoOuterLandscape
+        )
+        XCTAssertEqual(DuoPostureLayoutMath.outerLandscapeCameraCorner(for: outerLandBottomRight), .bottomRight)
+        let outerBRHud = DuoPostureLayoutMath.duoPlayerHudLayout(
+            for: outerLandBottomRight,
+            boundsWidth: 720.0,
+            boundsHeight: 482.0
+        )
+        XCTAssertEqual(outerBRHud.mode, .duoOuterLandscapeBottomRightCamera)
+        XCTAssertEqual(outerBRHud.bottomBarLeading, outerBRHud.bottomBarTrailing, accuracy: 1e-6)
+        XCTAssertGreaterThanOrEqual(outerBRHud.bottomBarLeading, 88.0, "Bottom bar must shorten symmetrically to clear bottom-right camera")
+        XCTAssertEqual(outerBRHud.topHudLeading, outerBRHud.topHudTrailing, accuracy: 1e-6)
+        XCTAssertEqual(outerBRHud.leftEdgeButtonLeading, outerBRHud.rightEdgeButtonTrailing, accuracy: 1e-6)
+        XCTAssertEqual(outerBRHud.rightEdgeButtonTrailing, 20.0, accuracy: 1e-6)
+
+        // 4. Req #5: Folded Outer Landscape (720x482) with camera at top-left -> Back + Lock stacked vertically on left (16pt),
+        //    merged More + AI stacked vertically on right (16pt) at identical Y coordinates, elongated symmetric bottom bar (20/20).
+        let topLeftCamOcc = DuoLayoutRect(x: 16.0, y: 14.0, width: 60.0, height: 46.0)
+        let outerLandTopLeft = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 720.0,
+            boundsHeight: 482.0,
+            isPadIdiom: false,
+            horizontalRegular: false,
+            verticalCompact: true,
+            safeAreaTop: 0.0,
+            safeAreaBottom: 0.0,
+            safeAreaLeft: 84.0,
+            safeAreaRight: 0.0,
+            detectedReservedRegions: [DuoReservedRegion(kind: .topRightCameraOrDynamicIsland, rect: topLeftCamOcc)],
+            interfaceOrientation: .landscapeRight,
+            simulatedOverride: .duoOuterLandscape
+        )
+        XCTAssertEqual(DuoPostureLayoutMath.outerLandscapeCameraCorner(for: outerLandTopLeft), .topLeft)
+        let outerTLHud = DuoPostureLayoutMath.duoPlayerHudLayout(
+            for: outerLandTopLeft,
+            boundsWidth: 720.0,
+            boundsHeight: 482.0
+        )
+        XCTAssertEqual(outerTLHud.mode, .duoOuterLandscapeTopLeftCamera)
+        XCTAssertTrue(outerTLHud.backButtonDockedVerticallyWithLock)
+        XCTAssertTrue(outerTLHud.usesMergedTopRightMoreButton)
+        XCTAssertEqual(outerTLHud.leftEdgeButtonLeading, outerTLHud.rightEdgeButtonTrailing, accuracy: 1e-6)
+        XCTAssertEqual(outerTLHud.leftEdgeButtonLeading, 16.0, accuracy: 1e-6)
+        XCTAssertGreaterThan(outerTLHud.symmetricSidePairTopCenterY, topLeftCamOcc.maxY)
+        XCTAssertEqual(outerTLHud.symmetricSidePairBottomCenterY - outerTLHud.symmetricSidePairTopCenterY, 58.0, accuracy: 1e-6)
+        XCTAssertEqual(outerTLHud.bottomBarLeading, outerTLHud.bottomBarTrailing, accuracy: 1e-6)
+        XCTAssertEqual(outerTLHud.bottomBarLeading, 20.0, accuracy: 1e-6)
+
+        // 5. Req #6: Detail page in Folded Outer Landscape with left vertical rail -> Back button coaxial on left 48pt axis
+        //    directly beneath top-left camera & above 3-button rail; lower content shifted right (`>= 88pt`).
+        let detailSpec = DuoPostureLayoutMath.duoDetailOuterLandscapeLayout(for: outerLandTopLeft, baseMargin: 16.0)
+        XCTAssertTrue(detailSpec.alignsBackButtonWithLeftRail)
+        XCTAssertEqual(detailSpec.backButtonLeading + detailSpec.backButtonSize * 0.5, 48.0, accuracy: 1e-6)
+        XCTAssertGreaterThan(detailSpec.backButtonCenterY - detailSpec.backButtonSize * 0.5, topLeftCamOcc.maxY)
+        XCTAssertGreaterThan(detailSpec.verticalRailTopY, detailSpec.backButtonCenterY + detailSpec.backButtonSize * 0.5)
+        XCTAssertGreaterThanOrEqual(detailSpec.lowerContentLeadingMargin, 88.0)
+
+        // 6. Req #7: SplitMiniPlayer in Folded Outer Landscape -> 52/48 dual-column split; zero top-left camera avoidance
+        //    for mini-player window; back button moves below top-left camera on left edge.
+        let miniTL = DuoPostureLayoutMath.duoMiniPlayerOuterLandscapeLayout(
+            for: outerLandTopLeft,
+            boundsWidth: 720.0,
+            boundsHeight: 482.0
+        )
+        XCTAssertTrue(miniTL.usesDualColumnSplit)
+        XCTAssertEqual(miniTL.cameraCorner, .topLeft)
+        XCTAssertFalse(miniTL.miniStageAvoidsTopLeftCamera)
+        XCTAssertEqual(miniTL.leftColumnWidth + miniTL.rightColumnWidth, 720.0, accuracy: 1e-6)
+        XCTAssertEqual(miniTL.leftColumnWidth, floor(720.0 * 0.52), accuracy: 1e-6)
+        XCTAssertGreaterThan(miniTL.backButtonCenterY - miniTL.backButtonSize * 0.5, topLeftCamOcc.maxY)
+
+        let miniBR = DuoPostureLayoutMath.duoMiniPlayerOuterLandscapeLayout(
+            for: outerLandBottomRight,
+            boundsWidth: 720.0,
+            boundsHeight: 482.0
+        )
+        XCTAssertTrue(miniBR.usesDualColumnSplit)
+        XCTAssertEqual(miniBR.cameraCorner, .bottomRight)
+        XCTAssertGreaterThanOrEqual(miniBR.rightDrawerBottomExtraInset, 88.0)
     }
 
     // MARK: - 6. AI Lab Gates + Smart Danmu Hunter + Smart Subtitle Hunter + Multi-Format Source Workshop

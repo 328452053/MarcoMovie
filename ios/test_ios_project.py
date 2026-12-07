@@ -4103,6 +4103,81 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "AiSourceWorkshopViewController.swift must be registered in project.pbxproj",
         )
 
+        # 7. V26.1 Real-Device Duo UX Polish Guardrails (Items 1–7)
+        for token in (
+            "public var playerClearLogoScale: Double",
+            "public var playerClearLogoOffsetX: Double",
+            "public var playerClearLogoOffsetY: Double",
+            "clampPlayerClearLogoScale(",
+            "clampPlayerClearLogoOffset(",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing V26.1 ClearLogo tuning token {token}")
+
+        for token in (
+            "public enum DuoOuterLandscapeCameraCorner",
+            "public static func outerLandscapeCameraCorner(",
+            "public enum DuoPlayerHudLayoutMode",
+            "public static func duoPlayerHudLayout(",
+            "public static func duoDetailOuterLandscapeLayout(",
+            "public static func duoMiniPlayerOuterLandscapeLayout(",
+        ):
+            self.assertIn(token, duo_math_src, f"DuoPostureLayoutMath.swift missing V26.1 token {token}")
+
+        for token in (
+            "floor(h * 0.89)",
+            "round(h * 0.86)",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing V26.1 hero height token {token}")
+
+        detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "VideoDetailViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "heroContentBottomConstraint",
+            "round(viewportH * 0.89)",
+            "round(viewportH * 0.87)",
+            "DuoPostureLayoutMath.duoDetailOuterLandscapeLayout(",
+        ):
+            self.assertIn(token, detail_src, f"VideoDetailViewController.swift missing V26.1 token {token}")
+
+        split_mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "DuoPostureLayoutMath.duoMiniPlayerOuterLandscapeLayout(",
+            "miniBottomBarPhysicalLeadingConstraint",
+            "miniBottomBarPhysicalTrailingConstraint",
+        ):
+            self.assertIn(token, split_mini_src, f"SplitMiniPlayerViewController.swift missing V26.1 token {token}")
+
+        for token in (
+            "clearLogoAdjustPanel",
+            "clearLogoScaleSlider",
+            "clearLogoOffsetXSlider",
+            "clearLogoOffsetYSlider",
+            "mergedTopRightMoreButton",
+            "DuoPostureLayoutMath.duoPlayerHudLayout(",
+            "applyDuoPlayerHudLayout(",
+            "makeMergedTopRightActionsMenu()",
+        ):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing V26.1 token {token}")
+
+        for token in (
+            "PlayerClearLogoTuningViewController",
+            "marco.settings.playback.clear_logo_tuning",
+            "marco.settings.clear_logo.scale_slider",
+        ):
+            self.assertIn(token, settings_detail_src, f"SettingsDetailViewControllers.swift missing V26.1 token {token}")
+
+        v26_test_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "testDuoPlayerHudDetailLeftRailAndOuterLandscapeMiniPlayerSplitMath",
+            v26_test_src,
+            "V26 test suite must cover V26.1 Duo player HUD, Detail left-rail, and Outer Landscape mini-player split math",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

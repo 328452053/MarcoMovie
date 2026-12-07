@@ -1068,7 +1068,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 0: return 2
         case 1: return 3
         case 2: return 6
-        case 3: return 8
+        case 3: return 9
         case 4: return 3
         default: return 0
         }
@@ -1178,13 +1178,25 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_visibility"
                 return cell
-            default:
+            case 7:
                 let cell = makeValueCell(
                     title: "播放页剧名艺术字位置",
                     detail: prefs.playerClearLogoPosition.labelZh,
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_position"
+                return cell
+            default:
+                let pct = Int((PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale) * 100.0).rounded())
+                let ox = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX).rounded())
+                let oy = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY).rounded())
+                let summary = (ox == 0 && oy == 0) ? "\(pct)%" : "\(pct)% · (\(ox), \(oy))"
+                let cell = makeValueCell(
+                    title: "剧名艺术字大小与位置微调",
+                    detail: summary,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_tuning"
                 return cell
             }
 
@@ -1376,7 +1388,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             let currentPos = store.storage.preferences().playerClearLogoPosition
             let sheet = UIAlertController(
                 title: "播放页剧名艺术字位置",
-                message: "选择全屏播放时透明剧名艺术字停靠角落，自动避让 HUD、字幕与摄像头挖孔",
+                message: "选择全屏播放时透明剧名艺术字停靠角落，位置固定不随 HUD 跳动并自动避让字幕与摄像头挖孔",
                 preferredStyle: .actionSheet
             )
             anchorActionSheet(sheet, to: tappedCell)
@@ -1390,6 +1402,18 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
+
+        case (3, 8):
+            let vc = PlayerClearLogoTuningViewController(store: store) { [weak self] in
+                self?.tableView.reloadRows(at: [indexPath], with: .none)
+            }
+            let nav = UINavigationController(rootViewController: vc)
+            nav.modalPresentationStyle = .pageSheet
+            if #available(iOS 15.0, *), let sheet = nav.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+            }
+            present(nav, animated: true)
 
         case (4, 2):
             let options: [(Int, String)] = [(0, "关闭磁盘预缓"), (256, "256 MB"), (512, "512 MB（推荐）"), (1024, "1024 MB"), (2048, "2048 MB")]
@@ -1407,6 +1431,243 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         default:
             break
         }
+    }
+}
+
+/// Req #2: Interactive ClearLogo size slider + manual X/Y offset tuning sheet in Playback Settings.
+private final class PlayerClearLogoTuningViewController: UIViewController {
+    private let store: AppStateStore
+    private let onChanged: () -> Void
+
+    private let previewStageView = UIView()
+    private let previewLogoChip = UILabel()
+    private let scaleSlider = UISlider()
+    private let scaleValueLabel = UILabel()
+    private let offsetXSlider = UISlider()
+    private let offsetXValueLabel = UILabel()
+    private let offsetYSlider = UISlider()
+    private let offsetYValueLabel = UILabel()
+
+    init(store: AppStateStore, onChanged: @escaping () -> Void) {
+        self.store = store
+        self.onChanged = onChanged
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "剧名艺术字大小与位置"
+        view.backgroundColor = .systemGroupedBackground
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "恢复默认",
+            style: .plain,
+            target: self,
+            action: #selector(handleReset)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(handleDone)
+        )
+
+        previewStageView.translatesAutoresizingMaskIntoConstraints = false
+        previewStageView.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
+        previewStageView.layer.cornerRadius = 16
+        previewStageView.layer.cornerCurve = .continuous
+        previewStageView.layer.borderWidth = 0.8
+        previewStageView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        previewStageView.clipsToBounds = true
+
+        previewLogoChip.text = "MARCO MOVIE"
+        previewLogoChip.font = UIFont.systemFont(ofSize: 15, weight: .heavy)
+        previewLogoChip.textColor = .white
+        previewLogoChip.textAlignment = .center
+        previewLogoChip.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        previewLogoChip.layer.cornerRadius = 8
+        previewLogoChip.clipsToBounds = true
+        previewLogoChip.adjustsFontSizeToFitWidth = true
+        previewLogoChip.minimumScaleFactor = 0.55
+        previewStageView.addSubview(previewLogoChip)
+
+        let scaleRow = makeSliderCard(
+            title: "显示大小",
+            slider: scaleSlider,
+            valueLabel: scaleValueLabel,
+            minVal: Float(PlaybackPreferences.playerClearLogoMinScale),
+            maxVal: Float(PlaybackPreferences.playerClearLogoMaxScale),
+            accessibilityId: "marco.settings.clear_logo.scale_slider",
+            action: #selector(handleSliderChanged)
+        )
+        let offsetXRow = makeSliderCard(
+            title: "左右微调 X",
+            slider: offsetXSlider,
+            valueLabel: offsetXValueLabel,
+            minVal: Float(-PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            maxVal: Float(PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            accessibilityId: "marco.settings.clear_logo.offset_x_slider",
+            action: #selector(handleSliderChanged)
+        )
+        let offsetYRow = makeSliderCard(
+            title: "上下微调 Y",
+            slider: offsetYSlider,
+            valueLabel: offsetYValueLabel,
+            minVal: Float(-PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            maxVal: Float(PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            accessibilityId: "marco.settings.clear_logo.offset_y_slider",
+            action: #selector(handleSliderChanged)
+        )
+
+        let hintLabel = UILabel()
+        hintLabel.text = "艺术字固定停靠在画面安全区内，不会随播放器 HUD 显隐上下跳动。所有调整立即同步至播放器。"
+        hintLabel.font = .preferredFont(forTextStyle: .footnote)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [previewStageView, scaleRow, offsetXRow, offsetYRow, hintLabel])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 14
+        view.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            previewStageView.heightAnchor.constraint(equalTo: previewStageView.widthAnchor, multiplier: 9.0 / 16.0),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -18),
+        ])
+
+        syncFromPreferences()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updatePreviewFrame()
+    }
+
+    private func makeSliderCard(
+        title: String,
+        slider: UISlider,
+        valueLabel: UILabel,
+        minVal: Float,
+        maxVal: Float,
+        accessibilityId: String,
+        action: Selector
+    ) -> UIView {
+        let card = UIView()
+        card.backgroundColor = .secondarySystemGroupedBackground
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = .label
+
+        valueLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold)
+        valueLabel.textColor = .secondaryLabel
+        valueLabel.textAlignment = .right
+
+        let topRow = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+
+        slider.minimumValue = minVal
+        slider.maximumValue = maxVal
+        slider.accessibilityIdentifier = accessibilityId
+        slider.addTarget(self, action: action, for: .valueChanged)
+
+        let vStack = UIStackView(arrangedSubviews: [topRow, slider])
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 8
+        card.addSubview(vStack)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            vStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            vStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            vStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+        ])
+        return card
+    }
+
+    private func syncFromPreferences() {
+        let prefs = store.storage.preferences()
+        scaleSlider.value = Float(PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale))
+        offsetXSlider.value = Float(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX))
+        offsetYSlider.value = Float(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY))
+        updateValueLabels()
+        updatePreviewFrame()
+    }
+
+    private func updateValueLabels() {
+        let pct = Int((Double(scaleSlider.value) * 100.0).rounded())
+        let ox = Int(Double(offsetXSlider.value).rounded())
+        let oy = Int(Double(offsetYSlider.value).rounded())
+        scaleValueLabel.text = "\(pct)%"
+        offsetXValueLabel.text = ox > 0 ? "+\(ox) pt" : "\(ox) pt"
+        offsetYValueLabel.text = oy > 0 ? "+\(oy) pt" : "\(oy) pt"
+    }
+
+    private func updatePreviewFrame() {
+        let stageW = Double(previewStageView.bounds.width)
+        let stageH = Double(previewStageView.bounds.height)
+        guard stageW > 40, stageH > 40 else { return }
+        // Compute against a 844x390 reference cinema canvas and scale proportionally into previewStageView
+        let refW = 844.0
+        let refH = 390.0
+        let prefs = store.storage.preferences()
+        let refRect = DuoPostureLayoutMath.playerClearLogoOverlayRect(
+            position: prefs.playerClearLogoPosition,
+            stageRect: DuoLayoutRect(x: 0, y: 0, width: refW, height: refH),
+            logoAspectRatio: 2.8,
+            isPad: false,
+            scale: Double(scaleSlider.value),
+            manualOffsetX: Double(offsetXSlider.value),
+            manualOffsetY: Double(offsetYSlider.value)
+        )
+        let sx = stageW / refW
+        let sy = stageH / refH
+        previewLogoChip.frame = CGRect(
+            x: refRect.x * sx,
+            y: refRect.y * sy,
+            width: max(36.0, refRect.width * sx),
+            height: max(14.0, refRect.height * sy)
+        )
+    }
+
+    @objc private func handleSliderChanged() {
+        let nextScale = PlaybackPreferences.clampPlayerClearLogoScale(Double(scaleSlider.value))
+        let nextX = PlaybackPreferences.clampPlayerClearLogoOffset(Double(offsetXSlider.value))
+        let nextY = PlaybackPreferences.clampPlayerClearLogoOffset(Double(offsetYSlider.value))
+        updateValueLabels()
+        store.storage.updatePreferences { prefs in
+            prefs.playerClearLogoScale = nextScale
+            prefs.playerClearLogoOffsetX = nextX
+            prefs.playerClearLogoOffsetY = nextY
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        updatePreviewFrame()
+        onChanged()
+    }
+
+    @objc private func handleReset() {
+        MarcoHaptics.selection()
+        scaleSlider.value = 1.0
+        offsetXSlider.value = 0.0
+        offsetYSlider.value = 0.0
+        handleSliderChanged()
+    }
+
+    @objc private func handleDone() {
+        dismiss(animated: true)
     }
 }
 

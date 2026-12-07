@@ -1317,7 +1317,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         let targetBottom: CGFloat = isCompactVertical
             ? -16
-            : (snapshot.posture == .padLandscape ? -38 : -28)
+            : ((snapshot.posture == .duoOuterCompact || snapshot.posture == .duoInnerLandscape)
+                ? -12
+                : (snapshot.posture == .padLandscape ? -38 : -28))
         if editorialBottomConstraint?.constant != targetBottom {
             editorialBottomConstraint?.constant = targetBottom
         }
@@ -6091,6 +6093,12 @@ public final class HomeViewController: UIViewController,
         if snapshot.isDuoOuterLandscape {
             return min(max(floor(h * 0.78), 280), 380)
         }
+        if snapshot.posture == .duoOuterCompact {
+            return floor(h * 0.89)
+        }
+        if snapshot.isDuoInnerLandscape {
+            return round(h * 0.86)
+        }
         if snapshot.isDuoInnerPortrait {
             return min(max(round(h * 0.72), 540.0), 700.0)
         }
@@ -6103,7 +6111,7 @@ public final class HomeViewController: UIViewController,
         if snapshot.posture == .padLandscape {
             return round(h * 0.70)
         }
-        if traitCollection.horizontalSizeClass == .regular || snapshot.isDuoInnerLandscape {
+        if traitCollection.horizontalSizeClass == .regular {
             return round(h * 0.70)
         }
         let target = floor(h * 0.76)

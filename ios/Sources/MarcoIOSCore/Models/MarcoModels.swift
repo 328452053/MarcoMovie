@@ -4437,6 +4437,23 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var duoPosturePreviewMode: String
     public var playerClearLogoPosition: PlayerClearLogoPosition
     public var playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode
+    public var playerClearLogoScale: Double
+    public var playerClearLogoOffsetX: Double
+    public var playerClearLogoOffsetY: Double
+
+    public static let playerClearLogoMinScale: Double = 0.5
+    public static let playerClearLogoMaxScale: Double = 1.8
+    public static let playerClearLogoMaxOffsetPt: Double = 140.0
+
+    public static func clampPlayerClearLogoScale(_ raw: Double) -> Double {
+        guard raw.isFinite else { return 1.0 }
+        return min(max(raw, playerClearLogoMinScale), playerClearLogoMaxScale)
+    }
+
+    public static func clampPlayerClearLogoOffset(_ raw: Double) -> Double {
+        guard raw.isFinite else { return 0.0 }
+        return min(max(raw, -playerClearLogoMaxOffsetPt), playerClearLogoMaxOffsetPt)
+    }
 
     public static let supportedDuoPosturePreviewModes: [String] = [
         "auto",
@@ -4483,6 +4500,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
         case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
         case playerClearLogoPosition, playerClearLogoVisibilityMode
+        case playerClearLogoScale, playerClearLogoOffsetX, playerClearLogoOffsetY
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -4631,7 +4649,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         tmdbImageMirror: String = "",
         duoPosturePreviewMode: String = "auto",
         playerClearLogoPosition: PlayerClearLogoPosition = .topLeft,
-        playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode = .fadeWithHud
+        playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode = .fadeWithHud,
+        playerClearLogoScale: Double = 1.0,
+        playerClearLogoOffsetX: Double = 0.0,
+        playerClearLogoOffsetY: Double = 0.0
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -4695,6 +4716,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.duoPosturePreviewMode = Self.normalizeDuoPosturePreviewMode(duoPosturePreviewMode)
         self.playerClearLogoPosition = playerClearLogoPosition
         self.playerClearLogoVisibilityMode = playerClearLogoVisibilityMode
+        self.playerClearLogoScale = Self.clampPlayerClearLogoScale(playerClearLogoScale)
+        self.playerClearLogoOffsetX = Self.clampPlayerClearLogoOffset(playerClearLogoOffsetX)
+        self.playerClearLogoOffsetY = Self.clampPlayerClearLogoOffset(playerClearLogoOffsetY)
     }
 
     public init(from decoder: Decoder) throws {
@@ -4713,6 +4737,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedClearLogoPos = PlayerClearLogoPosition.fromId(decodedClearLogoPosRaw)
         let decodedClearLogoVisRaw = try? c.decodeIfPresent(String.self, forKey: .playerClearLogoVisibilityMode)
         let decodedClearLogoVis = PlayerClearLogoVisibilityMode.fromId(decodedClearLogoVisRaw)
+        let decodedClearLogoScale = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoScale)) ?? 1.0
+        let decodedClearLogoOffsetX = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoOffsetX)) ?? 0.0
+        let decodedClearLogoOffsetY = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoOffsetY)) ?? 0.0
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -4762,7 +4789,10 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             tmdbImageMirror: decodedTmdbImageMirror,
             duoPosturePreviewMode: decodedDuoPosturePreviewMode,
             playerClearLogoPosition: decodedClearLogoPos,
-            playerClearLogoVisibilityMode: decodedClearLogoVis
+            playerClearLogoVisibilityMode: decodedClearLogoVis,
+            playerClearLogoScale: decodedClearLogoScale,
+            playerClearLogoOffsetX: decodedClearLogoOffsetX,
+            playerClearLogoOffsetY: decodedClearLogoOffsetY
         )
     }
 }

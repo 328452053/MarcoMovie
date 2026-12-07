@@ -2885,11 +2885,16 @@ public enum DuoPostureLayoutMath {
         )
     }
 
-    // MARK: - V26 Player Transparent ClearLogo Overlay Avoidance Math
+    // MARK: - V26 Player Transparent ClearLogo Overlay Math (HUD-Independent + Fine-Tuning)
 
-    /// Computes a collision-free frame inside `stageRect` for the transparent stylized title ClearLogo overlay
-    /// across all iPhone, iPad, and iPhone Duo postures — automatically avoiding HUD bars, subtitles,
-    /// Dynamic Island / safe-area insets, always-on clock pill, and Duo camera / hinge occlusions.
+    /// Computes a stable, collision-safe frame inside `stageRect` for the transparent stylized title ClearLogo overlay
+    /// across all iPhone, iPad, and iPhone Duo postures:
+    /// - **HUD-Independent**: intentionally does NOT shift when HUD bars fade in/out (`isHudVisible`, `topHudMaxY`,
+    ///   `bottomHudMinY` are retained only for source compatibility), eliminating jarring logo jumps.
+    /// - **Comfortable Non-Edge Insets**: insets cleanly inward (`>= 30pt` iPhone / `>= 36pt` iPad) so `.topLeft`
+    ///   and bottom corners never hug bare screen bezels.
+    /// - **User Tuning**: supports smooth scale (`0.5...1.8`) and manual X/Y fine-tuning offsets (`-140...140pt`),
+    ///   while still clearing Dynamic Island / camera occlusions, Book vertical hinge, and active bottom subtitles.
     public static func playerClearLogoOverlayRect(
         position: PlayerClearLogoPosition,
         stageRect: DuoLayoutRect,
@@ -2906,37 +2911,57 @@ public enum DuoPostureLayoutMath {
         topOcclusionRect: DuoLayoutRect = .zero,
         bottomOcclusionRect: DuoLayoutRect = .zero,
         hingeOcclusionRect: DuoLayoutRect = .zero,
-        alwaysClockRect: DuoLayoutRect = .zero
+        alwaysClockRect: DuoLayoutRect = .zero,
+        scale: Double = 1.0,
+        manualOffsetX: Double = 0.0,
+        manualOffsetY: Double = 0.0
     ) -> DuoLayoutRect {
+        _ = isHudVisible
+        _ = topHudMaxY
+        _ = bottomHudMinY
+
         guard stageRect.width > 40.0, stageRect.height > 40.0 else { return .zero }
         let safeAspect = (logoAspectRatio.isFinite && logoAspectRatio > 0.2)
             ? min(max(logoAspectRatio, 0.8), 8.0)
             : 3.0
+        let clampedScale = PlaybackPreferences.clampPlayerClearLogoScale(scale)
+        let clampedOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(manualOffsetX)
+        let clampedOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(manualOffsetY)
 
-        let maxW = min(isPad ? 220.0 : 164.0, stageRect.width * (isPad ? 0.30 : 0.42))
-        let maxH = min(isPad ? 62.0 : 46.0, stageRect.height * 0.22)
+        let baseMaxW = isPad ? 220.0 : 164.0
+        let baseMaxH = isPad ? 62.0 : 46.0
+        let maxW = min(baseMaxW * clampedScale, stageRect.width * 0.62)
+        let maxH = min(baseMaxH * clampedScale, stageRect.height * 0.36)
         var drawW = maxW
         var drawH = drawW / safeAspect
         if drawH > maxH {
             drawH = maxH
             drawW = drawH * safeAspect
         }
-        drawW = max(48.0, min(drawW, maxW))
-        drawH = max(20.0, min(drawH, maxH))
+        drawW = max(36.0, min(drawW, maxW))
+        drawH = max(16.0, min(drawH, maxH))
 
-        let edgePad = isPad ? 22.0 : 16.0
-        let leftEdge = max(stageRect.minX + edgePad, safeAreaLeft + edgePad)
-        let rightLimit = min(stageRect.maxX - edgePad, stageRect.maxX - max(0.0, safeAreaRight) - edgePad)
+        // Comfortable cinema watermark inset (kept nicely inward away from raw bezel edge).
+        let horizBezelPad = isPad ? 38.0 : 32.0
+        let horizSafePad = isPad ? 28.0 : 22.0
+        let topBezelPad = isPad ? 42.0 : 34.0
+        let topSafePad = isPad ? 28.0 : 22.0
+        let bottomBezelPad = isPad ? 34.0 : 28.0
+        let bottomSafePad = isPad ? 24.0 : 20.0
 
-        let hudSafeTop = isHudVisible && topHudMaxY > stageRect.minY
-            ? (topHudMaxY + 10.0)
-            : max(stageRect.minY + 14.0, safeAreaTop + 12.0)
-        let hudSafeBottom = isHudVisible && bottomHudMinY > stageRect.minY && bottomHudMinY < stageRect.maxY
-            ? (bottomHudMinY - 12.0)
-            : min(stageRect.maxY - 16.0, stageRect.maxY - max(0.0, safeAreaBottom) - 12.0)
+        let leftEdge = max(stageRect.minX + horizBezelPad, safeAreaLeft + horizSafePad)
+        let rightLimit = min(
+            stageRect.maxX - horizBezelPad,
+            stageRect.maxX - max(0.0, safeAreaRight) - horizSafePad
+        )
+        let stableTop = max(stageRect.minY + topBezelPad, safeAreaTop + topSafePad)
+        let stableBottom = min(
+            stageRect.maxY - bottomBezelPad,
+            stageRect.maxY - max(0.0, safeAreaBottom) - bottomSafePad
+        )
 
-        let minYBound = min(hudSafeTop, max(stageRect.minY + 8.0, hudSafeBottom - drawH))
-        let maxYBound = max(minYBound + drawH, hudSafeBottom)
+        let minYBound = min(stableTop, max(stageRect.minY + 10.0, stableBottom - drawH))
+        let maxYBound = max(minYBound + drawH, stableBottom)
 
         var x: Double
         var y: Double
@@ -2964,13 +2989,13 @@ public enum DuoPostureLayoutMath {
                 let leftPaneMaxX = hingeOcclusionRect.minX - 12.0
                 if (x + drawW) > leftPaneMaxX && leftPaneMaxX > leftEdge + 40.0 {
                     drawW = min(drawW, leftPaneMaxX - leftEdge)
-                    drawH = min(maxH, max(20.0, drawW / safeAspect))
+                    drawH = min(maxH, max(16.0, drawW / safeAspect))
                     x = leftEdge
                 }
             }
         }
 
-        // Avoid active subtitle pill on bottom corners by lifting above the subtitle backdrop.
+        // Avoid active subtitle pill on bottom corners by lifting cleanly above the subtitle backdrop.
         if (position == .bottomLeft || position == .bottomRight), !subtitleRect.isEmpty {
             let candidate = DuoLayoutRect(x: x, y: y, width: drawW, height: drawH)
             let paddedSub = DuoLayoutRect(
@@ -2988,7 +3013,7 @@ public enum DuoPostureLayoutMath {
         if !topOcclusionRect.isEmpty {
             let candidate = DuoLayoutRect(x: x, y: y, width: drawW, height: drawH)
             if candidate.intersects(topOcclusionRect) {
-                let shiftedX = topOcclusionRect.maxX + 10.0
+                let shiftedX = topOcclusionRect.maxX + 12.0
                 if position == .topLeft && shiftedX + drawW <= rightLimit {
                     x = shiftedX
                 } else {
@@ -3001,7 +3026,7 @@ public enum DuoPostureLayoutMath {
         if !bottomOcclusionRect.isEmpty {
             let candidate = DuoLayoutRect(x: x, y: y, width: drawW, height: drawH)
             if candidate.intersects(bottomOcclusionRect) {
-                let shiftedLeftX = bottomOcclusionRect.minX - drawW - 10.0
+                let shiftedLeftX = bottomOcclusionRect.minX - drawW - 12.0
                 if position == .bottomRight && shiftedLeftX >= leftEdge {
                     x = shiftedLeftX
                 } else {
@@ -3018,9 +3043,473 @@ public enum DuoPostureLayoutMath {
             }
         }
 
-        // Final clamp strictly inside stageRect.
+        // Apply user's manual X/Y fine-tuning offsets, clamped safely inside stageRect.
+        x += clampedOffsetX
+        y += clampedOffsetY
+
         let clampedX = min(max(stageRect.minX + 8.0, x), max(stageRect.minX + 8.0, stageRect.maxX - drawW - 8.0))
         let clampedY = min(max(stageRect.minY + 8.0, y), max(stageRect.minY + 8.0, stageRect.maxY - drawH - 8.0))
         return DuoLayoutRect(x: clampedX, y: clampedY, width: drawW, height: drawH)
     }
+
+    // MARK: - V26.1 iPhone Duo Outer-Landscape Camera Corner, Player HUD, Detail & MiniPlayer Split Math
+
+    /// Hardware camera corner when folded iPhone Duo outer display is held in landscape (`.duoOuterLandscape`).
+    public enum DuoOuterLandscapeCameraCorner: String, CaseIterable, Hashable, Sendable {
+        case topLeft
+        case bottomRight
+    }
+
+    /// Resolves whether a `.duoOuterLandscape` display has its hardware camera cutout in the top-left corner
+    /// (`verticalBarEdge == .leading` or top-left `.occlusion`) vs bottom-right corner (default `.trailing` / `.landscapeLeft`).
+    public static func outerLandscapeCameraCorner(for metrics: DuoPostureMetrics) -> DuoOuterLandscapeCameraCorner {
+        if metrics.verticalBarEdge == .leading {
+            return .topLeft
+        }
+        let topOcc = !metrics.topRightCameraReservedRect.isEmpty
+            ? metrics.topRightCameraReservedRect
+            : metrics.statusHeaderGeometry.topEdgeOcclusionUnionRect
+        let bottomOcc = !metrics.bottomEdgeCameraReservedRect.isEmpty
+            ? metrics.bottomEdgeCameraReservedRect
+            : metrics.statusHeaderGeometry.bottomEdgeOcclusionUnionRect
+        if !topOcc.isEmpty && bottomOcc.isEmpty && metrics.bounds.width > 0.0 && topOcc.midX < metrics.bounds.width * 0.45 {
+            return .topLeft
+        }
+        return .bottomRight
+    }
+
+    /// Fullscreen `CinemaPlayerViewController` Duo HUD layout mode covering:
+    /// - `.standard`: Standard iPhone / iPad / Duo Inner Portrait / Book / Tabletop
+    /// - `.duoRightVerticalAxis`: Unfolded `.duoInnerLandscape` & Folded `.duoOuterCompact` (right-edge vertical
+    ///   3-button capsule + AI button aligned with 48pt Wi-Fi/time axis, top-left Back+Title aligned to 48pt system time,
+    ///   elongated bottom toolbar with symmetric left/right margins)
+    /// - `.duoOuterLandscapeBottomRightCamera`: Folded `.duoOuterLandscape` camera bottom-right (top-right capsule & AI
+    ///   button shifted right to mirror left Back & Lock symmetrically, shorter bottom toolbar clearing bottom-right camera
+    ///   with equal left/right margins)
+    /// - `.duoOuterLandscapeTopLeftCamera`: Folded `.duoOuterLandscape` camera top-left (Back + Lock stacked vertically
+    ///   hugging left edge; right top 3 buttons fused into 1 More button stacked vertically with AI hugging right edge
+    ///   in exact symmetry; elongated bottom toolbar with equal left/right margins)
+    public enum DuoPlayerHudLayoutMode: String, CaseIterable, Hashable, Sendable {
+        case standard
+        case duoRightVerticalAxis
+        case duoOuterLandscapeBottomRightCamera
+        case duoOuterLandscapeTopLeftCamera
+    }
+
+    public struct DuoPlayerHudLayoutSpec: Equatable, Hashable, Sendable {
+        public let mode: DuoPlayerHudLayoutMode
+        /// Top primary row centerY from physical `view.topAnchor` (e.g. `48pt` aligned with system time on Inner Landscape & Outer Portrait, `40pt` Outer Landscape).
+        public let topPrimaryRowCenterY: Double
+        /// Physical leading inset for `topHudContainer` / `backButtonGlass` in top row.
+        public let topHudLeading: Double
+        /// Physical trailing inset for `topHudContainer` (clears right vertical axis or hugs right edge symmetrically).
+        public let topHudTrailing: Double
+        /// When `true`, `topRightGlassCapsule` switches to vertical 3-button layout centered on `rightVerticalAxisFromTrailing` with `aiFloatingButton` stacked directly beneath it.
+        public let usesRightVerticalCapsuleAndAi: Bool
+        /// Physical centerX distance from trailing edge for right vertical capsule & AI button (`48pt` Wi-Fi/time axis).
+        public let rightVerticalAxisFromTrailing: Double
+        /// Minimum top Y for the right vertical capsule (clears Wi-Fi / system time / camera).
+        public let rightVerticalTopClearance: Double
+        /// Width of the right vertical capsule (`52pt`).
+        public let rightVerticalCapsuleWidth: Double
+        /// When `true`, top-right 3 buttons are fused into a single circular `mergedTopRightMoreButton` stacked vertically with `aiFloatingButton`.
+        public let usesMergedTopRightMoreButton: Bool
+        /// When `true`, `backButtonGlass` detaches from top row and stacks vertically above `lockToggleButton` hugging left physical edge.
+        public let backButtonDockedVerticallyWithLock: Bool
+        /// Leading inset for `topTitleRowStack` when `backButtonDockedVerticallyWithLock == true` (clears top-left camera).
+        public let detachedTitleLeading: Double
+        /// Physical leading inset for `lockToggleButton` (and docked `backButtonGlass` when stacked vertically).
+        public let leftEdgeButtonLeading: Double
+        /// Physical trailing inset for `aiFloatingButton` (and `mergedTopRightMoreButton` / horizontal `topRightGlassCapsule`).
+        public let rightEdgeButtonTrailing: Double
+        /// CenterY for the upper pair (`backButton` & `mergedMoreButton`) when `backButtonDockedVerticallyWithLock == true`.
+        public let symmetricSidePairTopCenterY: Double
+        /// CenterY for the lower pair (`lockButton` & `aiButton`) when `backButtonDockedVerticallyWithLock == true`.
+        public let symmetricSidePairBottomCenterY: Double
+        /// Equal physical leading & trailing margins for `bottomBarSurface` (`minX == W - maxX`).
+        public let bottomBarLeading: Double
+        public let bottomBarTrailing: Double
+        /// Bottom physical margin for `bottomBarSurface` from `view.bottomAnchor`.
+        public let bottomBarBottom: Double
+
+        public init(
+            mode: DuoPlayerHudLayoutMode,
+            topPrimaryRowCenterY: Double,
+            topHudLeading: Double,
+            topHudTrailing: Double,
+            usesRightVerticalCapsuleAndAi: Bool,
+            rightVerticalAxisFromTrailing: Double,
+            rightVerticalTopClearance: Double,
+            rightVerticalCapsuleWidth: Double,
+            usesMergedTopRightMoreButton: Bool,
+            backButtonDockedVerticallyWithLock: Bool,
+            detachedTitleLeading: Double,
+            leftEdgeButtonLeading: Double,
+            rightEdgeButtonTrailing: Double,
+            symmetricSidePairTopCenterY: Double,
+            symmetricSidePairBottomCenterY: Double,
+            bottomBarLeading: Double,
+            bottomBarTrailing: Double,
+            bottomBarBottom: Double
+        ) {
+            self.mode = mode
+            self.topPrimaryRowCenterY = topPrimaryRowCenterY
+            self.topHudLeading = topHudLeading
+            self.topHudTrailing = topHudTrailing
+            self.usesRightVerticalCapsuleAndAi = usesRightVerticalCapsuleAndAi
+            self.rightVerticalAxisFromTrailing = rightVerticalAxisFromTrailing
+            self.rightVerticalTopClearance = rightVerticalTopClearance
+            self.rightVerticalCapsuleWidth = rightVerticalCapsuleWidth
+            self.usesMergedTopRightMoreButton = usesMergedTopRightMoreButton
+            self.backButtonDockedVerticallyWithLock = backButtonDockedVerticallyWithLock
+            self.detachedTitleLeading = detachedTitleLeading
+            self.leftEdgeButtonLeading = leftEdgeButtonLeading
+            self.rightEdgeButtonTrailing = rightEdgeButtonTrailing
+            self.symmetricSidePairTopCenterY = symmetricSidePairTopCenterY
+            self.symmetricSidePairBottomCenterY = symmetricSidePairBottomCenterY
+            self.bottomBarLeading = bottomBarLeading
+            self.bottomBarTrailing = bottomBarTrailing
+            self.bottomBarBottom = bottomBarBottom
+        }
+    }
+
+    /// Computes calibrated Duo fullscreen player HUD coordinates across all 4 Duo player postures (Requirements 3, 4, 5).
+    public static func duoPlayerHudLayout(
+        for metrics: DuoPostureMetrics,
+        boundsWidth: Double,
+        boundsHeight: Double,
+        safeAreaBottom: Double = 0.0
+    ) -> DuoPlayerHudLayoutSpec {
+        let w = max(1.0, boundsWidth.isFinite ? boundsWidth : metrics.bounds.width)
+        let h = max(1.0, boundsHeight.isFinite ? boundsHeight : metrics.bounds.height)
+        let safeBottom = max(0.0, safeAreaBottom.isFinite ? safeAreaBottom : 0.0)
+        let header = metrics.statusHeaderGeometry
+        let bottomPad = max(safeBottom + 10.0, 14.0)
+
+        switch metrics.posture {
+        case .duoInnerLandscape, .duoOuterCompact:
+            // Req #3 & #4a: Right-edge vertical 3-button capsule + AI button aligned with 48pt Wi-Fi/time axis;
+            // top-left Back + Title aligned to 48pt system time; elongated bottom progress toolbar with equal left/right margins.
+            let isOuter = (metrics.posture == .duoOuterCompact)
+            let row1CenterY = max(header.rowCenterY > 0.0 ? header.rowCenterY : duoInnerLandscapeRow1CenterY, 48.0)
+            let rightAxis = verticalDockCenterAxisFromEdge // 48.0pt
+            let defaultRailTop = isOuter ? duoOuterPortraitDockTopClearance : duoInnerLandscapeDockTopClearance
+            let railTop = max(header.verticalRailTopClearance, defaultRailTop)
+            let symmetricBottomMargin = 20.0
+            let effectiveBottomPad: Double = {
+                if header.hasBottomRightCameraAvoidance && !header.bottomEdgeOcclusionUnionRect.isEmpty {
+                    return max(bottomPad, max(0.0, h - header.bottomEdgeOcclusionUnionRect.minY) + 10.0)
+                }
+                return bottomPad
+            }()
+            return DuoPlayerHudLayoutSpec(
+                mode: .duoRightVerticalAxis,
+                topPrimaryRowCenterY: row1CenterY,
+                topHudLeading: 20.0,
+                topHudTrailing: 88.0,
+                usesRightVerticalCapsuleAndAi: true,
+                rightVerticalAxisFromTrailing: rightAxis,
+                rightVerticalTopClearance: railTop,
+                rightVerticalCapsuleWidth: 52.0,
+                usesMergedTopRightMoreButton: false,
+                backButtonDockedVerticallyWithLock: false,
+                detachedTitleLeading: 20.0,
+                leftEdgeButtonLeading: 20.0,
+                rightEdgeButtonTrailing: max(4.0, rightAxis - 22.0),
+                symmetricSidePairTopCenterY: 0.0,
+                symmetricSidePairBottomCenterY: 0.0,
+                bottomBarLeading: symmetricBottomMargin,
+                bottomBarTrailing: symmetricBottomMargin,
+                bottomBarBottom: effectiveBottomPad
+            )
+
+        case .duoOuterLandscape:
+            let corner = outerLandscapeCameraCorner(for: metrics)
+            if corner == .topLeft {
+                // Req #5: Camera at top-left -> Back + Lock stacked vertically hugging left edge (16pt);
+                // Top-right 3 buttons fused into 1 More button stacked vertically with AI hugging right edge (16pt)
+                // at exact matching Y coordinates; bottom progress bar elongated with equal 20pt left/right margins.
+                let topOcc = !metrics.topRightCameraReservedRect.isEmpty
+                    ? metrics.topRightCameraReservedRect
+                    : header.topEdgeOcclusionUnionRect
+                let topCameraBottom = (!topOcc.isEmpty && topOcc.maxY <= h * 0.45) ? topOcc.maxY : 58.0
+                let topCameraRight = (!topOcc.isEmpty && topOcc.maxX <= w * 0.45) ? topOcc.maxX : 76.0
+                let pairSpan = 58.0 // 44pt button + 14pt spacing
+                let minTopCenterY = max(topCameraBottom + 12.0 + 22.0, 96.0)
+                let idealMidY = max(h * 0.44, minTopCenterY + pairSpan * 0.5)
+                let maxBottomCenterY = max(minTopCenterY + pairSpan, h - bottomPad - 116.0 - 22.0)
+                let topPairCenterY = min(max(minTopCenterY, idealMidY - pairSpan * 0.5), max(minTopCenterY, maxBottomCenterY - pairSpan))
+                let bottomPairCenterY = topPairCenterY + pairSpan
+                let titleLead = max(duoOuterLandscapeTopRightAvoidance, topCameraRight + 12.0)
+
+                return DuoPlayerHudLayoutSpec(
+                    mode: .duoOuterLandscapeTopLeftCamera,
+                    topPrimaryRowCenterY: max(header.rowCenterY > 0.0 ? header.rowCenterY : duoOuterLandscapeRow1CenterY, 40.0),
+                    topHudLeading: titleLead,
+                    topHudTrailing: 20.0,
+                    usesRightVerticalCapsuleAndAi: false,
+                    rightVerticalAxisFromTrailing: 38.0,
+                    rightVerticalTopClearance: 0.0,
+                    rightVerticalCapsuleWidth: 44.0,
+                    usesMergedTopRightMoreButton: true,
+                    backButtonDockedVerticallyWithLock: true,
+                    detachedTitleLeading: titleLead,
+                    leftEdgeButtonLeading: 16.0,
+                    rightEdgeButtonTrailing: 16.0,
+                    symmetricSidePairTopCenterY: topPairCenterY,
+                    symmetricSidePairBottomCenterY: bottomPairCenterY,
+                    bottomBarLeading: 20.0,
+                    bottomBarTrailing: 20.0,
+                    bottomBarBottom: bottomPad
+                )
+            } else {
+                // Req #4b: Camera at bottom-right -> shorter progress bar clearing bottom-right camera with EQUAL
+                // left & right margins; top-right buttons & AI button shifted RIGHT (20pt physical trailing) to
+                // match left Back & Lock buttons (20pt physical leading) symmetrically!
+                let bottomOcc = !metrics.bottomEdgeCameraReservedRect.isEmpty
+                    ? metrics.bottomEdgeCameraReservedRect
+                    : header.bottomEdgeOcclusionUnionRect
+                let cameraSideClearance: Double = {
+                    if !bottomOcc.isEmpty && bottomOcc.minX > w * 0.5 {
+                        return max(88.0, min(140.0, (w - bottomOcc.minX) + 12.0))
+                    }
+                    return 88.0
+                }()
+                // Ensure progress bar stays comfortably usable even on narrower screens
+                let clampedSymmetricBottomMargin = min(cameraSideClearance, max(64.0, (w - 360.0) * 0.5))
+                let row1CenterY = max(header.rowCenterY > 0.0 ? header.rowCenterY : duoOuterLandscapeRow1CenterY, 40.0)
+                return DuoPlayerHudLayoutSpec(
+                    mode: .duoOuterLandscapeBottomRightCamera,
+                    topPrimaryRowCenterY: row1CenterY,
+                    topHudLeading: 20.0,
+                    topHudTrailing: 20.0,
+                    usesRightVerticalCapsuleAndAi: false,
+                    rightVerticalAxisFromTrailing: 42.0,
+                    rightVerticalTopClearance: 0.0,
+                    rightVerticalCapsuleWidth: 0.0,
+                    usesMergedTopRightMoreButton: false,
+                    backButtonDockedVerticallyWithLock: false,
+                    detachedTitleLeading: 20.0,
+                    leftEdgeButtonLeading: 20.0,
+                    rightEdgeButtonTrailing: 20.0,
+                    symmetricSidePairTopCenterY: 0.0,
+                    symmetricSidePairBottomCenterY: 0.0,
+                    bottomBarLeading: clampedSymmetricBottomMargin,
+                    bottomBarTrailing: clampedSymmetricBottomMargin,
+                    bottomBarBottom: bottomPad
+                )
+            }
+
+        default:
+            return DuoPlayerHudLayoutSpec(
+                mode: .standard,
+                topPrimaryRowCenterY: 0.0,
+                topHudLeading: 14.0,
+                topHudTrailing: 14.0,
+                usesRightVerticalCapsuleAndAi: false,
+                rightVerticalAxisFromTrailing: 0.0,
+                rightVerticalTopClearance: 0.0,
+                rightVerticalCapsuleWidth: 0.0,
+                usesMergedTopRightMoreButton: false,
+                backButtonDockedVerticallyWithLock: false,
+                detachedTitleLeading: 14.0,
+                leftEdgeButtonLeading: 16.0,
+                rightEdgeButtonTrailing: 16.0,
+                symmetricSidePairTopCenterY: 0.0,
+                symmetricSidePairBottomCenterY: 0.0,
+                bottomBarLeading: 14.0,
+                bottomBarTrailing: 14.0,
+                bottomBarBottom: bottomPad
+            )
+        }
+    }
+
+    /// Requirement #6: Folded outer landscape Detail layout when the 3-button vertical action rail sits on the
+    /// leading (left) edge (`camera top-left` / `verticalBarEdge == .leading`):
+    /// - Aligns `<` back button directly onto the left `48pt` rail vertical axis beneath the top-left camera & above the 3-button rail.
+    /// - Shifts all lower detail content rightward to cleanly clear the left vertical buttons.
+    public struct DuoDetailOuterLandscapeLayoutSpec: Equatable, Hashable, Sendable {
+        public let alignsBackButtonWithLeftRail: Bool
+        public let backButtonSize: Double
+        public let backButtonLeading: Double
+        public let backButtonCenterY: Double
+        public let verticalRailTopY: Double
+        public let lowerContentLeadingMargin: Double
+        public let lowerContentTrailingMargin: Double
+
+        public init(
+            alignsBackButtonWithLeftRail: Bool,
+            backButtonSize: Double,
+            backButtonLeading: Double,
+            backButtonCenterY: Double,
+            verticalRailTopY: Double,
+            lowerContentLeadingMargin: Double,
+            lowerContentTrailingMargin: Double
+        ) {
+            self.alignsBackButtonWithLeftRail = alignsBackButtonWithLeftRail
+            self.backButtonSize = backButtonSize
+            self.backButtonLeading = backButtonLeading
+            self.backButtonCenterY = backButtonCenterY
+            self.verticalRailTopY = verticalRailTopY
+            self.lowerContentLeadingMargin = lowerContentLeadingMargin
+            self.lowerContentTrailingMargin = lowerContentTrailingMargin
+        }
+    }
+
+    public static func duoDetailOuterLandscapeLayout(
+        for metrics: DuoPostureMetrics,
+        baseMargin: Double = 16.0
+    ) -> DuoDetailOuterLandscapeLayoutSpec {
+        let header = metrics.statusHeaderGeometry
+        guard metrics.posture == .duoOuterLandscape,
+              outerLandscapeCameraCorner(for: metrics) == .topLeft
+        else {
+            return DuoDetailOuterLandscapeLayoutSpec(
+                alignsBackButtonWithLeftRail: false,
+                backButtonSize: header.leadingBackButtonSize,
+                backButtonLeading: max(20.0, header.topRowLeadingAvoidance),
+                backButtonCenterY: header.rowCenterY > 0.0 ? header.rowCenterY : duoOuterLandscapeRow1CenterY,
+                verticalRailTopY: header.verticalRailTopClearance,
+                lowerContentLeadingMargin: baseMargin,
+                lowerContentTrailingMargin: baseMargin
+            )
+        }
+
+        let railW = header.verticalRailWidth > 0.0 ? header.verticalRailWidth : compactOuterLandscapeVerticalDockWidth
+        let railEdgeOffset = header.verticalRailEdgeOffset > 0.0 ? header.verticalRailEdgeOffset : compactOuterLandscapeVerticalDockEdgeMargin
+        let railCenterAxis = railEdgeOffset + railW * 0.5 // 48.0pt
+        let backSize = 44.0
+        let backLeading = max(4.0, railCenterAxis - backSize * 0.5) // 26.0pt -> midX == 48.0pt!
+
+        let topOcc = !metrics.topRightCameraReservedRect.isEmpty
+            ? metrics.topRightCameraReservedRect
+            : header.topEdgeOcclusionUnionRect
+        let cameraBottomY = (!topOcc.isEmpty && topOcc.maxY <= max(metrics.bounds.height * 0.45, 160.0))
+            ? topOcc.maxY
+            : 60.0
+        let backTopY = max(cameraBottomY + 10.0, 72.0)
+        let backCenterY = backTopY + backSize * 0.5
+        let railTopY = backTopY + backSize + 10.0
+        let lowerLeading = max(baseMargin, railEdgeOffset + railW + 14.0) // 22 + 52 + 14 = 88.0pt
+
+        return DuoDetailOuterLandscapeLayoutSpec(
+            alignsBackButtonWithLeftRail: true,
+            backButtonSize: backSize,
+            backButtonLeading: backLeading,
+            backButtonCenterY: backCenterY,
+            verticalRailTopY: railTopY,
+            lowerContentLeadingMargin: lowerLeading,
+            lowerContentTrailingMargin: baseMargin
+        )
+    }
+
+    /// Requirement #7: Folded outer landscape (`SplitMiniPlayerViewController`) left/right dual-column split math:
+    /// - Left column (`52%`): 16:9 mini-player stage (flush `x=0, y=0`, ZERO camera avoidance when camera is top-left)
+    ///   + scrollable title & synopsis.
+    /// - Right column (`48%`): route card (depot/source/line) + resource info bar + episodes selector.
+    /// - When camera is top-left, back button moves directly below the top-left camera on the left edge.
+    public struct DuoMiniPlayerOuterLandscapeLayoutSpec: Equatable, Hashable, Sendable {
+        public let usesDualColumnSplit: Bool
+        public let cameraCorner: DuoOuterLandscapeCameraCorner
+        public let leftColumnWidth: Double
+        public let rightColumnWidth: Double
+        public let miniStageHeight: Double
+        public let miniStageAvoidsTopLeftCamera: Bool
+        public let backButtonLeading: Double
+        public let backButtonCenterY: Double
+        public let backButtonSize: Double
+        public let rightDrawerBottomExtraInset: Double
+
+        public init(
+            usesDualColumnSplit: Bool,
+            cameraCorner: DuoOuterLandscapeCameraCorner,
+            leftColumnWidth: Double,
+            rightColumnWidth: Double,
+            miniStageHeight: Double,
+            miniStageAvoidsTopLeftCamera: Bool,
+            backButtonLeading: Double,
+            backButtonCenterY: Double,
+            backButtonSize: Double,
+            rightDrawerBottomExtraInset: Double
+        ) {
+            self.usesDualColumnSplit = usesDualColumnSplit
+            self.cameraCorner = cameraCorner
+            self.leftColumnWidth = leftColumnWidth
+            self.rightColumnWidth = rightColumnWidth
+            self.miniStageHeight = miniStageHeight
+            self.miniStageAvoidsTopLeftCamera = miniStageAvoidsTopLeftCamera
+            self.backButtonLeading = backButtonLeading
+            self.backButtonCenterY = backButtonCenterY
+            self.backButtonSize = backButtonSize
+            self.rightDrawerBottomExtraInset = rightDrawerBottomExtraInset
+        }
+    }
+
+    public static func duoMiniPlayerOuterLandscapeLayout(
+        for metrics: DuoPostureMetrics,
+        boundsWidth: Double,
+        boundsHeight: Double
+    ) -> DuoMiniPlayerOuterLandscapeLayoutSpec {
+        let w = max(1.0, boundsWidth.isFinite ? boundsWidth : metrics.bounds.width)
+        let h = max(1.0, boundsHeight.isFinite ? boundsHeight : metrics.bounds.height)
+        let corner = outerLandscapeCameraCorner(for: metrics)
+
+        guard metrics.posture == .duoOuterLandscape, w >= 540.0 else {
+            return DuoMiniPlayerOuterLandscapeLayoutSpec(
+                usesDualColumnSplit: false,
+                cameraCorner: corner,
+                leftColumnWidth: w,
+                rightColumnWidth: 0.0,
+                miniStageHeight: min(max((h * 0.42).rounded(), 148.0), 184.0),
+                miniStageAvoidsTopLeftCamera: false,
+                backButtonLeading: 16.0,
+                backButtonCenterY: 40.0,
+                backButtonSize: 40.0,
+                rightDrawerBottomExtraInset: 0.0
+            )
+        }
+
+        let leftW = floor(w * 0.52)
+        let rightW = max(220.0, w - leftW)
+        let ideal16x9H = (leftW * 9.0 / 16.0).rounded()
+        let stageH = min(max(ideal16x9H, 172.0), (h * 0.48).rounded())
+        let backSize = 38.0
+
+        if corner == .topLeft {
+            let topOcc = !metrics.topRightCameraReservedRect.isEmpty
+                ? metrics.topRightCameraReservedRect
+                : metrics.statusHeaderGeometry.topEdgeOcclusionUnionRect
+            let cameraBottomY = (!topOcc.isEmpty && topOcc.maxY <= h * 0.45) ? topOcc.maxY : 56.0
+            let rawBackCenterY = cameraBottomY + 8.0 + backSize * 0.5
+            // Keep back button safely above the bottom mini-player controls bar (height 34 + 10 bottom + 10 gap = 54pt)
+            let clampedBackCenterY = min(rawBackCenterY, max(68.0, stageH - 54.0))
+            return DuoMiniPlayerOuterLandscapeLayoutSpec(
+                usesDualColumnSplit: true,
+                cameraCorner: .topLeft,
+                leftColumnWidth: leftW,
+                rightColumnWidth: rightW,
+                miniStageHeight: stageH,
+                miniStageAvoidsTopLeftCamera: false,
+                backButtonLeading: 14.0,
+                backButtonCenterY: clampedBackCenterY,
+                backButtonSize: backSize,
+                rightDrawerBottomExtraInset: 0.0
+            )
+        } else {
+            let bottomExtra = max(metrics.statusHeaderGeometry.verticalRailBottomClearance, 88.0)
+            return DuoMiniPlayerOuterLandscapeLayoutSpec(
+                usesDualColumnSplit: true,
+                cameraCorner: .bottomRight,
+                leftColumnWidth: leftW,
+                rightColumnWidth: rightW,
+                miniStageHeight: stageH,
+                miniStageAvoidsTopLeftCamera: false,
+                backButtonLeading: 14.0,
+                backButtonCenterY: 34.0,
+                backButtonSize: backSize,
+                rightDrawerBottomExtraInset: bottomExtra
+            )
+        }
+    }
 }
+

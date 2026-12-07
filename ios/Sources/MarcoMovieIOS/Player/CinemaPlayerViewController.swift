@@ -233,6 +233,9 @@ public final class CinemaPlayerViewController: UIViewController,
     private var loadedPosterImage: UIImage?
     private var playerClearLogoPosition: PlayerClearLogoPosition = .topLeft
     private var playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode = .fadeWithHud
+    private var playerClearLogoScale: Double = 1.0
+    private var playerClearLogoOffsetX: Double = 0.0
+    private var playerClearLogoOffsetY: Double = 0.0
     private var resolvedPlayerClearLogoImage: UIImage?
     private var playerClearLogoFetchTask: Task<Void, Never>?
 
@@ -254,10 +257,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private var isHudVisible = true
     private var isScreenLocked = false
+    private var isClearLogoAdjustPanelVisible = false
     private var hudAutoHideWorkItem: DispatchWorkItem?
     private var activePresentedMenuCount: Int = 0
     private var isHudAutoHideSuspended: Bool {
-        presentedViewController != nil || activePresentedMenuCount > 0
+        presentedViewController != nil || activePresentedMenuCount > 0 || isClearLogoAdjustPanelVisible
     }
     private var hasBoundStaticLazyMenus: Bool = false
 
@@ -351,20 +355,61 @@ public final class CinemaPlayerViewController: UIViewController,
     private var topHudTopConstraint: NSLayoutConstraint?
     private var topHudLeadingConstraint: NSLayoutConstraint?
     private var topHudTrailingConstraint: NSLayoutConstraint?
+    private var topHudPhysicalTopConstraint: NSLayoutConstraint?
+    private var topHudPhysicalLeadingConstraint: NSLayoutConstraint?
+    private var topHudPhysicalTrailingConstraint: NSLayoutConstraint?
     private var specBadgeTopConstraint: NSLayoutConstraint?
     private var topTitleBookMaxTrailingConstraint: NSLayoutConstraint?
     private var specBadgeBookMaxTrailingConstraint: NSLayoutConstraint?
+    private var backInTopRowLeadingConstraint: NSLayoutConstraint?
+    private var backInTopRowCenterYConstraint: NSLayoutConstraint?
+    private var backDetachedLeadingConstraint: NSLayoutConstraint?
+    private var backDetachedCenterYConstraint: NSLayoutConstraint?
+    private var backWidthConstraint: NSLayoutConstraint?
+    private var backHeightConstraint: NSLayoutConstraint?
+    private var topTitleAttachedLeadingConstraint: NSLayoutConstraint?
+    private var topTitleDetachedLeadingConstraint: NSLayoutConstraint?
+    private var topTitleTrailingToCapsuleConstraint: NSLayoutConstraint?
+    private var topTitleTrailingToRowConstraint: NSLayoutConstraint?
+    private var topRightHorizontalConstraints: [NSLayoutConstraint] = []
+    private var topRightVerticalConstraints: [NSLayoutConstraint] = []
+    private var topRightVerticalCenterXConstraint: NSLayoutConstraint?
+    private var topRightVerticalTopConstraint: NSLayoutConstraint?
+    private var topRightVerticalWidthConstraint: NSLayoutConstraint?
     private var centerTransportDefaultCenterYConstraint: NSLayoutConstraint?
     private var centerTransportTabletopCenterYConstraint: NSLayoutConstraint?
+    private var lockSafeLeadingConstraint: NSLayoutConstraint?
+    private var lockPhysicalLeadingConstraint: NSLayoutConstraint?
     private var lockDefaultCenterYConstraint: NSLayoutConstraint?
     private var lockTabletopCenterYConstraint: NSLayoutConstraint?
+    private var lockSymmetricPairCenterYConstraint: NSLayoutConstraint?
+    private var aiSafeTrailingConstraint: NSLayoutConstraint?
+    private var aiPhysicalTrailingConstraint: NSLayoutConstraint?
+    private var aiRightVerticalAxisCenterXConstraint: NSLayoutConstraint?
+    private var aiDefaultCenterYToLockConstraint: NSLayoutConstraint?
+    private var aiBelowRightVerticalCapsuleTopConstraint: NSLayoutConstraint?
+    private var mergedTopRightTrailingConstraint: NSLayoutConstraint?
+    private var mergedTopRightCenterYConstraint: NSLayoutConstraint?
+    private var activeDuoHudMode: DuoPostureLayoutMath.DuoPlayerHudLayoutMode = .standard
     private var gestureHudDefaultCenterYConstraint: NSLayoutConstraint?
     private var gestureHudTabletopCenterYConstraint: NSLayoutConstraint?
     private let bottomBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 22, isInteractive: true)
     private var bottomBarLeadingConstraint: NSLayoutConstraint?
     private var bottomBarTrailingConstraint: NSLayoutConstraint?
     private var bottomBarBottomConstraint: NSLayoutConstraint?
+    private var bottomBarPhysicalLeadingConstraint: NSLayoutConstraint?
+    private var bottomBarPhysicalTrailingConstraint: NSLayoutConstraint?
+    private var bottomBarPhysicalBottomConstraint: NSLayoutConstraint?
     private var bottomBarTabletopMinTopConstraint: NSLayoutConstraint?
+
+    // ClearLogo Live Fine-Tuning Floating Panel (Req #2: size slider + manual X/Y offset fine-tuning)
+    private let clearLogoAdjustPanel = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
+    private let clearLogoScaleSlider = UISlider()
+    private let clearLogoScaleValueLabel = UILabel()
+    private let clearLogoOffsetXSlider = UISlider()
+    private let clearLogoOffsetXValueLabel = UILabel()
+    private let clearLogoOffsetYSlider = UISlider()
+    private let clearLogoOffsetYValueLabel = UILabel()
 
     // Duo Tabletop Inline Compact Cascading Route & Episode Selector Deck (strictly inside bottomDeckPaneRect)
     private let duoTabletopDeckAccessoryBar = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
@@ -394,6 +439,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private let topDownloadButton = CinemaHudButton(symbolName: "arrow.down.circle", pointSize: 15, diameter: 34)
     private let topFavoriteButton = CinemaHudButton(symbolName: "heart", pointSize: 15, diameter: 34)
     private let topCastButton = CinemaHudButton(symbolName: "tv.and.hifispeaker.fill", pointSize: 15, diameter: 34)
+    // Req #5: Folded outer landscape top-left camera merged right-edge More button (fuses Download / Favorite / Cast)
+    private let mergedTopRightMoreButton = CinemaHudButton(symbolName: "ellipsis", pointSize: 16, diameter: 44)
 
     // Row 2: High-contrast Decoded Spec Badge Bar
     private let specBadgeScrollView = UIScrollView()
@@ -624,6 +671,34 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public var clearLogoOverlayImageViewForTesting: UIImageView {
         clearLogoOverlayImageView
+    }
+
+    public var clearLogoAdjustPanelForTesting: UIView {
+        clearLogoAdjustPanel
+    }
+
+    public func openClearLogoAdjustPanelForTesting() {
+        presentClearLogoAdjustPanel()
+    }
+
+    public var mergedTopRightMoreButtonForTesting: UIButton {
+        mergedTopRightMoreButton
+    }
+
+    public var backButtonGlassForTesting: UIView {
+        backButtonGlass
+    }
+
+    public var topRightGlassCapsuleForTesting: UIView {
+        topRightGlassCapsule
+    }
+
+    public var bottomBarSurfaceForTesting: UIView {
+        bottomBarSurface
+    }
+
+    public var activeDuoHudModeForTesting: DuoPostureLayoutMath.DuoPlayerHudLayoutMode {
+        activeDuoHudMode
     }
 
     public func playerClearLogoMenuForTesting() -> UIMenu {
@@ -1023,6 +1098,9 @@ public final class CinemaPlayerViewController: UIViewController,
         alwaysShowClock = prefs.playerAlwaysShowClock
         playerClearLogoPosition = prefs.playerClearLogoPosition
         playerClearLogoVisibilityMode = prefs.playerClearLogoVisibilityMode
+        playerClearLogoScale = PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale)
+        playerClearLogoOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX)
+        playerClearLogoOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY)
 
         danmuSettings = storage.danmuSettings()
         danmakuView.applySettings(danmuSettings)
@@ -1457,7 +1535,8 @@ public final class CinemaPlayerViewController: UIViewController,
             && !isViewportLandscape
             && !snapshot.isPad
 
-        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)|\(isHudVisible)|\(isScreenLocked)"
+        let cameraCorner = DuoPostureLayoutMath.outerLandscapeCameraCorner(for: snapshot.metrics)
+        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.statusHeaderGeometry.verticalRailEdge.rawValue)|\(cameraCorner.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)|\(isHudVisible)|\(isScreenLocked)"
         if !force && signature == lastAppliedPortraitStageSignature {
             return
         }
@@ -1519,17 +1598,12 @@ public final class CinemaPlayerViewController: UIViewController,
             stageContainer.layer.borderColor = nil
         }
 
-        // HUD horizontal margins & compact top chrome adaptation across Duo Book / Inner / Tabletop / Compact.
+        // HUD horizontal margins & compact top chrome adaptation across Duo Book / Inner / Outer / Tabletop / Compact.
         let horizontalMargin: CGFloat = (isDuoDualCabin || isDuoTabletop)
             ? max(14.0, snapshot.horizontalContentMargin)
             : 14.0
-        topHudLeadingConstraint?.constant = horizontalMargin
-        topHudTrailingConstraint?.constant = -horizontalMargin
-        bottomBarLeadingConstraint?.constant = horizontalMargin
-        bottomBarTrailingConstraint?.constant = -horizontalMargin
         tabletopDeckLeadingConstraint?.constant = horizontalMargin
         tabletopDeckTrailingConstraint?.constant = -horizontalMargin
-        topHudTopConstraint?.constant = isDuoTabletop ? 4.0 : 8.0
         specBadgeTopConstraint?.constant = isDuoTabletop ? 3.0 : 6.0
 
         // V22 Book mode (`x = 455..495pt`): keep top-left title & spec badges strictly inside left pane (`<= 443pt`)
@@ -1549,6 +1623,7 @@ public final class CinemaPlayerViewController: UIViewController,
             specBadgeBookMaxTrailingConstraint?.isActive = false
         }
 
+        var tabletopLowerDeckCenterY: CGFloat = 620.0
         // Dedicated bottom touch control console in Tabletop Mode (`top >= hingeOcclusionRect.maxY + 12`, ZERO controls in 455..495pt).
         if isDuoTabletop {
             let deckMinTop = max(snapshot.hingeOcclusionRect.maxY, snapshot.bottomDeckPaneRect.minY) + 12.0
@@ -1560,7 +1635,6 @@ public final class CinemaPlayerViewController: UIViewController,
             let belowAccessoryMinTop = deckMinTop + accessoryBarHeight + 8.0
             bottomBarTabletopMinTopConstraint?.constant = belowAccessoryMinTop
             bottomBarTabletopMinTopConstraint?.isActive = true
-            bottomBarBottomConstraint?.constant = -12.0
 
             let deckBottom = effectiveSize.height - safeBottom - 12.0
             let estimatedBottomBarH: CGFloat = 104.0
@@ -1570,16 +1644,12 @@ public final class CinemaPlayerViewController: UIViewController,
             let lowerDeckCenterY = transportZoneHeight >= 58.0
                 ? (transportZoneTop + transportZoneHeight * 0.5)
                 : (transportZoneTop + 28.0)
+            tabletopLowerDeckCenterY = lowerDeckCenterY
 
             centerTransportDefaultCenterYConstraint?.isActive = false
             centerTransportTabletopCenterYConstraint?.constant = lowerDeckCenterY
             centerTransportTabletopCenterYConstraint?.isActive = true
             centerTransportStack.isHidden = transportZoneHeight < 58.0
-
-            // Move lockToggleButton (and aiFloatingButton which tracks its centerY) cleanly into lower console below 495pt.
-            lockDefaultCenterYConstraint?.isActive = false
-            lockTabletopCenterYConstraint?.constant = lowerDeckCenterY
-            lockTabletopCenterYConstraint?.isActive = true
 
             // Keep gestureHudSurface centered on upper 16:9 stage (strictly <= 455pt, never overlapping crease).
             gestureHudDefaultCenterYConstraint?.isActive = false
@@ -1587,16 +1657,26 @@ public final class CinemaPlayerViewController: UIViewController,
         } else {
             duoTabletopDeckAccessoryBar.isHidden = true
             bottomBarTabletopMinTopConstraint?.isActive = false
-            bottomBarBottomConstraint?.constant = -10.0
             centerTransportTabletopCenterYConstraint?.isActive = false
             centerTransportDefaultCenterYConstraint?.isActive = true
             centerTransportStack.isHidden = false
 
-            lockTabletopCenterYConstraint?.isActive = false
-            lockDefaultCenterYConstraint?.isActive = true
             gestureHudTabletopCenterYConstraint?.isActive = false
             gestureHudDefaultCenterYConstraint?.isActive = true
         }
+
+        let hudSpec = DuoPostureLayoutMath.duoPlayerHudLayout(
+            for: snapshot.metrics,
+            boundsWidth: Double(effectiveSize.width),
+            boundsHeight: Double(effectiveSize.height),
+            safeAreaBottom: Double(safeBottom)
+        )
+        applyDuoPlayerHudLayout(
+            hudSpec,
+            isDuoTabletop: isDuoTabletop,
+            horizontalMargin: horizontalMargin,
+            tabletopLowerDeckCenterY: tabletopLowerDeckCenterY
+        )
 
         // Hinge-safe error recovery card positioning in Duo Dual-Cabin (trailing pane) and Duo Tabletop (bottom deck).
         if isDuoDualCabin {
@@ -1621,6 +1701,230 @@ public final class CinemaPlayerViewController: UIViewController,
         )
         applyHudVisibilityStateForCurrentPosture()
         updatePlayerClearLogoLayout()
+    }
+
+    private func applyDuoPlayerHudLayout(
+        _ spec: DuoPostureLayoutMath.DuoPlayerHudLayoutSpec,
+        isDuoTabletop: Bool,
+        horizontalMargin: CGFloat,
+        tabletopLowerDeckCenterY: CGFloat
+    ) {
+        let effectiveMode: DuoPostureLayoutMath.DuoPlayerHudLayoutMode = isDuoTabletop ? .standard : spec.mode
+        activeDuoHudMode = effectiveMode
+
+        // 1. Deactivate mutually exclusive constraint sets before activating the active mode set
+        topHudTopConstraint?.isActive = false
+        topHudLeadingConstraint?.isActive = false
+        topHudTrailingConstraint?.isActive = false
+        topHudPhysicalTopConstraint?.isActive = false
+        topHudPhysicalLeadingConstraint?.isActive = false
+        topHudPhysicalTrailingConstraint?.isActive = false
+
+        backInTopRowLeadingConstraint?.isActive = false
+        backInTopRowCenterYConstraint?.isActive = false
+        backDetachedLeadingConstraint?.isActive = false
+        backDetachedCenterYConstraint?.isActive = false
+
+        topTitleAttachedLeadingConstraint?.isActive = false
+        topTitleDetachedLeadingConstraint?.isActive = false
+        topTitleTrailingToCapsuleConstraint?.isActive = false
+        topTitleTrailingToRowConstraint?.isActive = false
+
+        NSLayoutConstraint.deactivate(topRightHorizontalConstraints)
+        NSLayoutConstraint.deactivate(topRightVerticalConstraints)
+
+        lockSafeLeadingConstraint?.isActive = false
+        lockPhysicalLeadingConstraint?.isActive = false
+        lockDefaultCenterYConstraint?.isActive = false
+        lockTabletopCenterYConstraint?.isActive = false
+        lockSymmetricPairCenterYConstraint?.isActive = false
+
+        aiSafeTrailingConstraint?.isActive = false
+        aiPhysicalTrailingConstraint?.isActive = false
+        aiRightVerticalAxisCenterXConstraint?.isActive = false
+        aiDefaultCenterYToLockConstraint?.isActive = false
+        aiBelowRightVerticalCapsuleTopConstraint?.isActive = false
+
+        bottomBarLeadingConstraint?.isActive = false
+        bottomBarTrailingConstraint?.isActive = false
+        bottomBarBottomConstraint?.isActive = false
+        bottomBarPhysicalLeadingConstraint?.isActive = false
+        bottomBarPhysicalTrailingConstraint?.isActive = false
+        bottomBarPhysicalBottomConstraint?.isActive = false
+
+        switch effectiveMode {
+        case .standard:
+            topHudTopConstraint?.constant = isDuoTabletop ? 4.0 : 8.0
+            topHudLeadingConstraint?.constant = horizontalMargin
+            topHudTrailingConstraint?.constant = -horizontalMargin
+            topHudTopConstraint?.isActive = true
+            topHudLeadingConstraint?.isActive = true
+            topHudTrailingConstraint?.isActive = true
+
+            backWidthConstraint?.constant = 40.0
+            backHeightConstraint?.constant = 40.0
+            backButtonGlass.cornerRadius = 20.0
+            backInTopRowLeadingConstraint?.isActive = true
+            backInTopRowCenterYConstraint?.isActive = true
+
+            topTitleAttachedLeadingConstraint?.isActive = true
+            topTitleTrailingToCapsuleConstraint?.isActive = true
+
+            topRightControlsStack.axis = .horizontal
+            topRightControlsStack.spacing = isCompactHudWidth ? 3.0 : 6.0
+            topRightGlassCapsule.cornerRadius = 20.0
+            NSLayoutConstraint.activate(topRightHorizontalConstraints)
+
+            lockSafeLeadingConstraint?.isActive = true
+            if isDuoTabletop {
+                lockTabletopCenterYConstraint?.constant = tabletopLowerDeckCenterY
+                lockTabletopCenterYConstraint?.isActive = true
+            } else {
+                lockDefaultCenterYConstraint?.isActive = true
+            }
+
+            aiSafeTrailingConstraint?.isActive = true
+            aiDefaultCenterYToLockConstraint?.isActive = true
+
+            bottomBarLeadingConstraint?.constant = horizontalMargin
+            bottomBarTrailingConstraint?.constant = -horizontalMargin
+            bottomBarBottomConstraint?.constant = isDuoTabletop ? -12.0 : -10.0
+            bottomBarLeadingConstraint?.isActive = true
+            bottomBarTrailingConstraint?.isActive = true
+            bottomBarBottomConstraint?.isActive = true
+
+        case .duoRightVerticalAxis:
+            // Req #3 (Unfolded Inner Landscape) & Req #4a (Folded Outer Portrait):
+            // - Top-left back + title aligned with 48pt system time (`topPrimaryRow.centerY == spec.topPrimaryRowCenterY`)
+            // - Top-right 3-button capsule switched to vertical along right 48pt Wi-Fi/time axis + AI stacked directly below
+            // - Bottom progress bar elongated with equal physical left & right margins (`20pt / 20pt`)
+            topHudPhysicalTopConstraint?.constant = CGFloat(max(8.0, spec.topPrimaryRowCenterY - 20.0))
+            topHudPhysicalLeadingConstraint?.constant = CGFloat(spec.topHudLeading)
+            topHudPhysicalTrailingConstraint?.constant = -CGFloat(spec.topHudTrailing)
+            topHudPhysicalTopConstraint?.isActive = true
+            topHudPhysicalLeadingConstraint?.isActive = true
+            topHudPhysicalTrailingConstraint?.isActive = true
+
+            backWidthConstraint?.constant = 40.0
+            backHeightConstraint?.constant = 40.0
+            backButtonGlass.cornerRadius = 20.0
+            backInTopRowLeadingConstraint?.isActive = true
+            backInTopRowCenterYConstraint?.isActive = true
+
+            topTitleAttachedLeadingConstraint?.isActive = true
+            topTitleTrailingToRowConstraint?.isActive = true
+
+            topRightControlsStack.axis = .vertical
+            topRightControlsStack.spacing = 8.0
+            topRightGlassCapsule.cornerRadius = CGFloat(spec.rightVerticalCapsuleWidth * 0.5)
+            topRightVerticalCenterXConstraint?.constant = -CGFloat(spec.rightVerticalAxisFromTrailing)
+            topRightVerticalTopConstraint?.constant = CGFloat(spec.rightVerticalTopClearance)
+            topRightVerticalWidthConstraint?.constant = CGFloat(spec.rightVerticalCapsuleWidth)
+            NSLayoutConstraint.activate(topRightVerticalConstraints)
+
+            lockPhysicalLeadingConstraint?.constant = CGFloat(spec.leftEdgeButtonLeading)
+            lockPhysicalLeadingConstraint?.isActive = true
+            lockDefaultCenterYConstraint?.isActive = true
+
+            aiRightVerticalAxisCenterXConstraint?.constant = -CGFloat(spec.rightVerticalAxisFromTrailing)
+            aiRightVerticalAxisCenterXConstraint?.isActive = true
+            aiBelowRightVerticalCapsuleTopConstraint?.isActive = true
+
+            bottomBarPhysicalLeadingConstraint?.constant = CGFloat(spec.bottomBarLeading)
+            bottomBarPhysicalTrailingConstraint?.constant = -CGFloat(spec.bottomBarTrailing)
+            bottomBarPhysicalBottomConstraint?.constant = -CGFloat(spec.bottomBarBottom)
+            bottomBarPhysicalLeadingConstraint?.isActive = true
+            bottomBarPhysicalTrailingConstraint?.isActive = true
+            bottomBarPhysicalBottomConstraint?.isActive = true
+
+        case .duoOuterLandscapeBottomRightCamera:
+            // Req #4b (Folded Outer Landscape, camera bottom-right):
+            // - Progress bar shortened slightly to clear bottom-right camera with EQUAL left & right margins
+            // - Top-right 3-button capsule & AI shifted RIGHT (`20pt`) flush & symmetric with left Back & Lock (`20pt`)
+            topHudPhysicalTopConstraint?.constant = CGFloat(max(8.0, spec.topPrimaryRowCenterY - 20.0))
+            topHudPhysicalLeadingConstraint?.constant = CGFloat(spec.topHudLeading)
+            topHudPhysicalTrailingConstraint?.constant = -CGFloat(spec.topHudTrailing)
+            topHudPhysicalTopConstraint?.isActive = true
+            topHudPhysicalLeadingConstraint?.isActive = true
+            topHudPhysicalTrailingConstraint?.isActive = true
+
+            backWidthConstraint?.constant = 40.0
+            backHeightConstraint?.constant = 40.0
+            backButtonGlass.cornerRadius = 20.0
+            backInTopRowLeadingConstraint?.isActive = true
+            backInTopRowCenterYConstraint?.isActive = true
+
+            topTitleAttachedLeadingConstraint?.isActive = true
+            topTitleTrailingToCapsuleConstraint?.isActive = true
+
+            topRightControlsStack.axis = .horizontal
+            topRightControlsStack.spacing = isCompactHudWidth ? 3.0 : 6.0
+            topRightGlassCapsule.cornerRadius = 20.0
+            NSLayoutConstraint.activate(topRightHorizontalConstraints)
+
+            lockPhysicalLeadingConstraint?.constant = CGFloat(spec.leftEdgeButtonLeading)
+            lockPhysicalLeadingConstraint?.isActive = true
+            lockDefaultCenterYConstraint?.isActive = true
+
+            aiPhysicalTrailingConstraint?.constant = -CGFloat(spec.rightEdgeButtonTrailing)
+            aiPhysicalTrailingConstraint?.isActive = true
+            aiDefaultCenterYToLockConstraint?.isActive = true
+
+            bottomBarPhysicalLeadingConstraint?.constant = CGFloat(spec.bottomBarLeading)
+            bottomBarPhysicalTrailingConstraint?.constant = -CGFloat(spec.bottomBarTrailing)
+            bottomBarPhysicalBottomConstraint?.constant = -CGFloat(spec.bottomBarBottom)
+            bottomBarPhysicalLeadingConstraint?.isActive = true
+            bottomBarPhysicalTrailingConstraint?.isActive = true
+            bottomBarPhysicalBottomConstraint?.isActive = true
+
+        case .duoOuterLandscapeTopLeftCamera:
+            // Req #5 (Folded Outer Landscape, camera top-left):
+            // - Back button detached & stacked vertically above Lock hugging left edge (`16pt`)
+            // - Top-right 3 buttons fused into 1 circular More button stacked vertically above AI hugging right edge (`16pt`)
+            //   at identical Y coordinates (symmetric left/right pairs)
+            // - Bottom progress bar elongated with EQUAL physical left & right margins (`20pt / 20pt`)
+            topHudPhysicalTopConstraint?.constant = CGFloat(max(8.0, spec.topPrimaryRowCenterY - 20.0))
+            topHudPhysicalLeadingConstraint?.constant = CGFloat(spec.topHudLeading)
+            topHudPhysicalTrailingConstraint?.constant = -CGFloat(spec.topHudTrailing)
+            topHudPhysicalTopConstraint?.isActive = true
+            topHudPhysicalLeadingConstraint?.isActive = true
+            topHudPhysicalTrailingConstraint?.isActive = true
+
+            backWidthConstraint?.constant = 44.0
+            backHeightConstraint?.constant = 44.0
+            backButtonGlass.cornerRadius = 22.0
+            backDetachedLeadingConstraint?.constant = CGFloat(spec.leftEdgeButtonLeading)
+            backDetachedCenterYConstraint?.constant = CGFloat(spec.symmetricSidePairTopCenterY)
+            backDetachedLeadingConstraint?.isActive = true
+            backDetachedCenterYConstraint?.isActive = true
+
+            topTitleDetachedLeadingConstraint?.isActive = true
+            topTitleTrailingToRowConstraint?.isActive = true
+
+            // Keep hidden topRightGlassCapsule safely constrained in horizontal form to avoid layout ambiguity
+            topRightControlsStack.axis = .horizontal
+            topRightGlassCapsule.cornerRadius = 20.0
+            NSLayoutConstraint.activate(topRightHorizontalConstraints)
+
+            mergedTopRightTrailingConstraint?.constant = -CGFloat(spec.rightEdgeButtonTrailing)
+            mergedTopRightCenterYConstraint?.constant = CGFloat(spec.symmetricSidePairTopCenterY)
+
+            lockPhysicalLeadingConstraint?.constant = CGFloat(spec.leftEdgeButtonLeading)
+            lockPhysicalLeadingConstraint?.isActive = true
+            lockSymmetricPairCenterYConstraint?.constant = CGFloat(spec.symmetricSidePairBottomCenterY)
+            lockSymmetricPairCenterYConstraint?.isActive = true
+
+            aiPhysicalTrailingConstraint?.constant = -CGFloat(spec.rightEdgeButtonTrailing)
+            aiPhysicalTrailingConstraint?.isActive = true
+            aiDefaultCenterYToLockConstraint?.isActive = true
+
+            bottomBarPhysicalLeadingConstraint?.constant = CGFloat(spec.bottomBarLeading)
+            bottomBarPhysicalTrailingConstraint?.constant = -CGFloat(spec.bottomBarTrailing)
+            bottomBarPhysicalBottomConstraint?.constant = -CGFloat(spec.bottomBarBottom)
+            bottomBarPhysicalLeadingConstraint?.isActive = true
+            bottomBarPhysicalTrailingConstraint?.isActive = true
+            bottomBarPhysicalBottomConstraint?.isActive = true
+        }
     }
 
     private func reparentSubtitleAndDanmakuForPresentationMode(
@@ -1927,9 +2231,10 @@ public final class CinemaPlayerViewController: UIViewController,
         topPrimaryRow.backgroundColor = .clear
         topHudContainer.addSubview(topPrimaryRow)
 
-        // Row 1 Left: standalone circular 40x40 Liquid Glass Back button
+        // Row 1 Left: standalone circular Liquid Glass Back button (hosted in `hudContainerView` so Req #5 can
+        // detach and stack it vertically above `lockToggleButton` hugging the left edge without clipping).
         backButtonGlass.translatesAutoresizingMaskIntoConstraints = false
-        topPrimaryRow.addSubview(backButtonGlass)
+        hudContainerView.addSubview(backButtonGlass)
 
         closeButton.backgroundColor = .clear
         closeButton.accessibilityIdentifier = "marco.player.back_button"
@@ -1963,9 +2268,22 @@ public final class CinemaPlayerViewController: UIViewController,
         topPrimaryRow.addSubview(topTitleRowStack)
 
         // Row 1 Right: Liquid Glass Capsule with STRICTLY 3 buttons (Download / Favorite / Unified Cast)
+        // Hosted directly in `hudContainerView` so Req #3 & #4a can orient it vertically along the right 48pt axis.
         topRightGlassCapsule.translatesAutoresizingMaskIntoConstraints = false
         topRightGlassCapsule.accessibilityIdentifier = "marco.player.top_right_capsule"
-        topPrimaryRow.addSubview(topRightGlassCapsule)
+        hudContainerView.addSubview(topRightGlassCapsule)
+
+        // Req #5: Merged right-edge circular More button (fuses Download / Favorite / Cast) when camera is top-left on Duo Outer Landscape.
+        mergedTopRightMoreButton.translatesAutoresizingMaskIntoConstraints = false
+        mergedTopRightMoreButton.accessibilityIdentifier = "marco.player.merged_top_right_more_button"
+        mergedTopRightMoreButton.accessibilityLabel = "更多快捷操作"
+        mergedTopRightMoreButton.applyLiquidGlassCircleAppearance(isAccent: false)
+        mergedTopRightMoreButton.showsMenuAsPrimaryAction = true
+        mergedTopRightMoreButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
+        mergedTopRightMoreButton.onMenuWillEnd = { [weak self] in self?.handleHudMenuWillEnd() }
+        mergedTopRightMoreButton.isHidden = true
+        mergedTopRightMoreButton.alpha = 0.0
+        hudContainerView.addSubview(mergedTopRightMoreButton)
 
         topDownloadButton.backgroundColor = .clear
         topDownloadButton.accessibilityIdentifier = "marco.player.top.download"
@@ -2048,11 +2366,69 @@ public final class CinemaPlayerViewController: UIViewController,
         let topHudTop = topHudContainer.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 8)
         let topHudLeading = topHudContainer.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14)
         let topHudTrailing = topHudContainer.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14)
+        let topHudPhysTop = topHudContainer.topAnchor.constraint(equalTo: view.topAnchor, constant: 28)
+        let topHudPhysLeading = topHudContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
+        let topHudPhysTrailing = topHudContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -88)
         let specTop = specBadgeScrollView.topAnchor.constraint(equalTo: topPrimaryRow.bottomAnchor, constant: 6)
         topHudTopConstraint = topHudTop
         topHudLeadingConstraint = topHudLeading
         topHudTrailingConstraint = topHudTrailing
+        topHudPhysicalTopConstraint = topHudPhysTop
+        topHudPhysicalLeadingConstraint = topHudPhysLeading
+        topHudPhysicalTrailingConstraint = topHudPhysTrailing
         specBadgeTopConstraint = specTop
+
+        let backInRowLead = backButtonGlass.leadingAnchor.constraint(equalTo: topPrimaryRow.leadingAnchor)
+        let backInRowCY = backButtonGlass.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor)
+        let backDetachedLead = backButtonGlass.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16)
+        let backDetachedCY = backButtonGlass.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 160)
+        let backW = backButtonGlass.widthAnchor.constraint(equalToConstant: 40)
+        let backH = backButtonGlass.heightAnchor.constraint(equalToConstant: 40)
+        backInTopRowLeadingConstraint = backInRowLead
+        backInTopRowCenterYConstraint = backInRowCY
+        backDetachedLeadingConstraint = backDetachedLead
+        backDetachedCenterYConstraint = backDetachedCY
+        backWidthConstraint = backW
+        backHeightConstraint = backH
+
+        let titleAttachedLead = topTitleRowStack.leadingAnchor.constraint(equalTo: topPrimaryRow.leadingAnchor, constant: 50)
+        let titleDetachedLead = topTitleRowStack.leadingAnchor.constraint(equalTo: topPrimaryRow.leadingAnchor)
+        let titleTrailCapsule = topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: topRightGlassCapsule.leadingAnchor, constant: -10)
+        let titleTrailRow = topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: topPrimaryRow.trailingAnchor)
+        topTitleAttachedLeadingConstraint = titleAttachedLead
+        topTitleDetachedLeadingConstraint = titleDetachedLead
+        topTitleTrailingToCapsuleConstraint = titleTrailCapsule
+        topTitleTrailingToRowConstraint = titleTrailRow
+
+        let topRightHorizConstraints: [NSLayoutConstraint] = [
+            topRightGlassCapsule.trailingAnchor.constraint(equalTo: topPrimaryRow.trailingAnchor),
+            topRightGlassCapsule.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
+            topRightGlassCapsule.heightAnchor.constraint(equalToConstant: 40),
+            topRightControlsStack.leadingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.leadingAnchor, constant: 6),
+            topRightControlsStack.trailingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.trailingAnchor, constant: -6),
+            topRightControlsStack.centerYAnchor.constraint(equalTo: topRightGlassCapsule.contentView.centerYAnchor),
+        ]
+        topRightHorizontalConstraints = topRightHorizConstraints
+
+        let verticalCenterX = topRightGlassCapsule.centerXAnchor.constraint(equalTo: view.trailingAnchor, constant: -48)
+        let verticalTop = topRightGlassCapsule.topAnchor.constraint(equalTo: view.topAnchor, constant: 136)
+        let verticalWidth = topRightGlassCapsule.widthAnchor.constraint(equalToConstant: 52)
+        topRightVerticalCenterXConstraint = verticalCenterX
+        topRightVerticalTopConstraint = verticalTop
+        topRightVerticalWidthConstraint = verticalWidth
+        topRightVerticalConstraints = [
+            verticalCenterX,
+            verticalTop,
+            verticalWidth,
+            topRightControlsStack.topAnchor.constraint(equalTo: topRightGlassCapsule.contentView.topAnchor, constant: 8),
+            topRightControlsStack.bottomAnchor.constraint(equalTo: topRightGlassCapsule.contentView.bottomAnchor, constant: -8),
+            topRightControlsStack.centerXAnchor.constraint(equalTo: topRightGlassCapsule.contentView.centerXAnchor),
+        ]
+
+        let mergedTrailing = mergedTopRightMoreButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16)
+        let mergedCenterY = mergedTopRightMoreButton.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 160)
+        mergedTopRightTrailingConstraint = mergedTrailing
+        mergedTopRightCenterYConstraint = mergedCenterY
 
         let titleBookMax = topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: view.leadingAnchor, constant: 443.0)
         titleBookMax.priority = .required
@@ -2074,10 +2450,10 @@ public final class CinemaPlayerViewController: UIViewController,
             topPrimaryRow.trailingAnchor.constraint(equalTo: topHudContainer.trailingAnchor),
             topPrimaryRow.heightAnchor.constraint(equalToConstant: 40),
 
-            backButtonGlass.leadingAnchor.constraint(equalTo: topPrimaryRow.leadingAnchor),
-            backButtonGlass.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
-            backButtonGlass.widthAnchor.constraint(equalToConstant: 40),
-            backButtonGlass.heightAnchor.constraint(equalToConstant: 40),
+            backInRowLead,
+            backInRowCY,
+            backW,
+            backH,
 
             closeButton.centerXAnchor.constraint(equalTo: backButtonGlass.contentView.centerXAnchor),
             closeButton.centerYAnchor.constraint(equalTo: backButtonGlass.contentView.centerYAnchor),
@@ -2085,17 +2461,12 @@ public final class CinemaPlayerViewController: UIViewController,
             liveStationBadgeView.widthAnchor.constraint(equalToConstant: 28),
             liveStationBadgeView.heightAnchor.constraint(equalToConstant: 28),
 
-            topRightGlassCapsule.trailingAnchor.constraint(equalTo: topPrimaryRow.trailingAnchor),
-            topRightGlassCapsule.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
-            topRightGlassCapsule.heightAnchor.constraint(equalToConstant: 40),
-
-            topRightControlsStack.leadingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.leadingAnchor, constant: 6),
-            topRightControlsStack.trailingAnchor.constraint(equalTo: topRightGlassCapsule.contentView.trailingAnchor, constant: -6),
-            topRightControlsStack.centerYAnchor.constraint(equalTo: topRightGlassCapsule.contentView.centerYAnchor),
-
-            topTitleRowStack.leadingAnchor.constraint(equalTo: backButtonGlass.trailingAnchor, constant: 10),
-            topTitleRowStack.trailingAnchor.constraint(lessThanOrEqualTo: topRightGlassCapsule.leadingAnchor, constant: -10),
+            titleAttachedLead,
+            titleTrailCapsule,
             topTitleRowStack.centerYAnchor.constraint(equalTo: topPrimaryRow.centerYAnchor),
+
+            mergedTrailing,
+            mergedCenterY,
 
             specTop,
             specBadgeScrollView.leadingAnchor.constraint(equalTo: topTitleRowStack.leadingAnchor),
@@ -2108,7 +2479,7 @@ public final class CinemaPlayerViewController: UIViewController,
             specBadgeStackView.leadingAnchor.constraint(equalTo: specBadgeScrollView.contentLayoutGuide.leadingAnchor),
             specBadgeStackView.trailingAnchor.constraint(equalTo: specBadgeScrollView.contentLayoutGuide.trailingAnchor),
             specBadgeStackView.heightAnchor.constraint(equalTo: specBadgeScrollView.frameLayoutGuide.heightAnchor),
-        ])
+        ] + topRightHorizConstraints)
 
         updateSpecBadgesUI()
     }
@@ -2119,7 +2490,11 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         lastCompactHudLayout = isCompact
-        topRightControlsStack.spacing = isCompact ? 3 : 6
+        if activeDuoHudMode == .duoRightVerticalAxis {
+            topRightControlsStack.spacing = 8
+        } else {
+            topRightControlsStack.spacing = isCompact ? 3 : 6
+        }
         bottomActionsStack.spacing = isCompact ? 6 : 10
 
         for pill in vodToolbarButtonsById.values {
@@ -2174,17 +2549,24 @@ public final class CinemaPlayerViewController: UIViewController,
         lockToggleButton.applyLiquidGlassCircleAppearance(isAccent: false)
         lockToggleButton.addTarget(self, action: #selector(handleLockToggleTapped), for: .touchUpInside)
         view.addSubview(lockToggleButton)
+        let lockSafeLead = lockToggleButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16)
+        let lockPhysLead = lockToggleButton.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
         let lockDefaultCY = lockToggleButton.centerYAnchor.constraint(equalTo: stageContainer.centerYAnchor)
         let lockTabletopCY = lockToggleButton.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 620.0)
         lockTabletopCY.priority = UILayoutPriority(999)
+        let lockSymPairCY = lockToggleButton.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 218.0)
+        lockSafeLeadingConstraint = lockSafeLead
+        lockPhysicalLeadingConstraint = lockPhysLead
         lockDefaultCenterYConstraint = lockDefaultCY
         lockTabletopCenterYConstraint = lockTabletopCY
+        lockSymmetricPairCenterYConstraint = lockSymPairCY
         NSLayoutConstraint.activate([
-            lockToggleButton.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            lockSafeLead,
             lockDefaultCY,
         ])
 
-        // Right-side floating AI button: same 44pt circular liquid glass style, strictly aligned horizontally with lockToggleButton.
+        // Right-side floating AI button: same 44pt circular liquid glass style, strictly aligned horizontally with lockToggleButton
+        // on standard iPhone/iPad/Duo Outer Landscape, or coaxially beneath the vertical 3-button capsule on Duo Right Vertical Axis.
         aiFloatingButton.translatesAutoresizingMaskIntoConstraints = false
         aiFloatingButton.accessibilityIdentifier = "marco.player.ai_floating_button"
         aiFloatingButton.accessibilityLabel = "AI 观影与字幕精译"
@@ -2203,9 +2585,19 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         aiFloatingButton.isHidden = context.isLive
         view.addSubview(aiFloatingButton)
+        let aiSafeTrail = aiFloatingButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16)
+        let aiPhysTrail = aiFloatingButton.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+        let aiVertAxisCX = aiFloatingButton.centerXAnchor.constraint(equalTo: view.trailingAnchor, constant: -48)
+        let aiDefaultCYToLock = aiFloatingButton.centerYAnchor.constraint(equalTo: lockToggleButton.centerYAnchor)
+        let aiBelowVertTop = aiFloatingButton.topAnchor.constraint(equalTo: topRightGlassCapsule.bottomAnchor, constant: 12)
+        aiSafeTrailingConstraint = aiSafeTrail
+        aiPhysicalTrailingConstraint = aiPhysTrail
+        aiRightVerticalAxisCenterXConstraint = aiVertAxisCX
+        aiDefaultCenterYToLockConstraint = aiDefaultCYToLock
+        aiBelowRightVerticalCapsuleTopConstraint = aiBelowVertTop
         NSLayoutConstraint.activate([
-            aiFloatingButton.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            aiFloatingButton.centerYAnchor.constraint(equalTo: lockToggleButton.centerYAnchor),
+            aiSafeTrail,
+            aiDefaultCYToLock,
         ])
         refreshAiFloatingButtonAppearance()
 
@@ -2438,10 +2830,17 @@ public final class CinemaPlayerViewController: UIViewController,
         let bottomTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14)
         let bottomBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10)
         bottomBottom.priority = UILayoutPriority(999)
+        let bottomPhysLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
+        let bottomPhysTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
+        let bottomPhysBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14)
+        bottomPhysBottom.priority = UILayoutPriority(999)
         let tabletopMinTop = bottomBarSurface.topAnchor.constraint(greaterThanOrEqualTo: view.topAnchor, constant: 0)
         bottomBarLeadingConstraint = bottomLeading
         bottomBarTrailingConstraint = bottomTrailing
         bottomBarBottomConstraint = bottomBottom
+        bottomBarPhysicalLeadingConstraint = bottomPhysLeading
+        bottomBarPhysicalTrailingConstraint = bottomPhysTrailing
+        bottomBarPhysicalBottomConstraint = bottomPhysBottom
         bottomBarTabletopMinTopConstraint = tabletopMinTop
 
         NSLayoutConstraint.activate([
@@ -3066,6 +3465,8 @@ public final class CinemaPlayerViewController: UIViewController,
             alwaysClockSurface.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
             alwaysClockSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
         ])
+
+        buildClearLogoAdjustPanel()
     }
 
     private func configureInlineBannerButton(_ button: UIButton, title: String, primary: Bool) {
@@ -3124,7 +3525,11 @@ public final class CinemaPlayerViewController: UIViewController,
                 return false
             }
             if touchedView.isDescendant(of: topHudContainer)
+                || touchedView.isDescendant(of: backButtonGlass)
+                || touchedView.isDescendant(of: topRightGlassCapsule)
+                || touchedView.isDescendant(of: mergedTopRightMoreButton)
                 || touchedView.isDescendant(of: bottomBarSurface)
+                || touchedView.isDescendant(of: clearLogoAdjustPanel)
                 || touchedView.isDescendant(of: duoTabletopDeckAccessoryBar)
                 || touchedView.isDescendant(of: portraitToLandscapeButton)
                 || touchedView.isDescendant(of: skipBannerSurface)
@@ -4254,11 +4659,23 @@ public final class CinemaPlayerViewController: UIViewController,
         if alwaysShowClock != prefs.playerAlwaysShowClock {
             startClockTimerIfNeeded()
         }
+        let nextScale = PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale)
+        let nextOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX)
+        let nextOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY)
         let clearLogoChanged = (playerClearLogoPosition != prefs.playerClearLogoPosition)
             || (playerClearLogoVisibilityMode != prefs.playerClearLogoVisibilityMode)
+            || abs(playerClearLogoScale - nextScale) > 0.001
+            || abs(playerClearLogoOffsetX - nextOffsetX) > 0.1
+            || abs(playerClearLogoOffsetY - nextOffsetY) > 0.1
         if clearLogoChanged {
             playerClearLogoPosition = prefs.playerClearLogoPosition
             playerClearLogoVisibilityMode = prefs.playerClearLogoVisibilityMode
+            playerClearLogoScale = nextScale
+            playerClearLogoOffsetX = nextOffsetX
+            playerClearLogoOffsetY = nextOffsetY
+            if isClearLogoAdjustPanelVisible {
+                syncClearLogoAdjustPanelControls()
+            }
             if playerClearLogoVisibilityMode != .hidden && resolvedPlayerClearLogoImage == nil {
                 loadPlayerClearLogoIfNeeded()
             }
@@ -5453,6 +5870,13 @@ public final class CinemaPlayerViewController: UIViewController,
                 topCastButton.menu = makeLazyDeferredMenu(title: "投屏播放") { [weak self] in
                     self?.makeUnifiedCastMenu().children ?? []
                 }
+                // Req #5: Merged right-edge More menu (Download / Favorite / Cast) when camera is top-left on Duo Outer Landscape
+                mergedTopRightMoreButton.menu = makeLazyDeferredMenu(
+                    title: "更多快捷操作",
+                    image: MarcoSymbols.image("ellipsis.circle", pointSize: 14)
+                ) { [weak self] in
+                    self?.makeMergedTopRightActionsMenu().children ?? []
+                }
                 // Row 2 strategy pill -> 4-tier manual decoder selector + Auto
                 strategyBadgeButton.menu = makeLazyDeferredMenu(
                     title: "解码引擎（四档切换）",
@@ -5660,6 +6084,9 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func applyLegacyEagerMenus(for categories: LegacyMenuCategory) {
+        if categories.contains(.cast) || categories.contains(.more) {
+            mergedTopRightMoreButton.menu = makeMergedTopRightActionsMenu()
+        }
         if categories.contains(.cast) {
             topCastButton.menu = makeUnifiedCastMenu()
         }
@@ -5709,6 +6136,37 @@ public final class CinemaPlayerViewController: UIViewController,
         if categories.contains(.aiFloating) {
             aiFloatingButton.menu = makeAiFloatingMenu()
         }
+    }
+
+    private func makeMergedTopRightActionsMenu() -> UIMenu {
+        var elements: [UIMenuElement] = []
+        if !context.isLive {
+            let downloadAction = UIAction(
+                title: "离线下载",
+                image: MarcoSymbols.image("arrow.down.circle", pointSize: 14)
+            ) { [weak self] _ in
+                self?.handleTopDownloadTapped()
+            }
+            let isFav = storage.isFavorite(site: currentFavoriteSiteKey(), id: context.video.id)
+            let favoriteAction = UIAction(
+                title: isFav ? "取消收藏" : "收藏影片",
+                image: MarcoSymbols.image(isFav ? "heart.fill" : "heart", pointSize: 14)
+            ) { [weak self] _ in
+                self?.handleTopFavoriteTapped()
+            }
+            elements.append(downloadAction)
+            elements.append(favoriteAction)
+        }
+        let castMenu = makeUnifiedCastMenu()
+        elements.append(
+            UIMenu(
+                title: "投屏播放",
+                image: MarcoSymbols.image("tv.and.hifispeaker.fill", pointSize: 14),
+                options: .displayInline,
+                children: castMenu.children
+            )
+        )
+        return UIMenu(title: "快捷操作", children: elements)
     }
 
     private func makeUnifiedCastMenu() -> UIMenu {
@@ -6295,11 +6753,319 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         let posGroup = UIMenu(title: "停靠位置", options: .displayInline, children: posActions)
 
+        let pct = Int((playerClearLogoScale * 100.0).rounded())
+        let tuneAction = UIAction(
+            title: "调整大小与位置…（\(pct)%）",
+            image: MarcoSymbols.image("slider.horizontal.3", pointSize: 13)
+        ) { [weak self] _ in
+            self?.presentClearLogoAdjustPanel()
+        }
+        var tuneChildren: [UIMenuElement] = [tuneAction]
+        let hasCustomTuning = abs(playerClearLogoScale - 1.0) > 0.005
+            || abs(playerClearLogoOffsetX) > 0.5
+            || abs(playerClearLogoOffsetY) > 0.5
+        if hasCustomTuning {
+            tuneChildren.append(
+                UIAction(
+                    title: "恢复默认大小与位置",
+                    image: MarcoSymbols.image("arrow.counterclockwise", pointSize: 13)
+                ) { [weak self] _ in
+                    self?.resetPlayerClearLogoTuning(showToastNotice: true)
+                }
+            )
+        }
+        let tuneGroup = UIMenu(title: "微调", options: .displayInline, children: tuneChildren)
+
         return UIMenu(
             title: "剧名透明艺术字",
             image: MarcoSymbols.image("textformat.abc", pointSize: 14),
-            children: [modeGroup, posGroup]
+            children: [modeGroup, posGroup, tuneGroup]
         )
+    }
+
+    private func buildClearLogoAdjustPanel() {
+        clearLogoAdjustPanel.translatesAutoresizingMaskIntoConstraints = false
+        clearLogoAdjustPanel.accessibilityIdentifier = "marco.player.clear_logo_adjust_panel"
+        clearLogoAdjustPanel.overrideUserInterfaceStyle = .dark
+        clearLogoAdjustPanel.isHidden = true
+        clearLogoAdjustPanel.alpha = 0.0
+        view.addSubview(clearLogoAdjustPanel)
+
+        let headerLabel = UILabel()
+        headerLabel.text = "剧名艺术字大小与位置"
+        headerLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
+        headerLabel.textColor = .white
+
+        let resetBtn = UIButton(type: .system)
+        resetBtn.setTitle("恢复默认", for: .normal)
+        resetBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        resetBtn.setTitleColor(UIColor.white.withAlphaComponent(0.86), for: .normal)
+        resetBtn.addTarget(self, action: #selector(handleClearLogoAdjustResetTapped), for: .touchUpInside)
+
+        let doneBtn = UIButton(type: .system)
+        doneBtn.setTitle("完成", for: .normal)
+        doneBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        doneBtn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        doneBtn.addTarget(self, action: #selector(handleClearLogoAdjustDoneTapped), for: .touchUpInside)
+
+        let headerStack = UIStackView(arrangedSubviews: [headerLabel, UIView(), resetBtn, doneBtn])
+        headerStack.axis = .horizontal
+        headerStack.alignment = .center
+        headerStack.spacing = 12
+
+        func makeTuningRow(
+            title: String,
+            valueLabel: UILabel,
+            slider: UISlider,
+            minVal: Float,
+            maxVal: Float,
+            accessibilityId: String,
+            stepMinusSelector: Selector?,
+            stepPlusSelector: Selector?
+        ) -> UIStackView {
+            let nameLabel = UILabel()
+            nameLabel.text = title
+            nameLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            nameLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+
+            valueLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
+            valueLabel.textColor = UIColor.white.withAlphaComponent(0.75)
+            valueLabel.textAlignment = .right
+
+            let top = UIStackView(arrangedSubviews: [nameLabel, UIView(), valueLabel])
+            top.axis = .horizontal
+            top.alignment = .center
+
+            slider.minimumValue = minVal
+            slider.maximumValue = maxVal
+            slider.minimumTrackTintColor = MarcoColors.accentTint
+            slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.24)
+            slider.accessibilityIdentifier = accessibilityId
+            slider.addTarget(self, action: #selector(handleClearLogoAdjustSliderChanged), for: .valueChanged)
+            slider.addTarget(self, action: #selector(handleClearLogoAdjustSliderFinished), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+            let controlRow = UIStackView()
+            controlRow.axis = .horizontal
+            controlRow.alignment = .center
+            controlRow.spacing = 8
+
+            if let minusSel = stepMinusSelector, let plusSel = stepPlusSelector {
+                let minusBtn = UIButton(type: .system)
+                minusBtn.setImage(MarcoSymbols.image("minus.circle.fill", pointSize: 18), for: .normal)
+                minusBtn.tintColor = UIColor.white.withAlphaComponent(0.85)
+                minusBtn.addTarget(self, action: minusSel, for: .touchUpInside)
+
+                let plusBtn = UIButton(type: .system)
+                plusBtn.setImage(MarcoSymbols.image("plus.circle.fill", pointSize: 18), for: .normal)
+                plusBtn.tintColor = UIColor.white.withAlphaComponent(0.85)
+                plusBtn.addTarget(self, action: plusSel, for: .touchUpInside)
+
+                controlRow.addArrangedSubview(minusBtn)
+                controlRow.addArrangedSubview(slider)
+                controlRow.addArrangedSubview(plusBtn)
+            } else {
+                controlRow.addArrangedSubview(slider)
+            }
+
+            let row = UIStackView(arrangedSubviews: [top, controlRow])
+            row.axis = .vertical
+            row.spacing = 4
+            return row
+        }
+
+        let scaleRow = makeTuningRow(
+            title: "显示大小",
+            valueLabel: clearLogoScaleValueLabel,
+            slider: clearLogoScaleSlider,
+            minVal: Float(PlaybackPreferences.playerClearLogoMinScale),
+            maxVal: Float(PlaybackPreferences.playerClearLogoMaxScale),
+            accessibilityId: "marco.player.clear_logo_scale_slider",
+            stepMinusSelector: nil,
+            stepPlusSelector: nil
+        )
+        let offsetXRow = makeTuningRow(
+            title: "左右微调 X",
+            valueLabel: clearLogoOffsetXValueLabel,
+            slider: clearLogoOffsetXSlider,
+            minVal: Float(-PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            maxVal: Float(PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            accessibilityId: "marco.player.clear_logo_offset_x_slider",
+            stepMinusSelector: #selector(handleClearLogoStepXMinus),
+            stepPlusSelector: #selector(handleClearLogoStepXPlus)
+        )
+        let offsetYRow = makeTuningRow(
+            title: "上下微调 Y",
+            valueLabel: clearLogoOffsetYValueLabel,
+            slider: clearLogoOffsetYSlider,
+            minVal: Float(-PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            maxVal: Float(PlaybackPreferences.playerClearLogoMaxOffsetPt),
+            accessibilityId: "marco.player.clear_logo_offset_y_slider",
+            stepMinusSelector: #selector(handleClearLogoStepYMinus),
+            stepPlusSelector: #selector(handleClearLogoStepYPlus)
+        )
+
+        let panelStack = UIStackView(arrangedSubviews: [headerStack, scaleRow, offsetXRow, offsetYRow])
+        panelStack.translatesAutoresizingMaskIntoConstraints = false
+        panelStack.axis = .vertical
+        panelStack.spacing = 10
+        clearLogoAdjustPanel.contentView.addSubview(panelStack)
+
+        let preferredWidth = clearLogoAdjustPanel.widthAnchor.constraint(equalToConstant: 324)
+        preferredWidth.priority = .defaultHigh
+
+        NSLayoutConstraint.activate([
+            panelStack.topAnchor.constraint(equalTo: clearLogoAdjustPanel.contentView.topAnchor, constant: 14),
+            panelStack.bottomAnchor.constraint(equalTo: clearLogoAdjustPanel.contentView.bottomAnchor, constant: -14),
+            panelStack.leadingAnchor.constraint(equalTo: clearLogoAdjustPanel.contentView.leadingAnchor, constant: 16),
+            panelStack.trailingAnchor.constraint(equalTo: clearLogoAdjustPanel.contentView.trailingAnchor, constant: -16),
+
+            preferredWidth,
+            clearLogoAdjustPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            clearLogoAdjustPanel.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            clearLogoAdjustPanel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            clearLogoAdjustPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+        ])
+        syncClearLogoAdjustPanelControls()
+    }
+
+    private func syncClearLogoAdjustPanelControls() {
+        clearLogoScaleSlider.value = Float(playerClearLogoScale)
+        clearLogoOffsetXSlider.value = Float(playerClearLogoOffsetX)
+        clearLogoOffsetYSlider.value = Float(playerClearLogoOffsetY)
+        let pct = Int((playerClearLogoScale * 100.0).rounded())
+        let ox = Int(playerClearLogoOffsetX.rounded())
+        let oy = Int(playerClearLogoOffsetY.rounded())
+        clearLogoScaleValueLabel.text = "\(pct)%"
+        clearLogoOffsetXValueLabel.text = ox > 0 ? "+\(ox) pt" : "\(ox) pt"
+        clearLogoOffsetYValueLabel.text = oy > 0 ? "+\(oy) pt" : "\(oy) pt"
+    }
+
+    private func presentClearLogoAdjustPanel() {
+        guard !context.isLive else { return }
+        if playerClearLogoVisibilityMode == .hidden {
+            playerClearLogoVisibilityMode = .alwaysVisible
+            storage.updatePreferences { $0.playerClearLogoVisibilityMode = .alwaysVisible }
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+        }
+        if resolvedPlayerClearLogoImage == nil {
+            loadPlayerClearLogoIfNeeded()
+        }
+        isClearLogoAdjustPanelVisible = true
+        cancelHudAutoHide()
+        syncClearLogoAdjustPanelControls()
+        clearLogoAdjustPanel.isHidden = false
+        view.bringSubviewToFront(clearLogoAdjustPanel)
+        updatePlayerClearLogoPresentation(animated: false)
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.clearLogoAdjustPanel.alpha = 1.0
+        }
+    }
+
+    private func dismissClearLogoAdjustPanel(animated: Bool) {
+        guard isClearLogoAdjustPanelVisible || !clearLogoAdjustPanel.isHidden else { return }
+        isClearLogoAdjustPanelVisible = false
+        persistClearLogoTuningPreferences()
+        let finish = {
+            self.clearLogoAdjustPanel.alpha = 0.0
+            self.clearLogoAdjustPanel.isHidden = true
+            self.updatePlayerClearLogoPresentation(animated: true)
+            if self.isHudVisible {
+                self.scheduleHudAutoHide()
+            }
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: { self.clearLogoAdjustPanel.alpha = 0.0 },
+                completion: { _ in finish() }
+            )
+        } else {
+            finish()
+        }
+    }
+
+    private func persistClearLogoTuningPreferences() {
+        let clampedScale = PlaybackPreferences.clampPlayerClearLogoScale(playerClearLogoScale)
+        let clampedX = PlaybackPreferences.clampPlayerClearLogoOffset(playerClearLogoOffsetX)
+        let clampedY = PlaybackPreferences.clampPlayerClearLogoOffset(playerClearLogoOffsetY)
+        playerClearLogoScale = clampedScale
+        playerClearLogoOffsetX = clampedX
+        playerClearLogoOffsetY = clampedY
+        storage.updatePreferences { prefs in
+            prefs.playerClearLogoScale = clampedScale
+            prefs.playerClearLogoOffsetX = clampedX
+            prefs.playerClearLogoOffsetY = clampedY
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+        scheduleLegacyMenuUpdateIfNeeded([.more])
+    }
+
+    private func resetPlayerClearLogoTuning(showToastNotice: Bool) {
+        MarcoHaptics.selection()
+        playerClearLogoScale = 1.0
+        playerClearLogoOffsetX = 0.0
+        playerClearLogoOffsetY = 0.0
+        syncClearLogoAdjustPanelControls()
+        updatePlayerClearLogoLayout()
+        persistClearLogoTuningPreferences()
+        if showToastNotice {
+            showToast("剧名艺术字已恢复默认大小与位置")
+        }
+    }
+
+    @objc private func handleClearLogoAdjustSliderChanged() {
+        playerClearLogoScale = PlaybackPreferences.clampPlayerClearLogoScale(Double(clearLogoScaleSlider.value))
+        playerClearLogoOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(Double(clearLogoOffsetXSlider.value))
+        playerClearLogoOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(Double(clearLogoOffsetYSlider.value))
+        syncClearLogoAdjustPanelControls()
+        updatePlayerClearLogoLayout()
+    }
+
+    @objc private func handleClearLogoAdjustSliderFinished() {
+        persistClearLogoTuningPreferences()
+    }
+
+    @objc private func handleClearLogoStepXMinus() {
+        MarcoHaptics.light()
+        playerClearLogoOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(playerClearLogoOffsetX - 4.0)
+        syncClearLogoAdjustPanelControls()
+        updatePlayerClearLogoLayout()
+        persistClearLogoTuningPreferences()
+    }
+
+    @objc private func handleClearLogoStepXPlus() {
+        MarcoHaptics.light()
+        playerClearLogoOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(playerClearLogoOffsetX + 4.0)
+        syncClearLogoAdjustPanelControls()
+        updatePlayerClearLogoLayout()
+        persistClearLogoTuningPreferences()
+    }
+
+    @objc private func handleClearLogoStepYMinus() {
+        MarcoHaptics.light()
+        playerClearLogoOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(playerClearLogoOffsetY - 4.0)
+        syncClearLogoAdjustPanelControls()
+        updatePlayerClearLogoLayout()
+        persistClearLogoTuningPreferences()
+    }
+
+    @objc private func handleClearLogoStepYPlus() {
+        MarcoHaptics.light()
+        playerClearLogoOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(playerClearLogoOffsetY + 4.0)
+        syncClearLogoAdjustPanelControls()
+        updatePlayerClearLogoLayout()
+        persistClearLogoTuningPreferences()
+    }
+
+    @objc private func handleClearLogoAdjustResetTapped() {
+        resetPlayerClearLogoTuning(showToastNotice: false)
+    }
+
+    @objc private func handleClearLogoAdjustDoneTapped() {
+        MarcoHaptics.selection()
+        dismissClearLogoAdjustPanel(animated: true)
     }
 
     private func applyPlayerClearLogoVisibilityMode(_ mode: PlayerClearLogoVisibilityMode) {
@@ -6413,14 +7179,6 @@ public final class CinemaPlayerViewController: UIViewController,
             return view.bounds
         }()
         let aspect = Double(logoImage.size.width / max(logoImage.size.height, 1.0))
-        let topHudVisible = !topHudContainer.isHidden && topHudContainer.alpha > 0.01 && hudContainerView.alpha > 0.01
-        let topHudMaxY: Double = topHudVisible
-            ? Double(topHudContainer.convert(topHudContainer.bounds, to: view).maxY)
-            : 0.0
-        let bottomHudVisible = !bottomBarSurface.isHidden && bottomBarSurface.alpha > 0.01 && hudContainerView.alpha > 0.01
-        let bottomHudMinY: Double = bottomHudVisible
-            ? Double(bottomBarSurface.convert(bottomBarSurface.bounds, to: view).minY)
-            : Double(view.bounds.height)
         let subRect: DuoLayoutRect = (!subtitleBackdropView.isHidden
             && subtitleBackdropView.alpha > 0.01
             && subtitleBackdropView.superview != nil)
@@ -6433,6 +7191,8 @@ public final class CinemaPlayerViewController: UIViewController,
             : .zero
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
 
+        // Req #2: ClearLogo coordinates are 100% HUD-independent (NEVER jump on HUD show/hide),
+        // respect user scale slider & manual X/Y offset fine-tuning, and avoid hardware camera / hinge / subtitles.
         let layoutRect = DuoPostureLayoutMath.playerClearLogoOverlayRect(
             position: playerClearLogoPosition,
             stageRect: toDuoRect(stageFrame),
@@ -6442,14 +7202,17 @@ public final class CinemaPlayerViewController: UIViewController,
             safeAreaBottom: Double(view.safeAreaInsets.bottom),
             safeAreaLeft: Double(view.safeAreaInsets.left),
             safeAreaRight: Double(view.safeAreaInsets.right),
-            isHudVisible: isHudVisible,
-            topHudMaxY: topHudMaxY,
-            bottomHudMinY: bottomHudMinY,
+            isHudVisible: false,
+            topHudMaxY: 0.0,
+            bottomHudMinY: Double(view.bounds.height),
             subtitleRect: subRect,
             topOcclusionRect: toDuoRect(snapshot.topEdgeOcclusionUnionRect),
             bottomOcclusionRect: toDuoRect(snapshot.bottomEdgeOcclusionUnionRect),
             hingeOcclusionRect: toDuoRect(snapshot.hingeOcclusionRect),
-            alwaysClockRect: clockRect
+            alwaysClockRect: clockRect,
+            scale: playerClearLogoScale,
+            manualOffsetX: playerClearLogoOffsetX,
+            manualOffsetY: playerClearLogoOffsetY
         )
         let targetFrame = CGRect(
             x: layoutRect.x,
@@ -6498,13 +7261,17 @@ public final class CinemaPlayerViewController: UIViewController,
         updatePlayerClearLogoLayout()
 
         let targetAlpha: CGFloat
-        switch playerClearLogoVisibilityMode {
-        case .alwaysVisible:
-            targetAlpha = isHudVisible ? 0.94 : 0.84
-        case .fadeWithHud:
-            targetAlpha = isHudVisible ? 0.94 : 0.0
-        case .hidden:
-            targetAlpha = 0.0
+        if isClearLogoAdjustPanelVisible {
+            targetAlpha = 0.94
+        } else {
+            switch playerClearLogoVisibilityMode {
+            case .alwaysVisible:
+                targetAlpha = 0.90
+            case .fadeWithHud:
+                targetAlpha = isHudVisible ? 0.94 : 0.0
+            case .hidden:
+                targetAlpha = 0.0
+            }
         }
 
         let changes = {
@@ -9059,6 +9826,11 @@ public final class CinemaPlayerViewController: UIViewController,
             aiFloatingButton.isHidden = true
             aiFloatingButton.alpha = 0.0
             aiFloatingButton.isUserInteractionEnabled = false
+            mergedTopRightMoreButton.isHidden = true
+            mergedTopRightMoreButton.alpha = 0.0
+            clearLogoAdjustPanel.isHidden = true
+            clearLogoAdjustPanel.alpha = 0.0
+            isClearLogoAdjustPanelVisible = false
             return
         }
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
@@ -9089,6 +9861,15 @@ public final class CinemaPlayerViewController: UIViewController,
             topHudContainer.isHidden = true
             topHudContainer.alpha = 0.0
             topHudContainer.isUserInteractionEnabled = false
+            backButtonGlass.isHidden = true
+            backButtonGlass.alpha = 0.0
+            backButtonGlass.isUserInteractionEnabled = false
+            topRightGlassCapsule.isHidden = true
+            topRightGlassCapsule.alpha = 0.0
+            topRightGlassCapsule.isUserInteractionEnabled = false
+            mergedTopRightMoreButton.isHidden = true
+            mergedTopRightMoreButton.alpha = 0.0
+            mergedTopRightMoreButton.isUserInteractionEnabled = false
             topScrimLayer.opacity = 0.0
             bottomScrimLayer.opacity = 0.0
             duoTabletopDeckAccessoryBar.isHidden = false
@@ -9100,11 +9881,21 @@ public final class CinemaPlayerViewController: UIViewController,
             centerTransportStack.isUserInteractionEnabled = !isScreenLocked
             portraitToLandscapeButton.alpha = 0.0
         } else {
+            let usesMergedMore = (activeDuoHudMode == .duoOuterLandscapeTopLeftCamera)
             hudContainerView.alpha = visible ? 1.0 : 0.0
             hudContainerView.isUserInteractionEnabled = visible
             topHudContainer.isHidden = false
             topHudContainer.alpha = 1.0
             topHudContainer.isUserInteractionEnabled = true
+            backButtonGlass.isHidden = false
+            backButtonGlass.alpha = 1.0
+            backButtonGlass.isUserInteractionEnabled = true
+            topRightGlassCapsule.isHidden = usesMergedMore
+            topRightGlassCapsule.alpha = usesMergedMore ? 0.0 : 1.0
+            topRightGlassCapsule.isUserInteractionEnabled = !usesMergedMore
+            mergedTopRightMoreButton.isHidden = !usesMergedMore
+            mergedTopRightMoreButton.alpha = usesMergedMore ? 1.0 : 0.0
+            mergedTopRightMoreButton.isUserInteractionEnabled = usesMergedMore
             topScrimLayer.opacity = 1.0
             bottomScrimLayer.opacity = 1.0
             duoTabletopDeckAccessoryBar.isHidden = true
@@ -9124,6 +9915,23 @@ public final class CinemaPlayerViewController: UIViewController,
         aiFloatingButton.alpha = showAiFloating ? 1.0 : 0.0
         aiFloatingButton.isUserInteractionEnabled = showAiFloating
         alwaysClockSurface.alpha = (alwaysShowClock && !visible) ? 0.82 : 0.0
+
+        // Req #2: ClearLogo fades smoothly in place with HUD when in `.fadeWithHud` mode without shifting position
+        if !context.isLive && playerClearLogoVisibilityMode != .hidden && resolvedPlayerClearLogoImage != nil {
+            clearLogoOverlayImageView.isHidden = false
+            if isClearLogoAdjustPanelVisible {
+                clearLogoOverlayImageView.alpha = 0.94
+            } else {
+                switch playerClearLogoVisibilityMode {
+                case .alwaysVisible:
+                    clearLogoOverlayImageView.alpha = 0.90
+                case .fadeWithHud:
+                    clearLogoOverlayImageView.alpha = visible ? 0.94 : 0.0
+                case .hidden:
+                    clearLogoOverlayImageView.alpha = 0.0
+                }
+            }
+        }
     }
 
     private func setHudVisible(_ visible: Bool, animated: Bool) {
