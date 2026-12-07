@@ -3611,6 +3611,15 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         }
     }
 
+    public static func diskCachePngFilenameForTesting(
+        for video: CmsVideo,
+        override: SeriesScrapeOverride? = nil
+    ) -> String? {
+        let keys = cacheKeys(for: video, override: override)
+        guard !keys.primaryKey.isEmpty else { return nil }
+        return "\(sha256Hex(keys.primaryKey)).png"
+    }
+
     /// Canonical normalized title/year/work-form cache key shared across Home Hero and Detail
     /// so navigating from Home Hero to Detail gets a 0ms instant memory hit without cross-polluting
     /// motion-comic (`mc1`), anime (`mc0|an1`), and live-action (`mc0`) caches.

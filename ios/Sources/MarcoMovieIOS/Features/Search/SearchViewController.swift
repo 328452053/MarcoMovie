@@ -1028,7 +1028,7 @@ public final class SearchViewController: UIViewController,
         let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self, overrideSize: targetSize)
         let isRegular = traitCollection.horizontalSizeClass == .regular
         let baseBottom: CGFloat = snapshot.usesBottomFloatingDock ? 96.0 : (isRegular ? 36 : 24)
-        let extraSafeBottom: CGFloat = isDuoLayoutActive ? view.safeAreaInsets.bottom : 0.0
+        let extraSafeBottom: CGFloat = (isDuoLayoutActive == true) ? view.safeAreaInsets.bottom : 0.0
         let bottomInset = max(baseBottom + extraSafeBottom, keyboardBottomOverlap + extraSafeBottom + 12)
         if abs(collectionView.contentInset.bottom - bottomInset) > 0.5 {
             collectionView.contentInset.bottom = bottomInset
@@ -1417,7 +1417,7 @@ public final class SearchViewController: UIViewController,
             let isRegular = env.traitCollection.horizontalSizeClass == .regular
             let isCompactLandscape = env.traitCollection.verticalSizeClass == .compact
             let snapshot = MarcoFormFactorPostureCoordinator.shared.snapshot(for: self)
-            let margin: CGFloat = self.isDuoLayoutActive ? 16.0 : MarcoSpacing.horizontalMargin(for: env.traitCollection)
+            let margin: CGFloat = (self.isDuoLayoutActive == true) ? 16.0 : MarcoSpacing.horizontalMargin(for: env.traitCollection)
             let availW = max(env.container.effectiveContentSize.width - margin * 2, 280)
 
             switch section {
