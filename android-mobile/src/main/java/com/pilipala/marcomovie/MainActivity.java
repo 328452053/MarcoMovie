@@ -20,8 +20,8 @@ public final class MainActivity extends Activity {
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
     final Handler ui = new Handler(Looper.getMainLooper());
     int cloudFilePlaySequence;
-    final ExecutorService worker = Executors.newFixedThreadPool(4);
-    final ExecutorService details = Executors.newFixedThreadPool(4);
+    final ExecutorService worker = Executors.newFixedThreadPool(6);
+    final ExecutorService details = Executors.newFixedThreadPool(8);
     final DetailCache detailCache = new DetailCache();
     final SingleFlight<String> detailFlights = new SingleFlight<>();
     Future<?> detailPrefetch;

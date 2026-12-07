@@ -31,6 +31,11 @@ public final class CspEngine implements SourceEngine {
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     static final Set<ClassLoader> INITIALIZED_PROXY_LOADERS =
             Collections.synchronizedSet(new LinkedHashSet<>());
+    private static final java.util.concurrent.atomic.AtomicInteger READY_LOADER_GEN =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static volatile int lastSyncedActivityHash;
+    private static volatile int lastSyncedProxyPort = -1;
+    private static volatile int lastSyncedLoaderGen = -1;
     static volatile String activeJarDeclaration = "";
     static volatile DexClassLoader activeProxyLoader;
     static volatile String pendingPluginDanmaku = "";
@@ -678,6 +683,7 @@ public final class CspEngine implements SourceEngine {
                 if (sha != null && dexLoader != null) {
                     LOADERS.put(sha, dexLoader);
                 }
+                READY_LOADER_GEN.incrementAndGet();
                 succeeded = true;
             } finally {
                 if (!succeeded && publishLoader != null) {
@@ -714,6 +720,11 @@ public final class CspEngine implements SourceEngine {
     }
 
     static DexClassLoader loader(Application app, File artifact, String sha) throws Exception {
+        DexClassLoader fastExisting = sha != null ? LOADERS.get(sha) : null;
+        if (fastExisting != null) {
+            ensurePluginActivitiesSynced(MainActivity.activeActivity);
+            return fastExisting;
+        }
         synchronized (LOADER_LOCK) {
             app = wrapPluginApplication(app);
             DexClassLoader existing = LOADERS.get(sha);
@@ -1033,20 +1044,43 @@ public final class CspEngine implements SourceEngine {
     }
 
     /**
+     * Fast O(1) guard for hot spider calls (search/detail/category): skips full reflective loader
+     * traversal when the same foreground Activity, proxy port, and ready-loader generation were
+     * already synchronized.
+     */
+    static void ensurePluginActivitiesSynced(android.app.Activity activity) {
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        int actHash = System.identityHashCode(activity);
+        int port = ProxyAddress.port;
+        int gen = READY_LOADER_GEN.get();
+        if (actHash == lastSyncedActivityHash
+                && port == lastSyncedProxyPort
+                && gen == lastSyncedLoaderGen) {
+            return;
+        }
+        syncAllPluginActivities(activity);
+    }
+
+    /**
      * Synchronizes the foreground Activity across all already-ready plugin ClassLoaders and their
      * confirmed owned child loaders without contending on {@code LOADER_LOCK} or scanning global
      * Application lifecycle callbacks.
      */
     static void syncAllPluginActivities(android.app.Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+        int gen = READY_LOADER_GEN.get();
+        int port = ProxyAddress.port;
         LinkedHashSet<ClassLoader> visited = new LinkedHashSet<>();
         for (ClassLoader loader : snapshotReadyPluginLoaders()) {
             for (ClassLoader cl : collectPluginLoaders(loader, null)) {
                 if (cl == null || isUnreadyLoader(cl) || !visited.add(cl)) continue;
-                syncSingleLoaderProxyPort(cl, ProxyAddress.port);
+                syncSingleLoaderProxyPort(cl, port);
                 syncSingleLoaderActivity(cl, activity);
             }
         }
+        lastSyncedActivityHash = System.identityHashCode(activity);
+        lastSyncedProxyPort = port;
+        lastSyncedLoaderGen = gen;
     }
 
     static void syncPluginActivity(ClassLoader loader, android.app.Activity activity) {
@@ -1551,7 +1585,7 @@ public final class CspEngine implements SourceEngine {
     private String call(String operation, Call c, boolean cmsObject) throws Exception {
         synchronized (pluginLock) {
             try {
-                syncAllPluginActivities(MainActivity.activeActivity);
+                ensurePluginActivitiesSynced(MainActivity.activeActivity);
                 String result = c.run();
                 if (result == null || result.trim().isEmpty()) throw new IOException("插件返回空结果");
                 if (cmsObject) new JSONObject(result);
@@ -1669,36 +1703,63 @@ public final class CspEngine implements SourceEngine {
     }
 
     public String search(String keyword, int page) throws Exception {
+        return search(keyword, page, site != null && site.quickSearch);
+    }
+
+    @Override
+    public String search(String keyword, int page, boolean quick) throws Exception {
         return call(
                 "search",
                 () -> {
                     Throwable lastError = null;
                     String raw = null;
                     if (page <= 1) {
+                        // Match 影视仓 / OK影视 search semantics: pass site.quickSearch directly
+                        // on the first call, and avoid wasting 2-3 sequential fallback requests
+                        // when the spider already returned valid JSON or timed out / interrupted.
                         try {
-                            raw = spider.searchContent(keyword, false);
+                            raw = spider.searchContent(keyword, quick);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
                         }
-                        if (raw == null || raw.trim().isEmpty()) {
+                        if (isBlankOrEmptyPayload(raw) && !isSearchAbortError(lastError)) {
                             try {
-                                raw = spider.searchContent(keyword, false, "1");
+                                String alt = spider.searchContent(keyword, !quick);
+                                if (!isBlankOrEmptyPayload(alt)) {
+                                    raw = alt;
+                                    lastError = null;
+                                }
                             } catch (Throwable t) {
                                 if (lastError == null) lastError = unwrap(t);
                             }
                         }
-                        if (raw == null || raw.trim().isEmpty()) {
+                        if (isBlankOrEmptyPayload(raw) && !isSearchAbortError(lastError)) {
                             try {
-                                raw = spider.searchContent(keyword, true);
+                                String paged = spider.searchContent(keyword, quick, "1");
+                                if (!isBlankOrEmptyPayload(paged)) {
+                                    raw = paged;
+                                    lastError = null;
+                                }
                             } catch (Throwable t) {
                                 if (lastError == null) lastError = unwrap(t);
                             }
                         }
                     } else {
                         try {
-                            raw = spider.searchContent(keyword, false, "" + page);
+                            raw = spider.searchContent(keyword, quick, "" + page);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
+                        }
+                        if (isBlankOrEmptyPayload(raw) && quick && !isSearchAbortError(lastError)) {
+                            try {
+                                String alt = spider.searchContent(keyword, false, "" + page);
+                                if (!isBlankOrEmptyPayload(alt)) {
+                                    raw = alt;
+                                    lastError = null;
+                                }
+                            } catch (Throwable t) {
+                                if (lastError == null) lastError = unwrap(t);
+                            }
                         }
                     }
                     if (raw != null && !raw.trim().isEmpty()) {
@@ -1710,6 +1771,20 @@ public final class CspEngine implements SourceEngine {
                     }
                     return "{\"list\":[]}";
                 });
+    }
+
+    private static boolean isBlankOrEmptyPayload(String raw) {
+        return raw == null || raw.trim().isEmpty();
+    }
+
+    private static boolean isSearchAbortError(Throwable err) {
+        if (err == null) return false;
+        if (err instanceof java.io.InterruptedIOException || err instanceof InterruptedException) {
+            return true;
+        }
+        Throwable cause = err.getCause();
+        return cause instanceof java.io.InterruptedIOException
+                || cause instanceof InterruptedException;
     }
 
     private void prepareUcDrive() {
@@ -2264,16 +2339,43 @@ public final class CspEngine implements SourceEngine {
         return t;
     }
 
+    private static final class CachedFileDigest {
+        final long length;
+        final long lastModified;
+        final String hex;
+
+        CachedFileDigest(long length, long lastModified, String hex) {
+            this.length = length;
+            this.lastModified = lastModified;
+            this.hex = hex;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<String, CachedFileDigest>
+            FILE_DIGEST_CACHE = new java.util.concurrent.ConcurrentHashMap<>();
+
     static String digest(File file, String algorithm) throws Exception {
+        long len = file.length();
+        long mtime = file.lastModified();
+        String cacheKey = algorithm + "|" + file.getAbsolutePath();
+        CachedFileDigest cached = FILE_DIGEST_CACHE.get(cacheKey);
+        if (cached != null && cached.length == len && cached.lastModified == mtime) {
+            return cached.hex;
+        }
         MessageDigest d = MessageDigest.getInstance(algorithm);
         try (InputStream in = new FileInputStream(file)) {
-            byte[] b = new byte[8192];
+            byte[] b = new byte[16384];
             int n;
             while ((n = in.read(b)) != -1) d.update(b, 0, n);
         }
         StringBuilder out = new StringBuilder();
         for (byte v : d.digest()) out.append(String.format(Locale.ROOT, "%02x", v & 255));
-        return out.toString();
+        String hex = out.toString();
+        if (FILE_DIGEST_CACHE.size() > 128) {
+            FILE_DIGEST_CACHE.clear();
+        }
+        FILE_DIGEST_CACHE.put(cacheKey, new CachedFileDigest(len, mtime, hex));
+        return hex;
     }
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Object> ARTIFACT_LOCKS =

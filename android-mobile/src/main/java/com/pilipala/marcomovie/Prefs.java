@@ -465,7 +465,7 @@ final class Prefs {
         ranges.put(SUBTITLE_OFFSET_X, new int[] {-100, 100});
         ranges.put(PICTURE_EFFECT, new int[] {0, 3});
         ranges.put(AUDIO_EFFECT, new int[] {0, 3});
-        ranges.put(SEARCH_THREADS, new int[] {2, 6});
+        ranges.put(SEARCH_THREADS, new int[] {2, 16});
         ranges.put(SEARCH_TIMEOUT, new int[] {10, 30});
         ranges.put(MEDIA_CACHE_MB, new int[] {0, 1024});
         ranges.put(LOUDNESS_BOOST, new int[] {0, 15});

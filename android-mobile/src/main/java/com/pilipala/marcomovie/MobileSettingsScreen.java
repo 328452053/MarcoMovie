@@ -953,10 +953,10 @@ final class MobileSettingsScreen {
                         TINT_CORAL,
                         "聚合搜索并发片源数",
                         Prefs.SEARCH_THREADS,
-                        new String[] {"2 个片源 · 省电", "4 个片源 · 均衡", "6 个片源 · 快捷"},
-                        new String[] {"2 个", "4 个", "6 个"},
-                        new int[] {2, 4, 6},
-                        6,
+                        new String[] {"4 个片源 · 省电", "6 个片源 · 均衡", "10 个片源 · 极速（推荐）", "14 个片源 · 满速"},
+                        new String[] {"4 个", "6 个", "10 个", "14 个"},
+                        new int[] {4, 6, 10, 14},
+                        10,
                         false));
         addSection(a, body, "聚合搜索", null, searchRows);
 
@@ -4214,8 +4214,8 @@ final class MobileSettingsScreen {
                         a,
                         MobileIcons.IC_STAR,
                         TINT_BLUE,
-                        "TMDB 个人 API",
-                        saved ? "已填写" : "未填写",
+                        "TMDB 个人 API 与反代",
+                        TmdbService.statusSummary(a),
                         () -> showTmdbPersonalApi(shell, sv, saved)),
                 "ms-tmdb-key");
     }
@@ -4241,9 +4241,93 @@ final class MobileSettingsScreen {
                         a,
                         box,
                         "API Key 或 API Read Access Token",
-                        saved ? "输入新密钥以替换" : "粘贴你的个人密钥",
+                        saved ? "已保存（留空保留原密钥，输入新密钥替换）" : "粘贴你的个人密钥",
                         "",
                         true);
+        input.setTag("tmdb-key-input");
+        final EditText apiProxyInput =
+                formField(
+                        a,
+                        box,
+                        "TMDB API 反代域名（选填）",
+                        "留空直连官方（内置 DoH），如 https://tmdb-proxy.example",
+                        TmdbService.getApiProxy(a),
+                        false);
+        apiProxyInput.setTag("tmdb-api-proxy-input");
+        final EditText imgProxyInput =
+                formField(
+                        a,
+                        box,
+                        "TMDB 图片反代域名（选填）",
+                        "留空直连官方图床，如 https://tmdb-img.example",
+                        TmdbService.getImageProxy(a),
+                        false);
+        imgProxyInput.setTag("tmdb-image-proxy-input");
+
+        final TextView testStatus = a.text("", 12.5f, p.textSecondary);
+        testStatus.setTag("tmdb-test-status");
+        testStatus.setVisibility(View.GONE);
+        testStatus.setPadding(a.dp(4), a.dp(2), a.dp(4), a.dp(6));
+        box.addView(testStatus, new LinearLayout.LayoutParams(-1, -2));
+
+        final TextView testBtn =
+                buildSheetActionPill(
+                        a,
+                        p,
+                        "测试连接",
+                        false,
+                        () -> {
+                            String typedKey = input.getText().toString().trim();
+                            final String effectiveKey =
+                                    typedKey.isEmpty()
+                                            ? a.secretsPrefs()
+                                                    .getString(Prefs.SECRET_TMDB_API_KEY, "")
+                                                    .trim()
+                                            : typedKey;
+                            final String rawProxy = apiProxyInput.getText().toString().trim();
+                            if (effectiveKey.isEmpty()) {
+                                input.setError("请先填写 API Key 或 Read Access Token");
+                                return;
+                            }
+                            String proxyErr = TmdbService.validateProxyInput(rawProxy);
+                            if (proxyErr != null) {
+                                apiProxyInput.setError(proxyErr);
+                                return;
+                            }
+                            testStatus.setVisibility(View.VISIBLE);
+                            testStatus.setTextColor(p.textSecondary);
+                            testStatus.setText("正在测试连接…");
+                            final int ticket = a.generation;
+                            a.worker.execute(
+                                    () -> {
+                                        final String err =
+                                                TmdbService.testConnectivity(
+                                                        effectiveKey, rawProxy);
+                                        final boolean usingProxy =
+                                                !TmdbService.normalizeProxyBase(rawProxy).isEmpty();
+                                        a.ui.post(
+                                                () -> {
+                                                    if (a.isFinishing() || ticket != a.generation) {
+                                                        return;
+                                                    }
+                                                    testStatus.setVisibility(View.VISIBLE);
+                                                    if (err == null) {
+                                                        testStatus.setTextColor(p.success);
+                                                        testStatus.setText(
+                                                                usingProxy
+                                                                        ? "✓ 连接成功（已通过反代域名连通 TMDB）"
+                                                                        : "✓ 连接成功（已通过内置 DoH 直连 TMDB）");
+                                                    } else {
+                                                        testStatus.setTextColor(p.danger);
+                                                        testStatus.setText("✕ " + err);
+                                                    }
+                                                });
+                                    });
+                        });
+        testBtn.setTag("tmdb-test-btn");
+        box.addView(testBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
+        a.gap(box, 10);
+
         final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
         Runnable finish =
                 () -> {
@@ -4253,18 +4337,50 @@ final class MobileSettingsScreen {
         Runnable onSave =
                 () -> {
                     String value = input.getText().toString().trim();
-                    if (!value.isEmpty()) {
-                        a.secretsPrefs().edit().putString(Prefs.SECRET_TMDB_API_KEY, value).apply();
-                        a.toast("TMDB 个人密钥已保存");
-                    } else if (!saved) {
+                    String rawApiProxy = apiProxyInput.getText().toString().trim();
+                    String rawImgProxy = imgProxyInput.getText().toString().trim();
+                    String apiProxyErr = TmdbService.validateProxyInput(rawApiProxy);
+                    if (apiProxyErr != null) {
+                        apiProxyInput.setError(apiProxyErr);
+                        return;
+                    }
+                    String imgProxyErr = TmdbService.validateProxyInput(rawImgProxy);
+                    if (imgProxyErr != null) {
+                        imgProxyInput.setError(imgProxyErr);
+                        return;
+                    }
+                    if (value.isEmpty()
+                            && !saved
+                            && rawApiProxy.isEmpty()
+                            && rawImgProxy.isEmpty()) {
                         input.setError("请先填写 API Key 或 Read Access Token");
                         return;
                     }
+                    if (!value.isEmpty()) {
+                        a.secretsPrefs().edit().putString(Prefs.SECRET_TMDB_API_KEY, value).apply();
+                    }
+                    a.mobilePrefs()
+                            .edit()
+                            .putString(
+                                    Prefs.TMDB_API_PROXY,
+                                    TmdbService.normalizeProxyBase(rawApiProxy))
+                            .putString(
+                                    Prefs.TMDB_IMAGE_PROXY,
+                                    TmdbService.normalizeProxyBase(rawImgProxy))
+                            .apply();
+                    TmdbService.clearCache(a);
+                    a.toast("TMDB API 与反代设置已保存");
                     finish.run();
                 };
-        box.addView(a.text("获取密钥：登录 TMDB 官网，打开「账户设置 → API」，复制密钥或读取令牌。", 13f, p.textSecondary));
+        TextView hint =
+                a.text(
+                        "获取密钥：登录 TMDB 官网，打开「账户设置 → API」，复制 API Key 或 Read Access Token。若直连受阻，可填写个人自建的 API 与图片反代域名（与 TV 版规则一致，自动补全 /3 与 /t/p）。",
+                        12.5f,
+                        p.textSecondary);
+        hint.setLineSpacing(a.dp(3), 1f);
+        box.addView(hint, new LinearLayout.LayoutParams(-1, -2));
         if (saved) {
-            a.gap(box, 8);
+            a.gap(box, 10);
             box.addView(
                     buildSheetActionPill(
                             a,
@@ -4283,13 +4399,20 @@ final class MobileSettingsScreen {
                                                         .edit()
                                                         .remove(Prefs.SECRET_TMDB_API_KEY)
                                                         .apply();
+                                                TmdbService.clearCache(a);
                                                 finish.run();
                                             })),
                     new LinearLayout.LayoutParams(-1, a.dp(44)));
         }
         hRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, "TMDB 个人 API", "密钥保存在本机应用私有空间，用于获取影片资料。", "保存", onSave, box, true);
+                        a,
+                        "TMDB 个人 API 与反代",
+                        "密钥保存在本机应用私有空间；反代留空将自动使用内置 DoH 直连。",
+                        "保存",
+                        onSave,
+                        box,
+                        true);
     }
 
     // =========================================================================

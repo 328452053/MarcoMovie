@@ -10,6 +10,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -237,6 +238,9 @@ final class TmdbService {
         }
     }
 
+    static final String DEFAULT_API_BASE = "https://api.themoviedb.org/3";
+    static final String DEFAULT_IMAGE_BASE = "https://image.tmdb.org/t/p";
+
     private TmdbService() {}
 
     static boolean isConfigured(MainActivity a) {
@@ -295,21 +299,162 @@ final class TmdbService {
         }
     }
 
+    /**
+     * Normalizes a user-supplied TMDB API or image reverse proxy base URL (parity with TV edition):
+     * auto-prepends "https://" when omitted, strips trailing slashes, and rejects invalid
+     * schemes or malformed hosts. Returns {@code ""} for blank or invalid inputs.
+     */
+    static String normalizeProxyBase(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 512) return "";
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return "";
+        }
+        String lower = s.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+            if (s.contains("://")) return "";
+            s = "https://" + s;
+        }
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        try {
+            URI uri = URI.create(s);
+            String host = uri.getHost();
+            if (host == null || host.trim().isEmpty()) return "";
+            return s;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    /** Returns an error message if a non-blank proxy input is malformed, or {@code null} if valid. */
+    static String validateProxyInput(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        return normalizeProxyBase(raw).isEmpty() ? "请输入有效的 http(s) 反代域名或地址" : null;
+    }
+
+    static String buildApiBase(String customApiProxy) {
+        String proxy = normalizeProxyBase(customApiProxy);
+        if (proxy.isEmpty()) return DEFAULT_API_BASE;
+        if (proxy.endsWith("/3")) return proxy;
+        return proxy + "/3";
+    }
+
+    static String buildImageBase(String customImageProxy) {
+        String proxy = normalizeProxyBase(customImageProxy);
+        if (proxy.isEmpty()) return DEFAULT_IMAGE_BASE;
+        if (proxy.endsWith("/t/p") || proxy.contains("/t/p/")) return proxy;
+        return proxy + "/t/p";
+    }
+
+    static String getApiProxy(MainActivity a) {
+        if (a == null) return "";
+        return normalizeProxyBase(a.mobilePrefs().getString(Prefs.TMDB_API_PROXY, ""));
+    }
+
+    static String getImageProxy(MainActivity a) {
+        if (a == null) return "";
+        return normalizeProxyBase(a.mobilePrefs().getString(Prefs.TMDB_IMAGE_PROXY, ""));
+    }
+
     static String apiBase(MainActivity a) {
-        String proxy = a.mobilePrefs().getString(Prefs.TMDB_API_PROXY, "").trim();
-        String base = proxy.isEmpty() ? "https://api.themoviedb.org/3" : proxy;
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        if (!base.endsWith("/3") && base.contains("themoviedb")) base = base + "/3";
-        return base;
+        return buildApiBase(getApiProxy(a));
     }
 
     static String imageUrl(MainActivity a, String path, String size) {
         if (path == null || path.isEmpty() || "null".equals(path)) return "";
-        String proxy = a.mobilePrefs().getString(Prefs.TMDB_IMAGE_PROXY, "").trim();
-        String base = proxy.isEmpty() ? "https://image.tmdb.org/t/p" : proxy;
-        while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-        if (!base.contains("/t/p") && base.contains("tmdb.org")) base = base + "/t/p";
-        return base + "/" + size + (path.startsWith("/") ? path : ("/" + path));
+        String base = buildImageBase(getImageProxy(a));
+        String sz = (size == null || size.trim().isEmpty()) ? "w500" : size.trim();
+        return base + "/" + sz + (path.startsWith("/") ? path : ("/" + path));
+    }
+
+    static String rewriteImageUrl(MainActivity a, String rawUrl) {
+        return rewriteImageUrlWithProxy(rawUrl, getImageProxy(a));
+    }
+
+    static String rewriteImageUrlWithProxy(String rawUrl, String customImageProxy) {
+        if (rawUrl == null || rawUrl.isEmpty()) return "";
+        String proxy = normalizeProxyBase(customImageProxy);
+        if (proxy.isEmpty()) return rawUrl;
+        String lower = rawUrl.toLowerCase(Locale.ROOT);
+        final String httpsPrefix = "https://image.tmdb.org/t/p";
+        final String httpPrefix = "http://image.tmdb.org/t/p";
+        String suffix = null;
+        if (lower.startsWith(httpsPrefix)) {
+            suffix = rawUrl.substring(httpsPrefix.length());
+        } else if (lower.startsWith(httpPrefix)) {
+            suffix = rawUrl.substring(httpPrefix.length());
+        }
+        if (suffix == null) return rawUrl;
+        return buildImageBase(proxy) + suffix;
+    }
+
+    static String statusSummary(MainActivity a) {
+        if (a == null) return "未填写";
+        String key = a.secretsPrefs().getString(Prefs.SECRET_TMDB_API_KEY, "").trim();
+        if (key.isEmpty()) return "未填写";
+        boolean enabled = a.mobilePrefs().getBoolean(Prefs.TMDB_ENABLED, true);
+        if (!enabled) return "已停用";
+        boolean hasProxy = !getApiProxy(a).isEmpty() || !getImageProxy(a).isEmpty();
+        return hasProxy ? "已启用 · 已设反代" : "已启用 · 直连(DoH)";
+    }
+
+    static boolean isOfficialTmdbHost(String host) {
+        if (host == null) return false;
+        String h = host.toLowerCase(Locale.ROOT);
+        return "api.themoviedb.org".equals(h) || "image.tmdb.org".equals(h);
+    }
+
+    /**
+     * Tests connectivity against {@code /configuration} using either the supplied custom API proxy
+     * or direct official API with built-in DoH. Returns {@code null} on success, or a clear Chinese
+     * diagnostic message on failure.
+     */
+    static String testConnectivity(String rawApiKey, String rawApiProxy) {
+        String apiKey = rawApiKey == null ? "" : rawApiKey.trim();
+        if (apiKey.isEmpty()) return "请先填写 TMDB API Key 或 Read Access Token";
+        String proxyErr = validateProxyInput(rawApiProxy);
+        if (proxyErr != null) return proxyErr;
+        try {
+            String base = buildApiBase(rawApiProxy);
+            Map<String, String> headers = new HashMap<>();
+            String fullUrl;
+            if (apiKey.length() > 64 || apiKey.startsWith("eyJ")) {
+                fullUrl = base + "/configuration";
+                headers.put("Authorization", "Bearer " + apiKey);
+            } else {
+                fullUrl = base + "/configuration?api_key=" + URLEncoder.encode(apiKey, "UTF-8");
+            }
+            String body = httpGet(fullUrl, headers);
+            if (body != null
+                    && body.contains("\"images\"")
+                    && body.contains("\"secure_base_url\"")) {
+                return null;
+            }
+            return "返回数据异常，请检查反代地址是否正确";
+        } catch (Exception e) {
+            String msg = e.getMessage();
+            if (msg != null && msg.contains("HTTP 401")) {
+                return "密钥无效或已过期 (HTTP 401)";
+            }
+            if (msg != null && msg.contains("HTTP 403")) {
+                return "访问被拒绝 (HTTP 403)，请检查反代或密钥权限";
+            }
+            if (msg != null && msg.contains("HTTP 404")) {
+                return "反代路径无效 (HTTP 404)，请确认反代指向 TMDB API";
+            }
+            if (e instanceof java.net.SocketTimeoutException) {
+                return "连接超时，建议配置 TMDB 反代域名";
+            }
+            if (e instanceof java.net.UnknownHostException) {
+                return "无法解析域名，请检查网络或反代地址";
+            }
+            if (e instanceof javax.net.ssl.SSLException) {
+                return "安全连接失败 (TLS/SSL)，请检查反代证书或网络";
+            }
+            return msg == null || msg.trim().isEmpty() ? "连接失败，请检查网络与反代设置" : ("连接失败：" + msg.trim());
+        }
     }
 
     static void fetchDiscoveryAsync(final MainActivity a, final Callback<DiscoveryFeed> callback) {
@@ -934,6 +1079,7 @@ final class TmdbService {
             throw new IOException("Invalid image URL", e);
         }
         if (resolvedUrl.startsWith("//")) resolvedUrl = "https:" + resolvedUrl;
+        if (a != null) resolvedUrl = rewriteImageUrl(a, resolvedUrl);
         if (a != null && resolvedUrl.startsWith("catpaw://")) {
             try {
                 resolvedUrl = new com.pilipala.catpaw.CatPawHost(a).resolve(resolvedUrl);
@@ -1032,6 +1178,51 @@ final class TmdbService {
                     conn.disconnect();
                 }
             }
+        }
+        return null;
+    }
+
+    static byte[] fetchImageBytesWithDoh(String urlStr, Map<String, String> headers, int maxBytes) {
+        try {
+            URL url = new URL(urlStr);
+            if (!isOfficialTmdbHost(url.getHost())) return null;
+            List<InetAddress> dohIps =
+                    Cms.selectDohRaceCandidates(Cms.resolveViaDoh(url.getHost()), 2);
+            for (InetAddress ip : dohIps) {
+                HttpURLConnection conn = null;
+                try {
+                    conn = Cms.openConnectionWithOverride(url, ip, false);
+                    conn.setConnectTimeout(4500);
+                    conn.setReadTimeout(6000);
+                    conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
+                    if (headers != null) {
+                        for (Map.Entry<String, String> e : headers.entrySet()) {
+                            conn.setRequestProperty(e.getKey(), e.getValue());
+                        }
+                    }
+                    RequestScope.attach(conn);
+                    if (conn.getResponseCode() != 200) continue;
+                    try (InputStream in = conn.getInputStream()) {
+                        ByteArrayOutputStream out = new ByteArrayOutputStream();
+                        byte[] buf = new byte[8192];
+                        int n;
+                        while ((n = in.read(buf)) != -1) {
+                            RequestScope.checkCurrent();
+                            if (out.size() + n > maxBytes) return null;
+                            out.write(buf, 0, n);
+                        }
+                        byte[] bytes = out.toByteArray();
+                        if (bytes.length > 128) return bytes;
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    if (conn != null) {
+                        RequestScope.detach(conn);
+                        conn.disconnect();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
         }
         return null;
     }

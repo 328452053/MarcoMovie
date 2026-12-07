@@ -215,8 +215,8 @@ final class MobileSettingsIndex {
                 SUB_SERVICES,
                 "ms-tmdb-key",
                 "网盘、追剧与 AI 助手",
-                "TMDB 个人 API",
-                "TMBD 个人密钥 申请 填写 电影 元数据 影片资料 评分 海报 API Key Read Access Token");
+                "TMDB 个人 API 与反代",
+                "TMBD TMDB 个人密钥 反代 代理 域名 镜像 图床 proxy doh 申请 填写 电影 元数据 影片资料 评分 海报 API Key Read Access Token");
         add(SUB_SERVICES, "ms-alist", "网盘、追剧与 AI 助手", "AList 网盘挂载", "alist webdav 挂载 网盘");
         add(SUB_SERVICES, "ms-emby", "网盘、追剧与 AI 助手", "Emby 私有媒体库", "emby 媒体库 服务器 挂载");
         add(

@@ -189,12 +189,16 @@ final class MobileBottomSheet {
         backdrop.setOnClickListener(v -> dlg.dismissByUser());
 
         boolean portrait = a.isPortrait();
-        int winW = a.windowWidth();
+        int dmW = a.getResources().getDisplayMetrics().widthPixels;
+        int winW =
+                a.windowWidth() > 0 && dmW > 0
+                        ? Math.min(a.windowWidth(), dmW)
+                        : Math.max(a.windowWidth(), dmW);
         int winH = a.windowHeight();
         int sheetWidth =
                 portrait
                         ? ViewGroup.LayoutParams.MATCH_PARENT
-                        : Math.min(Math.max(a.dp(320), winW - a.dp(48)), a.dp(520));
+                        : Math.min(Math.max(a.dp(300), winW - a.dp(48)), a.dp(520));
         int navInset = a.navigationBarHeight();
         int maxH = computeSafeSheetMaxHeightPx(winH, a.statusBarHeight(), navInset);
 
@@ -688,6 +692,7 @@ final class MobileBottomSheet {
         }
         if (allowScroll) {
             MaxHeightScrollView scroll = new MaxHeightScrollView(a);
+            scroll.setFillViewport(true);
             scroll.setVerticalScrollBarEnabled(false);
             scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
             scroll.addView(
