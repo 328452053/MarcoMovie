@@ -139,8 +139,23 @@ public enum CmsParser {
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
             return normalizeUrl(trimmed)
         }
-        if lower.hasPrefix("csp_") {
+        if lower.hasPrefix("csp_") || lower.hasPrefix("data:") {
             return trimmed
+        }
+        // Preserve any non-HTTP absolute URI scheme (e.g. catpaw://, mmpaw://, mmjs://, mmquark://, push://, clan://, file://, rtmp://)
+        if let schemeSep = trimmed.range(of: "://"), schemeSep.lowerBound > trimmed.startIndex {
+            let candidateScheme = trimmed[..<schemeSep.lowerBound]
+            if let first = candidateScheme.unicodeScalars.first,
+               (first >= "A" && first <= "Z") || (first >= "a" && first <= "z"),
+               candidateScheme.unicodeScalars.allSatisfy({
+                   ($0 >= "A" && $0 <= "Z")
+                       || ($0 >= "a" && $0 <= "z")
+                       || ($0 >= "0" && $0 <= "9")
+                       || $0 == "+" || $0 == "-" || $0 == "."
+               })
+            {
+                return trimmed
+            }
         }
         let cleanBase = base.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanBase.isEmpty else { return trimmed }
@@ -534,15 +549,17 @@ public enum CmsParser {
             throw MarcoError.emptyConfiguration
         }
 
+        if CatpawSourceHost.isBundle(trimmedUnpacked) || ConfigDecoder.isCatPawBundle(trimmedUnpacked) {
+            throw MarcoError.invalidFormat("检测到 CatPaw 服务包脚本，请通过在线订阅或自动安装通道展开本机线路后再导入")
+        }
+
         if ConfigDecoder.looksLikeScript(trimmedUnpacked) {
-            let isPython = trimmedUnpacked.contains("class Spider")
+            let syntax = JsSourceSyntax.inspect(trimmedUnpacked)
+            let isPython = syntax.hasPythonSpider
             let apiName: String
             if isPython {
                 apiName = "csp_LocalScript.py"
-            } else if trimmedUnpacked.contains("export default")
-                || trimmedUnpacked.contains("module.exports")
-                || trimmedUnpacked.contains("__jsEvalReturn")
-            {
+            } else if syntax.hasSpiderExports {
                 apiName = "csp_LocalScript.js"
             } else {
                 apiName = "csp_LocalRule.js"
@@ -721,6 +738,27 @@ public enum CmsParser {
         var parses: [CmsParse] = []
         var defaultJsonParseUrl = ""
         if let rawParses = decoded["parses"] as? [Any] {
+            func appendFlagTokens(_ raw: Any?, into out: inout [String], seen: inout Set<String>) {
+                if let arr = raw as? [Any] {
+                    for elem in arr {
+                        let token = nonNullString(elem).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !token.isEmpty && seen.insert(token.lowercased()).inserted {
+                            out.append(token)
+                        }
+                    }
+                } else if let str = raw as? String {
+                    let trimmed = str.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !trimmed.isEmpty else { return }
+                    let parts = trimmed.components(separatedBy: CharacterSet(charactersIn: ",;|"))
+                    for part in parts {
+                        let token = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !token.isEmpty && seen.insert(token.lowercased()).inserted {
+                            out.append(token)
+                        }
+                    }
+                }
+            }
+
             for entry in rawParses {
                 guard let p = entry as? [String: Any] else { continue }
                 let pUrl = nonNullString(p["url"]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -728,12 +766,42 @@ public enum CmsParser {
                 let lowerPUrl = pUrl.lowercased()
                 if lowerPUrl.hasPrefix("http://") || lowerPUrl.hasPrefix("https://") {
                     let pName = nonNullString(p["name"]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let pExtStr = stringifyExt(p["ext"])
+                    var extDict: [String: Any]?
+                    if let d = p["ext"] as? [String: Any] {
+                        extDict = d
+                    } else if let s = p["ext"] as? String {
+                        let trimmedExt = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if trimmedExt.hasPrefix("{"),
+                           let data = trimmedExt.data(using: .utf8),
+                           let parsedObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                        {
+                            extDict = parsedObj
+                        }
+                    }
+                    var pFlags: [String] = []
+                    var seenFlags = Set<String>()
+                    appendFlagTokens(extDict?["flag"], into: &pFlags, seen: &seenFlags)
+                    appendFlagTokens(extDict?["flags"], into: &pFlags, seen: &seenFlags)
+                    appendFlagTokens(p["flag"], into: &pFlags, seen: &seenFlags)
+                    appendFlagTokens(p["flags"], into: &pFlags, seen: &seenFlags)
+                    var pHeaders = extractSiteHeaders(p)
+                    if let extDict = extDict {
+                        let extHeaders = extractSiteHeaders(extDict)
+                        for (hk, hv) in extHeaders {
+                            if !pHeaders.keys.contains(where: { $0.lowercased() == hk.lowercased() }) {
+                                pHeaders[hk] = hv
+                            }
+                        }
+                    }
                     parses.append(
                         CmsParse(
                             name: pName.isEmpty ? "解析" : pName,
                             url: pUrl,
                             type: pType,
-                            headers: extractSiteHeaders(p)
+                            headers: pHeaders,
+                            flags: pFlags,
+                            ext: pExtStr
                         )
                     )
                     if defaultJsonParseUrl.isEmpty && (pType == 1 || pType == 2 || pType == 3) {
@@ -815,7 +883,10 @@ public enum CmsParser {
                 let itemParse = asInt(item["parse"], fallback: 0)
                 let itemJx = asInt(item["jx"], fallback: 0)
                 let requiresParser = !itemPlayUrl.isEmpty || itemParse == 1 || itemJx == 1
-                let extTooLarge = extStr.utf16.count > CmsSite.maxExtSize
+                let isInlineLocalScriptApi = lowerApi == "csp_localscript.js"
+                    || lowerApi == "csp_localrule.js"
+                    || lowerApi == "csp_localscript.py"
+                let extTooLarge = !isInlineLocalScriptApi && extStr.utf16.count > CmsSite.maxExtSize
                 let itemHeaders = extractSiteHeaders(item)
                 let itemUa = itemHeaders["User-Agent"] ?? nonNullString(item["ua"]).trimmingCharacters(in: .whitespacesAndNewlines)
                 let itemCategories: [String] = {

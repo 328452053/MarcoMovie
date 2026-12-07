@@ -192,6 +192,9 @@ public final class MarcoSharedPlaybackSession {
             avEngine.attach(to: avLayerView)
         }
         hostView.layoutIfNeeded()
+        if activeEngineMode == .mpv {
+            mpvMetalView.requestRender()
+        }
     }
 
     // MARK: - Emby / Jellyfin Bidirectional Playback Progress Reporting

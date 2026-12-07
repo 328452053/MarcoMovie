@@ -20,6 +20,12 @@
 #ifndef GL_BGRA
 #define GL_BGRA 0x80E1
 #endif
+#ifndef GL_RGBA16F
+#define GL_RGBA16F 0x881A
+#endif
+#ifndef GL_HALF_FLOAT
+#define GL_HALF_FLOAT 0x140B
+#endif
 
 static const int kMpvRingSlots = 2;
 static int kMpvRenderQueueKey = 0;
@@ -85,8 +91,11 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     int _bufferIndex;
     int _width;
     int _height;
+    int _desiredWidth;
+    int _desiredHeight;
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderPending;
+    std::atomic<bool> _halfFloatFboActive;
     std::recursive_mutex _mpvMutex;
     std::mutex _callbackMutex;
     dispatch_queue_t _renderQueue;
@@ -113,14 +122,82 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return YES;
 }
 
++ (nullable NSString *)resolvedSystemSubtitleFontsDirectory {
+    static NSArray<NSString *> *kCandidateDirs = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        kCandidateDirs = @[
+            @"/System/Library/Fonts/LanguageSupport",
+            @"/System/Library/Fonts/CoreUI",
+            @"/System/Library/Fonts/Core",
+            @"/System/Library/Fonts",
+        ];
+    });
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *firstExistingDir = nil;
+    for (NSString *dir in kCandidateDirs) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) {
+            if (!firstExistingDir) {
+                firstExistingDir = dir;
+            }
+            NSString *pingFangPath = [dir stringByAppendingPathComponent:@"PingFang.ttc"];
+            if ([fm fileExistsAtPath:pingFangPath]) {
+                return dir;
+            }
+        }
+    }
+    return firstExistingDir;
+}
+
+- (BOOL)isHalfFloatFboActive {
+    return _halfFloatFboActive.load() ? YES : NO;
+}
+
+- (BOOL)isNativeGpuNextActive {
+    std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+    if (_destroyed.load() || !_mpv) {
+        return NO;
+    }
+    char *rawVo = mpv_get_property_string(_mpv, "current-vo");
+    if (rawVo) {
+        NSString *vo = [[NSString stringWithUTF8String:rawVo] lowercaseString];
+        mpv_free(rawVo);
+        if ([vo containsString:@"gpu-next"] || [vo containsString:@"libplacebo"]) {
+            return YES;
+        }
+    }
+    char *rawGpuApi = mpv_get_property_string(_mpv, "gpu-api");
+    if (rawGpuApi) {
+        NSString *api = [[NSString stringWithUTF8String:rawGpuApi] lowercaseString];
+        mpv_free(rawGpuApi);
+        if ([api containsString:@"vulkan"] || [api containsString:@"metal"] || [api containsString:@"libplacebo"]) {
+            char *rawMpvVo = mpv_get_property_string(_mpv, "vo");
+            BOOL isGpuNextVo = NO;
+            if (rawMpvVo) {
+                NSString *voOpt = [[NSString stringWithUTF8String:rawMpvVo] lowercaseString];
+                mpv_free(rawMpvVo);
+                isGpuNextVo = [voOpt containsString:@"gpu-next"];
+            }
+            if (isGpuNextVo) {
+                return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 - (nullable instancetype)initWithRenderSize:(CGSize)size {
     if ((self = [super init])) {
         _destroyed.store(false);
         _renderPending.store(false);
+        _halfFloatFboActive.store(false);
         _bufferIndex = 0;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
-        _width = initial.width;
-        _height = initial.height;
+        _desiredWidth = initial.width;
+        _desiredHeight = initial.height;
+        _width = 0;
+        _height = 0;
         for (int i = 0; i < kMpvRingSlots; i++) {
             _pixelBuffers[i] = NULL;
             _cvTextures[i] = NULL;
@@ -170,7 +247,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             [EAGLContext setCurrentContext:nil];
             return;
         }
-        glOk = [self rebuildFramebuffersOnRenderQueueWidth:self->_width height:self->_height];
+        glOk = [self rebuildFramebuffersOnRenderQueueWidth:self->_desiredWidth height:self->_desiredHeight];
         [EAGLContext setCurrentContext:nil];
     });
     if (!glOk) {
@@ -184,7 +261,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
     mpv_set_option_string(_mpv, "vo", "libmpv");
     mpv_set_option_string(_mpv, "hwdec", "videotoolbox");
-    mpv_set_option_string(_mpv, "hwdec-image-format", "nv12");
+    mpv_set_option_string(_mpv, "hwdec-image-format", "auto");
     mpv_set_option_string(_mpv, "ao", "audiounit");
     mpv_set_option_string(_mpv, "keep-open", "yes");
     mpv_set_option_string(_mpv, "idle", "yes");
@@ -193,6 +270,28 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "ytdl", "no");
     mpv_set_option_string(_mpv, "audio-client-name", "Marco Movie");
     mpv_set_option_string(_mpv, "video-timing-offset", "0");
+
+    NSString *systemFontsDir = [MMMpvNativeBridge resolvedSystemSubtitleFontsDirectory];
+    if (systemFontsDir.length > 0 && systemFontsDir.UTF8String != NULL) {
+        const char *fontDirUtf8 = systemFontsDir.UTF8String;
+        mpv_set_option_string(_mpv, "sub-fonts-dir", fontDirUtf8);
+        mpv_set_option_string(_mpv, "osd-fonts-dir", fontDirUtf8);
+    }
+    mpv_set_option_string(_mpv, "sub-font", "PingFang SC");
+    mpv_set_option_string(_mpv, "sub-auto", "fuzzy");
+    mpv_set_option_string(_mpv, "sub-ass", "yes");
+    mpv_set_option_string(_mpv, "sub-ass-override", "strip");
+    mpv_set_option_string(_mpv, "sub-visibility", "yes");
+    mpv_set_option_string(_mpv, "sub-color", "#00000000");
+    mpv_set_option_string(_mpv, "sub-border-color", "#00000000");
+    mpv_set_option_string(_mpv, "sub-shadow-color", "#00000000");
+    mpv_set_option_string(_mpv, "sub-codepage", "utf8:gb18030");
+
+    // V20 macOS-aligned OpenGL / iOS OpenGLES 3.0 ra_gl pre-init defaults (no compute shaders).
+    mpv_set_option_string(_mpv, "tone-mapping", "bt.2390");
+    mpv_set_option_string(_mpv, "hdr-compute-peak", "no");
+    mpv_set_option_string(_mpv, "gamut-mapping-mode", "perceptual");
+    mpv_set_option_string(_mpv, "target-trc", "srgb");
 
     if (mpv_initialize(_mpv) < 0) {
         return NO;
@@ -223,6 +322,14 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_observe_property(_mpv, 23, "audio-params/channel-count", MPV_FORMAT_INT64);
     mpv_observe_property(_mpv, 24, "audio-params/channels", MPV_FORMAT_STRING);
     mpv_observe_property(_mpv, 25, "hwdec-current", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 26, "current-tracks/video/dolby-vision-profile", MPV_FORMAT_INT64);
+    mpv_observe_property(_mpv, 27, "current-tracks/video/codec", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 28, "video-params/colorlevels", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 29, "video-out-params/colormatrix", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 30, "video-out-params/gamma", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 31, "video-out-params/primaries", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 32, "sub-text", MPV_FORMAT_STRING);
+    mpv_observe_property(_mpv, 33, "sub-visibility", MPV_FORMAT_FLAG);
 
     __block int rcStatus = -1;
     dispatch_sync(_renderQueue, ^{
@@ -278,24 +385,28 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
 }
 
-- (BOOL)rebuildFramebuffersOnRenderQueueWidth:(int)width height:(int)height {
-    [self releaseFramebuffersOnRenderQueue];
-    _width = width;
-    _height = height;
-    _bufferIndex = 0;
-
+- (BOOL)allocateFramebuffersOnRenderQueueWidth:(int)width
+                                        height:(int)height
+                                     halfFloat:(BOOL)useHalfFloat {
     NSDictionary *pbAttrs = @{
         (id)kCVPixelBufferMetalCompatibilityKey: @YES,
         (id)kCVPixelBufferOpenGLESCompatibilityKey: @YES,
         (id)kCVPixelBufferIOSurfacePropertiesKey: @{},
     };
 
+    const OSType pixelFormat = useHalfFloat
+        ? kCVPixelFormatType_64RGBAHalf
+        : kCVPixelFormatType_32BGRA;
+    const GLint glInternalFormat = useHalfFloat ? GL_RGBA16F : GL_RGBA;
+    const GLenum glFormat = useHalfFloat ? GL_RGBA : GL_BGRA;
+    const GLenum glType = useHalfFloat ? GL_HALF_FLOAT : GL_UNSIGNED_BYTE;
+
     for (int i = 0; i < kMpvRingSlots; i++) {
         CVReturn status = CVPixelBufferCreate(
             kCFAllocatorDefault,
             (size_t)width,
             (size_t)height,
-            kCVPixelFormatType_32BGRA,
+            pixelFormat,
             (__bridge CFDictionaryRef)pbAttrs,
             &_pixelBuffers[i]
         );
@@ -310,11 +421,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             _pixelBuffers[i],
             NULL,
             GL_TEXTURE_2D,
-            GL_RGBA,
+            glInternalFormat,
             width,
             height,
-            GL_BGRA,
-            GL_UNSIGNED_BYTE,
+            glFormat,
+            glType,
             0,
             &_cvTextures[i]
         );
@@ -342,6 +453,51 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             return NO;
         }
     }
+    return YES;
+}
+
+- (BOOL)rebuildFramebuffersOnRenderQueueWidth:(int)width height:(int)height {
+    if (width >= 2 && height >= 2) {
+        _desiredWidth = width;
+        _desiredHeight = height;
+    }
+    [self releaseFramebuffersOnRenderQueue];
+    _width = 0;
+    _height = 0;
+    _bufferIndex = 0;
+    _halfFloatFboActive.store(false);
+
+    if (width < 2 || height < 2 || !_textureCache) {
+        return NO;
+    }
+
+    // Prefer 16-bit half-float RGBA16F FBO on OpenGL ES 3.0+ to preserve unclamped HDR/DV5 precision;
+    // automatically fall back to 32BGRA if half-float texture/FBO attachment is unsupported.
+    BOOL supportsEs3 = (_eaglContext && _eaglContext.API >= kEAGLRenderingAPIOpenGLES3);
+    BOOL builtHalfFloat = NO;
+    BOOL ok = NO;
+    if (supportsEs3) {
+        ok = [self allocateFramebuffersOnRenderQueueWidth:width height:height halfFloat:YES];
+        builtHalfFloat = ok;
+        if (!ok) {
+            while (glGetError() != GL_NO_ERROR) {}
+        }
+    }
+    if (!ok) {
+        ok = [self allocateFramebuffersOnRenderQueueWidth:width height:height halfFloat:NO];
+        builtHalfFloat = NO;
+    }
+    if (!ok) {
+        _width = 0;
+        _height = 0;
+        _halfFloatFboActive.store(false);
+        return NO;
+    }
+
+    _width = width;
+    _height = height;
+    _bufferIndex = 0;
+    _halfFloatFboActive.store(builtHalfFloat);
     return YES;
 }
 
@@ -377,14 +533,24 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
     int slot = _bufferIndex;
     if (_fbos[slot] == 0 || !_pixelBuffers[slot]) {
-        return;
+        int healW = (_width >= 2) ? _width : _desiredWidth;
+        int healH = (_height >= 2) ? _height : _desiredHeight;
+        if (healW >= 2 && healH >= 2) {
+            if (![self rebuildFramebuffersOnRenderQueueWidth:healW height:healH]) {
+                return;
+            }
+            slot = _bufferIndex;
+        }
+        if (_fbos[slot] == 0 || !_pixelBuffers[slot] || _width < 2 || _height < 2) {
+            return;
+        }
     }
 
     mpv_opengl_fbo fbo = {
         .fbo = (int)_fbos[slot],
         .w = _width,
         .h = _height,
-        .internal_format = 0,
+        .internal_format = _halfFloatFboActive.load() ? (int)GL_RGBA16F : 0,
     };
     int flipY = 0;
     mpv_render_param params[] = {
@@ -500,13 +666,22 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                                         case MPV_FORMAT_OSD_STRING: {
                                             const char *strVal = *(const char * const *)prop->data;
                                             if (strVal) {
-                                                payload[@"value"] = [NSString stringWithUTF8String:strVal];
+                                                payload[@"value"] = [NSString stringWithUTF8String:strVal] ?: @"";
+                                            } else if ([propName isEqualToString:@"sub-text"]) {
+                                                payload[@"value"] = @"";
                                             }
                                             break;
                                         }
+                                        case MPV_FORMAT_NONE:
+                                            if ([propName isEqualToString:@"sub-text"]) {
+                                                payload[@"value"] = @"";
+                                            }
+                                            break;
                                         default:
                                             break;
                                     }
+                                } else if (prop->format == MPV_FORMAT_NONE && [propName isEqualToString:@"sub-text"]) {
+                                    payload[@"value"] = @"";
                                 }
                                 [self emitEvent:@"property-change" payload:payload];
                             }
@@ -609,6 +784,16 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return result;
 }
 
+- (int64_t)getPropertyInt64:(NSString *)name defaultValue:(int64_t)defaultValue {
+    std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
+    if (_destroyed.load() || !_mpv || !name) return defaultValue;
+    int64_t value = defaultValue;
+    if (mpv_get_property(_mpv, name.UTF8String, MPV_FORMAT_INT64, &value) < 0) {
+        return defaultValue;
+    }
+    return value;
+}
+
 - (double)getPropertyDouble:(NSString *)name defaultValue:(double)defaultValue {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
     if (_destroyed.load() || !_mpv || !name) return defaultValue;
@@ -660,8 +845,19 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     dispatch_async(_renderQueue, ^{
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_destroyed.load() || !strongSelf->_eaglContext) return;
-        MMDrawableSize target = MMClampDrawableSize(size, strongSelf->_width, strongSelf->_height);
-        if (strongSelf->_width == target.width && strongSelf->_height == target.height) return;
+        int fallbackW = (strongSelf->_width >= 2)
+            ? strongSelf->_width
+            : (strongSelf->_desiredWidth >= 2 ? strongSelf->_desiredWidth : 1280);
+        int fallbackH = (strongSelf->_height >= 2)
+            ? strongSelf->_height
+            : (strongSelf->_desiredHeight >= 2 ? strongSelf->_desiredHeight : 720);
+        MMDrawableSize target = MMClampDrawableSize(size, fallbackW, fallbackH);
+        strongSelf->_desiredWidth = target.width;
+        strongSelf->_desiredHeight = target.height;
+        BOOL hasValidFbo = (strongSelf->_fbos[0] != 0 && strongSelf->_pixelBuffers[0] != NULL);
+        if (hasValidFbo && strongSelf->_width == target.width && strongSelf->_height == target.height) {
+            return;
+        }
         if ([EAGLContext setCurrentContext:strongSelf->_eaglContext]) {
             if ([strongSelf rebuildFramebuffersOnRenderQueueWidth:target.width height:target.height]) {
                 [strongSelf renderOnRenderQueueForce:YES];
@@ -718,6 +914,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                 self->_renderContext = NULL;
             }
             [self releaseFramebuffersOnRenderQueue];
+            self->_width = 0;
+            self->_height = 0;
+            self->_halfFloatFboActive.store(false);
             if (self->_textureCache) {
                 CFRelease(self->_textureCache);
                 self->_textureCache = NULL;
@@ -756,6 +955,38 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return NO;
 }
 
++ (nullable NSString *)resolvedSystemSubtitleFontsDirectory {
+    NSArray<NSString *> *candidateDirs = @[
+        @"/System/Library/Fonts/LanguageSupport",
+        @"/System/Library/Fonts/CoreUI",
+        @"/System/Library/Fonts/Core",
+        @"/System/Library/Fonts",
+    ];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *firstExistingDir = nil;
+    for (NSString *dir in candidateDirs) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) {
+            if (!firstExistingDir) {
+                firstExistingDir = dir;
+            }
+            NSString *pingFangPath = [dir stringByAppendingPathComponent:@"PingFang.ttc"];
+            if ([fm fileExistsAtPath:pingFangPath]) {
+                return dir;
+            }
+        }
+    }
+    return firstExistingDir;
+}
+
+- (BOOL)isHalfFloatFboActive {
+    return NO;
+}
+
+- (BOOL)isNativeGpuNextActive {
+    return NO;
+}
+
 - (nullable instancetype)initWithRenderSize:(CGSize)size {
     (void)size;
     return nil;
@@ -778,6 +1009,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (nullable NSString *)getPropertyString:(NSString *)name {
     (void)name;
     return nil;
+}
+
+- (int64_t)getPropertyInt64:(NSString *)name defaultValue:(int64_t)defaultValue {
+    (void)name;
+    return defaultValue;
 }
 
 - (double)getPropertyDouble:(NSString *)name defaultValue:(double)defaultValue {

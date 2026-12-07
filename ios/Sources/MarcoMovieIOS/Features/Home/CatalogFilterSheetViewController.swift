@@ -309,11 +309,12 @@ public final class CatalogFilterSheetViewController: UIViewController, UICollect
 
     public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
         super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle
             || previousTraitCollection?.preferredContentSizeCategory != traitCollection.preferredContentSizeCategory
         {
             refreshAllVisuals()
-            collectionView.reloadData()
+            collectionView?.reloadData()
         }
     }
 
