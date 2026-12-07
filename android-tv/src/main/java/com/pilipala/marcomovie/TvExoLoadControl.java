@@ -75,6 +75,10 @@ final class TvExoLoadControl extends DefaultLoadControl {
         return selectedBytes;
     }
 
+    boolean canReadLargeChunks() {
+        return !lowRam && memoryClassMb >= 256;
+    }
+
     static boolean isDemandingVideo(int width, int height, int bitrate) {
         return width >= 3840 || height >= 2160 || bitrate >= 32_000_000;
     }

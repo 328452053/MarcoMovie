@@ -365,6 +365,7 @@ public class MoviePlayer {
     private volatile OnVideoOutputListener videoOutputListener;
     private org.json.JSONObject options = new org.json.JSONObject();
     private DefaultMediaSourceFactory mediaSourceFactory;
+    private androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory directMovieFactory;
     private androidx.media3.datasource.DataSource.Factory subtitleDataSourceFactory;
     private final boolean televisionSubtitles;
     private String mediaMime;
@@ -1557,11 +1558,20 @@ public class MoviePlayer {
                                 | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                         .FLAG_IGNORE_SPLICE_INFO_STREAM);
             }
+            androidx.media3.extractor.ExtractorsFactory containers =
+                    wrapDisguisedMp3Extractors(extractors);
+            ResilientLoadErrorPolicy loadErrors =
+                    new ResilientLoadErrorPolicy(options.optBoolean("live", false), startupState);
             mediaSourceFactory =
-                    new DefaultMediaSourceFactory(data, wrapDisguisedMp3Extractors(extractors))
-                            .setLoadErrorHandlingPolicy(
-                                    new ResilientLoadErrorPolicy(
-                                            options.optBoolean("live", false), startupState));
+                    new DefaultMediaSourceFactory(data, containers)
+                            .setLoadErrorHandlingPolicy(loadErrors);
+            directMovieFactory =
+                    startupRate != null && loadControl.canReadLargeChunks()
+                            ? new androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
+                                            data, containers)
+                                    .setLoadErrorHandlingPolicy(loadErrors)
+                                    .setContinueLoadingCheckIntervalBytes(4 * 1024 * 1024)
+                            : null;
             subtitleDataSourceFactory = data;
             boolean forceHighest =
                     options.optBoolean("live", false)
@@ -2219,11 +2229,20 @@ public class MoviePlayer {
                         && Util.inferContentTypeForUriAndMimeType(
                                         address, item.localConfiguration.mimeType)
                                 == C.CONTENT_TYPE_OTHER;
+        // Reduce loader handoffs while the playback thread configures a codec for a direct movie.
+        boolean directMovie =
+                directMovieFactory != null
+                        && loadControl.progressiveVod
+                        && item.localConfiguration.drmConfiguration == null
+                        && localClearKeyJson == null
+                        && item.localConfiguration.subtitleConfigurations.isEmpty();
         androidx.media3.exoplayer.source.MediaSource video =
-                televisionSubtitles
-                        ? androidx.media3.exoplayer.source.TvSubtitleSource.create(
-                                mediaSourceFactory, subtitleDataSourceFactory, item)
-                        : mediaSourceFactory.createMediaSource(item);
+                directMovie
+                        ? directMovieFactory.createMediaSource(item)
+                        : televisionSubtitles
+                                ? androidx.media3.exoplayer.source.TvSubtitleSource.create(
+                                        mediaSourceFactory, subtitleDataSourceFactory, item)
+                                : mediaSourceFactory.createMediaSource(item);
         org.json.JSONObject extra = options.optJSONObject("extra");
         String audio = extra == null ? "" : extra.optString("audio");
         if (!Cms.isHttp(audio)) return video;
