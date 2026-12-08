@@ -12,6 +12,7 @@ import org.json.*;
 public final class LoadingProbe extends Instrumentation {
     private boolean playbackFeedback;
     private boolean mpvTrackFeedback;
+    private boolean danmuToolbarFeedback;
     MainActivity a;
     Cms.Site site;
     final CountDownLatch launched = new CountDownLatch(1);
@@ -22,6 +23,7 @@ public final class LoadingProbe extends Instrumentation {
         super.onCreate(args);
         playbackFeedback = args != null && "true".equals(args.getString("playbackFeedback"));
         mpvTrackFeedback = args != null && "true".equals(args.getString("mpvTrackFeedback"));
+        danmuToolbarFeedback = args != null && "true".equals(args.getString("danmuToolbarFeedback"));
         start();
     }
 
@@ -379,6 +381,67 @@ public final class LoadingProbe extends Instrumentation {
         check("subtitle_selected", await(() -> a.player.trackLabels(3).get(0).startsWith("✓"), 5000));
     }
 
+    private boolean clickPlayerOption(String label) {
+        Dialog dialog = a.playbackControls.activeDialog;
+        if (dialog == null || !dialog.isShowing()) return false;
+        View action = choice(dialog.getWindow().getDecorView(), label);
+        return action != null && action.performClick();
+    }
+
+    private boolean isDanmuButtonVisible() {
+        View button = a.playbackControls.buttons.get(TvPlayerToolbarOrder.KEY_DANMAKU);
+        return button != null && button.getVisibility() == View.VISIBLE;
+    }
+
+    private void checkProfessionalDanmuFeedback() throws Exception {
+        Cms.Video video = video("professional-danmu-fixture");
+        Cms.Line line = new Cms.Line();
+        line.name = "fixture";
+        video.lines.add(line);
+        for (int i = 1; i <= 2; i++) {
+            java.io.File clip = new java.io.File(a.getExternalFilesDir(null),
+                    "feedback-fixture/e" + i + ".mp4");
+            check("toolbar_clip_" + i, clip.isFile());
+            Cms.Episode episode = new Cms.Episode();
+            episode.name = "E" + i;
+            episode.url = android.net.Uri.fromFile(clip).toString();
+            line.episodes.add(episode);
+        }
+        runOnMainSync(() -> {
+            a.prefs.edit().putInt(Prefs.TV_PLAYER_STYLE, 1)
+                    .putString(DanmuSettingsPanel.KEY_SERVER_URLS, "").apply();
+            DanmuSettingsPanel.setEnabled(a, "", true);
+            a.changeEpisode(site, video, line, line.episodes.get(0), 0);
+        });
+        check("professional_series_starts_enabled", await(() -> a.prepared
+                && !a.playbackControls.modernTv && isDanmuButtonVisible(), 15000));
+        check("open_danmu_button", ui(() -> a.playbackControls.buttons
+                .get(TvPlayerToolbarOrder.KEY_DANMAKU).performClick()));
+        check("select_disable", ui(() -> clickPlayerOption("关闭弹幕")));
+        check("select_this_series", ui(() -> clickPlayerOption("本剧集")));
+        check("professional_button_hidden_immediately", ui(() -> !isDanmuButtonVisible()
+                && !a.playbackControls.danmaku.enabled));
+        check("global_remains_enabled", DanmuSettingsPanel.loadConfig(a, true).enabled);
+        runOnMainSync(() -> a.changeEpisode(site, video, line, line.episodes.get(1), 0));
+        check("professional_button_stays_hidden_after_selecting_episode", await(() -> a.prepared
+                && a.activeEpisode == line.episodes.get(1) && !isDanmuButtonVisible()
+                && !a.playbackControls.danmaku.enabled, 15000));
+        check("open_more", ui(() -> a.playbackControls.buttons
+                .get(TvPlayerToolbarOrder.KEY_MORE).performClick()));
+        check("open_danmu_from_more", ui(() -> clickPlayerOption("弹幕（状态")));
+        check("select_enable", ui(() -> clickPlayerOption("开启弹幕")));
+        check("enable_this_series", ui(() -> clickPlayerOption("本剧集")));
+        check("professional_button_returns_on_enable", ui(() -> isDanmuButtonVisible()
+                && a.playbackControls.danmaku.enabled));
+        runOnMainSync(() -> {
+            a.prefs.edit().putString(Prefs.TV_PLAYER_TOOLBAR_ORDER, "episodes,tracks,more").apply();
+            a.changeEpisode(site, video, line, line.episodes.get(0), 0);
+        });
+        check("custom_order_still_hides_button_when_enabled", await(() -> a.prepared
+                && a.activeEpisode == line.episodes.get(0) && !isDanmuButtonVisible()
+                && a.playbackControls.danmaku.enabled, 15000));
+    }
+
     @Override
     public void onStart() {
         CountDownLatch release = new CountDownLatch(1);
@@ -409,6 +472,11 @@ public final class LoadingProbe extends Instrumentation {
                         a.back.clear();
                     });
 
+            if (danmuToolbarFeedback) {
+                checkProfessionalDanmuFeedback();
+                result.put("passed", true);
+                return;
+            }
             if (mpvTrackFeedback) {
                 checkMpvTrackFeedback();
                 result.put("passed", true);

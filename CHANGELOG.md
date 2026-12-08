@@ -4,6 +4,10 @@
 - **杜比视界全链路画质与起播修复**：新增带杜比标识流的 ≤450ms 预载 Range 探测、`MMMpvNativeBridge` 原子色域代际同步与 VUI 非空门禁，消除起播绿/品红瞬时色偏；完整解析 HEVC RPU `rpu_data_mapping` 分段多项式重塑 LUT（含 OLED 纯黑锚点、黑场片头过滤、多 RPU 继承与大附件 MKV 偏移补查）并接入 Metal Shader，解决暗部死黑与高光过冲；将 DV Profile 5 EDR 输出切换为 `.extendedLinearDisplayP3` + ITU-R BT.2390-9 感知色调映射并实时追踪 `UIScreen.currentEDRHeadroom`，彻底消除亮部过曝死白。
 - **直板 iPhone 零误判折叠态与干净重装清理孤立钥匙串**：移除系统 `UIHingeInteraction` 导致的直板机折叠会话误锁死并强化短长比门禁，彻底修复直板 iPhone 被识别为 iPhone Duo 的问题；新增沙盒安装哨兵，在卸载重装时自动清理孤立网盘 Keychain 凭据，同时保障老版本覆盖升级 100% 无损保留配置与登录态。
 
+## 2026-12-08 Android 电视 / 盒子 0.7.14
+
+- 修复专业模式关闭弹幕后主栏按钮在选集时重新出现的问题。Android 11 及以上的异常退出报告补充脱敏播放阶段信息。[电视端更新说明](docs/releases/android-tv-v0.7.14.md)
+
 ## 2026-12-08 Android 电视 / 盒子 0.7.13
 
 - 修复 MPV 播放时打开字幕／音轨菜单可能无响应的问题。轨道查询和切换改在后台执行。[电视端更新说明](docs/releases/android-tv-v0.7.13.md)

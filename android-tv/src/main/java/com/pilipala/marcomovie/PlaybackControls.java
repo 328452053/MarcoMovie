@@ -2062,8 +2062,11 @@ final class PlaybackControls {
             outroBtn.setVisibility(live ? View.GONE : View.VISIBLE);
         if (speedBtn instanceof ModernIconButton)
             speedBtn.setVisibility(live ? View.GONE : View.VISIBLE);
-        if (danmuBtn instanceof ModernIconButton)
-            danmuBtn.setVisibility(live ? View.GONE : View.VISIBLE);
+        if (danmuBtn instanceof ModernIconButton) {
+            // In the professional dock, a disabled overlay is managed from More.
+            boolean showDanmuButton = !live && (modernTv || playbackDanmuConfig().enabled);
+            danmuBtn.setVisibility(showDanmuButton ? View.VISIBLE : View.GONE);
+        }
         if (tracksBtn instanceof ModernIconButton)
             tracksBtn.setVisibility(live ? View.GONE : View.VISIBLE);
         if (subBtn instanceof ModernIconButton)
@@ -4025,8 +4028,11 @@ final class PlaybackControls {
     }
 
     private void onDanmuConfigUpdated(DanmuSettingsPanel.DanmuConfig config) {
-        if (config == null || danmaku.closed) return;
+        if (config == null || danmaku.closed || a.playbackControls != this) return;
         danmaku.applyConfig(config);
+        syncModernActionVisibility();
+        if (!modernTv && a.playerChrome != null) a.playerChrome.scheduleLayout();
+        refreshDanmuBadgeIcon();
         String prevSig = lastObservedDanmuServerSignature;
         String nextSig = danmuServerSignature(config);
         lastObservedDanmuServerSignature = nextSig;
@@ -4200,8 +4206,10 @@ final class PlaybackControls {
             DanmuSettingsPanel.setEnabled(a, danmuSeriesKey(), true);
             refreshed = playbackDanmuConfig();
         }
-        if (danmaku != null) danmaku.enabled(true);
+        danmaku.applyConfig(refreshed);
         startSegmentedDanmuSession(refreshed, true);
+        syncModernActionVisibility();
+        if (!modernTv && a.playerChrome != null) a.playerChrome.scheduleLayout();
         updateLabels();
         a.toast(
                 "已绑定弹幕："

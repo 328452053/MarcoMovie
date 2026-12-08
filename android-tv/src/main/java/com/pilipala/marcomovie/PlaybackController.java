@@ -3104,6 +3104,7 @@ final class PlaybackController {
                                                                 ready instanceof MpvPlayer,
                                                                 a.foreground);
                                                 a.player = ready;
+                                                CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_OPENING);
                                                 if (a.isTvDevice()) {
                                                     ready.setOnPlayIntentListener(
                                                             wantsPlayback -> {
@@ -3372,6 +3373,7 @@ final class PlaybackController {
                                                                         || a.player != ready
                                                                         || a.isFinishing()) return;
                                                                 a.prepared = true;
+                                                                CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_PREPARED);
                                                                 a.historyFallbackInFlight = false;
                                                                 a.historyFallbackBookmark = null;
                                                                 boolean hdr = mp.isHdrVideo();
@@ -5266,6 +5268,7 @@ final class PlaybackController {
         a.prepared = false;
         a.playing = false;
         if (a.player != null) {
+            CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
             try {
                 a.player.release();
             } catch (Exception error) {

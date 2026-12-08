@@ -1310,6 +1310,14 @@ public final class TvUxOptimizationChecks {
                         && !frames.contains("SystemPlayer.java") && !generic.equals(media),
                 "ANR fingerprint distinguishes known main-thread frames from generic exit data");
 
+        byte[] state = CrashReportStore.encodeExitState(
+                CrashReportStore.ExitPhase.PLAYER_PREPARED, 0, 1);
+        check("PLAYER_PREPARED / Requested engine: Exo / Requested decoder: Hardware"
+                        .equals(CrashReportStore.describeExitState(state))
+                        && CrashReportStore.describeExitState(null).isEmpty()
+                        && CrashReportStore.describeExitState(new byte[] {1, 2, 3}).isEmpty(),
+                "Native exit diagnostics keep only validated playback state");
+
         // 2. Bounded local persistence, 5-file pruning, and submission marking
         java.nio.file.Path tempDir = java.nio.file.Files.createTempDirectory("mm-crash-store-");
         try {
