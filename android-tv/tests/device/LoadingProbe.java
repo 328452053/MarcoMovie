@@ -291,6 +291,10 @@ public final class LoadingProbe extends Instrumentation {
         result.put("rendered_frames", lastFrames).put("max_sampled_render_gap_ms", longestGap);
         check("frames_advance", lastFrames >= 50 && longestGap < 1000);
         LiveCatalog.Source live = new LiveCatalog.Source();
+        LiveCatalog.Catalog catalog = new LiveCatalog.Catalog();
+        LiveCatalog.Group group = new LiveCatalog.Group();
+        group.name = "fixture";
+        catalog.groups.add(group);
         runOnMainSync(() -> a.prefs.edit().putInt(Prefs.PLAYER_ENGINE, 1).apply());
         for (int i = 0; i < 4; i++) {
             LiveCatalog.Channel channel = new LiveCatalog.Channel();
@@ -298,11 +302,35 @@ public final class LoadingProbe extends Instrumentation {
             LiveCatalog.Stream stream = new LiveCatalog.Stream();
             stream.url = line.episodes.get(i % 2).url;
             channel.streams.add(stream);
+            group.channels.add(channel);
             MoviePlayer previous = a.player;
             runOnMainSync(() -> LiveController.playLive(a, live, channel, stream));
             check("system_live_channel_" + i, await(() -> a.player instanceof SystemPlayer
                     && a.player != previous && a.prepared && a.player.isPlaying(), 12000));
         }
+        runOnMainSync(() -> a.liveSession = LiveSession.forChannel(live, catalog, group.channels.get(3)));
+        MainActivity.Screen original = a.current;
+        runOnMainSync(() -> {
+            for (int i = 0; i < 3; i++) {
+                a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CHANNEL_UP));
+                a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CHANNEL_UP));
+            }
+            if (a.current != original || a.liveSession.index != 3)
+                throw new AssertionError("channel burst replaced the player before debounce");
+        });
+        check("burst_lands_on_final_channel", await(() -> a.liveSession.index == 2
+                && a.current != original && a.player instanceof SystemPlayer
+                && a.prepared && a.player.isPlaying(), 12000));
+        MainActivity.Screen afterBurst = a.current;
+        runOnMainSync(() -> {
+            a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CHANNEL_UP));
+            a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CHANNEL_UP));
+            a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN));
+            a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_CHANNEL_DOWN));
+        });
+        SystemClock.sleep(450);
+        check("opposite_keys_keep_playing_channel", ui(() -> a.liveSession.index == 2
+                && a.current == afterBurst && a.pendingLiveStep == null && a.player.isPlaying()));
         if (blue >= 3) check("continuous_second_picture", darkAfterBlue == 0);
         else result.put("continuous_second_picture", "unverified: screenshot did not capture the fixture color");
     }

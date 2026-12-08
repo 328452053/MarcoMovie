@@ -16,6 +16,7 @@ final class LiveSession {
     final List<LiveCatalog.Channel> channels = new ArrayList<>();
     volatile LiveEpgService.Guide epgGuide;
     int index = -1;
+    private LiveCatalog.Channel pendingStep;
     String digits = "";
 
     LiveSession(LiveCatalog.Source selected, LiveCatalog.Catalog catalog) {
@@ -279,10 +280,27 @@ final class LiveSession {
     }
 
     int step(int direction) {
+        return stepFrom(index, direction);
+    }
+
+    boolean queueStep(int direction) {
+        int pendingIndex = pendingStep == null ? -1 : channels.indexOf(pendingStep);
+        int next = stepFrom(pendingIndex < 0 ? index : pendingIndex, direction);
+        pendingStep = next < 0 ? null : channels.get(next);
+        return pendingStep != null;
+    }
+
+    int takeQueuedStep() {
+        int target = pendingStep == null ? -1 : channels.indexOf(pendingStep);
+        pendingStep = null;
+        return target;
+    }
+
+    private int stepFrom(int current, int direction) {
         if (channels.isEmpty()) return -1;
-        if (index < 0) return direction < 0 ? channels.size() - 1 : 0;
+        if (current < 0) return direction < 0 ? channels.size() - 1 : 0;
         int n = channels.size();
-        return ((index + direction) % n + n) % n;
+        return ((current + direction) % n + n) % n;
     }
 
     boolean digit(int digit) {

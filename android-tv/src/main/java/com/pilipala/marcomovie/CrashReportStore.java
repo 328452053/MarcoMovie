@@ -472,17 +472,19 @@ final class CrashReportStore {
                                 + " / RSS(KB): "
                                 + info.getRss()
                                 + (desc.isEmpty() ? "" : ("\nDescription: " + desc));
+                String frames = "";
                 if (reason == ApplicationExitInfo.REASON_ANR) {
                     try (java.io.InputStream input = info.getTraceInputStream()) {
-                        String frames = mainThreadFrames(input);
-                        if (!frames.isEmpty()) r.stackTrace += "\nMain thread:" + frames;
+                        frames = mainThreadFrames(input);
                     } catch (Exception unavailable) {
                         // Some television firmware supplies an exit reason without a trace.
                     }
+                    r.stackTrace += frames.isEmpty()
+                            ? "\nMain thread: no Java frames available from Android"
+                            : "\nMain thread:" + frames;
                 }
-                r.fingerprint =
-                        computeFingerprint(
-                                kind, "reason_" + reason + "_sig_" + info.getStatus(), desc);
+                r.fingerprint = computeFingerprint(
+                        kind, "reason_" + reason + "_sig_" + info.getStatus(), frames);
                 saveReport(filesDir, r);
                 existing.add(r);
             }

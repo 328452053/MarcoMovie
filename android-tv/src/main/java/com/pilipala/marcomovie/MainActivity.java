@@ -115,6 +115,7 @@ public final class MainActivity extends Activity {
     SpiderGatewayServer spiderGateway;
     LiveSession liveSession;
     final Runnable tuneLiveNumber = this::commitLiveNumber;
+    Runnable pendingLiveStep;
     LocalProxy localProxy;
     WebResolver webResolver;
     PlaybackControls playbackControls;
@@ -4697,6 +4698,7 @@ public final class MainActivity extends Activity {
             }
         }
         stopCastService();
+        LiveController.cancelLiveStep(this);
         clearLiveNumber();
         if (startupIntro != null) startupIntro.stopMotion();
         savePlaybackHistory(true);

@@ -1297,6 +1297,19 @@ public final class TvUxOptimizationChecks {
                 "CrashReportStore.sanitize redacts URLs, cookies, bearer tokens, and storage"
                         + " paths");
 
+        String trace = "\"main\" prio=5 tid=1 Native\n"
+                + "  at android.media.MediaPlayer._release(Native method)\n"
+                + "  at com.pilipala.marcomovie.SystemPlayer.release(SystemPlayer.java:24)\n"
+                + "\"worker\" tid=2\n  at org.example.Worker.run(Worker.java:1)\n";
+        String frames = CrashReportStore.mainThreadFrames(new java.io.ByteArrayInputStream(
+                trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String reason = "reason_6_sig_0";
+        String generic = CrashReportStore.computeFingerprint(CrashReportStore.KIND_ANR, reason, "");
+        String media = CrashReportStore.computeFingerprint(CrashReportStore.KIND_ANR, reason, frames);
+        check(frames.contains("SystemPlayer.release") && !frames.contains("Worker.run")
+                        && !frames.contains("SystemPlayer.java") && !generic.equals(media),
+                "ANR fingerprint distinguishes known main-thread frames from generic exit data");
+
         // 2. Bounded local persistence, 5-file pruning, and submission marking
         java.nio.file.Path tempDir = java.nio.file.Files.createTempDirectory("mm-crash-store-");
         try {

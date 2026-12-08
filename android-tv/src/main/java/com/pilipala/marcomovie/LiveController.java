@@ -613,6 +613,7 @@ final class LiveController {
             LiveCatalog.Source source,
             LiveCatalog.Channel channel,
             LiveCatalog.Stream stream) {
+        cancelLiveStep(a);
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
         boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
         if (a.liveSession != null && a.liveSession.source == source)
@@ -847,9 +848,30 @@ final class LiveController {
     }
 
     static boolean liveStep(MainActivity a, int direction) {
-        if (a.liveSession == null || a.liveSession.channels.isEmpty()) return false;
-        tuneLive(a, a.liveSession.step(direction), 0);
+        LiveSession session = a.liveSession;
+        if (session == null || !session.queueStep(direction)) return false;
+        if (a.pendingLiveStep != null) a.ui.removeCallbacks(a.pendingLiveStep);
+        MainActivity.Screen screen = a.current;
+        a.pendingLiveStep = () -> {
+            a.pendingLiveStep = null;
+            int target = session.takeQueuedStep();
+            if (a.liveSession == session && a.current == screen && !a.isFinishing()
+                    && !a.isDestroyed() && isLive(a) && !a.playbackControls.dialogOpen
+                    && !TvLiveChannelDrawer.isShowing() && target >= 0 && target != session.index) {
+                tuneLive(a, target, 0);
+            }
+        };
+        // Fold a burst of channel keys into one player transition.
+        a.ui.postDelayed(a.pendingLiveStep, 240L);
         return true;
+    }
+
+    static void cancelLiveStep(MainActivity a) {
+        if (a.pendingLiveStep != null) {
+            a.ui.removeCallbacks(a.pendingLiveStep);
+            a.pendingLiveStep = null;
+        }
+        if (a.liveSession != null) a.liveSession.takeQueuedStep();
     }
 
     static void tuneLive(MainActivity a, int index, int stream) {
@@ -864,6 +886,7 @@ final class LiveController {
 
     static void chooseLiveChannel(MainActivity a) {
         if (a == null || a.liveSession == null) return;
+        cancelLiveStep(a);
         if (a.isTvDevice()) {
             TvLiveChannelDrawer.show(a);
             return;
@@ -1030,6 +1053,7 @@ final class LiveController {
             clearLiveNumber(a);
             return;
         }
+        cancelLiveStep(a);
         int index = a.liveSession.selectedNumber();
         clearLiveNumber(a);
         if (index >= 0) tuneLive(a, index, 0);
@@ -1052,6 +1076,7 @@ final class LiveController {
                                 : -1;
         if (digit >= 0) {
             if (down && event.getRepeatCount() == 0) {
+                cancelLiveStep(a);
                 a.liveSession.digit(digit);
                 TextView label = (TextView) a.root.findViewWithTag("live-number");
                 if (label == null) {

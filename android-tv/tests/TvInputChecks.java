@@ -251,6 +251,17 @@ public final class TvInputChecks {
         check(live.step(-1) == 11, "previous wraps to last");
         live.index = 11;
         check(live.step(1) == 0, "next wraps to first");
+        check(live.queueStep(1) && live.queueStep(1), "rapid channel steps accumulate");
+        check(live.index == 11, "queued steps do not change the currently playing channel");
+        check(live.takeQueuedStep() == 1 && live.takeQueuedStep() == -1,
+                "only the last channel in a burst is handed to the player once");
+        check(live.queueStep(-1) && live.queueStep(1) && live.takeQueuedStep() == 11,
+                "reversing direction during a burst returns to the current channel");
+        live.queueStep(1);
+        Collections.swap(live.channels, 0, 3);
+        check(live.takeQueuedStep() == 3, "queued target retains channel identity across reordering");
+        Collections.swap(live.channels, 0, 3);
+
         live.digit(1);
         live.digit(2);
         check(live.selectedNumber() == 11, "multi digit number selects channel 12");

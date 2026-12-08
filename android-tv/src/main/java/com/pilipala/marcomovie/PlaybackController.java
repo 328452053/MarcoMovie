@@ -5254,6 +5254,7 @@ final class PlaybackController {
         }
         a.playerLocked = false;
         a.touchPlayerGesture = null;
+        LiveController.cancelLiveStep(a);
         a.clearLiveNumber();
         savePlaybackHistory(a, true);
         a.deferPlayingBookmarkUntilMigrationCommit = false;
