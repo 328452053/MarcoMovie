@@ -478,6 +478,8 @@ public final class MpvPlayer extends MoviePlayer {
     private boolean focusHeld;
     private boolean repeatOne;
     private boolean wantPlay;
+    private volatile Boolean pendingPause;
+    private boolean pauseCommandQueued;
     private float speed = 1.0f;
     private String configuredVo = "gpu";
     private String configuredHwdec = "mediacodec,mediacodec-copy";
@@ -1038,9 +1040,7 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                 }
             }
-            if (wantPlay) {
-                MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
-            }
+            if (wantPlay) queuePauseProperty(false);
         } catch (Exception error) {
             AppLog.w("MpvPlayer", "post-load setup failed", error);
         }
@@ -1339,8 +1339,7 @@ public final class MpvPlayer extends MoviePlayer {
                                                 AudioManager.AUDIOFOCUS_GAIN)
                                         == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
                     }
-                    MPVLib.setPropertyBoolean("pause", Boolean.FALSE);
-                    paused = false;
+                    queuePauseProperty(false);
                     notifyPlayIntent(true);
                     return null;
                 });
@@ -1351,13 +1350,46 @@ public final class MpvPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     wantPlay = false;
-                    if (!released && initialized) {
-                        MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
-                        paused = true;
-                    }
+                    if (!released && initialized) queuePauseProperty(true);
                     notifyPlayIntent(false);
                     return null;
                 });
+    }
+
+    private void queuePauseProperty(boolean pause) {
+        pendingPause = pause;
+        dispatchPauseProperty();
+    }
+
+    private void dispatchPauseProperty() {
+        if (released || !initialized || pauseCommandQueued) return;
+        pauseCommandQueued = true;
+        // Some TV builds block in the synchronous native setter. Keep the UI responsive and
+        // coalesce rapid toggles while the native worker is busy.
+        LIFECYCLE.enqueueCommand(lifecycleGen, MPV_DESTROY_POOL, () -> {
+            Boolean requested = pendingPause;
+            if (released || requested == null) return;
+            boolean succeeded;
+            try {
+                MPVLib.setPropertyBoolean("pause", requested);
+                succeeded = true;
+            } catch (RuntimeException error) {
+                succeeded = false;
+                AppLog.w("MpvPlayer", "Failed to apply play/pause", error);
+            }
+            final boolean applied = succeeded;
+            main.post(() -> {
+                pauseCommandQueued = false;
+                if (released) return;
+                if (!requested.equals(pendingPause)) {
+                    dispatchPauseProperty();
+                    return;
+                }
+                if (applied) paused = requested;
+                pendingPause = null;
+                if (!applied) notifyPlayIntent(!paused);
+            });
+        });
     }
 
     private void handlePlaybackRestart(long serial) {
@@ -1443,7 +1475,8 @@ public final class MpvPlayer extends MoviePlayer {
 
     @Override
     public boolean isPlaying() {
-        return !released && prepared && !paused;
+        Boolean requested = pendingPause;
+        return !released && prepared && !(requested != null ? requested : paused);
     }
 
     @Override
@@ -1822,6 +1855,7 @@ public final class MpvPlayer extends MoviePlayer {
         released = true;
         markBaseReleased();
         prepared = false;
+        pendingPause = null;
         main.removeCallbacksAndMessages(null);
         if (audio != null && focusHeld) {
             audio.abandonAudioFocus(focusChange);

@@ -381,6 +381,41 @@ public final class LoadingProbe extends Instrumentation {
         check("subtitle_disabled", await(() -> !a.player.trackLabels(3).get(0).startsWith("✓"), 5000));
         runOnMainSync(() -> a.player.selectTrack(3, 0));
         check("subtitle_selected", await(() -> a.player.trackLabels(3).get(0).startsWith("✓"), 5000));
+        checkMpvPlayPause(nativeLock);
+    }
+
+    private void checkMpvPlayPause(Object nativeLock) throws Exception {
+        MoviePlayer player = a.player;
+        runOnMainSync(() -> {
+            if (a.playbackControls.activeDialog != null) a.playbackControls.activeDialog.dismiss();
+            a.showControls(false);
+        });
+        check("mpv_advancing_before_pause", await(() -> player.getCurrentPosition() >= 800, 5000));
+        synchronized (nativeLock) {
+            int before = player.getCurrentPosition();
+            long started = SystemClock.elapsedRealtime();
+            check("mpv_remote_pause_intent_returns", ui(() -> remotePlayPause() && !player.isPlaying()));
+            check("mpv_remote_resume_intent_returns", ui(() -> remotePlayPause() && player.isPlaying()));
+            check("mpv_last_rapid_pause_intent_wins", ui(() -> remotePlayPause() && !player.isPlaying())
+                    && SystemClock.elapsedRealtime() - started < 1500);
+            check("mpv_position_still_advances_with_worker_held",
+                    await(() -> player.getCurrentPosition() >= before + 150, 1800));
+        }
+        SystemClock.sleep(350L);
+        int pausedAt = player.getCurrentPosition();
+        SystemClock.sleep(500L);
+        check("mpv_pause_applied_to_native",
+                !player.isPlaying() && Math.abs(player.getCurrentPosition() - pausedAt) <= 120);
+        check("mpv_resume_accepted", ui(() -> remotePlayPause() && player.isPlaying()));
+        check("mpv_native_advances_after_resume",
+                await(() -> player.getCurrentPosition() >= pausedAt + 250, 4000));
+    }
+
+    private boolean remotePlayPause() {
+        boolean handled = a.dispatchKeyEvent(
+                new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        a.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
+        return handled;
     }
 
     private boolean clickPlayerOption(String label) {
