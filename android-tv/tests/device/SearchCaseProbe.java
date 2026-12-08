@@ -13,12 +13,13 @@ public final class SearchCaseProbe extends Instrumentation {
     final CountDownLatch launched = new CountDownLatch(1);
     final JSONObject report = new JSONObject();
     final List<String> requests = Collections.synchronizedList(new ArrayList<>());
-    boolean keyboardOnly;
+    boolean keyboardOnly, speedOnly;
 
     @Override
     public void onCreate(Bundle b) {
         super.onCreate(b);
         keyboardOnly = b != null && "keyboard".equals(b.getString("suite"));
+        speedOnly = b != null && "speed".equals(b.getString("suite"));
         start();
     }
 
@@ -330,6 +331,7 @@ public final class SearchCaseProbe extends Instrumentation {
 
                                         public String search(String q, int page) throws Exception {
                                             requests.add((chinese ? "cn:" : "literal:") + q);
+                                            if (speedOnly) Thread.sleep(chinese ? 30L : 1300L);
                                             return chinese && q.equals("斗罗大陆")
                                                     ? results(true)
                                                     : !chinese && q.equalsIgnoreCase("dldl")
@@ -366,6 +368,23 @@ public final class SearchCaseProbe extends Instrumentation {
                 return;
             }
             final GlobalSearchScreen screen = a.searchScreen;
+            if (speedOnly) {
+                long start = SystemClock.elapsedRealtime();
+                runOnMainSync(() -> {
+                    screen.keyboard.set("斗罗大陆");
+                    screen.changed();
+                });
+                await(() -> screen.displayed.size() >= 2);
+                report.put("first_results_ms", SystemClock.elapsedRealtime() - start);
+                check("first_batch_before_slow_source", ui(() -> screen.finished < 2));
+                runOnMainSync(() -> screen.submit());
+                await(() -> screen.finished == 2 && screen.displayed.size() >= 2);
+                check("explicit_search_keeps_running_same_query",
+                        Collections.frequency(requests, "cn:斗罗大陆") == 1
+                                && Collections.frequency(requests, "literal:斗罗大陆") == 1);
+                report.put("passed", true);
+                return;
+            }
             runOnMainSync(
                     () -> {
                         screen.keyboard.set("dldl");

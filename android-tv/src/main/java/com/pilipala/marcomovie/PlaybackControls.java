@@ -87,6 +87,9 @@ final class PlaybackControls {
     private String activeTooltipKey;
     private Runnable pendingTooltipHide;
     Dialog activeDialog;
+    SearchCoordinator sourceWarmCoordinator;
+    final Set<String> scannedSwitchSites = new HashSet<>();
+    TvInPlayerSourceSwitcher.WarmListener sourceWarmListener;
     View menuAnchor;
     String lastSubtitle = "";
     boolean dialogOpen, transitioning;
@@ -370,7 +373,16 @@ final class PlaybackControls {
     private boolean audioPrefAppliedForEpisode = false;
     private boolean tvMuteHintShownForEpisode = false;
 
+    private void cancelSourceWarmup() {
+        if (sourceWarmCoordinator != null) {
+            sourceWarmCoordinator.close();
+            sourceWarmCoordinator = null;
+        }
+        sourceWarmListener = null;
+    }
+
     void onSwitchingAway() {
+        cancelSourceWarmup();
         if (seekPreviewPreference != null) seekPreviewPreference.close();
         danmuLoadSerial++;
         closeSegmentedDanmuSession();
@@ -4390,6 +4402,7 @@ final class PlaybackControls {
     }
 
     void close() {
+        cancelSourceWarmup();
         if (seekPreviewPreference != null) seekPreviewPreference.close();
         cancelPendingSkipTap();
         hideButtonTooltip(true);

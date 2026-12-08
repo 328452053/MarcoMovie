@@ -402,7 +402,31 @@ public final class TvSearchAcceptanceChecks {
                 "one unchanged keyword per page, preserving alternative titles and page order");
     }
 
+    private static void testSearchDispatchOrder() {
+        TvSourceCheck check = new TvSourceCheck();
+        Cms.Config config = new Cms.Config();
+        Cms.Site slow = new Cms.Site(), fast = new Cms.Site(), unknown = new Cms.Site();
+        slow.key = "slow";
+        fast.key = "fast";
+        unknown.key = "unknown";
+        List<Cms.Site> declared = Arrays.asList(slow, unknown, fast);
+        check.prioritizeSearch(config, false, 0, declared, "", 100L);
+        check.recordSearchTiming(slow, SearchCoordinator.Outcome.TIMEOUT, 0L, 101L);
+        check.recordSearchTiming(fast, SearchCoordinator.Outcome.RESULT, 25L, 101L);
+        if (!check.prioritizeSearch(config, false, 0, declared, "", 102L)
+                .equals(Arrays.asList(fast, unknown, slow)))
+            throw new AssertionError("recent responsive source dispatches first without deleting slow ones");
+        if (!check.prioritizeSearch(config, false, 0, declared, "unknown", 103L)
+                .equals(Arrays.asList(unknown, fast, slow)))
+            throw new AssertionError("explicit focus takes precedence over recent latency");
+        if (!check.prioritizeSearch(config, false, 0, declared, "", 360_000L).equals(declared)
+                || !check.prioritizeSearch(config, true, 0, declared, "", 103L).equals(declared))
+            throw new AssertionError("dispatch samples expire and stay inside their privacy scope");
+        System.out.println("PASS recent search dispatch ordering, expiry and privacy isolation");
+    }
+
     public static void main(String[] args) throws Exception {
+        testSearchDispatchOrder();
         sourceChecks();
         testAllMergedSitesAreProbed();
         testOriginalSourceResults();

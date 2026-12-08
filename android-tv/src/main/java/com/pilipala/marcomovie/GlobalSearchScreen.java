@@ -4191,7 +4191,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         if (query.equals(trimmedCur)) submit(false);
                     }
                 };
-        a.ui.postDelayed(pendingSearch, 650);
+        a.ui.postDelayed(pendingSearch, a.isTvDevice() ? 380L : 650L);
     }
 
     void submit() {
@@ -4325,7 +4325,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     void submitInternal(boolean remember, String preserveFilter, boolean focusFirstOnResult) {
         if (!current() || keyboard == null) return;
-        searchMultiSourceRev = a.multiSourceRevision();
+        final long revision = a.multiSourceRevision();
         if (imeDraft.composing()) {
             a.toast("请先在输入法确认组词");
             return;
@@ -4345,6 +4345,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         final String query = rawQuery.trim();
+        if (a.isTvDevice() && remember && coordinator != null && query.equals(submitted)
+                && revision == searchMultiSourceRev && resultConfig == a.config
+                && resultPrivateMode == a.privateMode && pageContext != null
+                && pageContext.matches(a.config, a.privateMode, a.engineEpoch)) {
+            saveHistory(query);
+            focusNewResults = true;
+            focusRightPaneForSearch();
+            scheduleRender(true);
+            return;
+        }
+        searchMultiSourceRev = revision;
         cache = null;
         cancelWork();
         restoringResults = false;
@@ -4489,11 +4500,26 @@ public final class GlobalSearchScreen implements AutoCloseable {
         long effectiveSessionMs =
                 SearchCoordinator.computeSessionTimeoutMs(
                         sources.size(), effectiveSearchTimeoutMs, effectiveThreads);
+        final java.util.concurrent.ConcurrentHashMap<String, Long> latency =
+                new java.util.concurrent.ConcurrentHashMap<>();
+        String preferredSearchSite = activeFilter.isEmpty()
+                ? a.prefs.getString(Prefs.SELECTED_SITE, "") : activeFilter;
+        final List<Cms.Site> dispatchOrder = tvDevice
+                ? a.tvSourceCheck.prioritizeSearch(a.config, a.privateMode, a.engineEpoch,
+                        sources, preferredSearchSite, android.os.SystemClock.elapsedRealtime())
+                : sources;
         final SearchCoordinator[] sessionOwner = new SearchCoordinator[1];
         sessionOwner[0] =
                 new SearchCoordinator(
-                        (site, keyword) ->
-                                firstPage(context, site, query, batches, initialPerSource),
+                        (site, keyword) -> {
+                            long started = android.os.SystemClock.elapsedRealtime();
+                            try {
+                                return firstPage(context, site, query, batches, initialPerSource);
+                            } finally {
+                                latency.put(site.key,
+                                        1L + android.os.SystemClock.elapsedRealtime() - started);
+                            }
+                        },
                         (site, videos, outcome) ->
                                 a.ui.post(
                                         () -> {
@@ -4524,6 +4550,15 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                                 }
                                                 return;
                                             }
+                                            if (tvDevice) {
+                                                Long ms = latency.remove(site.key);
+                                                a.tvSourceCheck.recordSearchTiming(site, outcome,
+                                                        ms == null ? 0L : ms.longValue(),
+                                                        android.os.SystemClock.elapsedRealtime());
+                                            }
+                                            boolean firstRelevantBatch =
+                                                    tvDevice && (activeFilter.isEmpty()
+                                                            ? matched == 0 : activeFilter.equals(site.key));
                                             List<Cms.Video> retained =
                                                     pages != null ? pages.videos : videos;
                                             learnSearchTitlesDeferred(retained);
@@ -4582,7 +4617,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                                 maybeCacheResults(true);
                                                 updateStatus(total);
                                             }
-                                            scheduleRender();
+                                            scheduleRender(firstRelevantBatch && !source.videos.isEmpty());
                                             if (finished >= total) {
                                                 batches.close();
                                                 if (activeBatchHandoff == batches) {
@@ -4630,7 +4665,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         effectiveSessionMs,
                         tvDevice ? TvSearchPages.MAX_RESULTS : 24);
         coordinator = sessionOwner[0];
-        coordinator.start(sources, query);
+        coordinator.start(dispatchOrder, query);
     }
 
     List<Cms.Video> searchSource(Cms.Site site, String query) throws Exception {
@@ -5274,7 +5309,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     void scheduleRender() {
-        if (pendingRender != null) return;
+        scheduleRender(false);
+    }
+
+    private void scheduleRender(boolean immediate) {
+        if (pendingRender != null) {
+            if (!immediate) return;
+            a.ui.removeCallbacks(pendingRender);
+        }
         final int serial = searchSerial;
         pendingRender =
                 () -> {
@@ -5286,7 +5328,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 };
         long coalesceMs =
                 (a.isTvDevice() && (isLowRamTv() || searchSites.size() >= 24)) ? 180L : 90L;
-        a.ui.postDelayed(pendingRender, coalesceMs);
+        if (immediate) a.ui.post(pendingRender);
+        else a.ui.postDelayed(pendingRender, coalesceMs);
     }
 
     private int visibleSourceLimit = 25;

@@ -13,6 +13,7 @@ public final class LoadingProbe extends Instrumentation {
     private boolean playbackFeedback;
     private boolean mpvTrackFeedback;
     private boolean danmuToolbarFeedback;
+    private boolean sourceSwitchFeedback;
     MainActivity a;
     Cms.Site site;
     final CountDownLatch launched = new CountDownLatch(1);
@@ -24,6 +25,7 @@ public final class LoadingProbe extends Instrumentation {
         playbackFeedback = args != null && "true".equals(args.getString("playbackFeedback"));
         mpvTrackFeedback = args != null && "true".equals(args.getString("mpvTrackFeedback"));
         danmuToolbarFeedback = args != null && "true".equals(args.getString("danmuToolbarFeedback"));
+        sourceSwitchFeedback = args != null && "true".equals(args.getString("sourceSwitchFeedback"));
         start();
     }
 
@@ -442,6 +444,66 @@ public final class LoadingProbe extends Instrumentation {
                 && a.playbackControls.danmaku.enabled, 15000));
     }
 
+    private void checkSourceSwitchFeedback() throws Exception {
+        java.io.File dir = new java.io.File(a.getExternalFilesDir(null), "feedback-fixture");
+        java.io.File first = new java.io.File(dir, "e1.mp4");
+        java.io.File second = new java.io.File(dir, "e2.mp4");
+        check("switch_fixtures_exist", first.isFile() && second.isFile());
+        Cms.Video original = video("source-switch-fixture");
+        Cms.Line line = new Cms.Line();
+        line.name = "fixture";
+        Cms.Episode ep = new Cms.Episode();
+        ep.name = "第1集";
+        ep.url = android.net.Uri.fromFile(first).toString();
+        line.episodes.add(ep);
+        original.lines.add(line);
+
+        Cms.Site alternative = new Cms.Site();
+        alternative.key = "alternative-switch";
+        alternative.name = "测试换源";
+        alternative.api = "https://switch.fixture.test/api";
+        alternative.type = 1;
+        alternative.searchable = true;
+
+        AtomicInteger searches = new AtomicInteger(), details = new AtomicInteger();
+        JSONObject hit = new JSONObject().put("vod_id", "alternate").put("vod_name", original.title);
+        String resultListing = new JSONObject().put("list", new JSONArray().put(hit)).toString();
+        hit.put("vod_play_from", "fixture").put("vod_play_url",
+                "第1集$" + android.net.Uri.fromFile(second));
+        String resultDetail = new JSONObject().put("list", new JSONArray().put(hit)).toString();
+        runOnMainSync(() -> {
+            a.config.sites.add(alternative);
+            a.engines.put(alternative.key, new Source() {
+                @Override public String search(String keyword, int page) {
+                    searches.incrementAndGet();
+                    return resultListing;
+                }
+                @Override public String detail(String id) {
+                    details.incrementAndGet();
+                    SystemClock.sleep(500L);
+                    return resultDetail;
+                }
+            });
+            a.changeEpisode(site, original, line, ep, 0);
+        });
+        check("original_stream_playing",
+                await(() -> a.prepared && a.player != null && a.player.isPlaying(), 15000));
+        MoviePlayer playing = a.player;
+        runOnMainSync(() -> a.player.seekTo(3000));
+        check("source_switch_position_set", await(() -> playing.getCurrentPosition() >= 2700, 5000));
+        runOnMainSync(() -> TvInPlayerSourceSwitcher.chooseLineOrSource(a, a.playbackControls, null));
+        check("switch_prewarmed_detail", await(() -> TvDetailHost.getCachedAggregatedSources(a, original)
+                .stream().anyMatch(c -> alternative.key.equals(c.site.key)
+                        && Cms.hasReadyLines(c.effectiveVideo())), 8000));
+        check("old_source_continues_during_warmup", ui(() -> a.player == playing && playing.isPlaying()));
+        check("scan_more_action", ui(() -> clickPlayerOption("扫描更多同名片源")));
+        check("select_warm_source", ui(() -> clickPlayerOption(alternative.name)));
+        check("new_source_playing_with_position", await(() -> a.prepared && a.player != playing
+                && a.playbackControls.site == alternative && a.player.getDuration() > 24000
+                && a.player.isPlaying() && a.player.getCurrentPosition() >= 2600, 15000));
+        check("one_search_and_one_detail", searches.get() == 1 && details.get() == 1);
+    }
+
     @Override
     public void onStart() {
         CountDownLatch release = new CountDownLatch(1);
@@ -472,6 +534,11 @@ public final class LoadingProbe extends Instrumentation {
                         a.back.clear();
                     });
 
+            if (sourceSwitchFeedback) {
+                checkSourceSwitchFeedback();
+                result.put("passed", true);
+                return;
+            }
             if (danmuToolbarFeedback) {
                 checkProfessionalDanmuFeedback();
                 result.put("passed", true);

@@ -96,6 +96,56 @@ final class TvSourceCheck {
     }
 
     // This cache belongs to the activity's UI thread. A new effective config drops old keys.
+    private static final long SEARCH_TIMING_TTL_MS = 5 * 60_000L;
+    private static final long UNKNOWN_SEARCH_COST_MS = 2000L;
+    private final Map<String, SearchTiming> searchTimings = new HashMap<>();
+    private TvSearchContext timingContext;
+
+    private static final class SearchTiming {
+        final long observedAtMs;
+        final long costMs;
+
+        SearchTiming(long observedAtMs, long costMs) {
+            this.observedAtMs = observedAtMs;
+            this.costMs = costMs;
+        }
+    }
+
+    private void ensureTimingContext(Cms.Config config, boolean privateMode, int epoch) {
+        if (timingContext == null || !timingContext.matches(config, privateMode, epoch)) {
+            timingContext = new TvSearchContext(config, privateMode, epoch);
+            searchTimings.clear();
+        }
+    }
+
+    void recordSearchTiming(Cms.Site site, SearchCoordinator.Outcome outcome, long latencyMs, long now) {
+        if (outcome == SearchCoordinator.Outcome.RESULT || outcome == SearchCoordinator.Outcome.EMPTY) {
+            if (latencyMs > 0) searchTimings.put(site.key, new SearchTiming(now, latencyMs));
+        } else if (outcome == SearchCoordinator.Outcome.FAILED
+                || outcome == SearchCoordinator.Outcome.TIMEOUT) {
+            searchTimings.put(site.key, new SearchTiming(now, 12_000L));
+        }
+    }
+
+    List<Cms.Site> prioritizeSearch(Cms.Config config, boolean privateMode, int epoch,
+            List<Cms.Site> sites, String preferredKey, long now) {
+        ensureTimingContext(config, privateMode, epoch);
+        List<Cms.Site> ordered = new ArrayList<>(sites);
+        Collections.sort(ordered, (left, right) -> {
+            boolean leftPreferred = left.key.equals(preferredKey);
+            boolean rightPreferred = right.key.equals(preferredKey);
+            if (leftPreferred != rightPreferred) return leftPreferred ? -1 : 1;
+            return Long.compare(searchCost(left, now), searchCost(right, now));
+        });
+        return ordered;
+    }
+
+    private long searchCost(Cms.Site site, long now) {
+        SearchTiming timing = searchTimings.get(site.key);
+        return timing == null || now - timing.observedAtMs >= SEARCH_TIMING_TTL_MS
+                ? UNKNOWN_SEARCH_COST_MS : timing.costMs;
+    }
+
     private Cms.Config config;
     private final IdentityHashMap<Cms.Site, String> ids = new IdentityHashMap<>();
 
