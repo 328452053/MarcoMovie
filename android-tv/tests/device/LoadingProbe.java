@@ -11,6 +11,7 @@ import org.json.*;
 /** Slow local sources exercise TV request ordering; no external network or user accounts. */
 public final class LoadingProbe extends Instrumentation {
     private boolean playbackFeedback;
+    private boolean mpvTrackFeedback;
     MainActivity a;
     Cms.Site site;
     final CountDownLatch launched = new CountDownLatch(1);
@@ -20,6 +21,7 @@ public final class LoadingProbe extends Instrumentation {
     public void onCreate(Bundle args) {
         super.onCreate(args);
         playbackFeedback = args != null && "true".equals(args.getString("playbackFeedback"));
+        mpvTrackFeedback = args != null && "true".equals(args.getString("mpvTrackFeedback"));
         start();
     }
 
@@ -335,6 +337,48 @@ public final class LoadingProbe extends Instrumentation {
         else result.put("continuous_second_picture", "unverified: screenshot did not capture the fixture color");
     }
 
+    private void checkMpvTrackFeedback() throws Exception {
+        java.io.File clip = new java.io.File(a.getExternalFilesDir(null), "feedback-fixture/tracks.mkv");
+        check("mpv_fixture", clip.isFile());
+        Cms.Video video = video("mpv-track-fixture");
+        Cms.Line line = new Cms.Line();
+        line.name = "fixture";
+        Cms.Episode ep = new Cms.Episode();
+        ep.name = "fixture";
+        ep.url = android.net.Uri.fromFile(clip).toString();
+        line.episodes.add(ep);
+        video.lines.add(line);
+        runOnMainSync(() -> {
+            a.prefs.edit().putInt(Prefs.PLAYER_ENGINE, 3).apply();
+            a.changeEpisode(site, video, line, ep, 0);
+        });
+        check("mpv_engine_prepared", await(() -> a.player instanceof MpvPlayer
+                && a.prepared && a.player.isPlaying(), 20000));
+        check("mpv_two_audio_one_subtitle", await(() -> a.player.trackLabels(1).size() == 2
+                && a.player.trackLabels(3).size() == 1, 5000));
+        java.lang.reflect.Field field = MpvPlayer.class.getDeclaredField("MPV_NATIVE_LOCK");
+        field.setAccessible(true);
+        Object nativeLock = field.get(null);
+        int targetAudio = ui(() -> a.player.trackLabels(1).get(0).startsWith("✓")) ? 1 : 0;
+        synchronized (nativeLock) {
+            long start = SystemClock.elapsedRealtime();
+            runOnMainSync(() -> {
+                a.playbackControls.tracksCombinedMenu();
+                a.player.selectTrack(1, targetAudio);
+            });
+            check("track_menu_opened_while_native_worker_blocked",
+                    ui(() -> a.playbackControls.dialogOpen) && SystemClock.elapsedRealtime() - start < 1500L);
+            check("track_selection_did_not_wait_for_native",
+                    ui(() -> !a.player.trackLabels(1).get(targetAudio).startsWith("✓")));
+        }
+        check("queued_audio_selected", await(() -> a.player.trackLabels(1)
+                .get(targetAudio).startsWith("✓"), 5000));
+        runOnMainSync(() -> a.player.selectTrack(3, -2));
+        check("subtitle_disabled", await(() -> !a.player.trackLabels(3).get(0).startsWith("✓"), 5000));
+        runOnMainSync(() -> a.player.selectTrack(3, 0));
+        check("subtitle_selected", await(() -> a.player.trackLabels(3).get(0).startsWith("✓"), 5000));
+    }
+
     @Override
     public void onStart() {
         CountDownLatch release = new CountDownLatch(1);
@@ -365,6 +409,11 @@ public final class LoadingProbe extends Instrumentation {
                         a.back.clear();
                     });
 
+            if (mpvTrackFeedback) {
+                checkMpvTrackFeedback();
+                result.put("passed", true);
+                return;
+            }
             if (playbackFeedback) {
                 checkFeedbackPlayback();
                 result.put("passed", true);
