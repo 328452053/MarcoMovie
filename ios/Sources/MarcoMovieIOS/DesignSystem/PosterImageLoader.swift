@@ -10843,9 +10843,9 @@ public final class PosterImageLoader: @unchecked Sendable {
             && imageSize.height > imageSize.width * 1.12
     }
 
-    /// Applies upper-third subject-framed full-bleed cinematic cropping when a vertical or square fallback image
-    /// is displayed inside a landscape `16:9` stage (during async key-art loading or for private sources without
-    /// external landscape artwork), resetting `contentsRect` to unit rect once true wide artwork is present.
+    /// Applies aspect-matched, head-safe upper-weighted cinematic framing (`contentsRect`) whenever the
+    /// rendered hero stage is wider than the artwork (`stageAspect > imageAspect`), pushing vertical crop
+    /// into the lower alpha-dissolve zone so primary subjects/faces are never sliced off at the top.
     public static func applyUpperThirdCinematicCrop(
         to imageView: UIImageView,
         image: UIImage?,
@@ -10870,9 +10870,18 @@ public final class PosterImageLoader: @unchecked Sendable {
         }
         let stageAspect = stageSize.width / max(stageSize.height, 1.0)
         let imageAspect = image.size.width / max(image.size.height, 1.0)
-        let targetRect: CGRect = (stageAspect > 1.08 && imageAspect < 1.25)
-            ? CGRect(x: 0.0, y: 0.04, width: 1.0, height: 0.62)
-            : unitRect
+        let targetRect: CGRect
+        if stageAspect > imageAspect * 1.03 {
+            let visibleH = min(1.0, max(0.45, imageAspect / stageAspect))
+            let excessH = max(0.0, 1.0 - visibleH)
+            // Keep top bias tight so character heads/eyes remain safely framed while excess height
+            // dissolves naturally through the bottom alpha mask.
+            let topBiasWeight: CGFloat = imageAspect < 1.25 ? 0.12 : 0.15
+            let y = min(max(0.0, excessH * topBiasWeight), 1.0 - visibleH)
+            targetRect = CGRect(x: 0.0, y: y, width: 1.0, height: visibleH)
+        } else {
+            targetRect = unitRect
+        }
         if imageView.layer.contentsRect != targetRect {
             CATransaction.begin()
             CATransaction.setDisableActions(true)

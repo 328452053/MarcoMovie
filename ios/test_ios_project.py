@@ -4447,7 +4447,152 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, novpn_test_src, f"TmdbNoVpnClearLogoAndMirrorProxyTests.swift missing {test_fn}")
 
+    def test_ipad_adaptation_line_selection_awake_clearlogo_update_backup_and_tv_clock_contracts(self) -> None:
+        prepare_ios.main(["--light-simulator", "--min-ios", "15.0"])
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 1. Core line selection resolver & layout math
+        resolver_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlaybackLineSelectionResolver.swift"
+        self.assertTrue(resolver_path.is_file(), "PlaybackLineSelectionResolver.swift must exist")
+        self.assertIn(f"../{resolver_path.relative_to(IOS_DIR).as_posix()}", referenced_paths)
+        resolver_src = resolver_path.read_text(encoding="utf-8")
+        for token in (
+            "public struct SelectedLineSnapshot",
+            "public enum PlaybackLineSelectionResolver",
+            "public static func matchPreservedLineIndex(",
+            "public static func resolveLineIndex(",
+            "public static func shouldAutoFailoverOnPlaybackError(",
+        ):
+            self.assertIn(token, resolver_src)
+
+        math_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func padHeaderAlignedTopOffset(",
+            "public static func padEditorialOrStudioMetrics(",
+            "public static func padMosaicMetrics(",
+            "public static func padMoodCapsuleMetrics(",
+            "public static func padHotStreamMetrics(",
+            "public static func padDetailHeroHeight(",
+            "public static func padDetailUsesHorizontalControlDeck(",
+            "public static func padDetailEpisodeMetrics(",
+        ):
+            self.assertIn(token, math_src)
+
+        # 2. Home Hero seam removal, Portrait single-row dock alignment, curated full-row & enlarged iPad titles
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("artworkContainer.layer.addSublayer(padLeftNarrativeScrimLayer)", home_src)
+        self.assertNotIn("contentView.layer.addSublayer(padLeftNarrativeScrimLayer)", home_src)
+        self.assertIn("padLeftNarrativeScrimLayer.frame = artworkContainer.bounds", home_src)
+        self.assertIn("DuoPostureLayoutMath.padHeaderAlignedTopOffset(", home_src)
+        self.assertIn("DuoPostureLayoutMath.padEditorialOrStudioMetrics(", home_src)
+        self.assertIn("DuoPostureLayoutMath.padMosaicMetrics(", home_src)
+        self.assertIn("DuoPostureLayoutMath.padMoodCapsuleMetrics(", home_src)
+        self.assertIn("DuoPostureLayoutMath.padHotStreamMetrics(", home_src)
+
+        top_bar_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoPadTopTabBarView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public var isCompactPortraitPadLayout: Bool", top_bar_src)
+
+        poster_cell_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "PosterCardCell.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("UIFont.systemFont(ofSize: 16.5, weight: .semibold)", poster_cell_src)
+
+        # 3. iPad Detail redesign & cross-device line selection preservation
+        detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "VideoDetailViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "syncPadControlDeckLayout(for:",
+            "DuoPostureLayoutMath.padDetailHeroHeight(",
+            "DuoPostureLayoutMath.padDetailEpisodeMetrics(",
+            "isHorizontalSingleCard:",
+            "PlaybackLineSelectionResolver.resolveLineIndex(",
+            "userExplicitlySelectedLine: hasUserExplicitlySelectedLine",
+        ):
+            self.assertIn(token, detail_src)
+
+        mini_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "userExplicitlySelectedLine: Bool = false",
+            "PlaybackLineSelectionResolver.shouldAutoFailoverOnPlaybackError(",
+            "PlaybackLineSelectionResolver.resolveLineIndex(",
+            "userSelectedLineSnapshot = SelectedLineSnapshot.capture(",
+        ):
+            self.assertIn(token, mini_src)
+
+        route_card_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "PlaybackRouteControlCardView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("computeDrawerRenderSignature(for:", route_card_src)
+
+        # 4. Screen awake guard, ClearLogo HUD mutual exclusion, and TV-style playback time & clock overlay
+        session_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoSharedPlaybackSession.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("public final class MarcoScreenAwakeGuard", session_src)
+        self.assertIn("UIApplication.shared.isIdleTimerDisabled", session_src)
+
+        player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "MarcoScreenAwakeGuard.shared.setAwake(",
+            "resolvedClearLogoTargetAlpha(hudVisible:",
+            "marco.player.tv_time_clock_overlay",
+            "updateAlwaysClockPlaybackTime()",
+            "toggleAlwaysShowClock()",
+        ):
+            self.assertIn(token, player_src)
+
+        # 5. Native iOS Software Update Settings page (TrollStore / ESign) & One-Tap Backup Export
+        update_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AppUpdateService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public struct UpdateDownloadProgress",
+            "URLSessionDownloadDelegate",
+            "officialDownloadPageUrl",
+        ):
+            self.assertIn(token, update_svc_src)
+
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "import UniformTypeIdentifiers",
+            "func exportBackupFileNow(sourceView:",
+            "UIDocumentPickerViewController(forOpeningContentTypes: [.json]",
+            "final class SoftwareUpdateSummaryCell",
+            "marco.settings.software_update.trollstore",
+            "marco.settings.software_update.esign_share",
+            "marco.settings.backup.export_file",
+            "AppUpdateService.trollStoreInstallUrl(",
+        ):
+            self.assertIn(token, settings_src)
+
+        # 6. UIKit-free Core test suite registered in Xcode project
+        new_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "PadAdaptationLineSelectionAndUpdateTests.swift"
+        self.assertTrue(new_test_path.is_file())
+        new_test_src = new_test_path.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", new_test_src))
+        self.assertIn(f"../{new_test_path.relative_to(IOS_DIR).as_posix()}", referenced_paths)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 

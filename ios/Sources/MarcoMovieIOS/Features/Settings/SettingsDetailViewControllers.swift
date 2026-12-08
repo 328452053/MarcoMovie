@@ -4,6 +4,7 @@
 import AuthenticationServices
 import MarcoIOSCore
 import UIKit
+import UniformTypeIdentifiers
 
 // MARK: - Shared Settings Table Base
 
@@ -94,11 +95,40 @@ public class MarcoBaseSettingsTableController: UITableViewController {
 
     /// Anchors an `.actionSheet` alert cleanly to the tapped cell on iPadOS instead of screen center.
     func anchorActionSheet(_ sheet: UIAlertController, to sourceView: UIView?) {
-        guard let popover = sheet.popoverPresentationController else { return }
+        anchorPopover(sheet.popoverPresentationController, to: sourceView)
+    }
+
+    /// Anchors any popover presentation controller (`UIActivityViewController`, `UIAlertController`, etc.)
+    /// cleanly to the tapped view on iPadOS so presentations never crash or detach on iPad.
+    func anchorPopover(_ popover: UIPopoverPresentationController?, to sourceView: UIView?) {
+        guard let popover = popover else { return }
         let anchor = sourceView ?? view
         popover.sourceView = anchor
         popover.sourceRect = anchor?.bounds ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
         popover.permittedArrowDirections = [.up, .down]
+    }
+
+    /// One-tap export of a lossless cross-platform `.json` backup file via native iOS Share Sheet
+    /// (supports Save to Files, iCloud Drive, AirDrop, WeChat, Notes, etc. on iPhone, Duo, and iPad).
+    func exportBackupFileNow(sourceView: UIView?) {
+        do {
+            let json = try store.storage.exportBackupJson()
+            let fmt = DateFormatter()
+            fmt.locale = Locale(identifier: "en_US_POSIX")
+            fmt.dateFormat = "yyyyMMdd-HHmmss"
+            let stamp = fmt.string(from: Date())
+            let fileName = "MarcoMovie-Backup-\(stamp).json"
+            let exportDir = FileManager.default.temporaryDirectory.appendingPathComponent("MarcoBackups", isDirectory: true)
+            try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+            let fileUrl = exportDir.appendingPathComponent(fileName)
+            try Data(json.utf8).write(to: fileUrl, options: .atomic)
+
+            let activityVC = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+            anchorPopover(activityVC.popoverPresentationController, to: sourceView)
+            present(activityVC, animated: true)
+        } catch {
+            showMessage(title: "导出备份失败", message: error.localizedDescription)
+        }
     }
 
     func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 20) {
@@ -1164,8 +1194,8 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 }
             case 5:
                 return makeToggleCell(
-                    title: "常驻显示系统时间 HUD",
-                    subtitle: "全屏播放时在顶栏持续显示当前系统时钟",
+                    title: "常驻播放时间与当前时钟",
+                    subtitle: "无 HUD 播放时在右上角简洁显示播放进度、总时长与当前时间",
                     isOn: prefs.playerAlwaysShowClock
                 ) { [weak self] on in
                     self?.updatePlaybackPreference { $0.playerAlwaysShowClock = on }
@@ -1369,7 +1399,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             let currentMode = store.storage.preferences().playerClearLogoVisibilityMode
             let sheet = UIAlertController(
                 title: "播放页剧名艺术字显示",
-                message: "选择全屏播放时透明剧名艺术字 ClearLogo 的显示策略，修改后立即同步至播放器",
+                message: "选择全屏播放时透明剧名艺术字 ClearLogo 的显示策略；拉起 HUD 控制栏时艺术字会自动隐藏，避免遮挡操作区",
                 preferredStyle: .actionSheet
             )
             anchorActionSheet(sheet, to: tappedCell)
@@ -2122,7 +2152,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
         switch section {
         case 0: return 6
         case 1: return activeLanBindUrl == nil ? 2 : 3
-        case 2: return 2
+        case 2: return 4
         default: return 0
         }
     }
@@ -2218,10 +2248,35 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             )
 
         default:
-            if indexPath.row == 0 {
-                return makeValueCell(title: "导出公开备份 JSON 到剪贴板", accessory: .disclosureIndicator)
+            switch indexPath.row {
+            case 0:
+                let cell = makeSubtitleCell(
+                    title: "一键导出备份文件（.json）",
+                    subtitle: "导出订阅、收藏、历史与偏好为 JSON 文件，可一键存至「文件」/ iCloud / 隔空投送",
+                    accessory: .disclosureIndicator
+                )
+                cell.textLabel?.textColor = MarcoColors.accentTint
+                cell.imageView?.image = MarcoSymbols.image("square.and.arrow.up", pointSize: 16, weight: .semibold)?
+                    .withRenderingMode(.alwaysTemplate)
+                cell.imageView?.tintColor = MarcoColors.accentTint
+                cell.accessibilityIdentifier = "marco.settings.backup.export_file"
+                return cell
+            case 1:
+                let cell = makeSubtitleCell(
+                    title: "从备份文件一键恢复（.json）",
+                    subtitle: "从「文件」或 iCloud 选择 Marco Movie JSON 备份文件立即还原",
+                    accessory: .disclosureIndicator
+                )
+                cell.imageView?.image = MarcoSymbols.image("square.and.arrow.down", pointSize: 16, weight: .semibold)?
+                    .withRenderingMode(.alwaysTemplate)
+                cell.imageView?.tintColor = MarcoColors.accentTint
+                cell.accessibilityIdentifier = "marco.settings.backup.import_file"
+                return cell
+            case 2:
+                return makeValueCell(title: "复制公开备份 JSON 到剪贴板", accessory: .disclosureIndicator)
+            default:
+                return makeValueCell(title: "从剪贴板恢复备份 JSON", accessory: .disclosureIndicator)
             }
-            return makeValueCell(title: "从剪贴板恢复备份 JSON", accessory: .disclosureIndicator)
         }
     }
 
@@ -2244,6 +2299,12 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
                 openQrBinder()
             }
         case 2 where indexPath.row == 0:
+            MarcoHaptics.selection()
+            exportBackupFileNow(sourceView: tappedCell)
+        case 2 where indexPath.row == 1:
+            MarcoHaptics.selection()
+            presentBackupFileImporter()
+        case 2 where indexPath.row == 2:
             do {
                 let json = try store.storage.exportBackupJson()
                 UIPasteboard.general.string = json
@@ -2254,7 +2315,7 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             } catch {
                 showMessage(title: "导出失败", message: error.localizedDescription)
             }
-        case 2 where indexPath.row == 1:
+        case 2 where indexPath.row == 3:
             let raw = UIPasteboard.general.string ?? ""
             do {
                 _ = try store.storage.importBackupJson(raw)
@@ -2266,6 +2327,13 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
         default:
             break
         }
+    }
+
+    private func presentBackupFileImporter() {
+        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.json], asCopy: true)
+        picker.delegate = self
+        picker.allowsMultipleSelection = false
+        present(picker, animated: true)
     }
 
     private func presentWebDavPresetPicker(sourceView: UIView?) {
@@ -2452,6 +2520,30 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
             } else {
                 self.showMessage(title: "已读取二维码", message: cleaned)
             }
+        }
+    }
+}
+
+extension CloudSyncAndLanSettingsViewController: UIDocumentPickerDelegate {
+    public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let url = urls.first else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer {
+            if accessed {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        do {
+            let data = try Data(contentsOf: url)
+            guard let raw = String(data: data, encoding: .utf8), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                showMessage(title: "恢复失败", message: "所选备份文件为空或编码格式无效。")
+                return
+            }
+            _ = try store.storage.importBackupJson(raw)
+            store.reloadConfig()
+            showMessage(title: "恢复成功", message: "已从备份文件「\(url.lastPathComponent)」恢复订阅、收藏、观看记录与偏好设置。")
+        } catch {
+            showMessage(title: "恢复失败", message: error.localizedDescription)
         }
     }
 }
@@ -5350,13 +5442,300 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
     }
 }
 
-// MARK: - 10. 检查更新与关于
+// MARK: - 10. 检查更新与关于（原生 iOS「软件更新」设置样式 + 一键巨魔 / 轻松签导入 + 一键导出备份）
+
+private final class SoftwareUpdateSummaryCell: UITableViewCell {
+    static let reuseIdentifier = "SoftwareUpdateSummaryCell"
+
+    private let appIconContainer = UIView()
+    private let appIconImageView = UIImageView()
+    private let titleLabel = UILabel()
+    private let metaLabel = UILabel()
+    private let channelPill = UILabel()
+    private let statusIconView = UIImageView()
+    private let spinner = UIActivityIndicatorView(style: .medium)
+    private let progressView = UIProgressView(progressViewStyle: .default)
+    private let statusLabel = UILabel()
+    private let notesContainer = UIView()
+    private let notesHeaderLabel = UILabel()
+    private let notesBodyLabel = UILabel()
+    private let mainStack = UIStackView()
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setupHierarchy()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private static func loadBundleAppIcon() -> UIImage? {
+        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String],
+           let name = files.last,
+           let img = UIImage(named: name)
+        {
+            return img
+        }
+        return UIImage(named: "AppIcon")
+    }
+
+    private func setupHierarchy() {
+        backgroundColor = MarcoColors.cardSurface
+        selectionStyle = .none
+        accessibilityIdentifier = "marco.settings.software_update.summary_card"
+
+        appIconContainer.translatesAutoresizingMaskIntoConstraints = false
+        appIconContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.16)
+        appIconContainer.applyContinuousCorners(12, clipsToBounds: true)
+        appIconContainer.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.16))
+
+        appIconImageView.translatesAutoresizingMaskIntoConstraints = false
+        if let icon = Self.loadBundleAppIcon() {
+            appIconImageView.image = icon
+            appIconImageView.contentMode = .scaleAspectFill
+        } else {
+            appIconImageView.image = MarcoSymbols.image("film.fill", pointSize: 22, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate)
+            appIconImageView.tintColor = MarcoColors.accentTint
+            appIconImageView.contentMode = .center
+        }
+        appIconContainer.addSubview(appIconImageView)
+
+        titleLabel.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+        titleLabel.textColor = MarcoColors.primaryText
+        titleLabel.numberOfLines = 2
+
+        metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .regular)
+        metaLabel.textColor = MarcoColors.secondaryText
+        metaLabel.numberOfLines = 2
+
+        channelPill.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
+        channelPill.textColor = MarcoColors.accentTint
+        channelPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        channelPill.applyContinuousCorners(6, clipsToBounds: true)
+        channelPill.isHidden = true
+
+        let titleMetaStack = UIStackView(arrangedSubviews: [titleLabel, metaLabel, channelPill])
+        titleMetaStack.axis = .vertical
+        titleMetaStack.alignment = .leading
+        titleMetaStack.spacing = 4
+
+        statusIconView.translatesAutoresizingMaskIntoConstraints = false
+        statusIconView.contentMode = .scaleAspectFit
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.hidesWhenStopped = true
+
+        let trailingStatusBox = UIView()
+        trailingStatusBox.translatesAutoresizingMaskIntoConstraints = false
+        trailingStatusBox.addSubview(statusIconView)
+        trailingStatusBox.addSubview(spinner)
+
+        let headerRow = UIStackView(arrangedSubviews: [appIconContainer, titleMetaStack, trailingStatusBox])
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.spacing = 14
+
+        progressView.translatesAutoresizingMaskIntoConstraints = false
+        progressView.trackTintColor = MarcoColors.subtleFill
+        progressView.progressTintColor = MarcoColors.accentTint
+        progressView.layer.cornerRadius = 2
+        progressView.clipsToBounds = true
+        progressView.isHidden = true
+
+        statusLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
+        statusLabel.textColor = MarcoColors.secondaryText
+        statusLabel.numberOfLines = 0
+        statusLabel.accessibilityIdentifier = "marco.settings.software_update.status"
+
+        notesContainer.backgroundColor = MarcoColors.subtleFill.withAlphaComponent(0.55)
+        notesContainer.applyContinuousCorners(12, clipsToBounds: true)
+        notesContainer.isHidden = true
+
+        notesHeaderLabel.text = "更新摘要"
+        notesHeaderLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
+        notesHeaderLabel.textColor = MarcoColors.primaryText
+
+        notesBodyLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
+        notesBodyLabel.textColor = MarcoColors.secondaryText
+        notesBodyLabel.numberOfLines = 0
+
+        let notesStack = UIStackView(arrangedSubviews: [notesHeaderLabel, notesBodyLabel])
+        notesStack.translatesAutoresizingMaskIntoConstraints = false
+        notesStack.axis = .vertical
+        notesStack.spacing = 6
+        notesContainer.addSubview(notesStack)
+
+        mainStack.translatesAutoresizingMaskIntoConstraints = false
+        mainStack.axis = .vertical
+        mainStack.spacing = 12
+        mainStack.addArrangedSubview(headerRow)
+        mainStack.addArrangedSubview(progressView)
+        mainStack.addArrangedSubview(statusLabel)
+        mainStack.addArrangedSubview(notesContainer)
+        contentView.addSubview(mainStack)
+
+        NSLayoutConstraint.activate([
+            appIconContainer.widthAnchor.constraint(equalToConstant: 52),
+            appIconContainer.heightAnchor.constraint(equalToConstant: 52),
+            appIconImageView.topAnchor.constraint(equalTo: appIconContainer.topAnchor),
+            appIconImageView.leadingAnchor.constraint(equalTo: appIconContainer.leadingAnchor),
+            appIconImageView.trailingAnchor.constraint(equalTo: appIconContainer.trailingAnchor),
+            appIconImageView.bottomAnchor.constraint(equalTo: appIconContainer.bottomAnchor),
+
+            trailingStatusBox.widthAnchor.constraint(equalToConstant: 24),
+            trailingStatusBox.heightAnchor.constraint(equalToConstant: 24),
+            statusIconView.centerXAnchor.constraint(equalTo: trailingStatusBox.centerXAnchor),
+            statusIconView.centerYAnchor.constraint(equalTo: trailingStatusBox.centerYAnchor),
+            statusIconView.widthAnchor.constraint(equalToConstant: 22),
+            statusIconView.heightAnchor.constraint(equalToConstant: 22),
+            spinner.centerXAnchor.constraint(equalTo: trailingStatusBox.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: trailingStatusBox.centerYAnchor),
+
+            progressView.heightAnchor.constraint(equalToConstant: 4),
+
+            notesStack.topAnchor.constraint(equalTo: notesContainer.topAnchor, constant: 12),
+            notesStack.leadingAnchor.constraint(equalTo: notesContainer.leadingAnchor, constant: 12),
+            notesStack.trailingAnchor.constraint(equalTo: notesContainer.trailingAnchor, constant: -12),
+            notesStack.bottomAnchor.constraint(equalTo: notesContainer.bottomAnchor, constant: -12),
+
+            mainStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
+            mainStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            mainStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            mainStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -16),
+        ])
+    }
+
+    func configure(
+        title: String,
+        meta: String,
+        channelBadge: String?,
+        isBusy: Bool,
+        isUpdateAvailable: Bool,
+        isUpToDate: Bool,
+        progress: Float?,
+        statusText: String,
+        releaseNotes: String
+    ) {
+        titleLabel.text = title
+        metaLabel.text = meta
+
+        if let badge = channelBadge, !badge.isEmpty {
+            channelPill.text = "  \(badge)  "
+            channelPill.isHidden = false
+        } else {
+            channelPill.isHidden = true
+        }
+
+        if isBusy {
+            statusIconView.isHidden = true
+            spinner.startAnimating()
+        } else {
+            spinner.stopAnimating()
+            if isUpdateAvailable {
+                statusIconView.image = MarcoSymbols.image("arrow.down.circle.fill", pointSize: 20, weight: .semibold)?
+                    .withRenderingMode(.alwaysTemplate)
+                statusIconView.tintColor = MarcoColors.accentTint
+                statusIconView.isHidden = false
+            } else if isUpToDate {
+                statusIconView.image = MarcoSymbols.image("checkmark.seal.fill", pointSize: 20, weight: .semibold)?
+                    .withRenderingMode(.alwaysTemplate)
+                statusIconView.tintColor = .systemGreen
+                statusIconView.isHidden = false
+            } else {
+                statusIconView.image = MarcoSymbols.image("info.circle.fill", pointSize: 20, weight: .medium)?
+                    .withRenderingMode(.alwaysTemplate)
+                statusIconView.tintColor = MarcoColors.secondaryText
+                statusIconView.isHidden = false
+            }
+        }
+
+        if let prog = progress {
+            progressView.isHidden = false
+            progressView.setProgress(min(max(prog, 0.02), 1.0), animated: true)
+        } else {
+            progressView.isHidden = true
+        }
+
+        statusLabel.text = statusText
+        statusLabel.isHidden = statusText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
+        let trimmedNotes = releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedNotes.isEmpty {
+            notesBodyLabel.text = trimmedNotes
+            notesContainer.isHidden = false
+        } else {
+            notesContainer.isHidden = true
+        }
+    }
+
+    func updateLiveDownloadProgress(_ progress: Float, statusText: String) {
+        progressView.isHidden = false
+        progressView.setProgress(min(max(progress, 0.02), 1.0), animated: false)
+        statusLabel.text = statusText
+        statusLabel.isHidden = false
+    }
+}
 
 public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableController {
-    private var updateStatusText = "点击检查 GitHub Releases 最新版本"
+    private enum UpdateActionRow {
+        case summaryCard
+        case installTrollStore
+        case importSigningTool
+        case downloadOnly
+        case openBrowserDownload
+        case cancelOperation
+        case checkForUpdates
+        case openOfficialSite
+    }
+
+    private enum PostDownloadTarget {
+        case none
+        case trollStore
+        case signingToolShareSheet
+    }
+
+    private var activeTask: Task<Void, Never>?
+    private var fetchedRelease: AppUpdateRelease?
+    private var fetchedRelation: UpdateVersionRelation?
+    private var savedIpaUrl: URL?
+    private var isChecking = false
+    private var isDownloading = false
+    private var downloadProgress: Float?
+    private var statusText = "自动匹配国内镜像与 GitHub Releases，支持校验后一键导入巨魔或轻松签。"
+    private var hasAutoCheckedOnAppear = false
+    private var lastProgressPaintTime: TimeInterval = 0
 
     public init(store: AppStateStore = .shared) {
-        super.init(pageTitle: "关于与检查更新", store: store)
+        super.init(pageTitle: "软件更新与关于", store: store)
+    }
+
+    deinit {
+        activeTask?.cancel()
+    }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        tableView.register(SoftwareUpdateSummaryCell.self, forCellReuseIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier)
+    }
+
+    public override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        if !hasAutoCheckedOnAppear && !isChecking && fetchedRelease == nil {
+            hasAutoCheckedOnAppear = true
+            checkUpdatesNow()
+        }
+    }
+
+    public override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if isMovingFromParent || isBeingDismissed {
+            activeTask?.cancel()
+            activeTask = nil
+        }
     }
 
     private var currentVersionString: String {
@@ -5370,111 +5749,469 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         return 116
     }
 
+    private var isBusy: Bool {
+        isChecking || isDownloading
+    }
+
+    private var hasDownloadableRelease: Bool {
+        guard let release = fetchedRelease else { return false }
+        return !release.downloadUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var softwareUpdateRows: [UpdateActionRow] {
+        var rows: [UpdateActionRow] = [.summaryCard]
+        if hasDownloadableRelease && !isBusy {
+            rows.append(.installTrollStore)
+            rows.append(.importSigningTool)
+            rows.append(.downloadOnly)
+            rows.append(.openBrowserDownload)
+        }
+        if isBusy {
+            rows.append(.cancelOperation)
+        } else {
+            rows.append(.checkForUpdates)
+        }
+        rows.append(.openOfficialSite)
+        return rows
+    }
+
     public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "应用版本与更新通道"
-        case 1: return "旧版 Flutter 数据无损迁移摘要"
+        case 0: return "软件更新"
+        case 1: return "数据备份与覆盖升级迁移"
         default: return nil
         }
     }
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        guard section == 1 else { return nil }
+        if section == 0 {
+            return "已下载并校验的 IPA 保存在「文件 → 我的 iPhone / iPad → Marco Movie → Updates」，可随时导入 TrollStore 巨魔商店、轻松签（ESign）或其他自签工具。"
+        }
         return "免责与合规工具声明（GPL-3.0）：本应用为纯原生 UIKit 本地播放器与媒体库客户端，不内置、不提供、不托管任何影视内容或片源。"
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 2
-        case 1: return 1
+        case 0: return softwareUpdateRows.count
+        case 1: return 2
         default: return 0
         }
     }
 
     public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        switch indexPath.section {
-        case 0:
-            if indexPath.row == 0 {
-                let c = makeValueCell(
-                    title: "Marco Movie iOS / iPadOS 原生版",
-                    detail: "v\(currentVersionString) (\(currentBuildNumber))"
-                )
-                c.selectionStyle = .none
-                return c
-            }
-            return makeSubtitleCell(title: "检查版本更新", subtitle: updateStatusText, accessory: .disclosureIndicator)
+        if indexPath.section == 0 {
+            let row = softwareUpdateRows[indexPath.row]
+            switch row {
+            case .summaryCard:
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: SoftwareUpdateSummaryCell.reuseIdentifier,
+                    for: indexPath
+                ) as! SoftwareUpdateSummaryCell
+                configureSummaryCell(cell)
+                return cell
 
-        default:
-            let report = store.lastMigrationReport
-            let summary: String
-            if let r = report, r.performed {
-                summary = "已自动迁移：\(r.subscriptionsMigrated) 订阅 · \(r.watchHistoryMigrated) 历史 · \(r.favoritesMigrated) 收藏 · \(r.credentialsMigrated) 密钥凭证 · \(r.downloadsMigrated) 离线记录"
-            } else {
-                summary = "已完成首次启动检测，老版本订阅、收藏、网盘及 WebDAV 凭证均无缝保留。"
+            case .installTrollStore:
+                let title = savedIpaUrl != nil ? "用巨魔（TrollStore）安装更新" : "下载并用巨魔（TrollStore）更新"
+                let cell = makeActionRowCell(
+                    title: title,
+                    symbolName: "arrow.down.app.fill",
+                    tintColor: MarcoColors.accentTint,
+                    accessory: .none
+                )
+                cell.accessibilityIdentifier = "marco.settings.software_update.trollstore"
+                return cell
+
+            case .importSigningTool:
+                let title = savedIpaUrl != nil ? "导入轻松签 / 用其他应用打开" : "下载并导入轻松签 / 自签工具"
+                let cell = makeActionRowCell(
+                    title: title,
+                    symbolName: "square.and.arrow.up",
+                    tintColor: MarcoColors.accentTint,
+                    accessory: .none
+                )
+                cell.accessibilityIdentifier = "marco.settings.software_update.esign_share"
+                return cell
+
+            case .downloadOnly:
+                let title = savedIpaUrl != nil ? "校验已下载 IPA" : "仅下载 IPA 到本地"
+                return makeActionRowCell(
+                    title: title,
+                    symbolName: "arrow.down.doc",
+                    tintColor: MarcoColors.primaryText,
+                    accessory: .none
+                )
+
+            case .openBrowserDownload:
+                return makeActionRowCell(
+                    title: "浏览器下载安装包",
+                    symbolName: "safari",
+                    tintColor: MarcoColors.primaryText,
+                    accessory: .disclosureIndicator
+                )
+
+            case .cancelOperation:
+                return makeActionRowCell(
+                    title: "取消",
+                    symbolName: "xmark.circle",
+                    tintColor: .systemRed,
+                    accessory: .none
+                )
+
+            case .checkForUpdates:
+                let title = fetchedRelease == nil ? "检查版本更新" : "重新检查更新"
+                return makeActionRowCell(
+                    title: title,
+                    symbolName: "arrow.clockwise",
+                    tintColor: MarcoColors.accentTint,
+                    accessory: .none
+                )
+
+            case .openOfficialSite:
+                return makeActionRowCell(
+                    title: "打开官方下载站",
+                    symbolName: "globe",
+                    tintColor: MarcoColors.primaryText,
+                    accessory: .disclosureIndicator
+                )
             }
-            let c = makeSubtitleCell(title: "覆盖升级无损迁移引擎", subtitle: summary)
-            c.selectionStyle = .none
-            return c
         }
+
+        if indexPath.row == 0 {
+            let cell = makeSubtitleCell(
+                title: "一键导出备份文件（.json）",
+                subtitle: "更新前推荐先导出配置、收藏与观影记录备份，支持保存至「文件」或隔空投送",
+                accessory: .disclosureIndicator
+            )
+            cell.textLabel?.textColor = MarcoColors.accentTint
+            cell.imageView?.image = MarcoSymbols.image("square.and.arrow.up", pointSize: 16, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate)
+            cell.imageView?.tintColor = MarcoColors.accentTint
+            cell.accessibilityIdentifier = "marco.settings.about.export_backup"
+            return cell
+        }
+
+        let report = store.lastMigrationReport
+        let summary: String
+        if let r = report, r.performed {
+            summary = "已自动迁移：\(r.subscriptionsMigrated) 订阅 · \(r.watchHistoryMigrated) 历史 · \(r.favoritesMigrated) 收藏 · \(r.credentialsMigrated) 密钥凭证 · \(r.downloadsMigrated) 离线记录"
+        } else {
+            summary = "已完成首次启动检测，老版本订阅、收藏、网盘及 WebDAV 凭证均无缝保留。"
+        }
+        let c = makeSubtitleCell(title: "覆盖升级无损迁移引擎", subtitle: summary)
+        c.selectionStyle = .none
+        return c
+    }
+
+    private func makeActionRowCell(
+        title: String,
+        symbolName: String,
+        tintColor: UIColor,
+        accessory: UITableViewCell.AccessoryType
+    ) -> UITableViewCell {
+        let cell = makeValueCell(title: title, detail: nil, accessory: accessory)
+        cell.textLabel?.textColor = tintColor
+        cell.imageView?.image = MarcoSymbols.image(symbolName, pointSize: 15, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        cell.imageView?.tintColor = tintColor
+        return cell
+    }
+
+    private func configureSummaryCell(_ cell: SoftwareUpdateSummaryCell) {
+        let curVer = currentVersionString
+        let curBuild = currentBuildNumber
+        let isIos14Pkg = fetchedRelease?.downloadUrl.hasSuffix("-ios14-unsigned.ipa")
+            ?? AppUpdateService.prefersIos14CompatPackage()
+        let channelLabel = isIos14Pkg ? "iOS 14.0+ 兼容通道" : "iOS 15+ 原生通道"
+
+        let title: String
+        let meta: String
+        let isUpdateAvail = (fetchedRelation == .updateAvailable)
+        let isUpToDate = (fetchedRelation == .upToDate || fetchedRelation == .aheadOfChannel)
+
+        if isChecking {
+            title = "正在检查软件更新…"
+            meta = "当前版本 v\(curVer) (\(curBuild))"
+        } else if let release = fetchedRelease {
+            if isUpdateAvail {
+                title = "Marco Movie v\(release.version)"
+                let datePart = release.publishedAt.isEmpty ? "" : " · \(String(release.publishedAt.prefix(10)))"
+                meta = "当前 v\(curVer) (\(curBuild)) → 新版 v\(release.version) (\(release.buildNumber))\(datePart)"
+            } else {
+                title = "Marco Movie 已是最新版本"
+                meta = "当前版本 v\(curVer) (\(curBuild)) · 通道最新 v\(release.version) (\(release.buildNumber))"
+            }
+        } else {
+            title = "Marco Movie iOS / iPadOS"
+            meta = "当前版本 v\(curVer) (\(curBuild))"
+        }
+
+        cell.configure(
+            title: title,
+            meta: meta,
+            channelBadge: channelLabel,
+            isBusy: isBusy,
+            isUpdateAvailable: isUpdateAvail,
+            isUpToDate: isUpToDate,
+            progress: isDownloading ? (downloadProgress ?? 0.05) : nil,
+            statusText: statusText,
+            releaseNotes: fetchedRelease?.releaseNotes ?? ""
+        )
     }
 
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        guard indexPath.section == 0 && indexPath.row == 1 else { return }
-        checkUpdatesNow()
-    }
+        let tappedCell = tableView.cellForRow(at: indexPath)
 
-    private func checkUpdatesNow() {
-        updateStatusText = "正在查询 updates/ios.json…"
-        tableView.reloadData()
-        let ver = currentVersionString
-        let build = currentBuildNumber
-        Task { [weak self] in
-            guard let self = self else { return }
-            do {
-                let outcome = try await self.store.appUpdateService.checkForUpdate(
-                    currentVersion: ver,
-                    currentBuild: build
-                )
-                switch outcome.relation {
-                case .updateAvailable:
-                    self.updateStatusText = "发现新版本 v\(outcome.release.version) (\(outcome.release.buildNumber))"
-                    self.tableView.reloadData()
-                    self.presentUpdatePrompt(outcome.release)
-                case .upToDate, .aheadOfChannel:
-                    self.updateStatusText = "当前已是最新版本 v\(ver) (\(build))"
-                    self.tableView.reloadData()
-                }
-            } catch {
-                self.updateStatusText = "检查失败：\(error.localizedDescription)"
-                self.tableView.reloadData()
+        if indexPath.section == 1 {
+            if indexPath.row == 0 {
+                MarcoHaptics.selection()
+                exportBackupFileNow(sourceView: tappedCell)
+            }
+            return
+        }
+
+        let row = softwareUpdateRows[indexPath.row]
+        switch row {
+        case .summaryCard:
+            break
+        case .installTrollStore:
+            MarcoHaptics.selection()
+            handleInstallWithTrollStore(sourceView: tappedCell)
+        case .importSigningTool:
+            MarcoHaptics.selection()
+            handleImportIntoSigningTool(sourceView: tappedCell)
+        case .downloadOnly:
+            MarcoHaptics.selection()
+            startVerifiedIpaDownload(postAction: .none, sourceView: tappedCell)
+        case .openBrowserDownload:
+            if let raw = fetchedRelease?.downloadUrl, let url = URL(string: raw) {
+                openExternalUrlOrCopy(url)
+            }
+        case .cancelOperation:
+            MarcoHaptics.light()
+            cancelActiveOperation()
+        case .checkForUpdates:
+            MarcoHaptics.selection()
+            checkUpdatesNow()
+        case .openOfficialSite:
+            if let url = URL(string: AppUpdateService.officialDownloadPageUrl) {
+                openExternalUrlOrCopy(url)
             }
         }
     }
 
-    private func presentUpdatePrompt(_ release: AppUpdateRelease) {
-        let alert = UIAlertController(
-            title: "发现新版本 v\(release.version)",
-            message: release.releaseNotes.isEmpty ? "包含最新性能优化与功能修复。" : release.releaseNotes,
-            preferredStyle: .alert
-        )
-        if !release.downloadUrl.isEmpty,
-           let encoded = release.downloadUrl.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-           let trollUrl = URL(string: "apple-magnifier://install?url=\(encoded)"),
-           UIApplication.shared.canOpenURL(trollUrl)
-        {
-            alert.addAction(UIAlertAction(title: "通过 TrollStore 安装", style: .default) { _ in
-                UIApplication.shared.open(trollUrl)
-            })
+    private func updatesStorageDirectory() throws -> URL {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let dir = docs.appendingPathComponent("Updates", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private func cancelActiveOperation() {
+        activeTask?.cancel()
+        activeTask = nil
+        isChecking = false
+        isDownloading = false
+        downloadProgress = nil
+        statusText = "已取消当前操作，可重新检查或下载。"
+        tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
+    }
+
+    private func checkUpdatesNow() {
+        activeTask?.cancel()
+        isChecking = true
+        isDownloading = false
+        downloadProgress = nil
+        savedIpaUrl = nil
+        statusText = "正在连接国内镜像与 GitHub Releases 检查更新…"
+        tableView.reloadSections(IndexSet(integer: 0), with: .none)
+
+        let ver = currentVersionString
+        let build = currentBuildNumber
+        let service = store.appUpdateService
+
+        activeTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let outcome = try await service.checkForUpdate(
+                    currentVersion: ver,
+                    currentBuild: build
+                )
+                guard !Task.isCancelled else { return }
+                self.fetchedRelease = outcome.release
+                self.fetchedRelation = outcome.relation
+                self.isChecking = false
+                switch outcome.relation {
+                case .updateAvailable:
+                    self.statusText = "发现新版本 v\(outcome.release.version)（Build \(outcome.release.buildNumber)），可直接一键下载并导入巨魔或轻松签。"
+                case .upToDate, .aheadOfChannel:
+                    self.statusText = "您的 Marco Movie 已是最新版本，也可随时重新下载安装包备份或覆盖安装。"
+                }
+                self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isChecking = false
+                self.statusText = "暂时无法取得更新信息：\(error.localizedDescription)。请重试或前往官方下载站。"
+                self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
+            }
         }
-        if let directUrl = URL(string: release.downloadUrl) {
-            alert.addAction(UIAlertAction(title: "浏览器下载 IPA", style: .default) { _ in
-                UIApplication.shared.open(directUrl)
-            })
+    }
+
+    private func handleInstallWithTrollStore(sourceView: UIView?) {
+        if let fileUrl = savedIpaUrl, FileManager.default.fileExists(atPath: fileUrl.path) {
+            launchTrollStoreOrFallbackShare(fileUrl: fileUrl, sourceView: sourceView)
+            return
         }
-        alert.addAction(UIAlertAction(title: "稍后", style: .cancel))
-        present(alert, animated: true)
+        startVerifiedIpaDownload(postAction: .trollStore, sourceView: sourceView)
+    }
+
+    private func handleImportIntoSigningTool(sourceView: UIView?) {
+        if let fileUrl = savedIpaUrl, FileManager.default.fileExists(atPath: fileUrl.path) {
+            shareLocalIpaFile(fileUrl, forTrollStore: false, sourceView: sourceView)
+            return
+        }
+        startVerifiedIpaDownload(postAction: .signingToolShareSheet, sourceView: sourceView)
+    }
+
+    private func startVerifiedIpaDownload(postAction: PostDownloadTarget, sourceView: UIView?) {
+        guard let release = fetchedRelease, !isDownloading else { return }
+        activeTask?.cancel()
+        isDownloading = true
+        isChecking = false
+        downloadProgress = 0.02
+        lastProgressPaintTime = 0
+        statusText = "正在连接已发布的 IPA 安装包…"
+        tableView.reloadSections(IndexSet(integer: 0), with: .none)
+
+        let service = store.appUpdateService
+        activeTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let targetDir = try self.updatesStorageDirectory()
+                let verifiedUrl = try await service.downloadVerifiedIpa(
+                    release: release,
+                    destinationDirectory: targetDir,
+                    onProgress: { [weak self] prog in
+                        Task { @MainActor [weak self] in
+                            self?.handleDownloadProgress(prog)
+                        }
+                    }
+                )
+                guard !Task.isCancelled else { return }
+                self.isDownloading = false
+                self.downloadProgress = nil
+                self.savedIpaUrl = verifiedUrl
+                self.statusText = "IPA 已下载并通过 SHA-256 完整性校验，可一键导入巨魔（TrollStore）或轻松签等签名工具。"
+                self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
+
+                switch postAction {
+                case .trollStore:
+                    self.launchTrollStoreOrFallbackShare(fileUrl: verifiedUrl, sourceView: sourceView)
+                case .signingToolShareSheet:
+                    self.shareLocalIpaFile(verifiedUrl, forTrollStore: false, sourceView: sourceView)
+                case .none:
+                    break
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled else { return }
+                self.isDownloading = false
+                self.downloadProgress = nil
+                self.statusText = "下载或校验未完成：\(error.localizedDescription)。请重试或使用浏览器下载。"
+                self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
+            }
+        }
+    }
+
+    private func handleDownloadProgress(_ prog: UpdateDownloadProgress) {
+        guard isDownloading else { return }
+        let now = Date().timeIntervalSinceReferenceDate
+        let isFinal = prog.isVerifyingSha256
+            || (prog.totalBytesExpected > 0 && prog.bytesWritten >= prog.totalBytesExpected)
+        if !isFinal && (now - lastProgressPaintTime) < 0.12 {
+            return
+        }
+        lastProgressPaintTime = now
+
+        let fraction = Float(prog.fractionCompleted ?? 0.05)
+        downloadProgress = prog.isVerifyingSha256 ? 1.0 : fraction
+        if prog.isVerifyingSha256 {
+            statusText = "下载完成，正在校验安装包 SHA-256 完整性…"
+        } else if prog.totalBytesExpected > 0 {
+            let recMb = Double(prog.bytesWritten) / 1_048_576.0
+            let totMb = Double(prog.totalBytesExpected) / 1_048_576.0
+            statusText = String(format: "正在下载安装包 %.1f / %.1f MB…", recMb, totMb)
+        } else {
+            let recMb = Double(prog.bytesWritten) / 1_048_576.0
+            statusText = String(format: "正在下载安装包 %.1f MB…", recMb)
+        }
+
+        if let summaryCell = tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? SoftwareUpdateSummaryCell {
+            summaryCell.updateLiveDownloadProgress(downloadProgress ?? 0.05, statusText: statusText)
+        }
+    }
+
+    private func launchTrollStoreOrFallbackShare(fileUrl: URL, sourceView: UIView?) {
+        let localTrollUrl = try? AppUpdateService.trollStoreInstallUrl(for: fileUrl)
+        let remoteTrollUrl: URL? = {
+            guard let raw = fetchedRelease?.downloadUrl, let remote = URL(string: raw) else { return nil }
+            return try? AppUpdateService.trollStoreInstallUrl(for: remote)
+        }()
+
+        if let trollUrl = localTrollUrl, UIApplication.shared.canOpenURL(trollUrl) {
+            UIApplication.shared.open(trollUrl, options: [:]) { [weak self] opened in
+                guard let self = self else { return }
+                if opened {
+                    self.statusText = "已请求巨魔（TrollStore）打开本地已校验 IPA，请在巨魔中确认安装。"
+                    self.tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
+                } else if let fallbackRemote = remoteTrollUrl, UIApplication.shared.canOpenURL(fallbackRemote) {
+                    UIApplication.shared.open(fallbackRemote, options: [:]) { [weak self] openedRemote in
+                        if !openedRemote {
+                            self?.shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
+                        }
+                    }
+                } else {
+                    self.shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
+                }
+            }
+            return
+        }
+
+        if let fallbackRemote = remoteTrollUrl, UIApplication.shared.canOpenURL(fallbackRemote) {
+            UIApplication.shared.open(fallbackRemote, options: [:]) { [weak self] opened in
+                if !opened {
+                    self?.shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
+                }
+            }
+            return
+        }
+
+        shareLocalIpaFile(fileUrl, forTrollStore: true, sourceView: sourceView)
+    }
+
+    private func shareLocalIpaFile(_ fileUrl: URL, forTrollStore: Bool, sourceView: UIView?) {
+        statusText = forTrollStore
+            ? "请在系统菜单中选择 TrollStore（巨魔），使用本地已校验 IPA 完成更新。"
+            : "请在系统菜单中选择轻松签（ESign）或其他签名工具，导入本地 IPA 后签名安装。"
+        tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
+
+        let activityVC = UIActivityViewController(activityItems: [fileUrl], applicationActivities: nil)
+        anchorPopover(activityVC.popoverPresentationController, to: sourceView)
+        present(activityVC, animated: true)
+    }
+
+    private func openExternalUrlOrCopy(_ url: URL) {
+        UIApplication.shared.open(url, options: [:]) { [weak self] opened in
+            guard let self = self, !opened else { return }
+            UIPasteboard.general.string = url.absoluteString
+            self.statusText = "已复制下载地址到剪贴板，请粘贴到 Safari 浏览器打开。"
+            self.tableView.reloadRows(at: [IndexPath(row: 0, section: 0)], with: .none)
+        }
     }
 }

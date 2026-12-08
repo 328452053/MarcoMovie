@@ -191,16 +191,27 @@ public final class PosterCardCell: UICollectionViewCell, UIPointerInteractionDel
         progressFillView.applyContinuousCorners(1.75)
         progressTrackView.addSubview(progressFillView)
 
-        // Crisp 2-line title & 1-line subtitle below poster
+        // Crisp 2-line title & 1-line subtitle below poster (enlarged on iPad for comfortable reading distance)
+        let isPadIdiom = UIDevice.current.userInterfaceIdiom == .pad
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        titleLabel.font = MarcoTypography.cardTitle
+        titleLabel.font = isPadIdiom
+            ? UIFontMetrics(forTextStyle: .callout).scaledFont(
+                for: UIFont.systemFont(ofSize: 16.5, weight: .semibold),
+                maximumPointSize: 21.0
+            )
+            : MarcoTypography.cardTitle
         titleLabel.textColor = MarcoColors.primaryText
         titleLabel.numberOfLines = 2
         titleLabel.lineBreakMode = .byTruncatingTail
         contentView.addSubview(titleLabel)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = MarcoTypography.cardSubtitle
+        subtitleLabel.font = isPadIdiom
+            ? UIFontMetrics(forTextStyle: .footnote).scaledFont(
+                for: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                maximumPointSize: 17.0
+            )
+            : MarcoTypography.cardSubtitle
         subtitleLabel.textColor = MarcoColors.secondaryText
         subtitleLabel.numberOfLines = 1
         subtitleLabel.lineBreakMode = .byTruncatingTail

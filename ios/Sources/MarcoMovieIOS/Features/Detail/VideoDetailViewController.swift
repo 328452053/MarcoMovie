@@ -139,6 +139,9 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
     private let card = UIView()
     private let stillView = UIImageView()
     private var stillHeightConstraint: NSLayoutConstraint?
+    private var verticalCardConstraints: [NSLayoutConstraint] = []
+    private var horizontalCardConstraints: [NSLayoutConstraint] = []
+    private var isHorizontalSingleMode: Bool = false
     private let stillBottomScrimLayer = CAGradientLayer()
     private let episodeFallbackBadgeLabel = UILabel()
     private let focusedPlayBadge = UIView()
@@ -269,16 +272,51 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         let stillH = stillView.heightAnchor.constraint(equalToConstant: 124)
         stillHeightConstraint = stillH
 
+        verticalCardConstraints = [
+            stillView.topAnchor.constraint(equalTo: card.topAnchor),
+            stillView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stillView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            stillH,
+
+            titleLabel.topAnchor.constraint(equalTo: stillView.bottomAnchor, constant: 9),
+            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -11),
+
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
+            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            metaLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+
+            overviewLabel.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 4),
+            overviewLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            overviewLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            overviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -9),
+        ]
+
+        horizontalCardConstraints = [
+            stillView.topAnchor.constraint(equalTo: card.topAnchor),
+            stillView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stillView.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            stillView.widthAnchor.constraint(equalToConstant: 218),
+
+            titleLabel.topAnchor.constraint(equalTo: card.topAnchor, constant: 16),
+            titleLabel.leadingAnchor.constraint(equalTo: stillView.trailingAnchor, constant: 16),
+            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -16),
+
+            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 5),
+            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            metaLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+
+            overviewLabel.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 6),
+            overviewLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+            overviewLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+            overviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -14),
+        ]
+
         NSLayoutConstraint.activate([
             card.topAnchor.constraint(equalTo: contentView.topAnchor),
             card.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
             card.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
             card.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
-
-            stillView.topAnchor.constraint(equalTo: card.topAnchor),
-            stillView.leadingAnchor.constraint(equalTo: card.leadingAnchor),
-            stillView.trailingAnchor.constraint(equalTo: card.trailingAnchor),
-            stillH,
 
             episodeFallbackBadgeLabel.centerXAnchor.constraint(equalTo: stillView.centerXAnchor),
             episodeFallbackBadgeLabel.centerYAnchor.constraint(equalTo: stillView.centerYAnchor),
@@ -310,34 +348,42 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
             progressFill.leadingAnchor.constraint(equalTo: progressTrack.leadingAnchor),
             progressFill.bottomAnchor.constraint(equalTo: progressTrack.bottomAnchor),
             pw,
-
-            titleLabel.topAnchor.constraint(equalTo: stillView.bottomAnchor, constant: 9),
-            titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 11),
-            titleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -11),
-
-            metaLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
-            metaLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            metaLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-
-            overviewLabel.topAnchor.constraint(equalTo: metaLabel.bottomAnchor, constant: 4),
-            overviewLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            overviewLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            overviewLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -9),
         ])
+        NSLayoutConstraint.activate(verticalCardConstraints)
+    }
+
+    private func applyHorizontalSingleMode(_ horizontal: Bool) {
+        guard isHorizontalSingleMode != horizontal else { return }
+        isHorizontalSingleMode = horizontal
+        if horizontal {
+            NSLayoutConstraint.deactivate(verticalCardConstraints)
+            NSLayoutConstraint.activate(horizontalCardConstraints)
+            titleLabel.font = UIFont.systemFont(ofSize: 16.5, weight: .semibold)
+            titleLabel.numberOfLines = 2
+            overviewLabel.numberOfLines = 3
+        } else {
+            NSLayoutConstraint.deactivate(horizontalCardConstraints)
+            NSLayoutConstraint.activate(verticalCardConstraints)
+            titleLabel.font = MarcoTypography.cardTitle
+            titleLabel.numberOfLines = 1
+            overviewLabel.numberOfLines = 2
+        }
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let targetStillH: CGFloat
-        if bounds.width >= 244.0 {
-            targetStillH = 144.0
-        } else if bounds.width > 1.0 && bounds.width < 200.0 {
-            targetStillH = max(86.0, min(124.0, round(bounds.width * 9.0 / 16.0)))
-        } else {
-            targetStillH = 124.0
-        }
-        if let sh = stillHeightConstraint, abs(sh.constant - targetStillH) > 0.5 {
-            sh.constant = targetStillH
+        if !isHorizontalSingleMode, bounds.width > 1.0 {
+            let targetStillH: CGFloat
+            if bounds.width >= 200.0 && bounds.width <= 228.0 {
+                // Standard iPhone / horizontal carousel 220pt card keeps exact 124pt 16:9 still height
+                targetStillH = 124.0
+            } else {
+                // Match exact 16:9 still height to card width so iPad multi-column cards never have an internal black void
+                targetStillH = max(86.0, min(196.0, round(bounds.width * 9.0 / 16.0)))
+            }
+            if let sh = stillHeightConstraint, abs(sh.constant - targetStillH) > 0.5 {
+                sh.constant = targetStillH
+            }
         }
         contentView.layoutIfNeeded()
         CATransaction.begin()
@@ -359,6 +405,7 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         imageToken = nil
         configuredEpisodeKey = ""
         configuredIsFocused = false
+        applyHorizontalSingleMode(false)
         stillView.image = nil
         episodeFallbackBadgeLabel.text = nil
         episodeFallbackBadgeLabel.isHidden = true
@@ -378,9 +425,11 @@ internal final class EpisodeStillCardCell: UICollectionViewCell, UIPointerIntera
         headers: [String: String] = [:],
         isFocused: Bool,
         watchProgress: Double?,
-        isPrivate: Bool
+        isPrivate: Bool,
+        isHorizontalSingleCard: Bool = false
     ) {
         _ = seriesBackdropFallbackUrl
+        applyHorizontalSingleMode(isHorizontalSingleCard)
         let parsed = EpisodeScraperService.parseEpisodeBadges(
             name: episode.name,
             url: episode.url,
@@ -922,6 +971,8 @@ public final class VideoDetailViewController: UIViewController,
     private var sourceDetailCache: [String: CmsVideo] = [:]
     private var selectedLineIndex: Int = 0
     private var hasUserExplicitlySelectedLine: Bool = false
+    private var userSelectedLineSnapshot: SelectedLineSnapshot?
+    private var detailFetchGeneration: Int = 0
     private var isDescending: Bool = false
     private var isSynopsisExpanded: Bool = false
     private var selectedInLineSeasonNumber: Int?
@@ -959,6 +1010,7 @@ public final class VideoDetailViewController: UIViewController,
     private var currentHorizontalMargin: CGFloat = 16.0
     private var isDuoDualPaneActive: Bool = false
     private var isDuoTabletopActive: Bool = false
+    private var isPadControlDeckActive: Bool = false
     private var lastHeroTitleLayoutWidth: CGFloat = 0
     private var lastHeroTitleIsPad: Bool = false
     private var lastHeroTitleLeftAligned: Bool = false
@@ -1106,6 +1158,8 @@ public final class VideoDetailViewController: UIViewController,
     private let statusImportSubButton = UIButton(type: .system)
 
     private var noticeBannerWrapper: UIView?
+    private let noticeBannerSlot = UIView()
+    private var noticeSlotPinConstraints: [NSLayoutConstraint] = []
     private let noticeBannerCard = UIView()
     private let noticeLabel = UILabel()
     private let noticeActionButton = UIButton(type: .system)
@@ -1115,11 +1169,21 @@ public final class VideoDetailViewController: UIViewController,
 
     // Section 2: Unified 52pt Route Control Card (一体化路由收纳栏)
     private let routeControlCard = PlaybackRouteControlCardView()
+    private let routeCardSlot = UIView()
+    private var routeSlotPinConstraints: [NSLayoutConstraint] = []
     private var routeCardWrapper: UIView?
 
     // Section 2.5: Original Untrimmed Source Resource Title Bar (片源名称 / 原始资源信息条)
     private let sourceResourceTitleBar = SourceResourceTitleBarView()
+    private let sourceResourceTitleSlot = UIView()
+    private var sourceTitleSlotPinConstraints: [NSLayoutConstraint] = []
     private var sourceResourceTitleBarWrapper: UIView?
+
+    // iPadOS Compact 2-Column Control Deck (Left: Route Control Card | Right: Source Title + Notice Banner)
+    private var padControlDeckWrapper: UIView?
+    private let padControlDeckRow = UIStackView()
+    private let padControlDeckRightStack = UIStackView()
+    private var padRouteWidthRatioConstraint: NSLayoutConstraint?
 
     // Section 3: Episodes Section (选集)
     private let episodesSection = UIView()
@@ -1413,9 +1477,12 @@ public final class VideoDetailViewController: UIViewController,
     public var orderedSectionMinYsForTesting: [(id: String, minY: CGFloat)] {
         view.layoutIfNeeded()
         scrollView.layoutIfNeeded()
+        let routeView: UIView = isPadControlDeckActive
+            ? (padControlDeckWrapper ?? routeControlCard)
+            : (routeCardWrapper ?? routeControlCard)
         let orderedPairs: [(String, UIView)] = [
             ("cast", castSectionView),
-            ("route", routeCardWrapper ?? routeControlCard),
+            ("route", routeView),
             ("episodes", episodesSection),
         ]
         return orderedPairs.map { id, sectionView in
@@ -1491,7 +1558,12 @@ public final class VideoDetailViewController: UIViewController,
         noticeLabel.text = message
         noticeActionButton.isHidden = !showAction
         noticeBannerCard.isHidden = false
-        noticeBannerWrapper?.isHidden = false
+        if isPadControlDeckActive {
+            noticeBannerWrapper?.isHidden = true
+            padControlDeckRightStack.isHidden = false
+        } else {
+            noticeBannerWrapper?.isHidden = false
+        }
         applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
     }
 
@@ -1524,6 +1596,10 @@ public final class VideoDetailViewController: UIViewController,
 
     public var isDuoBookDualPaneActiveForTesting: Bool {
         isDuoDualPaneActive
+    }
+
+    public var isPadControlDeckActiveForTesting: Bool {
+        isPadControlDeckActive
     }
 
     public var isDuoTabletopActiveForTesting: Bool {
@@ -1627,6 +1703,7 @@ public final class VideoDetailViewController: UIViewController,
             fallbackStillUrls: fallbackStillUrls,
             initialPosterImage: posterToHandoff,
             initialDepotOptionId: selectedDepotOptionId,
+            userExplicitlySelectedLine: hasUserExplicitlySelectedLine,
             onActorSearch: onActorSearch
         )
 
@@ -2005,11 +2082,15 @@ public final class VideoDetailViewController: UIViewController,
         if snapshot.isDuoInnerLandscape {
             return round(viewportH * 0.87)
         }
-        let isPadOrLandscape = snapshot.isPad
-            || UIDevice.current.userInterfaceIdiom == .pad
-            || traitCollection.verticalSizeClass == .compact
-            || viewportW > viewportH
-        if isPadOrLandscape {
+        if snapshot.isPad || UIDevice.current.userInterfaceIdiom == .pad {
+            return CGFloat(DuoPostureLayoutMath.padDetailHeroHeight(
+                containerWidth: Double(viewportW),
+                containerHeight: Double(viewportH),
+                isLandscape: viewportW > viewportH
+            ))
+        }
+        let isLandscapePhone = traitCollection.verticalSizeClass == .compact || viewportW > viewportH
+        if isLandscapePhone {
             return min(round(viewportH * 0.76), 680.0)
         }
         return round(viewportH * 0.77)
@@ -2308,10 +2389,61 @@ public final class VideoDetailViewController: UIViewController,
             if needsInvalidate {
                 stillsFlow.invalidateLayout()
             }
-        } else if snapshot.isPad || snapshot.isDuoInnerPortrait || snapshot.isDuoInnerLandscape || snapshot.isDuoTabletop {
-            // iPad & iPhone Duo Unfolded / Tabletop Stage 1: native multi-column adaptive episode still card grid
+        } else if snapshot.isPad {
+            // iPadOS tailored episode grid: 4-5 cols Landscape, 3-4 cols Portrait, or sleek horizontal card for single-episode movies
+            let containerW = snapshot.bounds.width > 1
+                ? snapshot.bounds.width
+                : max(view.bounds.width, 744.0)
+            let usableW = max(320.0, containerW - margin * 2.0)
+            let itemCount = currentPageEpisodeIndices.count
+            let isLand = snapshot.posture == .padLandscape || containerW > snapshot.bounds.height
+            let metrics = DuoPostureLayoutMath.padDetailEpisodeMetrics(
+                usableWidth: Double(usableW),
+                isLandscape: isLand,
+                episodeCount: itemCount
+            )
+            let cardSize = CGSize(width: CGFloat(metrics.cardWidth), height: CGFloat(metrics.cardHeight))
+            let spacing = CGFloat(metrics.interItemSpacing)
+            let targetInset = UIEdgeInsets(top: 4, left: margin, bottom: 12, right: margin)
+            var needsInvalidate = false
+            if stillsFlow.scrollDirection != .vertical {
+                stillsFlow.scrollDirection = .vertical
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.minimumInteritemSpacing - spacing) > 0.5 {
+                stillsFlow.minimumInteritemSpacing = spacing
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.minimumLineSpacing - 14.0) > 0.5 {
+                stillsFlow.minimumLineSpacing = 14.0
+                needsInvalidate = true
+            }
+            if abs(stillsFlow.itemSize.width - cardSize.width) > 0.5 || abs(stillsFlow.itemSize.height - cardSize.height) > 0.5 {
+                stillsFlow.itemSize = cardSize
+                needsInvalidate = true
+            }
+            if stillsFlow.sectionInset != targetInset {
+                stillsFlow.sectionInset = targetInset
+                needsInvalidate = true
+            }
+            if stillsCV.isScrollEnabled {
+                stillsCV.isScrollEnabled = false
+            }
+            let cols = max(1, metrics.columns)
+            let rows = max(1, (itemCount + cols - 1) / cols)
+            let targetH: CGFloat = itemCount == 0
+                ? 0.0
+                : (CGFloat(rows) * cardSize.height + CGFloat(max(0, rows - 1)) * 14.0 + 16.0)
+            if let hc = stillsHeightConstraint, abs(hc.constant - targetH) > 0.5 {
+                hc.constant = targetH
+            }
+            if needsInvalidate {
+                stillsFlow.invalidateLayout()
+            }
+        } else if snapshot.isDuoInnerPortrait || snapshot.isDuoInnerLandscape || snapshot.isDuoTabletop {
+            // iPhone Duo Unfolded / Tabletop Stage 1: native multi-column adaptive episode still card grid
             // (2-col Portrait/Tabletop / 3-col Landscape; naturally collapses to 0pt when movie has no episodes)
-            let cols = (snapshot.posture == .padLandscape || snapshot.isDuoInnerLandscape) ? 3 : 2
+            let cols = snapshot.isDuoInnerLandscape ? 3 : 2
             let containerW = snapshot.bounds.width > 1
                 ? snapshot.bounds.width
                 : max(view.bounds.width, 620.0)
@@ -2527,6 +2659,93 @@ public final class VideoDetailViewController: UIViewController,
             renderHeroContent()
         } else {
             tabletopSynopsisWrapper?.isHidden = !wantDuoTabletop
+        }
+
+        // 4. iPadOS Compact 2-Column Control Deck (Left: Route Control Card | Right: Source Title + Notice Banner)
+        syncPadControlDeckLayout(for: snapshot)
+    }
+
+    private func pinChild(_ child: UIView, inside slot: UIView, storingIn constraints: inout [NSLayoutConstraint]) {
+        NSLayoutConstraint.deactivate(constraints)
+        constraints.removeAll()
+        if child.superview !== slot {
+            child.removeFromSuperview()
+            child.translatesAutoresizingMaskIntoConstraints = false
+            slot.addSubview(child)
+        }
+        let next = [
+            child.topAnchor.constraint(equalTo: slot.topAnchor),
+            child.leadingAnchor.constraint(equalTo: slot.leadingAnchor),
+            child.trailingAnchor.constraint(equalTo: slot.trailingAnchor),
+            child.bottomAnchor.constraint(equalTo: slot.bottomAnchor),
+        ]
+        NSLayoutConstraint.activate(next)
+        constraints = next
+    }
+
+    private func syncPadControlDeckLayout(for snapshot: MarcoPostureSnapshot) {
+        let containerW = snapshot.bounds.width > 1 ? snapshot.bounds.width : view.bounds.width
+        let wantPadDeck = !snapshot.isDuoBook
+            && !snapshot.isAnyDuoPosture
+            && DuoPostureLayoutMath.padDetailUsesHorizontalControlDeck(
+                containerWidth: Double(containerW),
+                isPad: snapshot.isPad
+            )
+
+        if wantPadDeck != isPadControlDeckActive {
+            isPadControlDeckActive = wantPadDeck
+            if wantPadDeck {
+                NSLayoutConstraint.deactivate(routeSlotPinConstraints)
+                routeSlotPinConstraints.removeAll()
+                NSLayoutConstraint.deactivate(sourceTitleSlotPinConstraints)
+                sourceTitleSlotPinConstraints.removeAll()
+                NSLayoutConstraint.deactivate(noticeSlotPinConstraints)
+                noticeSlotPinConstraints.removeAll()
+
+                routeControlCard.removeFromSuperview()
+                sourceResourceTitleBar.removeFromSuperview()
+                noticeBannerCard.removeFromSuperview()
+
+                padControlDeckRightStack.addArrangedSubview(sourceResourceTitleBar)
+                padControlDeckRightStack.addArrangedSubview(noticeBannerCard)
+                padControlDeckRow.addArrangedSubview(routeControlCard)
+                padControlDeckRow.addArrangedSubview(padControlDeckRightStack)
+
+                padRouteWidthRatioConstraint?.isActive = false
+                let ratioC = routeControlCard.widthAnchor.constraint(
+                    equalTo: padControlDeckRow.widthAnchor,
+                    multiplier: 0.56
+                )
+                ratioC.priority = UILayoutPriority(750)
+                ratioC.isActive = true
+                padRouteWidthRatioConstraint = ratioC
+
+                routeCardWrapper?.isHidden = true
+                sourceResourceTitleBarWrapper?.isHidden = true
+                noticeBannerWrapper?.isHidden = true
+                padControlDeckWrapper?.isHidden = false
+            } else {
+                padRouteWidthRatioConstraint?.isActive = false
+                padRouteWidthRatioConstraint = nil
+
+                padControlDeckRow.removeArrangedSubview(routeControlCard)
+                padControlDeckRow.removeArrangedSubview(padControlDeckRightStack)
+                padControlDeckRightStack.removeArrangedSubview(sourceResourceTitleBar)
+                padControlDeckRightStack.removeArrangedSubview(noticeBannerCard)
+
+                pinChild(routeControlCard, inside: routeCardSlot, storingIn: &routeSlotPinConstraints)
+                pinChild(sourceResourceTitleBar, inside: sourceResourceTitleSlot, storingIn: &sourceTitleSlotPinConstraints)
+                pinChild(noticeBannerCard, inside: noticeBannerSlot, storingIn: &noticeSlotPinConstraints)
+
+                padControlDeckWrapper?.isHidden = true
+                routeCardWrapper?.isHidden = false
+                sourceResourceTitleBarWrapper?.isHidden = sourceResourceTitleBar.isHidden
+                noticeBannerWrapper?.isHidden = noticeBannerCard.isHidden
+            }
+        }
+
+        if isPadControlDeckActive {
+            padControlDeckRightStack.isHidden = sourceResourceTitleBar.isHidden && noticeBannerCard.isHidden
         }
     }
 
@@ -3692,7 +3911,9 @@ public final class VideoDetailViewController: UIViewController,
             row.trailingAnchor.constraint(equalTo: noticeBannerCard.trailingAnchor, constant: -12),
             row.bottomAnchor.constraint(equalTo: noticeBannerCard.bottomAnchor, constant: -10),
         ])
-        let wrapper = wrapWithMargins(noticeBannerCard)
+        noticeBannerSlot.backgroundColor = .clear
+        pinChild(noticeBannerCard, inside: noticeBannerSlot, storingIn: &noticeSlotPinConstraints)
+        let wrapper = wrapWithMargins(noticeBannerSlot)
         wrapper.isHidden = true
         noticeBannerWrapper = wrapper
         mainStack.addArrangedSubview(wrapper)
@@ -3727,16 +3948,38 @@ public final class VideoDetailViewController: UIViewController,
             self?.view.setNeedsLayout()
         }
 
-        let wrapper = wrapWithMargins(routeControlCard)
+        routeCardSlot.backgroundColor = .clear
+        pinChild(routeControlCard, inside: routeCardSlot, storingIn: &routeSlotPinConstraints)
+        let wrapper = wrapWithMargins(routeCardSlot)
         wrapper.accessibilityIdentifier = "marco.detail.section.route"
         routeCardWrapper = wrapper
         mainStack.addArrangedSubview(wrapper)
         mainStack.setCustomSpacing(10, after: wrapper)
 
         sourceResourceTitleBar.accessibilityIdentifier = "marco.detail.source_resource_title_bar"
-        let titleBarWrapper = wrapWithMargins(sourceResourceTitleBar)
+        sourceResourceTitleSlot.backgroundColor = .clear
+        pinChild(sourceResourceTitleBar, inside: sourceResourceTitleSlot, storingIn: &sourceTitleSlotPinConstraints)
+        let titleBarWrapper = wrapWithMargins(sourceResourceTitleSlot)
         sourceResourceTitleBarWrapper = titleBarWrapper
         mainStack.addArrangedSubview(titleBarWrapper)
+
+        padControlDeckRow.translatesAutoresizingMaskIntoConstraints = false
+        padControlDeckRow.axis = .horizontal
+        padControlDeckRow.alignment = .top
+        padControlDeckRow.distribution = .fill
+        padControlDeckRow.spacing = 14
+
+        padControlDeckRightStack.translatesAutoresizingMaskIntoConstraints = false
+        padControlDeckRightStack.axis = .vertical
+        padControlDeckRightStack.alignment = .fill
+        padControlDeckRightStack.spacing = 10
+
+        let deckWrapper = wrapWithMargins(padControlDeckRow)
+        deckWrapper.accessibilityIdentifier = "marco.detail.section.pad_control_deck"
+        deckWrapper.isHidden = true
+        padControlDeckWrapper = deckWrapper
+        mainStack.addArrangedSubview(deckWrapper)
+        mainStack.setCustomSpacing(12, after: deckWrapper)
     }
 
     private func setupEpisodesSection() {
@@ -4256,6 +4499,9 @@ public final class VideoDetailViewController: UIViewController,
         let cmsClient = store.cmsClient
         let storage = store.storage
 
+        detailFetchGeneration += 1
+        let fetchGen = detailFetchGeneration
+
         detailTask?.cancel()
         detailTask = Task { [weak self] in
             var stage1Video: CmsVideo?
@@ -4268,7 +4514,10 @@ public final class VideoDetailViewController: UIViewController,
                     stage1TimeoutSeconds: 1.1,
                     onRemainingExpanded: { [weak self] mergedStage2 in
                         Task { @MainActor [weak self] in
-                            guard let self = self, self.activeSourceId == targetSourceId else { return }
+                            guard let self = self,
+                                  self.activeSourceId == targetSourceId,
+                                  self.detailFetchGeneration == fetchGen
+                            else { return }
                             self.applyStage2MergedDetail(mergedStage2, forSourceId: targetSourceId)
                         }
                     }
@@ -4289,7 +4538,10 @@ public final class VideoDetailViewController: UIViewController,
 
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self = self, self.activeSourceId == targetSourceId else { return }
+                guard let self = self,
+                      self.activeSourceId == targetSourceId,
+                      self.detailFetchGeneration == fetchGen
+                else { return }
                 self.firstPaintWatchdogTask?.cancel()
                 self.isLoadingSelectedSourceLines = false
                 self.loadingSourceName = nil
@@ -4305,7 +4557,9 @@ public final class VideoDetailViewController: UIViewController,
                 self.isExpandingPlaceholder = false
                 self.video = hydrated
                 self.sourceDetailCache[targetSourceId] = hydrated
-                self.selectedLineIndex = 0
+                if !self.hasUserExplicitlySelectedLine {
+                    self.selectedLineIndex = 0
+                }
                 self.applyLineSortingAndScrape()
                 self.renderAllSections()
                 if !hasPlayableEpisodes {
@@ -4325,8 +4579,8 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func applyStage2MergedDetail(_ merged: CmsVideo, forSourceId sourceId: String) {
-        let prevLineId = currentActiveLine?.id
-        let prevLineName = currentActiveLine?.name
+        let prevSnap = userSelectedLineSnapshot
+            ?? SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
         video = merged
         sourceDetailCache[sourceId] = merged
         let hasPlayableEpisodes = merged.lines.contains(where: { !$0.episodes.isEmpty })
@@ -4345,33 +4599,20 @@ public final class VideoDetailViewController: UIViewController,
             preferredQuality: prefs.netdiskQuality
         )
 
-        let preservedIndex: Int? = {
-            if let prevId = prevLineId, !prevId.isEmpty,
-               let preserved = video.lines.firstIndex(where: { $0.id == prevId })
-            {
-                return preserved
-            }
-            if let prevName = prevLineName, !prevName.isEmpty,
-               let preserved = video.lines.firstIndex(where: { $0.name == prevName })
-            {
-                return preserved
-            }
-            return nil
-        }()
-
-        if let preserved = preservedIndex {
-            let preservedLine = video.lines[preserved]
-            let preservedTier = CmsClient.netdiskLinePlayabilityTier(preservedLine, loggedInDrives: loggedIn)
-            let bestIdx = bestPlayableLineIndex(in: video.lines, loggedInDrives: loggedIn)
-            let bestTier = video.lines.indices.contains(bestIdx)
-                ? CmsClient.netdiskLinePlayabilityTier(video.lines[bestIdx], loggedInDrives: loggedIn)
-                : 3
-            let shouldUpgradeToPlayable = !hasUserExplicitlySelectedLine
-                && ((preservedTier >= 3 && bestTier < 3)
-                    || (preservedLine.episodes.isEmpty && video.lines.indices.contains(bestIdx) && !video.lines[bestIdx].episodes.isEmpty))
-            selectedLineIndex = shouldUpgradeToPlayable ? bestIdx : preserved
-        } else {
-            selectPreferredLineIndex()
+        let hist = matchingWatchHistory()
+        selectedLineIndex = PlaybackLineSelectionResolver.resolveLineIndex(
+            in: video.lines,
+            currentIndex: selectedLineIndex,
+            userExplicitlySelected: hasUserExplicitlySelectedLine,
+            explicitSnapshot: userSelectedLineSnapshot ?? prevSnap,
+            preferredInitialSnapshot: prevSnap,
+            historyLineId: hist?.lineId,
+            historyLineName: hist?.line,
+            preferredLineKeyword: prefs.preferredLine,
+            loggedInDrives: loggedIn
+        )
+        if hasUserExplicitlySelectedLine {
+            userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
         }
 
         rebuildEpisodeOrderingForCurrentLine()
@@ -4693,40 +4934,22 @@ public final class VideoDetailViewController: UIViewController,
             return
         }
         let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
-        let bestIdx = bestPlayableLineIndex(in: video.lines, loggedInDrives: loggedIn)
-        let bestTier = CmsClient.netdiskLinePlayabilityTier(video.lines[bestIdx], loggedInDrives: loggedIn)
-        let anyNonEmpty = video.lines.contains(where: { !$0.episodes.isEmpty })
-
-        if let hist = matchingWatchHistory(),
-           let matched = video.lines.firstIndex(where: {
-               (!hist.lineId.isEmpty && $0.id == hist.lineId) || (!hist.line.isEmpty && $0.name == hist.line)
-           })
-        {
-            let matchedLine = video.lines[matched]
-            if !matchedLine.episodes.isEmpty || !anyNonEmpty {
-                selectedLineIndex = matched
-                return
-            }
+        let hist = matchingWatchHistory()
+        let prefLine = store.storage.preferences().preferredLine
+        selectedLineIndex = PlaybackLineSelectionResolver.resolveLineIndex(
+            in: video.lines,
+            currentIndex: selectedLineIndex,
+            userExplicitlySelected: hasUserExplicitlySelectedLine,
+            explicitSnapshot: userSelectedLineSnapshot,
+            preferredInitialSnapshot: nil,
+            historyLineId: hist?.lineId,
+            historyLineName: hist?.line,
+            preferredLineKeyword: prefLine,
+            loggedInDrives: loggedIn
+        )
+        if hasUserExplicitlySelectedLine {
+            userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
         }
-        let prefLine = store.storage.preferences().preferredLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !prefLine.isEmpty, let idx = video.lines.firstIndex(where: { $0.name == prefLine }) {
-            let candidateLine = video.lines[idx]
-            let candidateTier = CmsClient.netdiskLinePlayabilityTier(candidateLine, loggedInDrives: loggedIn)
-            let isUnloggedAuthRequiredWithBetter = candidateTier >= 3 && bestTier < 3
-            let isEmptyWithNonEmptyAvailable = candidateLine.episodes.isEmpty && anyNonEmpty
-            if !isUnloggedAuthRequiredWithBetter && !isEmptyWithNonEmptyAvailable {
-                selectedLineIndex = idx
-                return
-            }
-        }
-        if hasUserExplicitlySelectedLine, video.lines.indices.contains(selectedLineIndex) {
-            let currentLine = video.lines[selectedLineIndex]
-            let currentTier = CmsClient.netdiskLinePlayabilityTier(currentLine, loggedInDrives: loggedIn)
-            if !(currentTier >= 3 && bestTier < 3) && !(currentLine.episodes.isEmpty && anyNonEmpty) {
-                return
-            }
-        }
-        selectedLineIndex = bestIdx
     }
 
     private func rebuildEpisodeOrderingForCurrentLine() {
@@ -5567,8 +5790,11 @@ public final class VideoDetailViewController: UIViewController,
             noticeLabel.text = messages.joined(separator: "\n")
             noticeActionButton.isHidden = !needsNetdiskAction
             noticeBannerCard.isHidden = false
-            noticeBannerWrapper?.isHidden = false
+            noticeBannerWrapper?.isHidden = isPadControlDeckActive
             applyBannerAtmosphereStyle(overCinemaBackdrop: isHeroOverCinemaBackdrop)
+        }
+        if isPadControlDeckActive {
+            padControlDeckRightStack.isHidden = sourceResourceTitleBar.isHidden && noticeBannerCard.isHidden
         }
     }
 
@@ -5592,13 +5818,21 @@ public final class VideoDetailViewController: UIViewController,
             ? (detailTitle.isEmpty ? refTitle : detailTitle)
             : refTitle
         guard !rawTitle.isEmpty else {
+            sourceResourceTitleBar.isHidden = true
             sourceResourceTitleBarWrapper?.isHidden = true
+            if isPadControlDeckActive {
+                padControlDeckRightStack.isHidden = noticeBannerCard.isHidden
+            }
             return
         }
         let rawRemarks = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackRemarks = activeRef?.video.remarks.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let specNote = rawRemarks.isEmpty ? (fallbackRemarks.isEmpty ? nil : fallbackRemarks) : rawRemarks
-        sourceResourceTitleBarWrapper?.isHidden = false
+        sourceResourceTitleBar.isHidden = false
+        sourceResourceTitleBarWrapper?.isHidden = isPadControlDeckActive
+        if isPadControlDeckActive {
+            padControlDeckRightStack.isHidden = false
+        }
         sourceResourceTitleBar.configure(
             rawTitle: rawTitle,
             lineName: currentActiveLine?.name,
@@ -5761,7 +5995,8 @@ public final class VideoDetailViewController: UIViewController,
             expandingEpisodesSpinner.stopAnimating()
         }
 
-        pillsCollectionView.isHidden = (totalCount == 0)
+        let currentSnapshot = currentPostureSnapshot()
+        pillsCollectionView.isHidden = (totalCount == 0) || (currentSnapshot.isPad && totalCount == 1)
         stillsCollectionView.isHidden = (totalCount == 0)
         episodesCountLabel.text = totalCount > 0 ? "共 \(totalCount) 集" : (showPlaceholder ? "展开中…" : "")
         sortOrderButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
@@ -6265,6 +6500,8 @@ public final class VideoDetailViewController: UIViewController,
         loadingSourceName = hasReadyLines ? nil : ref.sourceLabel
         selectedLineIndex = 0
         hasUserExplicitlySelectedLine = false
+        userSelectedLineSnapshot = nil
+        detailFetchGeneration += 1
         selectedPage = 0
         focusedVisibleIndex = 0
         loadScrapeOverrides()
@@ -6289,6 +6526,8 @@ public final class VideoDetailViewController: UIViewController,
         loadingSourceName = item.video.lines.isEmpty ? ref.sourceLabel : nil
         selectedLineIndex = 0
         hasUserExplicitlySelectedLine = false
+        userSelectedLineSnapshot = nil
+        detailFetchGeneration += 1
         selectedPage = 0
         focusedVisibleIndex = 0
         episodeMetaByNumber.removeAll()
@@ -6303,6 +6542,7 @@ public final class VideoDetailViewController: UIViewController,
         MarcoHaptics.selection()
         hasUserExplicitlySelectedLine = true
         selectedLineIndex = index
+        userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: index)
         selectedPage = 0
         focusedVisibleIndex = 0
         rebuildEpisodeOrderingForCurrentLine()
@@ -6552,6 +6792,7 @@ public final class VideoDetailViewController: UIViewController,
             ? fallbackStillUrls[(max(0, epNum - 1)) % fallbackStillUrls.count]
             : nil
         let progress: Double? = (hist?.index == origIdx) ? hist?.progressFraction : nil
+        let isPadSingleHorizontal = currentPostureSnapshot().isPad && currentPageEpisodeIndices.count == 1
         cell.configure(
             episode: ep,
             lineName: line.name,
@@ -6562,7 +6803,8 @@ public final class VideoDetailViewController: UIViewController,
             headers: activeSite.headers,
             isFocused: isFocused,
             watchProgress: progress,
-            isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked
+            isPrivate: activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked,
+            isHorizontalSingleCard: isPadSingleHorizontal
         )
         return cell
     }
@@ -6583,8 +6825,21 @@ public final class VideoDetailViewController: UIViewController,
                     : max(280.0, view.bounds.width * 0.48)
                 return duoBookEpisodeCardSize(paneWidth: trailingW, margin: currentHorizontalMargin)
             }
-            if snapshot.isPad || snapshot.isDuoInnerPortrait || snapshot.isDuoInnerLandscape || snapshot.isDuoTabletop {
-                let cols = (snapshot.posture == .padLandscape || snapshot.isDuoInnerLandscape) ? 3 : 2
+            if snapshot.isPad {
+                let containerW = snapshot.bounds.width > 1
+                    ? snapshot.bounds.width
+                    : max(view.bounds.width, 744.0)
+                let usableW = max(320.0, containerW - currentHorizontalMargin * 2.0)
+                let isLand = snapshot.posture == .padLandscape || containerW > snapshot.bounds.height
+                let metrics = DuoPostureLayoutMath.padDetailEpisodeMetrics(
+                    usableWidth: Double(usableW),
+                    isLandscape: isLand,
+                    episodeCount: currentPageEpisodeIndices.count
+                )
+                return CGSize(width: CGFloat(metrics.cardWidth), height: CGFloat(metrics.cardHeight))
+            }
+            if snapshot.isDuoInnerPortrait || snapshot.isDuoInnerLandscape || snapshot.isDuoTabletop {
+                let cols = snapshot.isDuoInnerLandscape ? 3 : 2
                 let containerW = snapshot.bounds.width > 1
                     ? snapshot.bounds.width
                     : max(view.bounds.width, 620.0)

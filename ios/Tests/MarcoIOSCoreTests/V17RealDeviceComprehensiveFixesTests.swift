@@ -1675,13 +1675,23 @@ final class V17RealDeviceComprehensiveFixesTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(layout.topFromPhysicalEdge, zeroSafeClearance + 10.0)
             XCTAssertGreaterThanOrEqual(layout.topFromPhysicalEdge, 34.0)
         }
-        for portraitWidth in [834.0, 768.0, 720.0] {
+        for portraitWidth in [834.0, 820.0, 768.0, 744.0, 720.0] {
             let layout = DuoPostureLayoutMath.homeHeaderLayout(
                 isPad: true,
                 effectiveWidth: portraitWidth,
                 statusBarClearance: zeroSafeClearance
             )
-            XCTAssertFalse(layout.isSingleRow, "Portrait width \(portraitWidth)pt must drop cleanly onto row 2")
+            XCTAssertTrue(layout.isSingleRow, "Portrait iPad width \(portraitWidth)pt must keep Logo, Dock, and Right Pills level on one top row")
+            XCTAssertGreaterThanOrEqual(layout.topFromPhysicalEdge, zeroSafeClearance + 10.0)
+            XCTAssertLessThanOrEqual(layout.topFromPhysicalEdge, zeroSafeClearance + 16.0)
+        }
+        for narrowSplitWidth in [640.0, 540.0, 420.0] {
+            let layout = DuoPostureLayoutMath.homeHeaderLayout(
+                isPad: true,
+                effectiveWidth: narrowSplitWidth,
+                statusBarClearance: zeroSafeClearance
+            )
+            XCTAssertFalse(layout.isSingleRow, "Narrow Split View width \(narrowSplitWidth)pt must drop cleanly onto row 2")
             XCTAssertGreaterThanOrEqual(layout.topFromPhysicalEdge, zeroSafeClearance + 58.0)
             XCTAssertGreaterThanOrEqual(layout.topFromPhysicalEdge, 82.0)
         }

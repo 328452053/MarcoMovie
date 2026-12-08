@@ -183,8 +183,22 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: Playback & Settings State
 
-    private var isPlaying = false
-    private var isBuffering = false
+    private var isPlaying = false {
+        didSet {
+            if isPlaying != oldValue {
+                syncPlayerScreenAwakeGuard()
+            }
+        }
+    }
+    private var isBuffering = false {
+        didSet {
+            if isBuffering != oldValue {
+                syncPlayerScreenAwakeGuard()
+            }
+        }
+    }
+    private var isViewCurrentlyVisible = false
+    private let screenAwakeOwnerId = "CinemaPlayerViewController.\(UUID().uuidString)"
     private var isScrubbing = false
     private var scrubStartPositionMs: Int64 = 0
     private var currentPositionMs: Int64 = 0
@@ -197,7 +211,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var hdrToneMapping: IosHdrToneMappingMode = .auto
     private var experimentalHdr10NativeEdr = false
     private var showRemainingTime = false
-    private var alwaysShowClock = false
+    private var alwaysShowClock = true
+    private var lastAlwaysClockProgressKey: String = ""
     private var danmuSettings = DanmuSettings()
     private var audioTracks: [MarcoMediaTrack] = []
     private var subtitleTracks: [MarcoMediaTrack] = []
@@ -238,6 +253,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var playerClearLogoOffsetY: Double = 0.0
     private var resolvedPlayerClearLogoImage: UIImage?
     private var playerClearLogoFetchTask: Task<Void, Never>?
+    private var clearLogoAutoFadeWorkItem: DispatchWorkItem?
+    private var isClearLogoTemporarilyFadedOut: Bool = false
 
     private var resolveTask: Task<Void, Never>?
     private var danmuTask: Task<Void, Never>?
@@ -537,7 +554,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private let toastPill = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 18)
     private let toastLabel = UILabel()
 
-    private let alwaysClockSurface = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 12)
+    // TV-style frameless top-right playback progress + vertical divider + current clock overlay
+    private let alwaysClockSurface = UIView()
+    private let alwaysClockStack = UIStackView()
+    private let alwaysLiveDotView = UIView()
+    private let alwaysProgressLabel = UILabel()
+    private let alwaysClockDivider = UIView()
     private let alwaysClockLabel = UILabel()
 
     private let skipBannerSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
@@ -841,6 +863,7 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer?.invalidate()
         liveEpgTimer?.invalidate()
         hudAutoHideWorkItem?.cancel()
+        clearLogoAutoFadeWorkItem?.cancel()
         toastHideWorkItem?.cancel()
         pendingPortraitReturnFallbackWorkItem?.cancel()
         pendingPortraitReturnCompletion = nil
@@ -848,12 +871,32 @@ public final class CinemaPlayerViewController: UIViewController,
             NotificationCenter.default.removeObserver(token)
         }
         NotificationCenter.default.removeObserver(self, name: .marcoDevicePostureDidChange, object: nil)
+        let ownerId = screenAwakeOwnerId
+        Task { @MainActor in
+            MarcoScreenAwakeGuard.shared.release(owner: ownerId)
+        }
         if !shouldPreserveSharedSessionOnDismiss {
             let session = playbackSession
             Task { @MainActor in
                 session.teardown()
             }
         }
+    }
+
+    private func syncPlayerScreenAwakeGuard() {
+        let shouldKeepAwake = isViewCurrentlyVisible && (isPlaying || isBuffering)
+        MarcoScreenAwakeGuard.shared.setAwake(shouldKeepAwake, owner: screenAwakeOwnerId)
+    }
+
+    public var isClearLogoVisuallyHiddenForTesting: Bool {
+        clearLogoOverlayImageView.isHidden || clearLogoOverlayImageView.alpha < 0.01
+    }
+
+    public var alwaysClockDisplayTextForTesting: String {
+        let progress = alwaysProgressLabel.text ?? ""
+        let clock = alwaysClockLabel.text ?? ""
+        if progress.isEmpty { return clock }
+        return "\(progress) | \(clock)"
     }
 
     // MARK: - View Controller Overrides
@@ -946,6 +989,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        isViewCurrentlyVisible = true
+        syncPlayerScreenAwakeGuard()
         becomeFirstResponder()
         if UIDevice.current.userInterfaceIdiom == .phone && !context.demoPreviewMode {
             requestDeviceOrientation(preferredOrientationMask)
@@ -1079,6 +1124,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        isViewCurrentlyVisible = false
+        syncPlayerScreenAwakeGuard()
+        clearLogoAutoFadeWorkItem?.cancel()
         if isBeingDismissed || isMovingFromParent {
             persistWatchHistoryIfAllowed(force: true)
             if shouldPreserveSharedSessionOnDismiss {
@@ -3470,24 +3518,62 @@ public final class CinemaPlayerViewController: UIViewController,
             errorOverlaySurface.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -24),
         ])
 
-        // 7. Always-Visible System Clock Badge (shown inside safe area when main HUD is hidden)
+        // 7. TV-Style Frameless Floating Playback Time & Current Clock Overlay (top-right when HUD is hidden)
         alwaysClockSurface.translatesAutoresizingMaskIntoConstraints = false
+        alwaysClockSurface.backgroundColor = .clear
+        alwaysClockSurface.isOpaque = false
         alwaysClockSurface.isUserInteractionEnabled = false
+        alwaysClockSurface.accessibilityIdentifier = "marco.player.tv_time_clock_overlay"
+        alwaysClockSurface.layer.shadowColor = UIColor.black.cgColor
+        alwaysClockSurface.layer.shadowOpacity = 0.85
+        alwaysClockSurface.layer.shadowRadius = 3.5
+        alwaysClockSurface.layer.shadowOffset = CGSize(width: 0, height: 1.0)
         alwaysClockSurface.isHidden = !alwaysShowClock
-        alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 0.82 : 0.0
+        alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 1.0 : 0.0
+
+        alwaysClockStack.translatesAutoresizingMaskIntoConstraints = false
+        alwaysClockStack.axis = .horizontal
+        alwaysClockStack.alignment = .center
+        alwaysClockStack.spacing = 8
+
+        alwaysLiveDotView.translatesAutoresizingMaskIntoConstraints = false
+        alwaysLiveDotView.backgroundColor = UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1.0)
+        alwaysLiveDotView.layer.cornerRadius = 3.0
+        alwaysLiveDotView.isHidden = !context.isLive
+
+        alwaysProgressLabel.translatesAutoresizingMaskIntoConstraints = false
+        alwaysProgressLabel.font = MarcoTypography.monospacedDigits(size: 13.0, weight: .semibold)
+        alwaysProgressLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+
+        alwaysClockDivider.translatesAutoresizingMaskIntoConstraints = false
+        alwaysClockDivider.backgroundColor = UIColor.white.withAlphaComponent(0.36)
+        alwaysClockDivider.layer.cornerRadius = 0.5
 
         alwaysClockLabel.translatesAutoresizingMaskIntoConstraints = false
-        alwaysClockLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
-        alwaysClockLabel.textColor = UIColor.white.withAlphaComponent(0.88)
-        alwaysClockSurface.contentView.addSubview(alwaysClockLabel)
+        alwaysClockLabel.font = MarcoTypography.monospacedDigits(size: 14.5, weight: .bold)
+        alwaysClockLabel.textColor = UIColor.white.withAlphaComponent(0.96)
+
+        alwaysClockStack.addArrangedSubview(alwaysLiveDotView)
+        alwaysClockStack.setCustomSpacing(5, after: alwaysLiveDotView)
+        alwaysClockStack.addArrangedSubview(alwaysProgressLabel)
+        alwaysClockStack.addArrangedSubview(alwaysClockDivider)
+        alwaysClockStack.addArrangedSubview(alwaysClockLabel)
+        alwaysClockSurface.addSubview(alwaysClockStack)
         view.addSubview(alwaysClockSurface)
+
         NSLayoutConstraint.activate([
-            alwaysClockLabel.topAnchor.constraint(equalTo: alwaysClockSurface.contentView.topAnchor, constant: 4),
-            alwaysClockLabel.bottomAnchor.constraint(equalTo: alwaysClockSurface.contentView.bottomAnchor, constant: -4),
-            alwaysClockLabel.leadingAnchor.constraint(equalTo: alwaysClockSurface.contentView.leadingAnchor, constant: 10),
-            alwaysClockLabel.trailingAnchor.constraint(equalTo: alwaysClockSurface.contentView.trailingAnchor, constant: -10),
-            alwaysClockSurface.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 10),
-            alwaysClockSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            alwaysLiveDotView.widthAnchor.constraint(equalToConstant: 6),
+            alwaysLiveDotView.heightAnchor.constraint(equalToConstant: 6),
+            alwaysClockDivider.widthAnchor.constraint(equalToConstant: 1),
+            alwaysClockDivider.heightAnchor.constraint(equalToConstant: 12),
+
+            alwaysClockStack.topAnchor.constraint(equalTo: alwaysClockSurface.topAnchor, constant: 2),
+            alwaysClockStack.bottomAnchor.constraint(equalTo: alwaysClockSurface.bottomAnchor, constant: -2),
+            alwaysClockStack.leadingAnchor.constraint(equalTo: alwaysClockSurface.leadingAnchor, constant: 2),
+            alwaysClockStack.trailingAnchor.constraint(equalTo: alwaysClockSurface.trailingAnchor, constant: -2),
+
+            alwaysClockSurface.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 12),
+            alwaysClockSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -18),
         ])
 
         buildClearLogoAdjustPanel()
@@ -5531,6 +5617,7 @@ public final class CinemaPlayerViewController: UIViewController,
         if !isScrubbing {
             updateScrubberUI()
         }
+        updateAlwaysClockPlaybackTime()
         danmakuView.updatePlaybackTime(ms: currentPositionMs, isPlaying: isPlaying)
         renderTimeSyncedExternalOrAiSubtitle(at: currentPositionMs)
         evaluateSkipIntroOutroIfNeeded()
@@ -6732,6 +6819,14 @@ public final class CinemaPlayerViewController: UIViewController,
             self?.handleDanmakuSettingsTapped()
         }
 
+        let alwaysClockAction = UIAction(
+            title: alwaysShowClock ? "隐藏常驻时间与进度" : "显示常驻时间与进度",
+            image: MarcoSymbols.image("clock", pointSize: 14),
+            state: alwaysShowClock ? .on : .off
+        ) { [weak self] _ in
+            self?.toggleAlwaysShowClock()
+        }
+
         var children: [UIMenuElement] = [
             customizeAction,
             makeDoubleTapZoneMenu(),
@@ -6743,6 +6838,7 @@ public final class CinemaPlayerViewController: UIViewController,
             makeLoudnessMenu(),
             makeHdrMenu(),
             makeSleepMenu(),
+            alwaysClockAction,
             danmakuSettingsAction,
         ]
         if !context.isLive {
@@ -6975,12 +7071,15 @@ public final class CinemaPlayerViewController: UIViewController,
             loadPlayerClearLogoIfNeeded()
         }
         isClearLogoAdjustPanelVisible = true
+        isClearLogoTemporarilyFadedOut = false
+        clearLogoAutoFadeWorkItem?.cancel()
         cancelHudAutoHide()
         syncClearLogoAdjustPanelControls()
         clearLogoAdjustPanel.isHidden = false
         view.bringSubviewToFront(clearLogoAdjustPanel)
         updatePlayerClearLogoPresentation(animated: false)
         UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.applyHudVisibilityStateForCurrentPosture()
             self.clearLogoAdjustPanel.alpha = 1.0
         }
     }
@@ -6992,6 +7091,7 @@ public final class CinemaPlayerViewController: UIViewController,
         let finish = {
             self.clearLogoAdjustPanel.alpha = 0.0
             self.clearLogoAdjustPanel.isHidden = true
+            self.applyHudVisibilityStateForCurrentPosture()
             self.updatePlayerClearLogoPresentation(animated: true)
             if self.isHudVisible {
                 self.scheduleHudAutoHide()
@@ -7002,7 +7102,10 @@ public final class CinemaPlayerViewController: UIViewController,
                 withDuration: 0.20,
                 delay: 0,
                 options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: { self.clearLogoAdjustPanel.alpha = 0.0 },
+                animations: {
+                    self.clearLogoAdjustPanel.alpha = 0.0
+                    self.applyHudVisibilityStateForCurrentPosture()
+                },
                 completion: { _ in finish() }
             )
         } else {
@@ -7095,6 +7198,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private func applyPlayerClearLogoVisibilityMode(_ mode: PlayerClearLogoVisibilityMode) {
         MarcoHaptics.selection()
         playerClearLogoVisibilityMode = mode
+        isClearLogoTemporarilyFadedOut = false
+        clearLogoAutoFadeWorkItem?.cancel()
         storage.updatePreferences { prefs in
             prefs.playerClearLogoVisibilityMode = mode
         }
@@ -7249,12 +7354,79 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func resolvedClearLogoTargetAlpha(hudVisible: Bool, isTabletop: Bool) -> CGFloat {
+        if isReturningToMiniPortrait
+            || context.isLive
+            || playerClearLogoVisibilityMode == .hidden
+            || resolvedPlayerClearLogoImage == nil
+        {
+            return 0.0
+        }
+        if isClearLogoAdjustPanelVisible {
+            return 0.94
+        }
+        // Req #2: Whenever the player HUD is pulled up (outside Tabletop where top screen has no HUD),
+        // ClearLogo MUST auto-hide so HUD and stylized title art NEVER overlap and impair readability.
+        if !isTabletop && hudVisible {
+            return 0.0
+        }
+        switch playerClearLogoVisibilityMode {
+        case .alwaysVisible:
+            return 0.90
+        case .fadeWithHud:
+            return isClearLogoTemporarilyFadedOut ? 0.0 : 0.90
+        case .hidden:
+            return 0.0
+        }
+    }
+
+    private func scheduleClearLogoAutoFadeIfNeeded() {
+        clearLogoAutoFadeWorkItem?.cancel()
+        clearLogoAutoFadeWorkItem = nil
+        guard playerClearLogoVisibilityMode == .fadeWithHud,
+              !isClearLogoAdjustPanelVisible,
+              !isClearLogoTemporarilyFadedOut,
+              !context.isLive,
+              resolvedPlayerClearLogoImage != nil
+        else { return }
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+        let isTabletop = snapshot.isDuoTabletop
+        guard isTabletop || !isHudVisible else { return }
+
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self,
+                  self.playerClearLogoVisibilityMode == .fadeWithHud,
+                  !self.isClearLogoAdjustPanelVisible
+            else { return }
+            let curSnap = self.activePostureSnapshot ?? self.resolvedPostureSnapshot()
+            guard curSnap.isDuoTabletop || !self.isHudVisible else { return }
+            self.isClearLogoTemporarilyFadedOut = true
+            let fadeChanges = {
+                self.clearLogoOverlayImageView.alpha = 0.0
+            }
+            if !UIAccessibility.isReduceMotionEnabled {
+                UIView.animate(
+                    withDuration: 0.45,
+                    delay: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState],
+                    animations: fadeChanges
+                )
+            } else {
+                fadeChanges()
+            }
+        }
+        clearLogoAutoFadeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: work)
+    }
+
     private func updatePlayerClearLogoPresentation(animated: Bool) {
         if isReturningToMiniPortrait
             || context.isLive
             || playerClearLogoVisibilityMode == .hidden
             || resolvedPlayerClearLogoImage == nil
         {
+            clearLogoAutoFadeWorkItem?.cancel()
+            clearLogoAutoFadeWorkItem = nil
             let hideChanges = {
                 self.clearLogoOverlayImageView.alpha = 0.0
             }
@@ -7284,18 +7456,11 @@ public final class CinemaPlayerViewController: UIViewController,
         clearLogoOverlayImageView.isHidden = false
         updatePlayerClearLogoLayout()
 
-        let targetAlpha: CGFloat
-        if isClearLogoAdjustPanelVisible {
-            targetAlpha = 0.94
-        } else {
-            switch playerClearLogoVisibilityMode {
-            case .alwaysVisible:
-                targetAlpha = 0.90
-            case .fadeWithHud:
-                targetAlpha = isHudVisible ? 0.94 : 0.0
-            case .hidden:
-                targetAlpha = 0.0
-            }
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+        let targetAlpha = resolvedClearLogoTargetAlpha(hudVisible: isHudVisible, isTabletop: snapshot.isDuoTabletop)
+        if targetAlpha < 0.01 {
+            clearLogoAutoFadeWorkItem?.cancel()
+            clearLogoAutoFadeWorkItem = nil
         }
 
         let changes = {
@@ -7310,6 +7475,9 @@ public final class CinemaPlayerViewController: UIViewController,
             )
         } else {
             changes()
+        }
+        if targetAlpha > 0.01 {
+            scheduleClearLogoAutoFadeIfNeeded()
         }
     }
 
@@ -9876,12 +10044,13 @@ public final class CinemaPlayerViewController: UIViewController,
             subtitleBottomConstraint?.constant = -CGFloat(safeOffset)
         }
 
+        let effectiveHudVisible = visible && !isClearLogoAdjustPanelVisible
         if isTabletop {
             // Tabletop Cinema Mode: top screen stays 100% pure unobstructed video stage (`topHudContainer` hidden),
             // while the dedicated lower touch console (`duoTabletopDeckAccessoryBar` + transport + `bottomBarSurface`)
             // remains touch-accessible strictly below the horizontal fold crease!
-            hudContainerView.alpha = 1.0
-            hudContainerView.isUserInteractionEnabled = true
+            hudContainerView.alpha = isClearLogoAdjustPanelVisible ? 0.0 : 1.0
+            hudContainerView.isUserInteractionEnabled = !isClearLogoAdjustPanelVisible
             topHudContainer.isHidden = true
             topHudContainer.alpha = 0.0
             topHudContainer.isUserInteractionEnabled = false
@@ -9906,8 +10075,8 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitToLandscapeButton.alpha = 0.0
         } else {
             let usesMergedMore = (activeDuoHudMode == .duoOuterLandscapeTopLeftCamera)
-            hudContainerView.alpha = visible ? 1.0 : 0.0
-            hudContainerView.isUserInteractionEnabled = visible
+            hudContainerView.alpha = effectiveHudVisible ? 1.0 : 0.0
+            hudContainerView.isUserInteractionEnabled = effectiveHudVisible
             topHudContainer.isHidden = false
             topHudContainer.alpha = 1.0
             topHudContainer.isUserInteractionEnabled = true
@@ -9932,34 +10101,36 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitToLandscapeButton.alpha = (presentationMode == .portraitCinema) ? 1.0 : 0.0
         }
 
-        lockToggleButton.isHidden = false
-        lockToggleButton.alpha = (visible || isScreenLocked) ? (isScreenLocked ? 0.65 : 1.0) : 0.0
-        let showAiFloating = visible && !isScreenLocked && !context.isLive
+        lockToggleButton.isHidden = isClearLogoAdjustPanelVisible
+        lockToggleButton.alpha = (!isClearLogoAdjustPanelVisible && (visible || isScreenLocked)) ? (isScreenLocked ? 0.65 : 1.0) : 0.0
+        let showAiFloating = effectiveHudVisible && !isScreenLocked && !context.isLive
         aiFloatingButton.isHidden = context.isLive
         aiFloatingButton.alpha = showAiFloating ? 1.0 : 0.0
         aiFloatingButton.isUserInteractionEnabled = showAiFloating
-        alwaysClockSurface.alpha = (alwaysShowClock && !visible) ? 0.82 : 0.0
+        let showTvTimeClock = alwaysShowClock && !isClearLogoAdjustPanelVisible && (isTabletop || !visible)
+        alwaysClockSurface.alpha = showTvTimeClock ? 1.0 : 0.0
 
-        // Req #2: ClearLogo fades smoothly in place with HUD when in `.fadeWithHud` mode without shifting position
+        // Req #2: ClearLogo ALWAYS auto-hides when HUD is pulled up (never co-displayed with HUD!)
         if !context.isLive && playerClearLogoVisibilityMode != .hidden && resolvedPlayerClearLogoImage != nil {
             clearLogoOverlayImageView.isHidden = false
-            if isClearLogoAdjustPanelVisible {
-                clearLogoOverlayImageView.alpha = 0.94
-            } else {
-                switch playerClearLogoVisibilityMode {
-                case .alwaysVisible:
-                    clearLogoOverlayImageView.alpha = 0.90
-                case .fadeWithHud:
-                    clearLogoOverlayImageView.alpha = visible ? 0.94 : 0.0
-                case .hidden:
-                    clearLogoOverlayImageView.alpha = 0.0
-                }
-            }
+            clearLogoOverlayImageView.alpha = resolvedClearLogoTargetAlpha(
+                hudVisible: visible,
+                isTabletop: isTabletop
+            )
         }
     }
 
     private func setHudVisible(_ visible: Bool, animated: Bool) {
+        let wasHudVisible = isHudVisible
         isHudVisible = visible
+        if visible {
+            // Pulling up HUD hides ClearLogo immediately and cancels any pending fade timer.
+            clearLogoAutoFadeWorkItem?.cancel()
+            clearLogoAutoFadeWorkItem = nil
+        } else if wasHudVisible {
+            // Hiding HUD gives `.fadeWithHud` ClearLogo a fresh brief unobstructed reveal window.
+            isClearLogoTemporarilyFadedOut = false
+        }
         let changes = {
             self.applyHudVisibilityStateForCurrentPosture()
             self.view.layoutIfNeeded()
@@ -9974,6 +10145,7 @@ public final class CinemaPlayerViewController: UIViewController,
             scheduleHudAutoHide()
         } else {
             cancelHudAutoHide()
+            scheduleClearLogoAutoFadeIfNeeded()
         }
     }
 
@@ -10415,16 +10587,92 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer = nil
         alwaysShowClock = storage.preferences().playerAlwaysShowClock
         alwaysClockSurface.isHidden = !alwaysShowClock
-        alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 0.82 : 0.0
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+        let showNow = alwaysShowClock && !isClearLogoAdjustPanelVisible && (snapshot.isDuoTabletop || !isHudVisible)
+        alwaysClockSurface.alpha = showNow ? 1.0 : 0.0
         guard alwaysShowClock else { return }
+        lastAlwaysClockProgressKey = ""
         updateClockText()
-        clockUpdateTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+        updateAlwaysClockPlaybackTime()
+        clockUpdateTimer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in
             self?.updateClockText()
         }
     }
 
+    private func toggleAlwaysShowClock() {
+        let next = !alwaysShowClock
+        storage.updatePreferences { $0.playerAlwaysShowClock = next }
+        startClockTimerIfNeeded()
+        scheduleLegacyMenuUpdateIfNeeded([.more])
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: AppStateStore.shared)
+        showToast(next ? "已开启常驻时间与进度" : "已关闭常驻时间与进度")
+    }
+
     private func updateClockText() {
         alwaysClockLabel.text = Self.clockFormatter.string(from: Date())
+    }
+
+    private func updateAlwaysClockPlaybackTime() {
+        guard alwaysShowClock else { return }
+        if context.isLive {
+            let liveKey = "LIVE"
+            guard lastAlwaysClockProgressKey != liveKey else { return }
+            lastAlwaysClockProgressKey = liveKey
+            alwaysLiveDotView.isHidden = false
+            alwaysProgressLabel.isHidden = false
+            alwaysClockDivider.isHidden = false
+            alwaysProgressLabel.attributedText = NSAttributedString(
+                string: "LIVE",
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 11.5, weight: .bold),
+                    .foregroundColor: UIColor(red: 1.0, green: 0.27, blue: 0.23, alpha: 1.0),
+                ]
+            )
+            return
+        }
+
+        alwaysLiveDotView.isHidden = true
+        let elapsedSec = max(0, currentPositionMs / 1000)
+        let totalSec = max(0, currentDurationMs / 1000)
+        let key = "\(elapsedSec)/\(totalSec)"
+        guard lastAlwaysClockProgressKey != key else { return }
+        lastAlwaysClockProgressKey = key
+
+        let elapsedText = Self.formatTime(ms: currentPositionMs)
+        if currentDurationMs > 0 {
+            let totalText = Self.formatTime(ms: currentDurationMs)
+            let attr = NSMutableAttributedString(
+                string: elapsedText,
+                attributes: [
+                    .font: MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold),
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.95),
+                ]
+            )
+            attr.append(NSAttributedString(
+                string: " / \(totalText)",
+                attributes: [
+                    .font: MarcoTypography.monospacedDigits(size: 13.0, weight: .medium),
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.66),
+                ]
+            ))
+            alwaysProgressLabel.attributedText = attr
+            alwaysProgressLabel.isHidden = false
+            alwaysClockDivider.isHidden = false
+        } else if currentPositionMs > 0 {
+            alwaysProgressLabel.attributedText = NSAttributedString(
+                string: elapsedText,
+                attributes: [
+                    .font: MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold),
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.92),
+                ]
+            )
+            alwaysProgressLabel.isHidden = false
+            alwaysClockDivider.isHidden = false
+        } else {
+            alwaysProgressLabel.attributedText = nil
+            alwaysProgressLabel.isHidden = true
+            alwaysClockDivider.isHidden = true
+        }
     }
 
     // MARK: - MarcoAvPlayerEngineDelegate
@@ -10870,6 +11118,9 @@ public final class CinemaPlayerViewController: UIViewController,
             try? FileManager.default.removeItem(at: tempUrl)
             activeAiRefinedSrtTempUrl = nil
         }
+        clearLogoAutoFadeWorkItem?.cancel()
+        clearLogoAutoFadeWorkItem = nil
+        MarcoScreenAwakeGuard.shared.release(owner: screenAwakeOwnerId)
         cleanupExternalSubtitleTempFiles()
         cleanupLocalChromeWithoutStoppingSession()
         playbackSession.teardown()
