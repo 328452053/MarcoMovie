@@ -1493,11 +1493,18 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
 
         // Plane 0 (artworkView.layer, z = 0): 0.36x horizontal lag & top-anchored pull elastic zoom.
-        // On iPad spatial Hero, keep resting overscan minimal (1.01x -> ramping smoothly to 1.08x during swipe)
-        // so hero key-art subjects/heads are not unnecessarily zoomed and clipped at rest.
+        // On iPad spatial Hero, keep resting overscan minimal (1.01x) so hero key-art subjects/heads
+        // are not unnecessarily zoomed and clipped at rest, while ramping smoothly during horizontal
+        // swipe to at least max(1.08, edge-safe overscan) so parallax lag never exposes an edge gap.
         let tx = boundedRel * (isDualCabin ? 0.22 : 0.36)
-        let swipeFraction = min(abs(boundedRel) / max(effectiveWidth * 0.35, 1.0), 1.0)
-        let baseScale: CGFloat = isPadSpatialHeroMounted ? (1.01 + 0.07 * swipeFraction) : 1.08
+        let edgeSafeScale = min(1.24, 1.0 + (2.0 * abs(tx) + 8.0) / max(effectiveWidth, 1.0))
+        let baseScale: CGFloat
+        if isPadSpatialHeroMounted {
+            let swipeRamp = min(abs(boundedRel) / 96.0, 1.0)
+            baseScale = max(1.01 + 0.07 * swipeRamp, edgeSafeScale)
+        } else {
+            baseScale = max(1.08, edgeSafeScale)
+        }
         let finalScale: CGFloat
         let ty: CGFloat
         if offsetY < 0 {
