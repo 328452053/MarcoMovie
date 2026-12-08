@@ -1620,6 +1620,10 @@ final class MobileSearchPage {
                                             return cached.videos;
                                         }
                                         long startNs = System.nanoTime();
+                                        String prevExtSite =
+                                                MainActivity.ACTIVE_EXTENSION_SITE_KEY.get();
+                                        MainActivity.ACTIVE_EXTENSION_SITE_KEY.set(site.key);
+                                        a.beginBackgroundRace();
                                         try {
                                             List<Cms.Video> vids =
                                                     Cms.listing(
@@ -1650,6 +1654,14 @@ final class MobileSearchPage {
                                                             System.nanoTime() - startNs);
                                             recordSiteSearchMetric(site.key, elapsedMs, false);
                                             throw err;
+                                        } finally {
+                                            a.endBackgroundRace();
+                                            if (prevExtSite == null) {
+                                                MainActivity.ACTIVE_EXTENSION_SITE_KEY.remove();
+                                            } else {
+                                                MainActivity.ACTIVE_EXTENSION_SITE_KEY.set(
+                                                        prevExtSite);
+                                            }
                                         }
                                     },
                                     (site, videos, outcome) -> {

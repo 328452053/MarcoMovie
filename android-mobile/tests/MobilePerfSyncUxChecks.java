@@ -56,6 +56,7 @@ public final class MobilePerfSyncUxChecks {
         test6_SmoothTransitionsAndDeadCodeCleanup(root);
         test7_WebdavCrossDeviceHistorySync(root);
         test8_PlainTextLongPressSpeedHud(root);
+        test9_CrossDeviceHistoryCuratedGuardAndLiveMerge(root);
 
         System.out.println(
                 "MobilePerfSyncUxChecks summary: passed=" + passed + " failed=" + failed);
@@ -191,8 +192,10 @@ public final class MobilePerfSyncUxChecks {
                         && sheetSrc.contains("FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS")
                         && sheetSrc.contains("LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES")
                         && sheetSrc.contains("setDecorFitsSystemWindows(false)")
+                        && sheetSrc.contains("bindImeInsets(")
+                        && sheetSrc.contains("WindowInsets.Type.ime()")
                         && sheetSrc.contains("OnPreDrawListener"),
-                "#2 wiring: MobileBottomSheet uses translucent edge-to-edge window, zero blur lag, and PreDraw reveal");
+                "#2 wiring: MobileBottomSheet uses translucent edge-to-edge window, zero blur lag, IME keyboard avoidance, and PreDraw reveal");
         check(
                 !dialogSrc.contains("applyWindowBlurIfSupported(")
                         && !danmuSrc.contains("applyWindowBlurIfSupported("),
@@ -222,13 +225,19 @@ public final class MobilePerfSyncUxChecks {
         check(
                 homeSrc.contains("PrivacySpace.logoTap(a)")
                         && homeSrc.contains("buildIosBrandHeader(")
-                        && homeSrc.contains("R.drawable.logo_mark"),
-                "#3/#4 wiring: Home logo triggers 5-tap PrivacySpace.logoTap with larger Marco Movie brand header");
+                        && homeSrc.contains("logo.setBackground(null)")
+                        && homeSrc.contains("logo.setSoundEffectsEnabled(false)")
+                        && homeSrc.contains("logo.setHapticFeedbackEnabled(false)"),
+                "#3/#4 wiring: Home logo is a pure non-button brand display with silent 5-tap PrivacySpace.logoTap trigger");
         check(
                 homeSrc.contains("\"home-depot-btn\"")
+                        && homeSrc.contains("\"多仓\"")
                         && homeSrc.contains("\"source-switcher\"")
-                        && homeSrc.contains("\"home-config-center-btn\""),
-                "#4 wiring: Home top-right header expands into iOS 3-button cluster (depot, source switcher, config/netdisk)");
+                        && homeSrc.contains("\"换源\"")
+                        && homeSrc.contains("\"home-config-center-btn\"")
+                        && homeSrc.contains("\"配置\"")
+                        && !homeSrc.contains("final TextView srcLabel = a.text(site.name"),
+                "#4 wiring: Home top-right header expands into iOS 3-button cluster (多仓 / 换源 / 配置) without displaying active line name");
     }
 
     private static void test4_DownloadsHistoryResumeAndPlaybackStability(Path root)
@@ -515,5 +524,105 @@ public final class MobilePerfSyncUxChecks {
                         && "1.5×".equals(SpeedLockCapsule.formatSpeed(1.5f))
                         && SpeedLockCapsule.ensureDarkSurfaceContrast(0xFF64748B) != 0xFF64748B,
                 "#9: SpeedLockCapsule preserves formatSpeed and ensureDarkSurfaceContrast utilities");
+    }
+
+    private static void test9_CrossDeviceHistoryCuratedGuardAndLiveMerge(Path root)
+            throws Exception {
+        // 1. Rogue spider Activity.finish() suppression during parallel race / grace window / bg / search
+        check(
+                MainActivity.shouldSuppressPluginFinish(false, 1, false, false, -1L)
+                        && MainActivity.shouldSuppressPluginFinish(false, 0, true, false, -1L)
+                        && MainActivity.shouldSuppressPluginFinish(false, 0, false, true, -1L)
+                        && MainActivity.shouldSuppressPluginFinish(false, 0, false, false, 1200L)
+                        && !MainActivity.shouldSuppressPluginFinish(false, 0, false, false, 5000L)
+                        && !MainActivity.shouldSuppressPluginFinish(false, 0, false, false, -1L),
+                "#10: MainActivity.shouldSuppressPluginFinish suppresses rogue spider finish during races/grace/bg/search");
+
+        // 2. Cross-device watch-history site matching (exact, merged-depot namespace, api, emoji-normalized name)
+        String cfgJson =
+                "{\"sites\":["
+                        + "{\"key\":\"depotA::csp_Wogg\",\"name\":\"👽┃玩偶哥哥┃4K 弹幕\",\"type\":3,\"api\":\"csp_Wogg\"},"
+                        + "{\"key\":\"lz_site\",\"name\":\"量子资源\",\"type\":1,\"api\":\"https://lz.test/api\"}"
+                        + "]}";
+        Cms.Config cfg = Cms.parseConfig(cfgJson, "https://example.test/cfg.json");
+        Cms.Site byExact = CatalogScreen.findSiteForHistory(cfg.sites, "depotA::csp_Wogg");
+        Cms.Site byStripped = CatalogScreen.findSiteForHistory(cfg.sites, "csp_Wogg");
+        Cms.Site byOtherDepot = CatalogScreen.findSiteForHistory(cfg.sites, "tvDepot::csp_Wogg");
+        Cms.Site byNormName = CatalogScreen.findSiteForHistory(cfg.sites, "玩偶哥哥");
+        Cms.Site byMissing = CatalogScreen.findSiteForHistory(cfg.sites, "nonexistent_site");
+        check(
+                byExact != null
+                        && byStripped == byExact
+                        && byOtherDepot == byExact
+                        && byNormName == byExact
+                        && byMissing == null,
+                "#10: CatalogScreen.findSiteForHistory matches cross-device keys across depot namespaces, APIs, and normalized names");
+
+        // 3. Single-source live TV same-name channel merging (exact duplicates, CCTV variants, unspaced HD/高清, case/space)
+        String m3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"央视频道\",CCTV1\n"
+                        + "http://live.test/cctv1_a.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"央视频道\",CCTV-1 综合\n"
+                        + "http://live.test/cctv1_b.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"央视频道\",CCTV-1 [IPv6]\n"
+                        + "http://v6.live.test/cctv1_v6.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"香港台\",凤凰中文\n"
+                        + "http://live.test/fh_1.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"香港台\",凤凰中文HD\n"
+                        + "http://live.test/fh_2.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"香港台\",凤凰中文高清\n"
+                        + "http://live.test/fh_3.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"香港台\",TVB翡翠台\n"
+                        + "http://live.test/tvb_1.m3u8\n"
+                        + "#EXTINF:-1 group-title=\"香港台\",tvb 翡翠台高清\n"
+                        + "http://live.test/tvb_2.m3u8\n";
+        LiveCatalog.Catalog parsed =
+                LiveCatalog.parse(m3u, "https://live.test/list.m3u", Collections.<String, String>emptyMap());
+        LiveCatalog.Catalog merged =
+                LiveQualityPolicy.mergeChannelsInCatalog(
+                        parsed, "", true, Collections.<String, LiveQualityPolicy.Metrics>emptyMap(), true);
+        check(
+                parsed.channelCount() == 8
+                        && merged.channelCount() == 3
+                        && merged.streamCount() == 8,
+                "#10: LiveQualityPolicy.mergeChannelsInCatalog coalesces 8 duplicate/variant entries into 3 multi-line channels");
+        LiveCatalog.Channel cctv1 = merged.groups.get(0).channels.get(0);
+        LiveCatalog.Channel fh = merged.groups.get(1).channels.get(0);
+        LiveCatalog.Channel tvb = merged.groups.get(1).channels.get(1);
+        check(
+                "CCTV-1".equals(cctv1.name)
+                        && cctv1.streams.size() == 3
+                        && "凤凰中文".equals(fh.name)
+                        && fh.streams.size() == 3
+                        && "TVB翡翠台".equals(tvb.name)
+                        && tvb.streams.size() == 2,
+                "#10: Single-source live merge keeps canonical channel names and preserves all unique stream lines");
+
+        // 4. Static wiring verification across CatalogScreen, MobileDetailScreen, LiveController, MobileSettingsScreen, MobileLivePage
+        String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
+        String catSrc = readUtf8(root, javaBase + "CatalogScreen.java");
+        String detSrc = readUtf8(root, javaBase + "MobileDetailScreen.java");
+        String liveCtrlSrc = readUtf8(root, javaBase + "LiveController.java");
+        String settingsSrc = readUtf8(root, javaBase + "MobileSettingsScreen.java");
+        String livePageSrc = readUtf8(root, javaBase + "MobileLivePage.java");
+        check(
+                MobileDetailScreen.sameHistoryTitle("钢铁侠", "钢铁侠（4K）")
+                        && !MobileDetailScreen.sameHistoryTitle("钢铁侠", "峡湾"),
+                "#10: MobileDetailScreen.sameHistoryTitle matches cross-site titles while blocking stale cross-title bookmark leaks");
+        check(
+                catSrc.contains("findSiteForHistory(")
+                        && catSrc.contains("MobileCuratedDiscovery.curatedSiteSentinel()")
+                        && detSrc.contains("a.beginBackgroundRace()")
+                        && detSrc.contains("QUARANTINED_FINISH_SITES.contains(")
+                        && detSrc.contains("HistoryResumeMatcher.matchEpisodeForFailover(")
+                        && !detSrc.contains("|| MobileCuratedDiscovery.isCuratedSite(s)"),
+                "#10 wiring: Cross-device history seamless detail fallback and curated race plugin-finish quarantine wired");
+        check(
+                liveCtrlSrc.contains("LiveQualityPolicy.mergeChannelsInCatalog(")
+                        && liveCtrlSrc.contains("mergeSameName")
+                        && settingsSrc.contains("LiveController::clearCatalogCache")
+                        && livePageSrc.contains("LiveController.clearCatalogCache();"),
+                "#10 wiring: LiveController single-source same-name merge, cache key, Settings cache clear, and refresh wired");
     }
 }
