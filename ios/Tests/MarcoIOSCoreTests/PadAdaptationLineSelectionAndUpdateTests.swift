@@ -180,7 +180,7 @@ final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {
         let pUnknown = UpdateDownloadProgress(bytesWritten: 1024, totalBytesExpected: -1)
         XCTAssertNil(pUnknown.fractionCompleted)
 
-        let localIpa = URL(fileURLWithPath: "/tmp/MarcoMovie-0.8.9-ios-unsigned.ipa")
+        let localIpa = URL(fileURLWithPath: "/tmp/MarcoMovie-0.8.10-ios-unsigned.ipa")
         let trollLocal = try AppUpdateService.trollStoreInstallUrl(for: localIpa)
         XCTAssertTrue(trollLocal.absoluteString.hasPrefix("apple-magnifier://install?url="))
         XCTAssertTrue(AppUpdateService.officialDownloadPageUrl.hasPrefix("https://marcotv.wlj9919.top/movie"))

@@ -6692,7 +6692,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         )
         padNav.searchButtonForTesting.layoutIfNeeded()
         XCTAssertNotNil(padNav.searchButtonForTesting.imageView?.image, "\(context) searchButton: magnifyingglass icon must render")
-        if !padNav.isCompactDuoLayout {
+        if !padNav.isCompactDuoLayout && !padNav.isCompactPortraitPadLayout {
             let searchTitle = (padNav.searchButtonForTesting.titleLabel?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             XCTAssertEqual(searchTitle, "搜索", "\(context) searchButton: standard iPad search title must render")
             XCTAssertGreaterThan(
@@ -6951,22 +6951,38 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             homeVC.view.setNeedsLayout()
             homeVC.view.layoutIfNeeded()
 
-            let minHeaderY: CGFloat = window.bounds.width >= 980.0 ? 33.5 : 81.5
+            let minHeaderY: CGFloat = window.bounds.width >= 700.0 ? 33.5 : 81.5
             if let brandHeader = findSubview(ofType: MarcoBrandHeaderView.self, in: homeVC.view), !brandHeader.isHidden {
                 let brandFrame = brandHeader.convert(brandHeader.bounds, to: window)
                 XCTAssertGreaterThanOrEqual(
                     brandFrame.minY,
                     minHeaderY,
-                    "V17 iPad Home brand header must clear status bar/capsule (expected >= \(minHeaderY)pt, got \(brandFrame.minY))"
+                    "iPad Home brand header must clear status bar/capsule (expected >= \(minHeaderY)pt, got \(brandFrame.minY))"
                 )
+                if window.bounds.width >= 700.0 {
+                    XCTAssertEqual(
+                        brandFrame.midY,
+                        padNavFrame.midY,
+                        accuracy: 3.0,
+                        "iPad Home brand header must stay vertically centered with top floating dock (brand=\(brandFrame), dock=\(padNavFrame))"
+                    )
+                }
             }
             if let firstRightPill = homeVC.topRightPillViewsForTesting.first {
                 let pillFrame = firstRightPill.convert(firstRightPill.bounds, to: window)
                 XCTAssertGreaterThanOrEqual(
                     pillFrame.minY,
                     minHeaderY,
-                    "V17 iPad Home right pills must clear status bar/capsule (expected >= \(minHeaderY)pt, got \(pillFrame.minY))"
+                    "iPad Home right pills must clear status bar/capsule (expected >= \(minHeaderY)pt, got \(pillFrame.minY))"
                 )
+                if window.bounds.width >= 700.0 {
+                    XCTAssertEqual(
+                        pillFrame.midY,
+                        padNavFrame.midY,
+                        accuracy: 3.0,
+                        "iPad Home right pills must stay vertically centered with top floating dock (pill=\(pillFrame), dock=\(padNavFrame))"
+                    )
+                }
             }
 
             // Stage 2 SplitMiniPlayerViewController attachment & orientation column adaptation
