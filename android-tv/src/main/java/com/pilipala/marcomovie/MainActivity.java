@@ -684,6 +684,7 @@ public final class MainActivity extends Activity {
     boolean miniMode;
     boolean changingMiniEpisode;
     FrameLayout playerOverlay;
+    int quietResolveGeneration = -1;
     boolean controlsVisible = true;
     boolean playerLocked;
     Runnable hideControls;

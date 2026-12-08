@@ -1417,6 +1417,18 @@ public class MoviePlayer {
                                     .readTimeout(45, TimeUnit.SECONDS)
                                     .build()
                             : mediaHttpClient();
+            if (options.has("embySession") && requestHeaders.containsKey("X-Emby-Token")) {
+                okhttp3.HttpUrl server = okhttp3.HttpUrl.get(address.toString());
+                client = client.newBuilder().addNetworkInterceptor(chain -> {
+                    okhttp3.Request req = chain.request();
+                    okhttp3.HttpUrl dest = req.url();
+                    if (!server.scheme().equals(dest.scheme()) || !server.host().equals(dest.host())
+                            || server.port() != dest.port()) {
+                        req = req.newBuilder().removeHeader("X-Emby-Token").build();
+                    }
+                    return chain.proceed(req);
+                }).build();
+            }
             // An in-process proxy can read a cached prefix at memory speed, hiding its uplink.
             final StartupTransferRate startupRate =
                     !ijkMode

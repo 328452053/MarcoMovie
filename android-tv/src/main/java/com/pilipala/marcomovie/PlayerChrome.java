@@ -66,10 +66,11 @@ final class PlayerChrome {
             cardTitleView,
             modernEpisodeLabel,
             style1ResolutionSubline;
-    final TvArtisticTitleView modernArtisticTitle;
     final TvArtisticTitleView persistentTitleLogo;
     private final String artworkSiteKey;
     private boolean persistentLogoEnabled;
+    final boolean automaticEpisode;
+    boolean quietStartup;
     static final String[] LOGO_POSITIONS = {"左上角", "左下角", "右下角"};
     static final String[] LOGO_SIZES = {"小", "中", "大"};
     final Button fsBtn;
@@ -407,9 +408,7 @@ final class PlayerChrome {
 
     private void bindPlaybackArtisticTitle(Cms.Video video, Cms.Episode episode) {
         final int serial = ++hudLogoSerial;
-        TvArtisticTitleView target =
-                modernArtisticTitle != null ? modernArtisticTitle : persistentTitleLogo;
-        if (target == null || (modernArtisticTitle == null && !persistentLogoEnabled)) return;
+        TvArtisticTitleView target = persistentTitleLogo;
         String base = video != null && video.title != null ? video.title.trim() : "";
         String epTag = formatEpisodeTagOnly(video, episode);
         String displayTitle = !base.isEmpty() ? base : epTag;
@@ -418,6 +417,7 @@ final class PlayerChrome {
             modernEpisodeLabel.setText(showEp ? epTag : "");
             modernEpisodeLabel.setVisibility(showEp ? View.VISIBLE : View.GONE);
         }
+        if (target == null) return;
         String yearStr = video != null && video.year != null ? video.year : "";
         String cleanYear = TvArtisticTitleView.extractFourDigitYear(yearStr);
         String cleanTitle = ImmersivePoster.normalizeTitleForBackdrop(displayTitle);
@@ -631,6 +631,13 @@ final class PlayerChrome {
 
     PlayerChrome(
             MainActivity host, Cms.Video video, Cms.Episode episode, boolean live, String siteKey) {
+        this(host, video, episode, live, siteKey, false);
+    }
+
+    PlayerChrome(MainActivity host, Cms.Video video, Cms.Episode episode, boolean live,
+            String siteKey, boolean automaticEpisode) {
+        this.automaticEpisode = automaticEpisode;
+        quietStartup = automaticEpisode;
         a = host;
         chromeVideo = video;
         artworkSiteKey = siteKey;
@@ -869,19 +876,11 @@ final class PlayerChrome {
             modernTitleSlot.setClipChildren(false);
             modernTitleSlot.setClipToPadding(false);
 
-            modernArtisticTitle = new TvArtisticTitleView(a);
-            modernArtisticTitle.setTag("player-artistic-title");
-            modernArtisticTitle.setMaxLogoBoundsDp(340, 62);
-            modernArtisticTitle.setBaseTextSizeSp(24f);
-            modernArtisticTitle.setMaxTextHeightDp(50);
-            modernArtisticTitle.setMaxTextWidthPx(vp(a, 460));
-            modernArtisticTitle.setStyleVariant(TvArtisticTitleView.STYLE_GILDED);
-            modernTitleSlot.addView(modernArtisticTitle, new LinearLayout.LayoutParams(-2, -2));
-
             cardTitleView = a.text(formatCardTitle(video, episode), 16.0f, 0xfff5f7fb);
             cardTitleView.setTag("player-card-title");
-            cardTitleView.setVisibility(View.GONE);
-            modernTitleSlot.addView(cardTitleView, new LinearLayout.LayoutParams(0, 0));
+            cardTitleView.setSingleLine(true);
+            cardTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            modernTitleSlot.addView(cardTitleView, new LinearLayout.LayoutParams(-2, -2));
 
             LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(0, -2, 1f);
             ctLp.rightMargin = vp(a, 14);
@@ -980,7 +979,6 @@ final class PlayerChrome {
             modernProgressRow = null;
             actionHost = null;
             cardTitleView = null;
-            modernArtisticTitle = null;
             modernEpisodeLabel = null;
             progress = a.vertical();
             progress.setTag("player-progress");
@@ -1160,7 +1158,8 @@ final class PlayerChrome {
                     View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
             persistentTitleLogo.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
             persistentTitleLogo.setAnimateLogoArrival(false);
-            persistentTitleLogo.setLogoOnlyVisible(false);
+            persistentTitleLogo.setVisibility(View.GONE);
+            persistentTitleLogo.setStyleVariant(TvArtisticTitleView.STYLE_GILDED);
             a.playbackLayer.addView(persistentTitleLogo);
             applyPersistentLogoSettings();
         } else {
@@ -1521,7 +1520,8 @@ final class PlayerChrome {
                 });
 
         a.playerOverlay = overlay;
-        a.controlsVisible = true;
+        a.controlsVisible = !automaticEpisode;
+        if (automaticEpisode) overlay.setVisibility(View.GONE);
 
         boolean reducedTransparency =
                 a.prefs != null && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
@@ -2456,7 +2456,7 @@ final class PlayerChrome {
         }
         if (width > 0 && height > 0 && startSpecBanner != null) {
             startSpecBanner.setMiniModeSuppressed(a.miniMode);
-            boolean specEnabled = PlayerHudPrefs.isStartSpecHudEnabled(a);
+            boolean specEnabled = !automaticEpisode && PlayerHudPrefs.isStartSpecHudEnabled(a);
             startSpecBanner.scheduleIfReady(
                     trackBadges,
                     width,
@@ -2747,31 +2747,42 @@ final class PlayerChrome {
         int position = logoOption(a.prefs.getInt(Prefs.TV_PLAYBACK_TITLE_LOGO_POSITION, 0), 0);
         int size = logoOption(a.prefs.getInt(Prefs.TV_PLAYBACK_TITLE_LOGO_SIZE, 1), 1);
         persistentTitleLogo.setMaxLogoBoundsDp(96 + 48 * size, 32 + 16 * size);
+        persistentTitleLogo.setMaxTextWidthPx(vp(a, 160 + 60 * size));
+        persistentTitleLogo.setMaxTextHeightDp(32 + 16 * size);
         FrameLayout.LayoutParams params =
                 new FrameLayout.LayoutParams(-2, -2, logoGravity(position));
         int margin = vp(a, 22);
         params.setMargins(margin, margin, margin, margin);
         persistentTitleLogo.setLayoutParams(params);
+        if (persistentLogoEnabled != wasEnabled && !a.controlsVisible) cornerEligible = false;
         syncPersistentLogoVisibility();
-        if (modernArtisticTitle != null) {
-            modernArtisticTitle.setLogoMirror(persistentLogoEnabled ? persistentTitleLogo : null);
-        } else if (persistentLogoEnabled != wasEnabled && a.playerChrome == this) {
-            if (persistentLogoEnabled) bindPlaybackArtisticTitle(chromeVideo, a.activeEpisode);
-            else {
-                ++hudLogoSerial;
-                persistentTitleLogo.clearLogo();
-            }
-        }
+    }
+
+    private boolean cornerEligible;
+    private boolean manualHudShown;
+    private final Runnable fadeCorner = () -> fadeCornerTitle();
+
+    private void fadeCornerTitle() {
+        if (!cornerEligible || persistentLogoEnabled) return;
+        if (a.reduced) persistentTitleLogo.setVisibility(View.GONE);
+        else persistentTitleLogo.animate().alpha(0f).setDuration(250).start();
     }
 
     private void syncPersistentLogoVisibility() {
-        if (persistentTitleLogo != null) {
-            persistentTitleLogo.setLogoOnlyVisible(
-                    persistentLogoEnabled
-                            && !a.miniMode
-                            && (android.os.Build.VERSION.SDK_INT < 24
-                                    || !a.isInPictureInPictureMode()));
-        }
+        if (persistentTitleLogo == null) return;
+        if (a.controlsVisible && a.playerChrome == this) manualHudShown = true;
+        boolean eligible = !a.controlsVisible && a.prepared && !quietStartup && !a.miniMode
+                && (!automaticEpisode || manualHudShown || persistentLogoEnabled)
+                && (android.os.Build.VERSION.SDK_INT < 24 || !a.isInPictureInPictureMode());
+        if (eligible == cornerEligible && (eligible || persistentTitleLogo.getVisibility() == View.GONE)) return;
+        cornerEligible = eligible;
+        persistentTitleLogo.removeCallbacks(fadeCorner);
+        persistentTitleLogo.animate().cancel();
+        persistentTitleLogo.setVisibility(eligible ? View.VISIBLE : View.GONE);
+        if (!eligible) return;
+        persistentTitleLogo.setAlpha(a.reduced ? 1f : 0f);
+        if (!a.reduced) persistentTitleLogo.animate().alpha(1f).setDuration(250).start();
+        if (!persistentLogoEnabled) persistentTitleLogo.postDelayed(fadeCorner, 3500);
     }
 
     void syncClockViews() {
@@ -2901,7 +2912,7 @@ final class PlayerChrome {
         syncSlimProgressVisibility(dur, isLiveStream);
         syncTvScrubCapsule();
         boolean showSpinner =
-                overlayState.shouldShowSpinner(a.prepared, a.playbackLoading != null, a.miniMode);
+                !quietStartup && overlayState.shouldShowSpinner(a.prepared, a.playbackLoading != null, a.miniMode);
         if (loadingPill.getVisibility() != (showSpinner ? View.VISIBLE : View.GONE)) {
             loadingPill.setVisibility(showSpinner ? View.VISIBLE : View.GONE);
         }

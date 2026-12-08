@@ -837,7 +837,7 @@ final class PlaybackControls {
         mountMediaOverlaysInZOrder(
                 a.playbackLayer, danmaku, new FrameLayout.LayoutParams(-1, -1), subtitle, caption);
         DanmuSettingsPanel.DanmuConfig initialDanmuCfg =
-                DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                playbackDanmuConfig();
         lastObservedDanmuServerSignature = danmuServerSignature(initialDanmuCfg);
         danmaku.applyConfig(initialDanmuCfg);
         applySubtitleStyle();
@@ -3416,6 +3416,10 @@ final class PlaybackControls {
     }
 
     boolean step(int direction) {
+        return step(direction, false);
+    }
+
+    private boolean step(int direction, boolean automatic) {
         int i = episodeIndex(), l = lineIndex();
         if (l < 0 || i < 0) return false;
         Cms.Line line = video.lines.get(l);
@@ -3427,7 +3431,7 @@ final class PlaybackControls {
         resetEpisodeTransientState();
         markSleepTimerInPlaceSwitch();
         if (a.touchPlayerGesture != null) a.touchPlayerGesture.onEpisodeSwitch();
-        a.changeEpisode(site, video, line, line.episodes.get(next), 0);
+        PlaybackController.changeEpisode(a, site, video, line, line.episodes.get(next), 0, automatic);
         return true;
     }
 
@@ -3831,7 +3835,7 @@ final class PlaybackControls {
                                     }
                                     danmuMatchToken = null;
                                     DanmuSettingsPanel.DanmuConfig latestCfg =
-                                            DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                                            playbackDanmuConfig();
                                     if (!shouldApplyAsyncMatchResult(cfg, latestCfg)) {
                                         return;
                                     }
@@ -4027,10 +4031,17 @@ final class PlaybackControls {
         String nextSig = danmuServerSignature(config);
         lastObservedDanmuServerSignature = nextSig;
         if (!config.enabled) {
+            ++danmuLoadSerial;
+            danmuStatus.markDisabled();
             closeSegmentedDanmuSession();
             return;
         }
         if (a.isLive() || a.isCast()) return;
+        if (!danmakuLoaded && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+                && !collectResolvedDanmakuUrls().isEmpty()) {
+            loadDanmakuCandidateChain(collectResolvedDanmakuUrls(), 0, false);
+            return;
+        }
         if (config.serverUrls.isEmpty()) {
             if (danmuSegmentCache != null) {
                 closeSegmentedDanmuSession();
@@ -4048,6 +4059,15 @@ final class PlaybackControls {
         }
     }
 
+    private String danmuSeriesKey() {
+        return VideoSkipStore.recordKey(site == null ? "" : site.key,
+                VideoSkipStore.videoKeyFrom(video, null));
+    }
+
+    private DanmuSettingsPanel.DanmuConfig playbackDanmuConfig() {
+        return DanmuSettingsPanel.loadConfig(a, a.isTvDevice(), danmuSeriesKey());
+    }
+
     void openDanmuSettingsPanel() {
         if (activeDialog != null) {
             activeDialog.dismiss();
@@ -4060,7 +4080,7 @@ final class PlaybackControls {
             a.touchPlayerGesture.onDialogOpened();
         }
         lastObservedDanmuServerSignature =
-                danmuServerSignature(DanmuSettingsPanel.loadConfig(a, a.isTvDevice()));
+                danmuServerSignature(playbackDanmuConfig());
         dialogOpen = true;
         hideButtonTooltip(true);
         if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
@@ -4068,6 +4088,7 @@ final class PlaybackControls {
                 DanmuSettingsPanel.showAppDialog(
                         a,
                         a.isTvDevice(),
+                        danmuSeriesKey(),
                         this::onDanmuConfigUpdated,
                         dialog -> {
                             if (activeDialog != dialog) return;
@@ -4099,7 +4120,7 @@ final class PlaybackControls {
     }
 
     void openManualDanmuSearchDialog(final Runnable onCancelBack) {
-        DanmuSettingsPanel.DanmuConfig cfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+        DanmuSettingsPanel.DanmuConfig cfg = playbackDanmuConfig();
         DandanplayProvider provider = cfg.createProvider();
         String rawTitle = video != null && video.title != null ? video.title.trim() : "";
         Cms.Episode ep = a.activeEpisode != null ? a.activeEpisode : resolved;
@@ -4174,10 +4195,10 @@ final class PlaybackControls {
         }
         SeriesScrapeStore.save(a, siteKey, videoId, rawTitle, rec);
 
-        DanmuSettingsPanel.DanmuConfig refreshed = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+        DanmuSettingsPanel.DanmuConfig refreshed = playbackDanmuConfig();
         if (!refreshed.enabled) {
-            a.prefs.edit().putBoolean(Prefs.DANMAKU_DEFAULT, true).apply();
-            refreshed = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+            DanmuSettingsPanel.setEnabled(a, danmuSeriesKey(), true);
+            refreshed = playbackDanmuConfig();
         }
         if (danmaku != null) danmaku.enabled(true);
         startSegmentedDanmuSession(refreshed, true);
@@ -4195,13 +4216,13 @@ final class PlaybackControls {
     void danmaku(Runnable onCancelBack) {
         danmuStatus.episodeLabel = currentEpisodeDisplayLabel();
         String statusHeadline = danmuStatus.statusHeadline();
-        DanmuSettingsPanel.DanmuConfig dmCur = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+        DanmuSettingsPanel.DanmuConfig dmCur = playbackDanmuConfig();
         boolean autoLoad = a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true);
-        boolean currentlyShown = danmaku != null && danmaku.enabled;
+        boolean currentlyShown = dmCur.enabled;
 
         List<PlayerBubble.Row> rows = new ArrayList<>();
         rows.add(
-                PlayerBubble.Row.item(0, currentlyShown ? "隐藏弹幕（本集）" : "显示弹幕（本集）", currentlyShown));
+                PlayerBubble.Row.item(0, currentlyShown ? "关闭弹幕…" : "开启弹幕…", currentlyShown));
         rows.add(PlayerBubble.Row.item(1, "重试本集（本集）", false));
         rows.add(PlayerBubble.Row.item(2, "🔍 手动搜索弹幕（适合网盘加长文件名）", false));
         rows.add(PlayerBubble.Row.item(3, "校正集数 / 更换匹配（本剧）", false));
@@ -4225,19 +4246,13 @@ final class PlaybackControls {
                 initialFocus,
                 i -> {
                     if (i == 0) {
-                        if (currentlyShown) {
-                            if (danmaku != null) danmaku.enabled(false);
-                            danmuStatus.markDisabled();
+                        String series = danmuSeriesKey();
+                        String[] scopes = series.isEmpty() ? new String[] {"全局"} : new String[] {"本剧集", "全局"};
+                        choose(currentlyShown ? "关闭弹幕" : "开启弹幕", scopes, 0, index -> {
+                            DanmuSettingsPanel.setEnabled(a, index == 0 ? series : "", !currentlyShown);
+                            onDanmuConfigUpdated(playbackDanmuConfig());
                             refreshDanmuBadgeIcon();
-                        } else {
-                            if (danmaku != null) danmaku.enabled(true);
-                            if (danmakuLoaded || danmuSegmentCache != null) {
-                                danmuStatus.state = DanmuOwnership.State.LOADED;
-                                refreshDanmuBadgeIcon();
-                            } else {
-                                retryCurrentEpisodeDanmu(true);
-                            }
-                        }
+                        }, () -> danmaku(onCancelBack));
                         return;
                     }
                     if (i == 1) {
@@ -4256,7 +4271,7 @@ final class PlaybackControls {
                                 a.activeLine,
                                 () -> {
                                     DanmuSettingsPanel.DanmuConfig refreshed =
-                                            DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                                            playbackDanmuConfig();
                                     if (refreshed.enabled && !refreshed.serverUrls.isEmpty()) {
                                         startSegmentedDanmuSession(refreshed, true);
                                     }
@@ -6309,7 +6324,7 @@ final class PlaybackControls {
             }
             recordUserSeek(target);
             a.player.seekTo(target);
-        } else if (!step(1)) {
+        } else if (!step(1, true)) {
             transitioning = true;
             a.player.pause();
             a.playing = false;
@@ -6849,7 +6864,7 @@ final class PlaybackControls {
             resolved.media.put("_danmakuSource", "plugin");
         } catch (Exception ignored) {
         }
-        if (a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+        if (playbackDanmuConfig().enabled && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
                 && (!danmakuLoaded || !rewritten.equals(previous))) {
             final int loadSer = ++danmuLoadSerial;
             final DanmuOwnership.RequestContext ownerSnap = danmuOwner;
@@ -6890,7 +6905,7 @@ final class PlaybackControls {
                                             message));
                             if (!a.isLive() && !a.isCast()) {
                                 DanmuSettingsPanel.DanmuConfig dmCfg =
-                                        DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                                        playbackDanmuConfig();
                                 if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
                                     startSegmentedDanmuSession(dmCfg, false);
                                 }
@@ -6953,7 +6968,7 @@ final class PlaybackControls {
             danmakuLoaded = false;
             if (!a.isLive() && !a.isCast()) {
                 DanmuSettingsPanel.DanmuConfig dmCfg =
-                        DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                        playbackDanmuConfig();
                 danmaku.applyConfig(dmCfg);
                 if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
                     startSegmentedDanmuSession(dmCfg, showUserError);
@@ -7046,11 +7061,11 @@ final class PlaybackControls {
             loadDanmakuCandidateChain(dmCandidates, 0, showFeedback);
             return;
         }
-        DanmuSettingsPanel.DanmuConfig cur = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+        DanmuSettingsPanel.DanmuConfig cur = playbackDanmuConfig();
         DanmuSettingsPanel.DanmuConfig.Builder b = cur.toBuilder();
         b.enabled = true;
         DanmuSettingsPanel.DanmuConfig enabledCfg = b.build();
-        DanmuSettingsPanel.saveConfig(a, enabledCfg);
+        // A one-off retry must not change another series' preference.
         if (!enabledCfg.serverUrls.isEmpty()) {
             startSegmentedDanmuSession(enabledCfg, showFeedback);
         } else {
@@ -7263,12 +7278,12 @@ final class PlaybackControls {
             }
         }
         List<String> dmCandidates = collectResolvedDanmakuUrls();
-        if (a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+        if (playbackDanmuConfig().enabled && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
                 && !danmakuLoaded
                 && !dmCandidates.isEmpty()) {
             loadDanmakuCandidateChain(dmCandidates, 0, false);
         } else if (!danmakuLoaded && !a.isLive() && !a.isCast()) {
-            DanmuSettingsPanel.DanmuConfig dmCfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+            DanmuSettingsPanel.DanmuConfig dmCfg = playbackDanmuConfig();
             danmaku.applyConfig(dmCfg);
             if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
                 startSegmentedDanmuSession(dmCfg, false);
@@ -7333,7 +7348,8 @@ final class PlaybackControls {
             a.player.setSpeed(1.0f);
         } else {
             float speed = effectivePlaybackSpeed();
-            a.player.setSpeed(speed);
+            if (a.player.getClass() != MoviePlayer.class || a.player.getSpeed() != speed)
+                a.player.setSpeed(speed);
             onDanmuPlaySpeedChanged(speed);
             a.player.setRepeatOne(
                     shouldEnableNativeRepeatOne(
@@ -7358,7 +7374,7 @@ final class PlaybackControls {
                     },
                     750L);
         }
-        maybeShowFirstPlayGestureHint();
+        if (a.playerChrome == null || !a.playerChrome.automaticEpisode) maybeShowFirstPlayGestureHint();
     }
 
     private void tickSleepTimer() {
@@ -7494,7 +7510,7 @@ final class PlaybackControls {
         if (!transitioning
                 && (a.prefs.getBoolean(Prefs.AUTO_NEXT, true)
                         || a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2)
-                && step(1)) return;
+                && step(1, true)) return;
         a.showControls(true);
         a.playStatus.setText("播放结束 · 按确认重播");
     }

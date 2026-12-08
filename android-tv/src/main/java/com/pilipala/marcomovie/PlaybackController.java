@@ -176,6 +176,7 @@ final class PlaybackController {
     }
 
     static void failInPlaceSwitch(MainActivity a, String message) {
+        a.quietResolveGeneration = -1;
         clearPendingHistoryMigration(a);
         if (a.playerChrome != null) a.playerChrome.setLoading(false);
         if (a.current != null && a.current.player) {
@@ -1370,7 +1371,13 @@ final class PlaybackController {
 
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
+        resolvePlayer(a, s, v, line, ep, false);
+    }
+
+    private static void resolvePlayer(MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line,
+            Cms.Episode ep, boolean quiet) {
         if (a.playbackLoading != null && !s.supported()) return;
+        a.quietResolveGeneration = quiet ? a.generation : -1;
         a.playbackResolveSerial++;
         MediaOptions.copyRecoveryState(null, ep);
         resolveWithinPlayRequest(a, s, v, line, ep);
@@ -1579,6 +1586,8 @@ final class PlaybackController {
                                         }
                                     }
                                 } catch (Throwable e) {
+                                    if (targetSite.api != null && targetSite.api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX)
+                                            && e instanceof Exception) throw (Exception) e;
                                     propagateLoginRequired(e);
                                     primaryError =
                                             e instanceof Exception
@@ -2272,9 +2281,10 @@ final class PlaybackController {
         a.playbackLoadingFocus = a.getCurrentFocus();
         if (a.markerHost != null) a.markerHost.abort();
         a.playbackLoading = new PlaybackLoading(a);
+        if (a.quietResolveGeneration == a.generation) a.playbackLoading.setVisibility(View.INVISIBLE);
         a.root.addView(a.playbackLoading, new FrameLayout.LayoutParams(-1, -1));
         if (a.playerChrome != null) a.playerChrome.update();
-        a.playbackLoading.requestFocus();
+        if (a.playbackLoading.getVisibility() == View.VISIBLE) a.playbackLoading.requestFocus();
     }
 
     static void clearPlaybackLoading(MainActivity a) {
@@ -2323,7 +2333,9 @@ final class PlaybackController {
             a.notice("这条剧集需要解析或使用了特殊协议，基础版尚未支持。");
             return;
         }
-        MainActivity.Screen screen = new MainActivity.Screen(() -> playerPage(a, s, v, e));
+        final boolean quiet = a.quietResolveGeneration == a.generation;
+        a.quietResolveGeneration = -1;
+        MainActivity.Screen screen = new MainActivity.Screen(() -> playerPage(a, s, v, e, true, quiet));
         screen.player = true;
         a.open(screen, a.current == null || !a.current.player);
     }
@@ -2420,6 +2432,16 @@ final class PlaybackController {
             Cms.Line line,
             Cms.Episode episode,
             int position) {
+        changeEpisode(a, site, video, line, episode, position, false);
+    }
+
+    static void changeEpisode(MainActivity a, Cms.Site site, Cms.Video video, Cms.Line line,
+            Cms.Episode episode, int position, boolean automatic) {
+        boolean quiet = automatic && a.isTvDevice() && !a.miniMode && a.current != null && a.current.player;
+        if (a.playerChrome != null && quiet) {
+            a.playerChrome.quietStartup = true;
+            showControls(a, false);
+        }
         if (episode != null && episode.media != null && episode != a.activeEpisode) {
             episode.media.remove("_eofReconnectCount");
             episode.media.remove("_ioReconnectCount");
@@ -2435,7 +2457,7 @@ final class PlaybackController {
                 prepareInPlaceSwitch(a, line, episode);
             }
         }
-        resolvePlayer(a, site, video, line, episode);
+        resolvePlayer(a, site, video, line, episode, quiet);
     }
 
     static void rememberEpisodeOnBackStack(MainActivity a, Cms.Line line, Cms.Episode episode) {
@@ -2634,6 +2656,11 @@ final class PlaybackController {
 
     private static void playerPage(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, boolean playWhenPrepared) {
+        playerPage(a, s, v, ep, playWhenPrepared, false);
+    }
+
+    private static void playerPage(MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep,
+            boolean playWhenPrepared, boolean quiet) {
         ep.url = LocalProxy.rewrite(ep.url);
         final DanmuOwnership.RequestContext pageDanmuCtx =
                 ensureDanmuContext(
@@ -2807,7 +2834,7 @@ final class PlaybackController {
                         v,
                         ep,
                         "live".equals(s.key) && !ep.media.optBoolean("catchupReplay", false),
-                        s.key);
+                        s.key, quiet);
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
             a.root.setOnApplyWindowInsetsListener(
@@ -2996,7 +3023,9 @@ final class PlaybackController {
                                     String playUrl = rawPlayUrl;
                                     boolean isLiveStream = ep.media.optBoolean("live");
                                     String declaredMime = MediaOptions.mime(ep.media);
-                                    if (!isLiveStream
+                                    // Negotiated Emby URLs already carry server session and range semantics.
+                                    boolean proxyVod = !isLiveStream && embySession == null;
+                                    if (proxyVod
                                             && a.prefs.getBoolean(Prefs.HLS_PROXY_ENABLED, true)
                                             && HlsStreamProxy.looksLikeHls(
                                                     rawPlayUrl, declaredMime)) {
@@ -3014,7 +3043,7 @@ final class PlaybackController {
                                                     "HLS proxy fallback to direct URL",
                                                     proxyErr);
                                         }
-                                    } else if (!isLiveStream) {
+                                    } else if (proxyVod) {
                                         int cacheMb = a.prefs.getInt(Prefs.MEDIA_CACHE_MB, 256);
                                         if (cacheMb > 0
                                                 && MediaDiskCache.isCacheableDirectUrl(
@@ -3236,6 +3265,7 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    if (a.playerChrome != null) a.playerChrome.quietStartup = false;
                                                                     TvWatchedEpisodeStill
                                                                             .afterFirstFrame(
                                                                                     a, s, v, ep,
@@ -4055,6 +4085,9 @@ final class PlaybackController {
                                                                 return true;
                                                             });
                                                     a.playStatus.setText("正在加载播放…");
+                                                    if (ready.getClass() == MoviePlayer.class) {
+                                                        ready.setSpeed(controls.effectivePlaybackSpeed());
+                                                    }
                                                     ready.prepareForForegroundVod(
                                                             playWhenPrepared
                                                                     && a.foreground
@@ -4212,6 +4245,8 @@ final class PlaybackController {
             if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
             setUnlockButtonVisible(a, false, false);
             a.root.requestFocus();
+        } else if (quiet) {
+            showControls(a, false);
         } else {
             a.playbackControls.timeline.requestFocus();
             if ("live".equals(s.key)) showControls(a, false);
