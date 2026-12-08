@@ -4236,6 +4236,58 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, depth_title_src, f"CinemaDepthTitleView.swift missing V26.2 token {token}")
 
+        # 9. Straight iPhone Duo Zero-False-Positive Guard & Clean Reinstall Orphaned Keychain Purge
+        coordinator_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoFormFactorPostureCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        attach_block = coordinator_src.split("public func attachLivePostureMonitoring(to view: UIView)", 1)[1].split(
+            "public func touchReservedRegionsForUIKitTracking", 1
+        )[0]
+        attach_code_lines = "\n".join(
+            line for line in attach_block.splitlines() if not line.lstrip().startswith("//")
+        )
+        self.assertNotIn(
+            "hasConfirmedFoldableHardwareSession = true",
+            attach_code_lines,
+            "attachLivePostureMonitoring must NEVER latch hasConfirmedFoldableHardwareSession on UIHingeInteraction attach (exists on all iOS 27.1+ straight iPhones)",
+        )
+        for token in (
+            "isDefinitiveStraightPhoneHardware",
+            "screenIsNaturallyFoldableGeometry",
+            "let shortToLong = min(w, h) / max(w, h)",
+        ):
+            self.assertIn(token, coordinator_src, f"MarcoFormFactorPostureCoordinator.swift missing straight-iPhone guard {token}")
+
+        duo_math_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DuoPostureLayoutMath.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "let hasDuoScreenAspect = shortToLongRatio >= duoOuterMinPortraitAspectRatio",
+            "if hasDuoScreenAspect && horizontalRegular && !verticalCompact",
+            "if w > h && hasDuoScreenAspect",
+        ):
+            self.assertIn(token, duo_math_src, f"DuoPostureLayoutMath.swift missing straight-iPhone aspect guard {token}")
+
+        storage_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static let shared = IOSStorageManager(purgeOrphanedKeychainIfFreshInstall: true)",
+            "installSentinelDefaultsKey = \"marco_ios_install_sentinel_v1\"",
+            "installSentinelFilename = \".install_sentinel_v1\"",
+            "func removeAllData() throws",
+            "func purgeOrphanedKeychainIfFreshInstall(",
+            "LegacyFlutterMigrator.legacyFlutterKeychainService",
+            "LegacyFlutterMigrator.migrationFlagKey",
+        ):
+            self.assertIn(token, storage_src, f"IOSStorageManager.swift missing fresh-install Keychain purge contract {token}")
+
+        for token in (
+            "testStraightSlabIPhonesNeverMisclassifyAsDuoEvenWithLatchOrAsymmetricEdges",
+            "testFreshInstallPurgesOrphanedKeychainWhileInPlaceUpgradesPreserveCredentials",
+        ):
+            self.assertIn(token, v26_test_src, f"V26 Swift test suite missing regression test {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

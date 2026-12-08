@@ -1672,4 +1672,262 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: pngA.path), "Invalidated Hero ClearLogo disk file must be deleted")
         XCTAssertTrue(FileManager.default.fileExists(atPath: pngB.path), "Unrelated cached ClearLogo disk file must survive")
     }
+
+    // MARK: - 9. Straight Slab iPhone Zero-False-Positive Duo Guard (iOS 27.1+ UIHingeInteraction & Asymmetric/Landscape Occlusion)
+
+    func testStraightSlabIPhonesNeverMisclassifyAsDuoEvenWithLatchOrAsymmetricEdges() {
+        // Every real straight slab iPhone model (Standard & Display Zoom, portrait & landscape, short/long <= 0.5634)
+        // must ALWAYS resolve to `.compactPhone` even when adversarial signals are injected (such as a stale
+        // `confirmedDuoHardwareSession == true`, a stray `detectedVerticalBarEdge`, asymmetric landscape safe areas,
+        // or landscape Dynamic Island occlusion hugging the left/right edge).
+        let straightPhones: [(label: String, w: Double, h: Double, hReg: Bool, vCompact: Bool)] = [
+            ("iPhone SE Zoom Portrait", 320.0, 568.0, false, false),
+            ("iPhone SE Zoom Landscape", 568.0, 320.0, false, true),
+            ("iPhone SE Portrait", 375.0, 667.0, false, false),
+            ("iPhone SE Landscape", 667.0, 375.0, false, true),
+            ("iPhone 13 mini Portrait", 375.0, 812.0, false, false),
+            ("iPhone 14 Portrait", 390.0, 844.0, false, false),
+            ("iPhone 16 Portrait", 393.0, 852.0, false, false),
+            ("iPhone 16 Landscape", 852.0, 393.0, false, true),
+            ("iPhone 17 Pro Portrait", 402.0, 874.0, false, false),
+            ("iPhone 17 Pro Landscape", 874.0, 402.0, false, true),
+            ("iPhone 17 Air Portrait", 420.0, 912.0, false, false),
+            ("iPhone 16 Plus Portrait", 430.0, 932.0, false, false),
+            ("iPhone 17 Pro Max Portrait", 440.0, 956.0, false, false),
+            ("iPhone 17 Pro Max Landscape", 956.0, 440.0, true, true),
+        ]
+
+        let landscapeDynamicIslandLeft = DuoReservedRegion(
+            kind: .topRightCameraOrDynamicIsland,
+            rect: DuoLayoutRect(x: 0.0, y: 157.0, width: 59.0, height: 125.0)
+        )
+
+        for item in straightPhones {
+            for edge in [DuoVerticalBarEdge.trailing, DuoVerticalBarEdge.leading, DuoVerticalBarEdge.none] {
+                let metrics = DuoPostureLayoutMath.resolvePosture(
+                    boundsWidth: item.w,
+                    boundsHeight: item.h,
+                    isPadIdiom: false,
+                    horizontalRegular: item.hReg,
+                    verticalCompact: item.vCompact,
+                    safeAreaTop: item.vCompact ? 0.0 : 59.0,
+                    safeAreaBottom: item.vCompact ? 21.0 : 34.0,
+                    safeAreaLeft: item.vCompact ? 59.0 : 0.0,
+                    safeAreaRight: item.vCompact ? 0.0 : 84.0,
+                    detectedVerticalBarEdge: edge == .none ? nil : edge,
+                    detectedReservedRegions: [landscapeDynamicIslandLeft],
+                    confirmedDuoHardwareSession: true
+                )
+                XCTAssertEqual(
+                    metrics.posture,
+                    .compactPhone,
+                    "\(item.label) (\(item.w)x\(item.h), edge=\(edge)) must NEVER misclassify as Duo even with confirmedDuoHardwareSession==true"
+                )
+                XCTAssertEqual(metrics.verticalBarEdge, .none)
+                XCTAssertFalse(metrics.usesVerticalSideDock)
+                XCTAssertTrue(metrics.usesBottomFloatingDock)
+                XCTAssertEqual(
+                    DuoPostureLayoutMath.supportedOrientationPolicy(for: metrics, isPadIdiom: false),
+                    .portrait
+                )
+            }
+        }
+
+        // Real iPhone Duo folded/unfolded/mid-rotation geometries (short/long >= 0.62) must remain 100% intact.
+        let duoOuterPortrait = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 482.0,
+            boundsHeight: 678.0,
+            isPadIdiom: false,
+            horizontalRegular: false,
+            verticalCompact: false,
+            safeAreaRight: 84.0,
+            confirmedDuoHardwareSession: true
+        )
+        XCTAssertEqual(duoOuterPortrait.posture, .duoOuterCompact)
+        XCTAssertTrue(duoOuterPortrait.usesVerticalSideDock)
+
+        let duoOuterMidRotation = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 580.0,
+            boundsHeight: 580.0,
+            isPadIdiom: false,
+            horizontalRegular: false,
+            verticalCompact: false,
+            confirmedDuoHardwareSession: true
+        )
+        XCTAssertEqual(duoOuterMidRotation.posture, .duoOuterCompact)
+        XCTAssertTrue(duoOuterMidRotation.usesVerticalSideDock)
+
+        let duoInnerLandscape = DuoPostureLayoutMath.resolvePosture(
+            boundsWidth: 950.0,
+            boundsHeight: 678.0,
+            isPadIdiom: false,
+            horizontalRegular: true,
+            verticalCompact: false,
+            safeAreaRight: 84.0,
+            confirmedDuoHardwareSession: true
+        )
+        XCTAssertEqual(duoInnerLandscape.posture, .duoInnerLandscape)
+        XCTAssertTrue(duoInnerLandscape.usesVerticalSideDock)
+    }
+
+    // MARK: - 10. Clean Uninstall + Reinstall Orphaned Keychain Purge vs In-Place Upgrade Preservation
+
+    func testFreshInstallPurgesOrphanedKeychainWhileInPlaceUpgradesPreserveCredentials() throws {
+        let fm = FileManager.default
+        let quarkCookie = "__pus=test_pus_fixture_001; __puus=test_puus_fixture_001"
+        let baiduCookie = "BDUSS=test_bduss_fixture_123456; STOKEN=test_stoken_fixture_001"
+
+        func makeIsolatedSuite() -> (suiteName: String, defaults: UserDefaults, rootDir: URL, storageDir: URL) {
+            let id = UUID().uuidString
+            let suiteName = "com.pilipala.marcoMovie.test.reinstall.\(id)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defaults.removePersistentDomain(forName: suiteName)
+            let rootDir = fm.temporaryDirectory.appendingPathComponent("marco_reinstall_\(id)", isDirectory: true)
+            let storageDir = rootDir.appendingPathComponent("MarcoMovie", isDirectory: true)
+            return (suiteName, defaults, rootDir, storageDir)
+        }
+
+        // Scenario 1: Fresh reinstall after deleting the app — iOS wiped sandbox & UserDefaults,
+        // leaving orphaned cookies in BOTH native Keychain and legacy Flutter Keychain.
+        // Startup purge MUST wipe both Keychains cleanly and stamp both install sentinels.
+        do {
+            let env = makeIsolatedSuite()
+            defer {
+                env.defaults.removePersistentDomain(forName: env.suiteName)
+                try? fm.removeItem(at: env.rootDir)
+            }
+            let orphanedNativeKc = InMemoryKeychainStore(initial: [
+                NetdiskProvider.quark.keychainKey: Data(quarkCookie.utf8),
+                IOSStorageManager.privateNetdiskKeychainAccount(for: "quark"): Data(quarkCookie.utf8),
+                "marco_tmdb_api_key_v1": Data("orphaned_tmdb_key".utf8),
+            ])
+            let orphanedFlutterKc = InMemoryKeychainStore(initial: [
+                "netdisk_quark_cookie": Data(quarkCookie.utf8),
+                "netdisk_baidu_cookie": Data(baiduCookie.utf8),
+            ])
+
+            let storage = IOSStorageManager(
+                storageDirectory: env.storageDir,
+                keychain: orphanedNativeKc,
+                defaults: env.defaults,
+                purgeOrphanedKeychainIfFreshInstall: true,
+                legacyApplicationSupportDir: env.rootDir,
+                legacyKeychain: orphanedFlutterKc
+            )
+
+            XCTAssertFalse(storage.isNetdiskLoggedIn(.quark, isPrivate: false), "Reinstall must purge orphaned public Quark cookie")
+            XCTAssertFalse(storage.isNetdiskLoggedIn(.quark, isPrivate: true), "Reinstall must purge orphaned private Quark cookie")
+            XCTAssertEqual(storage.publicTmdbApiKey(), "", "Reinstall must purge orphaned TMDB API key")
+            XCTAssertTrue(orphanedNativeKc.allAccounts().isEmpty, "All orphaned native Keychain records must be purged")
+            XCTAssertTrue(orphanedFlutterKc.allAccounts().isEmpty, "All orphaned legacy Flutter Keychain records must be purged")
+            XCTAssertTrue(env.defaults.bool(forKey: IOSStorageManager.installSentinelDefaultsKey))
+            XCTAssertTrue(fm.fileExists(atPath: env.storageDir.appendingPathComponent(IOSStorageManager.installSentinelFilename).path))
+
+            // LegacyFlutterMigrator running right after reinstall must NOT resurrect any deleted cookies.
+            let report = LegacyFlutterMigrator.migrateIfNeeded(
+                into: storage,
+                defaults: env.defaults,
+                legacyApplicationSupportDir: env.rootDir,
+                legacyKeychain: orphanedFlutterKc
+            )
+            XCTAssertEqual(report.credentialsMigrated, 0)
+            XCTAssertFalse(storage.isNetdiskLoggedIn(.quark))
+            XCTAssertFalse(storage.isNetdiskLoggedIn(.baidu))
+
+            // Scenario 2: Subsequent launch after user logs into Quark — sentinel exists so cookies MUST survive!
+            try storage.setPublicNetdiskCredential(quarkCookie, for: .quark)
+            XCTAssertTrue(storage.isNetdiskLoggedIn(.quark))
+
+            let relaunched = IOSStorageManager(
+                storageDirectory: env.storageDir,
+                keychain: orphanedNativeKc,
+                defaults: env.defaults,
+                purgeOrphanedKeychainIfFreshInstall: true,
+                legacyApplicationSupportDir: env.rootDir,
+                legacyKeychain: orphanedFlutterKc
+            )
+            XCTAssertEqual(relaunched.publicNetdiskCredential(for: "quark"), quarkCookie, "Subsequent launch must preserve newly saved cookies")
+        }
+
+        // Scenario 3: In-place overwrite upgrade from existing native 0.8.0–0.8.7 install
+        // (no new install sentinel yet, but `marco_ios_native_migrated_v1 == true` or existing `.json` files).
+        // MUST preserve 100% of existing Keychain netdisk cookies and stamp the new sentinel!
+        do {
+            let env = makeIsolatedSuite()
+            defer {
+                env.defaults.removePersistentDomain(forName: env.suiteName)
+                try? fm.removeItem(at: env.rootDir)
+            }
+            env.defaults.set(true, forKey: LegacyFlutterMigrator.migrationFlagKey)
+            let nativeKc = InMemoryKeychainStore(initial: [
+                NetdiskProvider.quark.keychainKey: Data(quarkCookie.utf8),
+                NetdiskProvider.baidu.keychainKey: Data(baiduCookie.utf8),
+            ])
+            let legacyKc = InMemoryKeychainStore()
+
+            let upgraded = IOSStorageManager(
+                storageDirectory: env.storageDir,
+                keychain: nativeKc,
+                defaults: env.defaults,
+                purgeOrphanedKeychainIfFreshInstall: true,
+                legacyApplicationSupportDir: env.rootDir,
+                legacyKeychain: legacyKc
+            )
+            XCTAssertEqual(upgraded.publicNetdiskCredential(for: "quark"), quarkCookie, "In-place 0.8.7 -> newer upgrade must keep Quark cookie")
+            XCTAssertEqual(upgraded.publicNetdiskCredential(for: "baidu"), baiduCookie, "In-place 0.8.7 -> newer upgrade must keep Baidu cookie")
+            XCTAssertTrue(env.defaults.bool(forKey: IOSStorageManager.installSentinelDefaultsKey))
+        }
+
+        // Scenario 4: In-place overwrite upgrade from legacy Flutter <= 0.7.13 (`flutter.*` defaults present).
+        // MUST preserve legacy Keychain so `LegacyFlutterMigrator` migrates credentials without loss!
+        do {
+            let env = makeIsolatedSuite()
+            defer {
+                env.defaults.removePersistentDomain(forName: env.suiteName)
+                try? fm.removeItem(at: env.rootDir)
+            }
+            env.defaults.set("demo_site", forKey: "flutter.active_site")
+            let nativeKc = InMemoryKeychainStore()
+            let legacyKc = InMemoryKeychainStore(initial: [
+                "netdisk_quark_cookie": Data(quarkCookie.utf8),
+            ])
+
+            let upgraded = IOSStorageManager(
+                storageDirectory: env.storageDir,
+                keychain: nativeKc,
+                defaults: env.defaults,
+                purgeOrphanedKeychainIfFreshInstall: true,
+                legacyApplicationSupportDir: env.rootDir,
+                legacyKeychain: legacyKc
+            )
+            XCTAssertFalse(legacyKc.allAccounts().isEmpty, "In-place legacy Flutter upgrade must NOT wipe legacy Keychain")
+            let report = LegacyFlutterMigrator.migrateIfNeeded(
+                into: upgraded,
+                defaults: env.defaults,
+                legacyApplicationSupportDir: env.rootDir,
+                legacyKeychain: legacyKc
+            )
+            XCTAssertGreaterThan(report.credentialsMigrated, 0)
+            XCTAssertEqual(upgraded.publicNetdiskCredential(for: "quark"), quarkCookie)
+        }
+
+        // Scenario 5: SystemKeychainStore encrypted local fallback vault `removeAllData()` clears all stored items.
+        do {
+            let fallbackDir = fm.temporaryDirectory.appendingPathComponent("marco_kc_fallback_\(UUID().uuidString)", isDirectory: true)
+            defer { try? fm.removeItem(at: fallbackDir) }
+            let store = SystemKeychainStore(
+                service: "com.pilipala.marcoMovie.test.fallback",
+                fallbackDirectory: fallbackDir,
+                forceEncryptedFallback: true
+            )
+            try store.setData(Data(quarkCookie.utf8), forAccount: NetdiskProvider.quark.keychainKey)
+            try store.setData(Data(baiduCookie.utf8), forAccount: NetdiskProvider.baidu.keychainKey)
+            XCTAssertEqual(try store.data(forAccount: NetdiskProvider.quark.keychainKey), Data(quarkCookie.utf8))
+
+            try store.removeAllData()
+            XCTAssertNil(try store.data(forAccount: NetdiskProvider.quark.keychainKey))
+            XCTAssertNil(try store.data(forAccount: NetdiskProvider.baidu.keychainKey))
+        }
+    }
 }
+

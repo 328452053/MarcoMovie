@@ -1547,8 +1547,17 @@ public enum DuoPostureLayoutMath {
             )
         }
 
-        // Priority 4: Natural UIKit trait + hardware edge detection for iPhone Duo 6 postures
-        if horizontalRegular && !verticalCompact {
+        // Priority 4: Natural UIKit trait + hardware edge detection for iPhone Duo 6 postures.
+        // Every straight slab iPhone ever manufactured (including 16:9 iPhone SE 375x667 = 0.5622,
+        // Display Zoom 320x568 = 0.5634, and modern 9:19.5 iPhones 0.460..0.462) has short/long <= 0.5634,
+        // whereas every iPhone Duo display (folded outer cover ~482x678 = 0.711, unfolded inner ~678x950 = 0.714
+        // or ~780x820 = 0.951, and every mid-rotation intermediate frame up to 1.0) has short/long >= 0.62.
+        let shortSide = min(w, h)
+        let longSide = max(w, h)
+        let shortToLongRatio = longSide > 0.0 ? (shortSide / longSide) : 0.0
+        let hasDuoScreenAspect = shortToLongRatio >= duoOuterMinPortraitAspectRatio
+
+        if hasDuoScreenAspect && horizontalRegular && !verticalCompact {
             // Unfolded inner Duo display (`phone + regular×regular`)
             if w >= h {
                 return makeDuoInnerLandscapeMetrics(
@@ -1573,13 +1582,14 @@ public enum DuoPostureLayoutMath {
         }
 
         // Folded outer cover display in landscape:
-        // Identified by landscape geometry (`w > h`) combined with:
+        // Requires wide-short Duo screen geometry (`hasDuoScreenAspect`: `h/w >= 0.62`, guaranteeing zero false
+        // positives on straight slab iPhones whose `h/w <= 0.5634` even if stray asymmetric insets, landscape
+        // Dynamic Island occlusion, or a stale foldable latch are present!), combined with:
         // - explicit vertical bar edge or asymmetric physical safe-area inset (`safeLeft >= 56` or `safeRight >= 56`),
-        // - OR wide-short outer cover ratio (`0.62 <= h/w < 0.96`, regardless of `verticalCompact` — all straight
-        //   single-screen iPhones have `h/w <= 0.5625 < 0.62`, yielding zero false positives!),
+        // - OR wide-short outer cover ratio (`0.62 <= h/w < 0.96`),
         // - OR confirmed foldable hardware session (`confirmedDuoHardwareSession == true`) preventing mid-rotation
         //   near-square intermediate frames (`0.96 <= h/w <= 1.0`) or transient trait lags from dropping to `.compactPhone`.
-        if w > h {
+        if w > h && hasDuoScreenAspect {
             if let edge = asymmetricEdge {
                 return makeDuoOuterLandscapeMetrics(
                     bounds: bounds,
@@ -1592,9 +1602,8 @@ public enum DuoPostureLayoutMath {
                     interfaceOrientation: interfaceOrientation
                 )
             }
-            let landscapeShortRatio = w > 0.0 ? (h / w) : 0.0
+            let landscapeShortRatio = shortToLongRatio
             let isWideOuterLandscape = !horizontalRegular
-                && landscapeShortRatio >= duoOuterMinPortraitAspectRatio
                 && (confirmedDuoHardwareSession ? landscapeShortRatio <= 1.0 : landscapeShortRatio < 0.96)
             if isWideOuterLandscape || confirmedDuoHardwareSession {
                 return makeDuoOuterLandscapeMetrics(
@@ -1610,13 +1619,36 @@ public enum DuoPostureLayoutMath {
             }
         }
 
-        // Folded outer cover display in portrait (`w <= h`)
-        if !horizontalRegular && !verticalCompact {
-            let portraitAspect = h > 0.0 ? (w / h) : 0.0
-            let isWideOuterCover = h > 0.0
-                && portraitAspect >= duoOuterMinPortraitAspectRatio
-                && (confirmedDuoHardwareSession ? portraitAspect <= 1.0 : portraitAspect < 0.96)
-            if asymmetricEdge != nil || isWideOuterCover || confirmedDuoHardwareSession {
+        // Folded outer cover display in portrait (`w <= h`), strictly gated on Duo screen aspect (`w/h >= 0.62`)
+        // so tall straight iPhones (`0.460..0.5634`) NEVER misclassify as `.duoOuterCompact`.
+        if hasDuoScreenAspect {
+            if !horizontalRegular && !verticalCompact {
+                let portraitAspect = shortToLongRatio
+                let isWideOuterCover = confirmedDuoHardwareSession ? (portraitAspect <= 1.0) : (portraitAspect < 0.96)
+                if asymmetricEdge != nil || isWideOuterCover || confirmedDuoHardwareSession {
+                    return makeDuoOuterCompactMetrics(
+                        bounds: bounds,
+                        safeAreaTop: topSafe,
+                        safeAreaBottom: bottomSafe,
+                        safeAreaLeft: leftSafe,
+                        safeAreaRight: rightSafe,
+                        verticalBarEdge: asymmetricEdge ?? .trailing,
+                        detectedReservedRegions: detectedReservedRegions,
+                        interfaceOrientation: interfaceOrientation
+                    )
+                }
+            } else if confirmedDuoHardwareSession && w <= h {
+                // Mid-rotation transient portrait frame on confirmed foldable hardware where UIKit traits lag bounds:
+                // keep Duo portrait posture instead of transiently dropping to `.compactPhone`.
+                if horizontalRegular {
+                    return makeDuoInnerPortraitMetrics(
+                        bounds: bounds,
+                        safeAreaTop: topSafe,
+                        safeAreaBottom: bottomSafe,
+                        detectedReservedRegions: detectedReservedRegions,
+                        interfaceOrientation: interfaceOrientation
+                    )
+                }
                 return makeDuoOuterCompactMetrics(
                     bounds: bounds,
                     safeAreaTop: topSafe,
@@ -1628,28 +1660,6 @@ public enum DuoPostureLayoutMath {
                     interfaceOrientation: interfaceOrientation
                 )
             }
-        } else if confirmedDuoHardwareSession && w <= h {
-            // Mid-rotation transient portrait frame on confirmed foldable hardware where UIKit traits lag bounds:
-            // keep Duo portrait posture instead of transiently dropping to `.compactPhone`.
-            if horizontalRegular {
-                return makeDuoInnerPortraitMetrics(
-                    bounds: bounds,
-                    safeAreaTop: topSafe,
-                    safeAreaBottom: bottomSafe,
-                    detectedReservedRegions: detectedReservedRegions,
-                    interfaceOrientation: interfaceOrientation
-                )
-            }
-            return makeDuoOuterCompactMetrics(
-                bounds: bounds,
-                safeAreaTop: topSafe,
-                safeAreaBottom: bottomSafe,
-                safeAreaLeft: leftSafe,
-                safeAreaRight: rightSafe,
-                verticalBarEdge: asymmetricEdge ?? .trailing,
-                detectedReservedRegions: detectedReservedRegions,
-                interfaceOrientation: interfaceOrientation
-            )
         }
 
         // Standard tall iPhone portrait or standard symmetric-safe-area iPhone landscape
