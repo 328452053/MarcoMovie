@@ -2764,6 +2764,25 @@ public final class MainActivity extends Activity {
     }
 
     volatile boolean allowSystemFinish;
+    static final long BACKGROUND_RACE_FINISH_GRACE_MS = 3500L;
+    final java.util.concurrent.atomic.AtomicInteger backgroundRaceDepth =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+    volatile long lastBackgroundRaceEndedAtMs;
+    static final ThreadLocal<String> ACTIVE_EXTENSION_SITE_KEY = new ThreadLocal<>();
+    static final java.util.Set<String> QUARANTINED_FINISH_SITES =
+            java.util.Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<>());
+
+    void beginBackgroundRace() {
+        backgroundRaceDepth.incrementAndGet();
+    }
+
+    void endBackgroundRace() {
+        lastBackgroundRaceEndedAtMs = System.currentTimeMillis();
+        int rem = backgroundRaceDepth.decrementAndGet();
+        if (rem < 0) {
+            backgroundRaceDepth.set(0);
+        }
+    }
 
     void exitApp() {
         allowSystemFinish = true;
@@ -2775,10 +2794,38 @@ public final class MainActivity extends Activity {
         return !isHome && !isPlayer && hasBackStack;
     }
 
+    static boolean shouldSuppressPluginFinish(
+            boolean isPlayer, int raceDepth, boolean onBackgroundThread, boolean onSearchTab) {
+        return shouldSuppressPluginFinish(
+                isPlayer, raceDepth, onBackgroundThread, onSearchTab, -1L);
+    }
+
+    static boolean shouldSuppressPluginFinish(
+            boolean isPlayer,
+            int raceDepth,
+            boolean onBackgroundThread,
+            boolean onSearchTab,
+            long msSinceBackgroundRaceEnd) {
+        return isPlayer
+                || raceDepth > 0
+                || onBackgroundThread
+                || onSearchTab
+                || (msSinceBackgroundRaceEnd >= 0L
+                        && msSinceBackgroundRaceEnd <= BACKGROUND_RACE_FINISH_GRACE_MS);
+    }
+
     private void interceptPluginFinish() {
+        String offendingSite = ACTIVE_EXTENSION_SITE_KEY.get();
+        if (offendingSite != null && !offendingSite.isEmpty()) {
+            QUARANTINED_FINISH_SITES.add(offendingSite);
+            CuratedSourceRace.recordOutcome(offendingSite, false, 15000L);
+        }
         AppLog.w(
                 "PluginGuard",
-                "intercepted unexpected Activity.finish() from extension",
+                "intercepted unexpected Activity.finish() from extension"
+                        + (offendingSite != null && !offendingSite.isEmpty()
+                                ? " site=" + offendingSite
+                                : ""),
                 new Throwable());
         // Never disrupt an active playback session when a background spider/netdisk extension
         // unexpectedly calls Activity.finish().
@@ -2789,6 +2836,18 @@ public final class MainActivity extends Activity {
                             toast("当前片源扩展触发退出请求，已拦截保护播放");
                         }
                     });
+            return;
+        }
+        boolean onBgThread = android.os.Looper.myLooper() != android.os.Looper.getMainLooper();
+        boolean onSearchTab =
+                mobileShell != null
+                        && current != null
+                        && current.home
+                        && MobileRootShell.activeTab == MobileRootShell.TAB_SEARCH;
+        long raceEndMs = lastBackgroundRaceEndedAtMs;
+        long msSinceRaceEnd = raceEndMs > 0L ? (System.currentTimeMillis() - raceEndMs) : -1L;
+        if (shouldSuppressPluginFinish(
+                false, backgroundRaceDepth.get(), onBgThread, onSearchTab, msSinceRaceEnd)) {
             return;
         }
         generation++;

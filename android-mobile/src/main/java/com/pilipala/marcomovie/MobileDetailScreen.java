@@ -3395,9 +3395,13 @@ final class MobileDetailScreen {
                 break;
             }
         }
-        if (initBm == null
-                && a.historyFallbackBookmark != null
-                && Objects.equals(a.historyFallbackBookmark.site, s.key)) {
+        if (a.historyFallbackBookmark != null
+                && !sameHistoryTitle(a.historyFallbackBookmark.title, listing.title)
+                && !(Objects.equals(a.historyFallbackBookmark.site, s.key)
+                        && Objects.equals(a.historyFallbackBookmark.id, listing.id))) {
+            a.historyFallbackBookmark = null;
+        }
+        if (initBm == null && a.historyFallbackBookmark != null) {
             initBm = a.historyFallbackBookmark;
         }
         final WatchHistory.Entry openingBookmark = WatchHistory.cloneEntry(initBm);
@@ -3610,10 +3614,18 @@ final class MobileDetailScreen {
                     }
                     if (bookmark == null
                             && a.historyFallbackBookmark != null
-                            && Objects.equals(a.historyFallbackBookmark.site, curSite.key)
-                            && (Objects.equals(a.historyFallbackBookmark.id, v.id)
-                                    || sameSiteHistoryRetried[0])) {
+                            && ((Objects.equals(a.historyFallbackBookmark.site, curSite.key)
+                                            && (Objects.equals(a.historyFallbackBookmark.id, v.id)
+                                                    || sameSiteHistoryRetried[0]))
+                                    || sameHistoryTitle(
+                                            a.historyFallbackBookmark.title, v.title))) {
                         bookmark = a.historyFallbackBookmark;
+                    }
+                    if (bookmark == null
+                            && openingBookmark != null
+                            && (Objects.equals(openingBookmark.site, curSite.key)
+                                    || sameHistoryTitle(openingBookmark.title, v.title))) {
+                        bookmark = openingBookmark;
                     }
                     final WatchHistory.Entry remembered = bookmark;
 
@@ -3628,7 +3640,7 @@ final class MobileDetailScreen {
                                     ? a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0)
                                     : 0;
                     SeasonMeta curSeason = parseSeasonMeta(v.title);
-                    final PrimaryPlayAction initialPlayAction =
+                    PrimaryPlayAction resolvedAction =
                             resolvePrimaryPlayAction(
                                     v,
                                     defaultLineIdx,
@@ -3638,6 +3650,41 @@ final class MobileDetailScreen {
                                     -1,
                                     presentAiUnlocked,
                                     presentStoredCleanMode);
+                    if (remembered != null
+                            && resolvedAction.requiresReselection
+                            && !Objects.equals(remembered.site, curSite.key)) {
+                        HistoryResumeMatcher.EpisodeMatch failoverMatch =
+                                HistoryResumeMatcher.matchEpisodeForFailover(v, remembered);
+                        if (failoverMatch != null
+                                && failoverMatch.line != null
+                                && failoverMatch.episode != null) {
+                            int epIdx =
+                                    failoverMatch.line.episodes != null
+                                            ? Math.max(
+                                                    0,
+                                                    failoverMatch.line.episodes.indexOf(
+                                                            failoverMatch.episode))
+                                            : 0;
+                            int resumePos =
+                                    HistoryResumeMatcher.resolveFailoverResumePositionMs(
+                                            failoverMatch, remembered);
+                            String label =
+                                    formatPlayEpisodeLabel(
+                                            failoverMatch.episode.name,
+                                            epIdx + 1,
+                                            presentAiUnlocked,
+                                            presentStoredCleanMode);
+                            resolvedAction =
+                                    new PrimaryPlayAction(
+                                            false,
+                                            label,
+                                            failoverMatch.line,
+                                            failoverMatch.episode,
+                                            epIdx,
+                                            resumePos);
+                        }
+                    }
+                    final PrimaryPlayAction initialPlayAction = resolvedAction;
                     final boolean hasRememberedMatch =
                             remembered != null && !initialPlayAction.requiresReselection;
                     int remEpNum =
@@ -3753,6 +3800,29 @@ final class MobileDetailScreen {
                     if (openingBookmark != null
                             && !a.historyFallbackInFlight
                             && CatalogScreen.hasAlternativeHistorySources(a, s.key)) {
+                        if (!a.isTvDevice()) {
+                            if (loadingState.getParent() == null) {
+                                detailsBody.removeAllViews();
+                                detailsBody.addView(
+                                        loadingState, new LinearLayout.LayoutParams(-1, -2));
+                            }
+                            loadingState.setVisibility(View.VISIBLE);
+                            loadingState.setText(
+                                    "原片源暂不可用，正在从当前订阅匹配《" + listing.title + "》…");
+                            resolveCuratedFromUserSources(
+                                    a,
+                                    listing,
+                                    activeSiteRef,
+                                    siteBadge,
+                                    sourceTopBtn,
+                                    syncFavStyle,
+                                    playBtnWrap,
+                                    loadingState,
+                                    detailsBody,
+                                    present,
+                                    s.key);
+                            return;
+                        }
                         a.historyFallbackBookmark = null;
                         CatalogScreen.resumeHistoryFromAlternativeSources(
                                 a, openingBookmark, s.key, "原片源链接已失效", true);
@@ -3921,6 +3991,9 @@ final class MobileDetailScreen {
                 };
 
         if (ready == null && MobileCuratedDiscovery.isCuratedSite(s)) {
+            if (openingBookmark != null) {
+                loadingState.setText("正在当前订阅中匹配《" + listing.title + "》的续播片源…");
+            }
             resolveCuratedFromUserSources(
                     a,
                     listing,
@@ -3931,7 +4004,8 @@ final class MobileDetailScreen {
                     playBtnWrap,
                     loadingState,
                     detailsBody,
-                    present);
+                    present,
+                    null);
         } else if (ready == null) {
             if (openingBookmark != null
                     && s.searchable
@@ -4016,6 +4090,13 @@ final class MobileDetailScreen {
      * Resolves a curated discovery item strictly from the user's own added subscription sources
      * (matching iOS {@code _resolveCuratedFromUserSources}). Never supplies built-in streams.
      */
+    static boolean sameHistoryTitle(String aTitle, String bTitle) {
+        if (aTitle == null || bTitle == null) return false;
+        String ca = HistoryResumeMatcher.cleanSearchTitle(aTitle);
+        String cb = HistoryResumeMatcher.cleanSearchTitle(bTitle);
+        return !ca.isEmpty() && ca.equalsIgnoreCase(cb);
+    }
+
     private static void resolveCuratedFromUserSources(
             final MainActivity a,
             final Cms.Video targetVideo,
@@ -4027,6 +4108,32 @@ final class MobileDetailScreen {
             final TextView loadingState,
             final LinearLayout detailsBody,
             final MainActivity.Done<Cms.Video> present) {
+        resolveCuratedFromUserSources(
+                a,
+                targetVideo,
+                activeSiteRef,
+                siteBadge,
+                sourceTopBtn,
+                syncFavStyle,
+                playBtnWrap,
+                loadingState,
+                detailsBody,
+                present,
+                null);
+    }
+
+    private static void resolveCuratedFromUserSources(
+            final MainActivity a,
+            final Cms.Video targetVideo,
+            final Cms.Site[] activeSiteRef,
+            final TextView siteBadge,
+            final TextView sourceTopBtn,
+            final Runnable syncFavStyle,
+            final LinearLayout playBtnWrap,
+            final TextView loadingState,
+            final LinearLayout detailsBody,
+            final MainActivity.Done<Cms.Video> present,
+            final String excludeSiteKey) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         // Instant 0ms fast-path: return cached or background-prefetched curated match immediately.
         CuratedSourceRace.Match cachedHit =
@@ -4035,6 +4142,8 @@ final class MobileDetailScreen {
                 && cachedHit.site != null
                 && cachedHit.video != null
                 && a.available(cachedHit.site)
+                && !MainActivity.QUARANTINED_FINISH_SITES.contains(cachedHit.site.key)
+                && (excludeSiteKey == null || !excludeSiteKey.equals(cachedHit.site.key))
                 && hasPlayableLines(cachedHit.video)) {
             activeSiteRef[0] = cachedHit.site;
             siteBadge.setText(cachedHit.site.name);
@@ -4048,7 +4157,7 @@ final class MobileDetailScreen {
             return;
         }
 
-        final List<Cms.Site> candidates = collectCuratedSearchCandidates(a);
+        final List<Cms.Site> candidates = collectCuratedSearchCandidates(a, excludeSiteKey);
         if (candidates.isEmpty()) {
             playBtnWrap.removeAllViews();
             Button noSrcPlay = new Button(a);
@@ -4083,18 +4192,24 @@ final class MobileDetailScreen {
                 RequestScope.submit(
                         a.raceCoord,
                         () -> {
-                            CuratedSourceRace.Match match =
-                                    CuratedSourceRace.find(
-                                            searchTargets,
-                                            a.details,
-                                            candidate ->
-                                                    matchPlayable(
-                                                            a,
-                                                            context,
-                                                            candidate,
-                                                            queries,
-                                                            targetVideo),
-                                            9000);
+                            a.beginBackgroundRace();
+                            CuratedSourceRace.Match match;
+                            try {
+                                match =
+                                        CuratedSourceRace.find(
+                                                searchTargets,
+                                                a.details,
+                                                candidate ->
+                                                        matchPlayable(
+                                                                a,
+                                                                context,
+                                                                candidate,
+                                                                queries,
+                                                                targetVideo),
+                                                9000);
+                            } finally {
+                                a.endBackgroundRace();
+                            }
                             if (match != null) {
                                 CuratedSourceRace.putCached(
                                         context.engineEpoch, targetVideo.title, match);
@@ -4161,6 +4276,11 @@ final class MobileDetailScreen {
                     });
 
     private static List<Cms.Site> collectCuratedSearchCandidates(MainActivity a) {
+        return collectCuratedSearchCandidates(a, null);
+    }
+
+    private static List<Cms.Site> collectCuratedSearchCandidates(
+            MainActivity a, String excludeSiteKey) {
         if (a == null || a.config == null || a.config.sites == null) {
             return java.util.Collections.emptyList();
         }
@@ -4172,7 +4292,9 @@ final class MobileDetailScreen {
             if (cand == null
                     || !a.available(cand)
                     || !cand.searchable
-                    || MobileCuratedDiscovery.isCuratedSite(cand)) {
+                    || MobileCuratedDiscovery.isCuratedSite(cand)
+                    || MainActivity.QUARANTINED_FINISH_SITES.contains(cand.key)
+                    || (excludeSiteKey != null && excludeSiteKey.equals(cand.key))) {
                 continue;
             }
             if (SourceController.hasWarmEngine(a, cand)) {
@@ -4236,6 +4358,7 @@ final class MobileDetailScreen {
                                 != null) {
                             return;
                         }
+                        a.beginBackgroundRace();
                         try {
                             CuratedSourceRace.Match hit =
                                     CuratedSourceRace.find(
@@ -4249,6 +4372,8 @@ final class MobileDetailScreen {
                                 CuratedSourceRace.putCached(context.engineEpoch, item.title, hit);
                             }
                         } catch (Throwable ignored) {
+                        } finally {
+                            a.endBackgroundRace();
                         }
                     });
         }
@@ -4271,6 +4396,10 @@ final class MobileDetailScreen {
             throws Exception {
         long t0 = android.os.SystemClock.elapsedRealtime();
         boolean okOutcome = false;
+        String prevExtSite = MainActivity.ACTIVE_EXTENSION_SITE_KEY.get();
+        if (site != null && site.key != null) {
+            MainActivity.ACTIVE_EXTENSION_SITE_KEY.set(site.key);
+        }
         try {
             SourceEngine engine = SourceController.engine(a, site, context);
             Cms.Video best = null;
@@ -4341,6 +4470,11 @@ final class MobileDetailScreen {
             }
             return new CuratedSourceRace.Match(site, detailed, score);
         } finally {
+            if (prevExtSite == null) {
+                MainActivity.ACTIVE_EXTENSION_SITE_KEY.remove();
+            } else {
+                MainActivity.ACTIVE_EXTENSION_SITE_KEY.set(prevExtSite);
+            }
             long elapsed = android.os.SystemClock.elapsedRealtime() - t0;
             CuratedSourceRace.recordOutcome(site != null ? site.key : "", okOutcome, elapsed);
         }

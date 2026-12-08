@@ -919,7 +919,7 @@ final class MobileSettingsScreen {
                         "直播优先高画质与 IPv6",
                         Prefs.LIVE_HIGH_QUALITY,
                         true,
-                        null));
+                        LiveController::clearCatalogCache));
         liveRows.add(
                 coreToggleRow(
                         a,
@@ -929,7 +929,7 @@ final class MobileSettingsScreen {
                         "同名频道多线路合并",
                         Prefs.LIVE_MERGE_SOURCES,
                         true,
-                        null));
+                        LiveController::clearCatalogCache));
         addSection(a, body, "电视直播", null, liveRows);
 
         // Section ③: 聚合搜索

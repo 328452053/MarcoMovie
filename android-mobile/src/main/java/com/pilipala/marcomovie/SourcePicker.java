@@ -3623,6 +3623,7 @@ final class SourcePicker {
 
         final android.widget.EditText input = new android.widget.EditText(a);
         input.setSingleLine(true);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         input.setHint("输入新的订阅名称");
         input.setHintTextColor(p.textTertiary);
         input.setTextColor(p.textPrimary);
@@ -3640,8 +3641,8 @@ final class SourcePicker {
         saveBtn.setGravity(Gravity.CENTER);
         saveBtn.setBackground(a.bg(p.accent, 14));
         MobileMotion.bindPress(saveBtn, 0.96f);
-        saveBtn.setOnClickListener(
-                v -> {
+        final Runnable submitRename =
+                () -> {
                     String nextName = input.getText().toString().trim();
                     if (nextName.isEmpty()) {
                         MobileMotion.shakeInvalid(input);
@@ -3662,6 +3663,16 @@ final class SourcePicker {
                                     a.ui.post(() -> a.toast("重命名失败：" + err.getMessage()));
                                 }
                             });
+                };
+        saveBtn.setOnClickListener(v -> submitRename.run());
+        input.setOnEditorActionListener(
+                (tv, actionId, ev) -> {
+                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                            || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO) {
+                        submitRename.run();
+                        return true;
+                    }
+                    return false;
                 });
         panel.addView(saveBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
         hRef[0] =

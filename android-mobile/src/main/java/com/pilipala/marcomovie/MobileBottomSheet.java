@@ -291,6 +291,7 @@ final class MobileBottomSheet {
             sheetLp.bottomMargin = navInset + a.dp(12);
         }
         backdrop.addView(sheet, sheetLp);
+        bindImeInsets(a, backdrop, sheet, portrait, navInset, winH, a.statusBarHeight());
 
         dlg.setContentView(
                 backdrop,
@@ -298,6 +299,9 @@ final class MobileBottomSheet {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         dlg.show();
         finalizeSheetWindow(dlg, false);
+        if (Build.VERSION.SDK_INT >= 20) {
+            backdrop.requestApplyInsets();
+        }
         animateSheetIn(a, backdrop, sheet, false);
         return new SheetHandle(dlg, subtitleView, actionBtn, dlg::dismissProgrammatically);
     }
@@ -639,6 +643,9 @@ final class MobileBottomSheet {
                             Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         }
         backdrop.addView(sheet, sheetLp);
+        if (!sideMode) {
+            bindImeInsets(a, backdrop, sheet, true, a.navigationBarHeight(), winH, a.statusBarHeight());
+        }
 
         dlg.setContentView(
                 backdrop,
@@ -646,6 +653,9 @@ final class MobileBottomSheet {
                         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         dlg.show();
         finalizeSheetWindow(dlg, sideMode);
+        if (!sideMode && Build.VERSION.SDK_INT >= 20) {
+            backdrop.requestApplyInsets();
+        }
         animateSheetIn(a, backdrop, sheet, sideMode);
         return new SheetHandle(dlg, null, null, dlg::dismissAnimated);
     }
@@ -723,6 +733,92 @@ final class MobileBottomSheet {
         if (decor != null) {
             decor.setTag(DRAWER_TAG);
             decor.setPadding(0, 0, 0, 0);
+        }
+    }
+
+    private interface ImeInsetsApplier {
+        void apply(int imeBottom, int navBottom);
+    }
+
+    /**
+     * Lifts the bottom sheet above the soft keyboard when {@code setDecorFitsSystemWindows(false)}
+     * (API 30+) or edge-to-edge layout flags (API 21–29) prevent automatic window resizing, and
+     * tracks the IME slide animation smoothly frame-by-frame on API 30+.
+     */
+    private static void bindImeInsets(
+            final MainActivity a,
+            final FrameLayout backdrop,
+            final MaxHeightLinearLayout sheet,
+            final boolean portrait,
+            final int baseNavInset,
+            final int winH,
+            final int statusBarH) {
+        if (Build.VERSION.SDK_INT < 21 || backdrop == null || sheet == null) return;
+        final int padL = sheet.getPaddingLeft();
+        final int padT = sheet.getPaddingTop();
+        final int padR = sheet.getPaddingRight();
+        final int baseBottomPad = a.dp(16);
+        final int[] lastIme = {-1};
+        final int[] lastNav = {-1};
+
+        final ImeInsetsApplier applyInsets =
+                (imeBottom, navBottom) -> {
+                    int ime = Math.max(0, imeBottom);
+                    int nav = Math.max(baseNavInset, Math.max(0, navBottom));
+                    if (lastIme[0] == ime && lastNav[0] == nav) return;
+                    lastIme[0] = ime;
+                    lastNav[0] = nav;
+                    backdrop.setPadding(0, 0, 0, ime);
+                    int sheetBottom =
+                            ime > 0
+                                    ? baseBottomPad
+                                    : (portrait ? nav + baseBottomPad : baseBottomPad);
+                    if (sheet.getPaddingBottom() != sheetBottom) {
+                        sheet.setPadding(padL, padT, padR, sheetBottom);
+                    }
+                    int availH = Math.max(a.dp(200), winH - ime);
+                    int cap =
+                            ime > 0
+                                    ? Math.max(a.dp(180), availH - statusBarH - a.dp(16))
+                                    : computeSafeSheetMaxHeightPx(winH, statusBarH, nav);
+                    sheet.setMaxHeightPx(cap);
+                };
+
+        backdrop.setOnApplyWindowInsetsListener(
+                (v, insets) -> {
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        int imeB = insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                        int navB =
+                                insets.getInsets(android.view.WindowInsets.Type.navigationBars())
+                                        .bottom;
+                        applyInsets.apply(imeB, navB);
+                    } else {
+                        int sysB = insets.getSystemWindowInsetBottom();
+                        int imeB = Math.max(0, sysB - baseNavInset);
+                        applyInsets.apply(imeB, baseNavInset);
+                    }
+                    return insets;
+                });
+
+        if (Build.VERSION.SDK_INT >= 30) {
+            backdrop.setWindowInsetsAnimationCallback(
+                    new android.view.WindowInsetsAnimation.Callback(
+                            android.view.WindowInsetsAnimation.Callback
+                                    .DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                        @Override
+                        public android.view.WindowInsets onProgress(
+                                android.view.WindowInsets insets,
+                                java.util.List<android.view.WindowInsetsAnimation> running) {
+                            int imeB =
+                                    insets.getInsets(android.view.WindowInsets.Type.ime()).bottom;
+                            int navB =
+                                    insets.getInsets(
+                                                    android.view.WindowInsets.Type.navigationBars())
+                                            .bottom;
+                            applyInsets.apply(imeB, navB);
+                            return insets;
+                        }
+                    });
         }
     }
 
@@ -972,7 +1068,7 @@ final class MobileBottomSheet {
      * dismiss with {@link MobileMotion#rubberBand} overpull and {@link MotionSpring} settle.
      */
     static final class MaxHeightLinearLayout extends LinearLayout {
-        private final int maxHeightPx;
+        private int maxHeightPx;
         private final int minScrollBodyPx;
         private MaxHeightScrollView scrollBody;
 
@@ -994,6 +1090,13 @@ final class MobileBottomSheet {
             this.maxHeightPx = maxHeightPx;
             this.minScrollBodyPx = minScrollBodyPx;
             this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
+        }
+
+        void setMaxHeightPx(int maxHeightPx) {
+            if (this.maxHeightPx != maxHeightPx) {
+                this.maxHeightPx = maxHeightPx;
+                requestLayout();
+            }
         }
 
         void setScrollBody(MaxHeightScrollView body) {

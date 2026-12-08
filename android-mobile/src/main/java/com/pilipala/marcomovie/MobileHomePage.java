@@ -802,103 +802,108 @@ final class MobileHomePage {
     }
 
     private static final class BrandHeaderViews {
-        final LinearLayout root;
-        final TextView title;
+        final ImageView logo;
 
-        BrandHeaderViews(LinearLayout root, TextView title) {
-            this.root = root;
-            this.title = title;
+        BrandHeaderViews(ImageView logo) {
+            this.logo = logo;
         }
 
-        void applyLightInk(boolean lightInk, MobileTheme.Palette p) {
-            if (lightInk) {
-                title.setTextColor(0xF7FFFFFF);
-                title.setShadowLayer(4f, 0f, 1.5f, 0x7A000000);
-            } else {
-                title.setTextColor(p.textPrimary);
-                title.setShadowLayer(0f, 0f, 0f, 0);
-            }
+        void applyLightInk(boolean lightInk) {
+            logo.setImageResource(brandArtwork(lightInk));
+        }
+    }
+
+    private static final class HeaderActionPill {
+        final LinearLayout root;
+        final MobileIcons.IconView icon;
+        final TextView label;
+        final int normalIconColor;
+        final int heroIconColor;
+
+        HeaderActionPill(
+                LinearLayout root,
+                MobileIcons.IconView icon,
+                TextView label,
+                int normalIconColor,
+                int heroIconColor) {
+            this.root = root;
+            this.icon = icon;
+            this.label = label;
+            this.normalIconColor = normalIconColor;
+            this.heroIconColor = heroIconColor;
+        }
+
+        void applyPolarity(MainActivity a, boolean glassMode, MobileTheme.Palette p) {
+            styleHeaderButtonBg(a, root, glassMode, p);
+            UiCompat.setElevation(root, 0f);
+            icon.setTint(glassMode ? heroIconColor : normalIconColor);
+            label.setTextColor(glassMode ? 0xF5FFFFFF : p.textPrimary);
         }
     }
 
     /**
-     * Builds the iOS-aligned larger left brand lockup ({@code logo_mark} + crisp native two-tone
-     * {@code Marco Movie} wordmark + optional private-space exit pill). Tapping the logo counts 5
-     * consecutive taps to enter/exit Privacy Space (never opens source switching).
+     * Builds the pure-display official horizontal brand lockup ({@code brand_horizontal_for_dark} /
+     * {@code brand_horizontal_for_light}). Intentionally has zero button chrome, zero background,
+     * zero press animation, zero click sound, and zero haptic feedback—5 rapid taps act purely as a
+     * silent hidden trigger for Privacy Space.
      */
-    private static BrandHeaderViews buildIosBrandHeader(
-            final MainActivity a, boolean lightInk) {
-        final MobileTheme.Palette p = MobileTheme.of(a);
-        boolean tablet = MobileRootShell.isTabletOrFoldable(a);
-        LinearLayout row = a.row();
-        row.setTag("home-brand");
-        row.setContentDescription("Marco Movie");
-        row.setGravity(Gravity.CENTER_VERTICAL);
-
-        int iconDp = tablet ? 40 : 36;
-        ImageView icon = new ImageView(a);
-        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        icon.setImageResource(R.drawable.logo_mark);
-        icon.setBackground(a.bg(0x20FFFFFF, 9));
-        if (android.os.Build.VERSION.SDK_INT >= 21) {
-            icon.setClipToOutline(true);
-            UiCompat.setElevation(icon, a.dp(2f));
-        }
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(a.dp(iconDp), a.dp(iconDp));
-        icLp.rightMargin = a.dp(9);
-        row.addView(icon, icLp);
-
-        android.text.SpannableString labelText = new android.text.SpannableString("Marco Movie");
-        labelText.setSpan(
-                new android.text.style.StyleSpan(Typeface.BOLD),
-                0,
-                5,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        TextView wordmark = new TextView(a);
-        wordmark.setText(labelText);
-        wordmark.setTextSize(tablet ? 18.5f : 17f);
-        wordmark.setSingleLine(true);
-        wordmark.setIncludeFontPadding(false);
-        if (android.os.Build.VERSION.SDK_INT >= 21) {
-            wordmark.setLetterSpacing(-0.02f);
-        }
-        row.addView(wordmark, new LinearLayout.LayoutParams(-2, -2));
-
-        MobileMotion.bindPress(row, 0.96f);
-        row.setOnClickListener(
-                v -> {
-                    try {
-                        v.performHapticFeedback(
-                                android.view.HapticFeedbackConstants.CLOCK_TICK);
-                    } catch (Throwable ignored) {
-                    }
-                    PrivacySpace.logoTap(a);
-                });
-
-        BrandHeaderViews views = new BrandHeaderViews(row, wordmark);
-        views.applyLightInk(lightInk, p);
-        return views;
+    private static BrandHeaderViews buildIosBrandHeader(final MainActivity a, boolean lightInk) {
+        ImageView logo = new ImageView(a);
+        logo.setTag("home-brand");
+        logo.setContentDescription("Marco Movie");
+        logo.setScaleType(ImageView.ScaleType.FIT_START);
+        logo.setImageResource(brandArtwork(lightInk));
+        logo.setBackground(null);
+        logo.setSoundEffectsEnabled(false);
+        logo.setHapticFeedbackEnabled(false);
+        UiCompat.setElevation(logo, 0f);
+        logo.setOnClickListener(v -> PrivacySpace.logoTap(a));
+        return new BrandHeaderViews(logo);
     }
 
-    private static FrameLayout buildHeaderCircleBtn(
+    private static int computeBrandLogoWidthPx(MainActivity a) {
+        if (MobileRootShell.isTabletOrFoldable(a)) {
+            return a.dp(193);
+        }
+        int avail = a.windowWidth() - a.dp(222);
+        return Math.min(a.dp(168), Math.max(a.dp(132), avail));
+    }
+
+    private static HeaderActionPill buildHeaderActionPill(
             MainActivity a,
-            String tag,
+            String rootTag,
+            String labelTag,
             String contentDesc,
             int iconId,
-            int iconColor,
+            String title,
+            int normalIconColor,
+            int heroIconColor,
             boolean glassMode,
             MobileTheme.Palette p,
             Runnable onClick) {
-        FrameLayout btn = new FrameLayout(a);
-        btn.setTag(tag);
-        btn.setContentDescription(contentDesc);
-        styleHeaderButtonBg(a, btn, glassMode, p);
-        MobileIcons.IconView ic = MobileIcons.create(a, iconId, 16f, iconColor);
-        ic.setTag("hdr-icon");
-        btn.addView(ic, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
-        MobileMotion.bindPress(btn, 0.92f);
-        btn.setOnClickListener(v -> onClick.run());
-        return btn;
+        LinearLayout pill = a.row();
+        if (rootTag != null) pill.setTag(rootTag);
+        pill.setContentDescription(contentDesc);
+        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setPadding(a.dp(8.5f), 0, a.dp(8.5f), 0);
+        styleHeaderButtonBg(a, pill, glassMode, p);
+
+        MobileIcons.IconView ic =
+                MobileIcons.create(a, iconId, 12f, glassMode ? heroIconColor : normalIconColor);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(a.dp(12), a.dp(12));
+        icLp.rightMargin = a.dp(3.5f);
+        pill.addView(ic, icLp);
+
+        TextView lbl = a.text(title, 11.5f, glassMode ? 0xF5FFFFFF : p.textPrimary);
+        if (labelTag != null) lbl.setTag(labelTag);
+        lbl.setTypeface(null, Typeface.BOLD);
+        lbl.setSingleLine(true);
+        lbl.setIncludeFontPadding(false);
+        pill.addView(lbl, new LinearLayout.LayoutParams(-2, -2));
+
+        MobileMotion.bindPress(pill, 0.94f);
+        pill.setOnClickListener(v -> onClick.run());
+        return new HeaderActionPill(pill, ic, lbl, normalIconColor, heroIconColor);
     }
 
     private static void styleHeaderButtonBg(
@@ -908,14 +913,6 @@ final class MobileHomePage {
                 MobileTheme.hairlinePx(a),
                 glassMode ? 0x33FFFFFF : (p.isDark ? 0x1EFFFFFF : 0x12000000));
         view.setBackground(bg);
-    }
-
-    private static void updateCircleIconTint(FrameLayout btn, int tintColor) {
-        if (btn == null) return;
-        View ic = btn.findViewWithTag("hdr-icon");
-        if (ic instanceof MobileIcons.IconView) {
-            ((MobileIcons.IconView) ic).setTint(tintColor);
-        }
     }
 
     private static void renderSourceHome(
@@ -1047,7 +1044,7 @@ final class MobileHomePage {
         categoryBarWrap.addView(filterBtn, new LinearLayout.LayoutParams(-2, -2));
         body.addView(categoryBarWrap, new LinearLayout.LayoutParams(-1, -2));
 
-        // 2. Floating iOS-style Top Brand Header (Larger Marco Movie logo + 3-button cluster)
+        // 2. Floating iOS-style Top Brand Header (Pure display brand artwork + 3 compact pills)
         final LinearLayout floatingTopBar = a.vertical();
         floatingTopBar.setPadding(a.dp(16), a.statusBarHeight() + a.dp(6), a.dp(16), a.dp(10));
         page.addView(floatingTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
@@ -1056,9 +1053,11 @@ final class MobileHomePage {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         final BrandHeaderViews brandHeader = buildIosBrandHeader(a, p.isDark);
-        LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(-2, -2);
+        final int logoH = a.dp(MobileRootShell.isTabletOrFoldable(a) ? 42 : 38);
+        LinearLayout.LayoutParams brandLp =
+                new LinearLayout.LayoutParams(computeBrandLogoWidthPx(a), logoH);
         brandLp.rightMargin = a.dp(6);
-        topRow.addView(brandHeader.root, brandLp);
+        topRow.addView(brandHeader.logo, brandLp);
 
         if (a.privateMode) {
             TextView exitPriv = a.text("隐私 · 退出", 11f, 0xFFFF8A80);
@@ -1077,98 +1076,65 @@ final class MobileHomePage {
         final boolean hasMultiDepots =
                 a.config != null && a.config.depots != null && a.config.depots.length() > 1;
         final boolean hasDriveLoggedIn = NetdiskStore.loggedInCount(a) > 0;
+        final int heroAccent = 0xFF5AC8FA;
 
-        // Right Button 1 (iOS 3-button design): Multi-depot / Subscriptions management
-        final FrameLayout depotBtn =
-                buildHeaderCircleBtn(
+        // Right Button 1 (iOS 3-button design): Multi-depot / Subscriptions ("多仓")
+        final HeaderActionPill depotPill =
+                buildHeaderActionPill(
                         a,
                         "home-depot-btn",
+                        null,
                         "多仓与订阅管理",
                         MobileIcons.IC_FOLDER,
-                        p.textPrimary,
+                        "多仓",
+                        p.accent,
+                        heroAccent,
                         false,
                         p,
                         () -> SourcePicker.showMobileDepotCardsSheet(a, hasMultiDepots ? 0 : 1));
-        LinearLayout.LayoutParams dBtnLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
-        dBtnLp.rightMargin = a.dp(6);
-        topRow.addView(depotBtn, dBtnLp);
+        LinearLayout.LayoutParams dBtnLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+        dBtnLp.rightMargin = a.dp(5);
+        topRow.addView(depotPill.root, dBtnLp);
 
-        // Right Button 2: Source switcher frosted capsule
-        final LinearLayout srcPill = a.row();
-        srcPill.setGravity(Gravity.CENTER_VERTICAL);
-        srcPill.setPadding(a.dp(10), 0, a.dp(8), 0);
-        styleHeaderButtonBg(a, srcPill, false, p);
-
-        final MobileIcons.IconView srcIcon =
-                MobileIcons.create(
+        // Right Button 2: Compact fixed-label source switcher ("换源", never displays line name)
+        final HeaderActionPill srcPill =
+                buildHeaderActionPill(
                         a,
+                        null,
+                        "source-switcher",
+                        "换源",
                         a.privateMode ? MobileIcons.IC_PRIVACY : MobileIcons.IC_SWITCH_SOURCE,
-                        13.5f,
-                        p.accent);
-        LinearLayout.LayoutParams siLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
-        siLp.rightMargin = a.dp(5);
-        srcPill.addView(srcIcon, siLp);
+                        "换源",
+                        a.privateMode ? 0xFFFFD60A : p.textPrimary,
+                        a.privateMode ? 0xFFFFD60A : 0xF5FFFFFF,
+                        false,
+                        p,
+                        shell::showQuickSourceAndModeSheet);
+        LinearLayout.LayoutParams sPillLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+        sPillLp.rightMargin = a.dp(5);
+        topRow.addView(srcPill.root, sPillLp);
 
-        final TextView srcLabel = a.text(site.name, 12.5f, p.textPrimary);
-        srcLabel.setTag("source-switcher");
-        srcLabel.setTypeface(null, Typeface.BOLD);
-        srcLabel.setSingleLine(true);
-        srcLabel.setEllipsize(TextUtils.TruncateAt.END);
-        int maxSrcPx =
-                computeMaxSourceLabelWidthPx(
-                        a.windowWidth(),
-                        a.dp(156),
-                        a.dp(84),
-                        a.dp(58),
-                        a.dp(120));
-        srcLabel.setMaxWidth(maxSrcPx);
-        srcPill.addView(srcLabel);
-
-        final MobileIcons.IconView srcChevron =
-                MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 11.5f, p.textTertiary);
-        LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(a.dp(11.5f), a.dp(11.5f));
-        chLp.leftMargin = a.dp(3.5f);
-        srcPill.addView(srcChevron, chLp);
-
-        MobileMotion.bindPress(srcPill, 0.94f);
-        srcPill.setOnClickListener(v -> shell.showQuickSourceAndModeSheet());
-        LinearLayout.LayoutParams sPillLp = new LinearLayout.LayoutParams(-2, a.dp(36));
-        sPillLp.rightMargin = a.dp(6);
-        topRow.addView(srcPill, sPillLp);
-
-        // Right Button 3 (iOS 3-button design): Config Center / Netdisk Accounts
-        final FrameLayout configCenterBtn =
-                buildHeaderCircleBtn(
+        // Right Button 3 (iOS 3-button design): Config Center / Netdisk ("配置")
+        final HeaderActionPill configPill =
+                buildHeaderActionPill(
                         a,
                         "home-config-center-btn",
+                        null,
                         "云盘与配置中心",
                         MobileIcons.IC_NETDISK,
+                        "配置",
                         hasDriveLoggedIn ? 0xFF34C759 : p.accent,
+                        hasDriveLoggedIn ? 0xFF34C759 : heroAccent,
                         false,
                         p,
                         () -> AccountPanel.show(a));
-        topRow.addView(configCenterBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
+        topRow.addView(configPill.root, new LinearLayout.LayoutParams(-2, a.dp(34)));
 
-        topRow.addOnLayoutChangeListener(
-                (v, left, top, right, bottom, ol, ot, or, ob) -> {
-                    int rowW = right - left;
-                    if (rowW <= 0) return;
-                    int nextMax =
-                            computeMaxSourceLabelWidthPx(
-                                    rowW,
-                                    brandHeader.root.getWidth(),
-                                    a.dp(84),
-                                    a.dp(58),
-                                    a.dp(120));
-                    if (srcLabel.getMaxWidth() != nextMax) {
-                        srcLabel.setMaxWidth(nextMax);
-                    }
-                });
         floatingTopBar.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
 
         // Scroll-reactive iOS header & status bar polarity state machine:
         // When the full-bleed Hero is active, floatingTopBar rides upward smoothly with the Hero
-        // (matching iOS adaptive_shell) so Marco Movie & source pill never collide with the Hero
+        // (matching iOS adaptive_shell) so Marco Movie & header pills never collide with the Hero
         // title or scrolled poster rows; statusBarVeil fades in cleanly as Hero leaves viewport.
         final boolean[] heroVisibleFlag = {false};
         final Boolean[] lastOverHeroState = {null};
@@ -1206,32 +1172,18 @@ final class MobileHomePage {
                     }
                     lastOverHeroState[0] = overHero;
                     floatingTopBar.setBackground(null);
-                    brandHeader.applyLightInk(overHero || p.isDark, p);
+                    brandHeader.applyLightInk(overHero || p.isDark);
                     if (overHero) {
                         a.applyMobileSystemBars(false, true);
-                        styleHeaderButtonBg(a, srcPill, true, p);
-                        UiCompat.setElevation(srcPill, 0f);
-                        srcIcon.setTint(0xEBFFFFFF);
-                        srcLabel.setTextColor(0xF5FFFFFF);
-                        srcChevron.setTint(0xBAFFFFFF);
-                        styleHeaderButtonBg(a, depotBtn, true, p);
-                        updateCircleIconTint(depotBtn, 0xEBFFFFFF);
-                        styleHeaderButtonBg(a, configCenterBtn, true, p);
-                        updateCircleIconTint(
-                                configCenterBtn, hasDriveLoggedIn ? 0xFF34C759 : 0xEBFFFFFF);
+                        depotPill.applyPolarity(a, true, p);
+                        srcPill.applyPolarity(a, true, p);
+                        configPill.applyPolarity(a, true, p);
                     } else {
                         a.applyMobileSystemBars(false, false);
                         if (!hasHero) {
-                            styleHeaderButtonBg(a, srcPill, false, p);
-                            UiCompat.setElevation(srcPill, 0f);
-                            srcIcon.setTint(p.accent);
-                            srcLabel.setTextColor(p.textPrimary);
-                            srcChevron.setTint(p.textTertiary);
-                            styleHeaderButtonBg(a, depotBtn, false, p);
-                            updateCircleIconTint(depotBtn, p.textPrimary);
-                            styleHeaderButtonBg(a, configCenterBtn, false, p);
-                            updateCircleIconTint(
-                                    configCenterBtn, hasDriveLoggedIn ? 0xFF34C759 : p.accent);
+                            depotPill.applyPolarity(a, false, p);
+                            srcPill.applyPolarity(a, false, p);
+                            configPill.applyPolarity(a, false, p);
                         }
                     }
                 };
@@ -3748,7 +3700,7 @@ final class MobileHomePage {
             body.addView(buildAllSectionsHiddenCard(shell), new LinearLayout.LayoutParams(-1, -2));
         }
 
-        // Floating iOS-style Top Brand Header (Larger Marco Movie logo + 3-button cluster)
+        // Floating iOS-style Top Brand Header (Pure display brand artwork + 3 compact pills)
         final LinearLayout floatingTopBar = a.vertical();
         floatingTopBar.setPadding(a.dp(16), a.statusBarHeight() + a.dp(6), a.dp(16), a.dp(10));
         page.addView(floatingTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
@@ -3757,9 +3709,11 @@ final class MobileHomePage {
         topRow.setGravity(Gravity.CENTER_VERTICAL);
 
         final BrandHeaderViews brandHeader = buildIosBrandHeader(a, showHero || p.isDark);
-        LinearLayout.LayoutParams tbLp = new LinearLayout.LayoutParams(-2, -2);
+        final int logoH = a.dp(MobileRootShell.isTabletOrFoldable(a) ? 42 : 38);
+        LinearLayout.LayoutParams tbLp =
+                new LinearLayout.LayoutParams(computeBrandLogoWidthPx(a), logoH);
         tbLp.rightMargin = a.dp(6);
-        topRow.addView(brandHeader.root, tbLp);
+        topRow.addView(brandHeader.logo, tbLp);
 
         if (a.privateMode) {
             TextView exitPriv = a.text("隐私 · 退出", 11f, 0xFFFF8A80);
@@ -3776,57 +3730,59 @@ final class MobileHomePage {
         topRow.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
 
         final boolean hasDriveLoggedIn = NetdiskStore.loggedInCount(a) > 0;
+        final int heroAccent = 0xFF5AC8FA;
 
-        // Right Button 1: Subscriptions / Depots
-        final FrameLayout depotBtn =
-                buildHeaderCircleBtn(
+        // Right Button 1: Multi-depot / Subscriptions ("多仓")
+        final HeaderActionPill depotPill =
+                buildHeaderActionPill(
                         a,
                         "home-depot-btn",
+                        null,
                         "多仓与订阅管理",
                         MobileIcons.IC_FOLDER,
-                        showHero ? 0xEBFFFFFF : p.textPrimary,
+                        "多仓",
+                        p.accent,
+                        heroAccent,
                         showHero,
                         p,
                         () -> SourcePicker.showMobileDepotCardsSheet(a, 1));
-        LinearLayout.LayoutParams dBtnLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
-        dBtnLp.rightMargin = a.dp(6);
-        topRow.addView(depotBtn, dBtnLp);
+        LinearLayout.LayoutParams dBtnLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+        dBtnLp.rightMargin = a.dp(5);
+        topRow.addView(depotPill.root, dBtnLp);
 
-        // Right Button 2: Import source capsule
-        final LinearLayout importPill = a.row();
-        importPill.setGravity(Gravity.CENTER_VERTICAL);
-        importPill.setPadding(a.dp(10), 0, a.dp(10), 0);
-        styleHeaderButtonBg(a, importPill, showHero, p);
+        // Right Button 2: Import / Switch source ("换源")
+        final HeaderActionPill importPill =
+                buildHeaderActionPill(
+                        a,
+                        null,
+                        "source-switcher",
+                        "换源",
+                        MobileIcons.IC_PLUS,
+                        "换源",
+                        p.textPrimary,
+                        0xF5FFFFFF,
+                        showHero,
+                        p,
+                        () -> UiWidgets.showMobileImportDialog(a));
+        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+        ipLp.rightMargin = a.dp(5);
+        topRow.addView(importPill.root, ipLp);
 
-        final MobileIcons.IconView plusIcon =
-                MobileIcons.create(a, MobileIcons.IC_PLUS, 13.5f, showHero ? 0xEBFFFFFF : p.accent);
-        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
-        spLp.rightMargin = a.dp(5);
-        importPill.addView(plusIcon, spLp);
-
-        final TextView modeLbl = a.text("导入片源", 12.5f, showHero ? 0xF5FFFFFF : p.textPrimary);
-        modeLbl.setTag("source-switcher");
-        modeLbl.setTypeface(null, Typeface.BOLD);
-        importPill.addView(modeLbl);
-
-        MobileMotion.bindPress(importPill, 0.94f);
-        importPill.setOnClickListener(v -> UiWidgets.showMobileImportDialog(a));
-        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(-2, a.dp(36));
-        ipLp.rightMargin = a.dp(6);
-        topRow.addView(importPill, ipLp);
-
-        // Right Button 3: Config Center / Netdisk Accounts
-        final FrameLayout configCenterBtn =
-                buildHeaderCircleBtn(
+        // Right Button 3: Config Center / Netdisk ("配置")
+        final HeaderActionPill configPill =
+                buildHeaderActionPill(
                         a,
                         "home-config-center-btn",
+                        null,
                         "云盘与配置中心",
                         MobileIcons.IC_NETDISK,
-                        hasDriveLoggedIn ? 0xFF34C759 : (showHero ? 0xEBFFFFFF : p.accent),
+                        "配置",
+                        hasDriveLoggedIn ? 0xFF34C759 : p.accent,
+                        hasDriveLoggedIn ? 0xFF34C759 : heroAccent,
                         showHero,
                         p,
                         () -> AccountPanel.show(a));
-        topRow.addView(configCenterBtn, new LinearLayout.LayoutParams(a.dp(36), a.dp(36)));
+        topRow.addView(configPill.root, new LinearLayout.LayoutParams(-2, a.dp(34)));
         floatingTopBar.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
 
         final Boolean[] lastOverHeroState = {null};
@@ -3862,16 +3818,10 @@ final class MobileHomePage {
                     boolean overHero = scrollY < Math.round(curHeroH * 0.44f);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) return;
                     lastOverHeroState[0] = overHero;
-                    brandHeader.applyLightInk(overHero || p.isDark, p);
-                    styleHeaderButtonBg(a, depotBtn, overHero, p);
-                    updateCircleIconTint(depotBtn, overHero ? 0xEBFFFFFF : p.textPrimary);
-                    styleHeaderButtonBg(a, importPill, overHero, p);
-                    plusIcon.setTint(overHero ? 0xEBFFFFFF : p.accent);
-                    modeLbl.setTextColor(overHero ? 0xF5FFFFFF : p.textPrimary);
-                    styleHeaderButtonBg(a, configCenterBtn, overHero, p);
-                    updateCircleIconTint(
-                            configCenterBtn,
-                            hasDriveLoggedIn ? 0xFF34C759 : (overHero ? 0xEBFFFFFF : p.accent));
+                    brandHeader.applyLightInk(overHero || p.isDark);
+                    depotPill.applyPolarity(a, overHero, p);
+                    importPill.applyPolarity(a, overHero, p);
+                    configPill.applyPolarity(a, overHero, p);
                     a.applyMobileSystemBars(false, overHero);
                 };
         syncPolarity.run();
