@@ -1314,7 +1314,11 @@ public final class RootNavigationCoordinator: UIViewController,
 
             topBar.isHidden = false
             topBar.isCompactDuoLayout = false
-            let maxW = max(240.0, min(440.0, max(boundsW - 32.0, 240.0)))
+            let isPortraitCompactPad = boundsW >= 700.0 && boundsW < 980.0
+            topBar.isCompactPortraitPadLayout = isPortraitCompactPad
+            let maxW = isPortraitCompactPad
+                ? max(240.0, min(320.0, max(boundsW - 32.0, 240.0)))
+                : max(240.0, min(440.0, max(boundsW - 32.0, 240.0)))
             padTopBarHeightConstraint?.constant = MarcoPadTopTabBarView.standardHeight
             padTopBarMaxWidthConstraint?.constant = maxW
             padTopBarCenterXConstraint?.constant = max(boundsW * 0.5, maxW * 0.5 + 8.0)

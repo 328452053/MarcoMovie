@@ -1845,6 +1845,11 @@ public enum DuoPostureLayoutMath {
 
     /// Computes whether the Home floating header (`MarcoMovie` left + `[多仓][源管理][配置]` right) fits on a single row
     /// alongside the centered top floating capsule or drops cleanly onto a second row below the capsule.
+    ///
+    /// On iPad Portrait (`700pt..979pt`, covering iPad mini 744pt through iPad Pro 13" 1032pt),
+    /// `MarcoPadTopTabBarView` switches into its compact portrait dock (`~316pt` total width while keeping
+    /// standard `46pt` height & `4pt` concentric inset), allowing Logo, Center Dock, and Right Pills
+    /// to sit on ONE single level top row (`齐平`). Narrow Split View windows (`< 700pt`) fall back to row 2.
     public static func homeHeaderLayout(
         isPad: Bool,
         effectiveWidth: Double,
@@ -1858,15 +1863,40 @@ public enum DuoPostureLayoutMath {
         guard isPad else {
             return (isSingleRow: true, topFromPhysicalEdge: max(clearance, 6.0))
         }
-        let capsuleW = max(0.0, padCapsuleMaxWidth.isFinite ? padCapsuleMaxWidth : 440.0)
-        let leftW = max(0.0, estimatedLeftWidth.isFinite ? estimatedLeftWidth : 152.0)
+        let isPortraitCompactPad = w >= 700.0 && w < 980.0
+        let capsuleW: Double = {
+            let base = max(0.0, padCapsuleMaxWidth.isFinite ? padCapsuleMaxWidth : 440.0)
+            return isPortraitCompactPad ? min(base, 316.0) : base
+        }()
+        let leftW: Double = {
+            let base = max(0.0, estimatedLeftWidth.isFinite ? estimatedLeftWidth : 152.0)
+            return isPortraitCompactPad ? min(base, 138.0) : base
+        }()
         let rightW = max(0.0, estimatedRightWidth.isFinite ? estimatedRightWidth : 186.0)
         let sideClearance = (w - capsuleW) * 0.5
-        let minRequiredSide = max(leftW, rightW) + 28.0
-        if w >= 980.0 && sideClearance >= minRequiredSide {
-            return (isSingleRow: true, topFromPhysicalEdge: clearance + 10.0)
+        let edgePad: Double = isPortraitCompactPad ? 14.0 : 28.0
+        let minRequiredSide = max(leftW, rightW) + edgePad
+        if (w >= 980.0 && sideClearance >= minRequiredSide)
+            || (isPortraitCompactPad && sideClearance >= minRequiredSide)
+        {
+            // Align top offset so 40pt/36pt brand logo and 34pt right pills share the same centerY
+            // as MarcoPadTopTabBarView (dockTop = clearance + 8, height = 46 -> centerY = clearance + 31).
+            return (isSingleRow: true, topFromPhysicalEdge: clearance + 11.0)
         }
         return (isSingleRow: false, topFromPhysicalEdge: clearance + 58.0)
+    }
+
+    /// Computes exact physical-top Y offset so a header view of `itemHeight` shares the exact vertical
+    /// midline (`centerY`) with the centered iPad top dock (`dockTop + dockHeight * 0.5`).
+    public static func padHeaderAlignedTopOffset(
+        dockTop: Double,
+        dockHeight: Double = 46.0,
+        itemHeight: Double
+    ) -> Double {
+        let dTop = max(0.0, dockTop.isFinite ? dockTop : 0.0)
+        let dH = max(24.0, dockHeight.isFinite ? dockHeight : 46.0)
+        let iH = max(16.0, itemHeight.isFinite ? itemHeight : 34.0)
+        return max(4.0, (dTop + dH * 0.5 - iH * 0.5).rounded())
     }
 
     /// Responsive column count for the Home curated widescreen topic bento shelf (`光影风向标`).
@@ -1888,6 +1918,243 @@ public enum DuoPostureLayoutMath {
             return min(max(w / 4.25, 236.0), 276.0)
         }
         return min(max(w / 3.25, 220.0), 260.0)
+    }
+
+    // MARK: - iPad Curated Section Full-Row Adaptive Metrics
+
+    public struct PadCuratedGridMetrics: Equatable, Sendable {
+        public let columns: Int
+        public let cardWidth: Double
+        public let cardHeight: Double
+        public let interItemSpacing: Double
+        public let interRowSpacing: Double
+        public let isHorizontalScroll: Bool
+
+        public init(
+            columns: Int,
+            cardWidth: Double,
+            cardHeight: Double,
+            interItemSpacing: Double,
+            interRowSpacing: Double,
+            isHorizontalScroll: Bool
+        ) {
+            self.columns = columns
+            self.cardWidth = cardWidth
+            self.cardHeight = cardHeight
+            self.interItemSpacing = interItemSpacing
+            self.interRowSpacing = interRowSpacing
+            self.isHorizontalScroll = isHorizontalScroll
+        }
+    }
+
+    /// Adaptive full-row layout metrics for iPad `口碑严选` & `制片厂画廊` (`CuratedEditorialCardCell`).
+    /// - 1..3 items (e.g. `制片厂画廊` 3 cards): ALWAYS 1 single full-width row filling 100% of `usableWidth`
+    ///   in BOTH Landscape and Portrait (zero premature wrapping!).
+    /// - 4 items (e.g. `口碑严选` 4 cards): 4-col single full-width row in Landscape (`usableWidth >= 900`),
+    ///   2×2 full-width grid in Portrait (`usableWidth < 900`).
+    /// - 5+ items: 4-col rows in Landscape, 2-col rows in Portrait.
+    public static func padEditorialOrStudioMetrics(
+        usableWidth: Double,
+        itemCount: Int
+    ) -> PadCuratedGridMetrics {
+        let w = max(320.0, usableWidth.isFinite ? usableWidth : 768.0)
+        let count = max(1, itemCount)
+        let spacing: Double = w >= 900.0 ? 14.0 : 12.0
+        let cols: Int
+        if count <= 3 {
+            cols = count
+        } else if w >= 900.0 {
+            cols = min(count, 4)
+        } else {
+            cols = 2
+        }
+        let cardW = floor((w - spacing * Double(cols - 1)) / Double(cols))
+        let cardH: Double = cardW >= 300.0 ? 132.0 : 126.0
+        return PadCuratedGridMetrics(
+            columns: cols,
+            cardWidth: cardW,
+            cardHeight: cardH,
+            interItemSpacing: spacing,
+            interRowSpacing: spacing,
+            isHorizontalScroll: false
+        )
+    }
+
+    /// Adaptive full-row layout metrics for iPad `精选海报墙` (`CuratedMosaicCardCell`).
+    /// 3-item mosaic always fills 100% of ONE single row in both Landscape and Portrait.
+    public static func padMosaicMetrics(
+        usableWidth: Double,
+        itemCount: Int
+    ) -> PadCuratedGridMetrics {
+        let w = max(320.0, usableWidth.isFinite ? usableWidth : 768.0)
+        let count = max(1, itemCount)
+        let spacing: Double = w >= 900.0 ? 14.0 : 12.0
+        let cols = min(count, 3)
+        let cardW = floor((w - spacing * Double(cols - 1)) / Double(cols))
+        let cardH = min(max((cardW * 0.56).rounded(), 176.0), 214.0)
+        return PadCuratedGridMetrics(
+            columns: cols,
+            cardWidth: cardW,
+            cardHeight: cardH,
+            interItemSpacing: spacing,
+            interRowSpacing: spacing,
+            isHorizontalScroll: false
+        )
+    }
+
+    /// Adaptive full-row layout metrics for iPad `心情胶囊` (`CuratedMoodCardCell`).
+    /// Landscape fits up to 6 equal-width cards in 1 full row; Portrait uses a clean 3×2 full-width grid.
+    public static func padMoodCapsuleMetrics(
+        usableWidth: Double,
+        itemCount: Int
+    ) -> PadCuratedGridMetrics {
+        let w = max(320.0, usableWidth.isFinite ? usableWidth : 768.0)
+        let count = max(1, itemCount)
+        let spacing: Double = w >= 900.0 ? 12.0 : 10.0
+        let cols: Int
+        if count <= 3 {
+            cols = count
+        } else if w >= 920.0 {
+            cols = min(count, 6)
+        } else {
+            cols = min(count, 3)
+        }
+        let cardW = floor((w - spacing * Double(cols - 1)) / Double(cols))
+        let cardH: Double = w >= 920.0 ? 84.0 : 80.0
+        return PadCuratedGridMetrics(
+            columns: cols,
+            cardWidth: cardW,
+            cardHeight: cardH,
+            interItemSpacing: spacing,
+            interRowSpacing: spacing,
+            isHorizontalScroll: false
+        )
+    }
+
+    /// Adaptive single-row horizontal shelf metrics for iPad `热播剧影榜` (`CuratedHotPosterCell`)
+    /// so TOP 1, 2, 3, 4... flow naturally left-to-right and fill exact columns across the viewport.
+    public static func padHotStreamMetrics(
+        usableWidth: Double,
+        isLandscape: Bool
+    ) -> PadCuratedGridMetrics {
+        let w = max(320.0, usableWidth.isFinite ? usableWidth : 768.0)
+        let spacing: Double = isLandscape ? 14.0 : 12.0
+        let visibleCols: Int = {
+            if isLandscape {
+                return w >= 1180.0 ? 6 : 5
+            }
+            return w >= 780.0 ? 4 : 3
+        }()
+        let cardW = floor((w - spacing * Double(visibleCols - 1)) / Double(visibleCols))
+        let cardH = (cardW * 1.5).rounded() + 74.0
+        return PadCuratedGridMetrics(
+            columns: visibleCols,
+            cardWidth: cardW,
+            cardHeight: cardH,
+            interItemSpacing: spacing,
+            interRowSpacing: spacing,
+            isHorizontalScroll: true
+        )
+    }
+
+    // MARK: - iPad Video Detail Tailored Landscape & Portrait Layout Math
+
+    public struct PadDetailEpisodeLayoutMetrics: Equatable, Sendable {
+        public let columns: Int
+        public let cardWidth: Double
+        public let cardHeight: Double
+        public let stillHeight: Double
+        public let interItemSpacing: Double
+        public let isSingleMovieCard: Bool
+
+        public init(
+            columns: Int,
+            cardWidth: Double,
+            cardHeight: Double,
+            stillHeight: Double,
+            interItemSpacing: Double,
+            isSingleMovieCard: Bool
+        ) {
+            self.columns = columns
+            self.cardWidth = cardWidth
+            self.cardHeight = cardHeight
+            self.stillHeight = stillHeight
+            self.interItemSpacing = interItemSpacing
+            self.isSingleMovieCard = isSingleMovieCard
+        }
+    }
+
+    /// Tailored hero height for iPad `VideoDetailViewController` in Landscape vs Portrait:
+    /// - Landscape: compact cinema header (`50%` height, clamped `370..450pt`) so Route Deck + first episode row
+    ///   are immediately visible above the fold without wasting screen space.
+    /// - Portrait: widescreen-friendly hero (`44%` height, clamped `400..490pt`) so 16:9 backdrops frame cleanly
+    ///   without excessive vertical crop.
+    public static func padDetailHeroHeight(
+        containerWidth: Double,
+        containerHeight: Double,
+        isLandscape: Bool
+    ) -> Double {
+        let w = max(320.0, containerWidth.isFinite ? containerWidth : 768.0)
+        let h = max(480.0, containerHeight.isFinite ? containerHeight : 1024.0)
+        if isLandscape {
+            return min(max((h * 0.50).rounded(), 370.0), 450.0)
+        }
+        let targetFromWidth = (w / 1.72).rounded()
+        let targetFromHeight = (h * 0.44).rounded()
+        return min(max(min(targetFromWidth, targetFromHeight), 390.0), 490.0)
+    }
+
+    /// Whether iPad Detail arranges `routeControlCard` and `sourceResourceTitleBar + noticeBannerCard`
+    /// side-by-side in a compact 2-column horizontal control deck instead of 3 stretched full-width strips.
+    public static func padDetailUsesHorizontalControlDeck(
+        containerWidth: Double,
+        isPad: Bool
+    ) -> Bool {
+        guard isPad else { return false }
+        let w = max(0.0, containerWidth.isFinite ? containerWidth : 0.0)
+        return w >= 700.0
+    }
+
+    /// Tailored episode grid sizing for iPad Detail:
+    /// - Single-episode movie (`episodeCount == 1`): sleek horizontal cinema card (`height = 128pt`, `width <= 680pt`),
+    ///   avoiding an awkward half-screen oversized empty box.
+    /// - Multi-episode series: 4-col (or 5-col on 13") in Landscape, 3-col (or 4-col wide) in Portrait,
+    ///   with `stillHeight` strictly matched to `round(cardWidth * 9 / 16)` so zero internal black void appears!
+    public static func padDetailEpisodeMetrics(
+        usableWidth: Double,
+        isLandscape: Bool,
+        episodeCount: Int
+    ) -> PadDetailEpisodeLayoutMetrics {
+        let w = max(320.0, usableWidth.isFinite ? usableWidth : 768.0)
+        let spacing: Double = 12.0
+        if episodeCount == 1 {
+            let cardW = min(w, isLandscape ? 680.0 : w)
+            return PadDetailEpisodeLayoutMetrics(
+                columns: 1,
+                cardWidth: cardW,
+                cardHeight: 128.0,
+                stillHeight: 128.0,
+                interItemSpacing: spacing,
+                isSingleMovieCard: true
+            )
+        }
+        let cols: Int
+        if isLandscape {
+            cols = w >= 1200.0 ? 5 : 4
+        } else {
+            cols = w >= 920.0 ? 4 : 3
+        }
+        let cardW = max(176.0, floor((w - spacing * Double(cols - 1)) / Double(cols)))
+        let stillH = (cardW * 9.0 / 16.0).rounded()
+        let footerH: Double = 78.0
+        return PadDetailEpisodeLayoutMetrics(
+            columns: cols,
+            cardWidth: cardW,
+            cardHeight: stillH + footerH,
+            stillHeight: stillH,
+            interItemSpacing: spacing,
+            isSingleMovieCard: false
+        )
     }
 
     // MARK: - Reserved Region & Vertical Side Dock Geometry Helpers

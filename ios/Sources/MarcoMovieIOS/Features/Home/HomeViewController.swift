@@ -413,21 +413,37 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         topVignetteLayer.locations = [0.0, 0.32, 0.66, 1.0]
         artworkContainer.layer.addSublayer(topVignetteLayer)
 
-        // Seamless multi-stop alpha mask melts poster directly into Layer-0 full-screen cinema backdrop
-        // with ZERO horizontal seam and ZERO dark edge transition.
+        // Seamless 8-stop alpha mask melts poster + iPad left narrative scrim directly into Layer-0
+        // full-screen cinema backdrop with ZERO horizontal seam and ZERO dark edge step.
         artworkAlphaMaskLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         artworkAlphaMaskLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         artworkAlphaMaskLayer.colors = [
             UIColor.white.cgColor,
             UIColor.white.cgColor,
-            UIColor.white.withAlphaComponent(0.90).cgColor,
-            UIColor.white.withAlphaComponent(0.66).cgColor,
-            UIColor.white.withAlphaComponent(0.36).cgColor,
-            UIColor.white.withAlphaComponent(0.12).cgColor,
+            UIColor.white.withAlphaComponent(0.92).cgColor,
+            UIColor.white.withAlphaComponent(0.70).cgColor,
+            UIColor.white.withAlphaComponent(0.42).cgColor,
+            UIColor.white.withAlphaComponent(0.18).cgColor,
+            UIColor.white.withAlphaComponent(0.04).cgColor,
             UIColor.clear.cgColor,
         ]
-        artworkAlphaMaskLayer.locations = [0.0, 0.44, 0.58, 0.70, 0.82, 0.92, 1.0]
+        artworkAlphaMaskLayer.locations = [0.0, 0.40, 0.54, 0.66, 0.77, 0.86, 0.94, 1.0]
         artworkContainer.layer.mask = artworkAlphaMaskLayer
+
+        // Left-to-right cinema scrim active ONLY for iPad spatial left-aligned narrative Hero.
+        // Mounted INSIDE `artworkContainer.layer` so `artworkAlphaMaskLayer` dissolves its bottom edge
+        // identically to the poster artwork with ZERO dividing horizontal line in Portrait or Landscape!
+        padLeftNarrativeScrimLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
+        padLeftNarrativeScrimLayer.endPoint = CGPoint(x: 0.72, y: 0.5)
+        padLeftNarrativeScrimLayer.colors = [
+            UIColor.black.withAlphaComponent(0.60).cgColor,
+            UIColor.black.withAlphaComponent(0.36).cgColor,
+            UIColor.black.withAlphaComponent(0.12).cgColor,
+            UIColor.clear.cgColor,
+        ]
+        padLeftNarrativeScrimLayer.locations = [0.0, 0.36, 0.70, 1.0]
+        padLeftNarrativeScrimLayer.isHidden = true
+        artworkContainer.layer.addSublayer(padLeftNarrativeScrimLayer)
 
         // iPhone Duo unfolded dual-cabin trailing-pane atmospheric backdrop (visible in `.duoInnerLandscape` & `duoBookFolded`)
         duoTrailingBackdropContainer.backgroundColor = .clear
@@ -459,19 +475,6 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         duoTrailingAlphaMaskLayer.locations = [0.0, 0.58, 0.78, 0.92, 1.0]
         duoTrailingBackdropContainer.layer.mask = duoTrailingAlphaMaskLayer
 
-        // Left-to-right cinema scrim active ONLY for iPad spatial left-aligned narrative Hero
-        padLeftNarrativeScrimLayer.startPoint = CGPoint(x: 0.0, y: 0.5)
-        padLeftNarrativeScrimLayer.endPoint = CGPoint(x: 0.72, y: 0.5)
-        padLeftNarrativeScrimLayer.colors = [
-            UIColor.black.withAlphaComponent(0.62).cgColor,
-            UIColor.black.withAlphaComponent(0.38).cgColor,
-            UIColor.black.withAlphaComponent(0.14).cgColor,
-            UIColor.clear.cgColor,
-        ]
-        padLeftNarrativeScrimLayer.locations = [0.0, 0.36, 0.70, 1.0]
-        padLeftNarrativeScrimLayer.isHidden = true
-        contentView.layer.addSublayer(padLeftNarrativeScrimLayer)
-
         // 6-stop smooth easing readability scrim mounted directly on `contentView.layer` (outside the
         // alpha-masked artworkContainer) so bright/white posters never double-attenuate text legibility,
         // fading completely to 0.0 well before the cell bottom edge for zero horizontal seam.
@@ -479,13 +482,13 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         editorialReadabilityScrimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         editorialReadabilityScrimLayer.colors = [
             UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.08).cgColor,
-            UIColor.black.withAlphaComponent(0.24).cgColor,
-            UIColor.black.withAlphaComponent(0.38).cgColor,
-            UIColor.black.withAlphaComponent(0.16).cgColor,
+            UIColor.black.withAlphaComponent(0.06).cgColor,
+            UIColor.black.withAlphaComponent(0.20).cgColor,
+            UIColor.black.withAlphaComponent(0.32).cgColor,
+            UIColor.black.withAlphaComponent(0.12).cgColor,
             UIColor.clear.cgColor,
         ]
-        editorialReadabilityScrimLayer.locations = [0.0, 0.24, 0.44, 0.64, 0.82, 0.96]
+        editorialReadabilityScrimLayer.locations = [0.0, 0.22, 0.42, 0.62, 0.78, 0.91]
         contentView.layer.addSublayer(editorialReadabilityScrimLayer)
 
         // Feathered radial optical cushion centered behind `editorialStack` to guarantee crystal-clear
@@ -1489,9 +1492,19 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             return
         }
 
-        // Plane 0 (artworkView.layer, z = 0): 0.36x horizontal lag with 1.08x overscan & top-anchored pull elastic zoom
+        // Plane 0 (artworkView.layer, z = 0): 0.36x horizontal lag & top-anchored pull elastic zoom.
+        // On iPad spatial Hero, keep resting overscan minimal (1.01x) so hero key-art subjects/heads
+        // are not unnecessarily zoomed and clipped at rest, while ramping smoothly during horizontal
+        // swipe to at least max(1.08, edge-safe overscan) so parallax lag never exposes an edge gap.
         let tx = boundedRel * (isDualCabin ? 0.22 : 0.36)
-        let baseScale: CGFloat = 1.08
+        let edgeSafeScale = min(1.24, 1.0 + (2.0 * abs(tx) + 8.0) / max(effectiveWidth, 1.0))
+        let baseScale: CGFloat
+        if isPadSpatialHeroMounted {
+            let swipeRamp = min(abs(boundedRel) / 96.0, 1.0)
+            baseScale = max(1.01 + 0.07 * swipeRamp, edgeSafeScale)
+        } else {
+            baseScale = max(1.08, edgeSafeScale)
+        }
         let finalScale: CGFloat
         let ty: CGFloat
         if offsetY < 0 {
@@ -1575,7 +1588,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             editorialReadabilityScrimLayer.frame = b
             if isPadSpatial && b.width > 1 && b.height > 1 {
                 padLeftNarrativeScrimLayer.isHidden = false
-                padLeftNarrativeScrimLayer.frame = CGRect(x: 0, y: 0, width: b.width, height: b.height * 0.94)
+                padLeftNarrativeScrimLayer.frame = artworkContainer.bounds
             } else {
                 padLeftNarrativeScrimLayer.isHidden = true
             }
@@ -1596,8 +1609,9 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
                 glowRect.origin.x = usesLeftAligned ? boundMinX : (boundMinX + floor((boundWidth - clampedWidth) * 0.5))
                 glowRect.size.width = clampedWidth
             }
-            if glowRect.maxY > b.height {
-                let overflow = glowRect.maxY - b.height
+            let maxSafeGlowY = max(stackFrame.maxY, b.height - 8.0)
+            if glowRect.maxY > maxSafeGlowY {
+                let overflow = glowRect.maxY - maxSafeGlowY
                 glowRect.size.height = max(stackFrame.height, glowRect.height - overflow)
             }
             editorialBackdropGlowLayer.frame = glowRect
@@ -3323,6 +3337,8 @@ private final class CuratedEditorialCardCell: UICollectionViewCell, UIPointerInt
         titleLabel.font = UIFont.systemFont(ofSize: 16.5, weight: .bold)
         titleLabel.textColor = .white
         titleLabel.numberOfLines = 2
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.86
         card.addSubview(titleLabel)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -3579,12 +3595,16 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
         titleLabel.font = MarcoTypography.cardTitle
         titleLabel.textColor = MarcoColors.primaryText
         titleLabel.numberOfLines = 1
+        titleLabel.setContentHuggingPriority(.required, for: .vertical)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         card.addSubview(titleLabel)
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
         subtitleLabel.font = MarcoTypography.caption
         subtitleLabel.textColor = MarcoColors.secondaryText
         subtitleLabel.numberOfLines = 1
+        subtitleLabel.setContentHuggingPriority(.required, for: .vertical)
+        subtitleLabel.setContentCompressionResistancePriority(.required, for: .vertical)
         card.addSubview(subtitleLabel)
 
         NSLayoutConstraint.activate([
@@ -3596,7 +3616,7 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
             mosaicStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 10),
             mosaicStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 10),
             mosaicStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -10),
-            mosaicStack.heightAnchor.constraint(equalToConstant: 104),
+            mosaicStack.heightAnchor.constraint(greaterThanOrEqualToConstant: 96),
 
             titleLabel.topAnchor.constraint(equalTo: mosaicStack.bottomAnchor, constant: 10),
             titleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
@@ -3605,7 +3625,7 @@ private final class CuratedMosaicCardCell: UICollectionViewCell, UIPointerIntera
             subtitleLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2),
             subtitleLabel.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 12),
             subtitleLabel.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -12),
-            subtitleLabel.bottomAnchor.constraint(lessThanOrEqualTo: card.bottomAnchor, constant: -10),
+            subtitleLabel.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -10),
         ])
         addInteraction(UIPointerInteraction(delegate: self))
     }
@@ -5297,19 +5317,43 @@ public final class HomeViewController: UIViewController,
             || isPadPortraitNarrow)
         brandHeaderView.showsWordmark = (effectiveW <= 0 || effectiveW >= 380)
         if usesTopCapsuleShell {
-            let targetTopFromPhysicalEdge = CGFloat(padHeaderLayout.topFromPhysicalEdge)
-            let topSafeConstant = targetTopFromPhysicalEdge - currentSafeTop
-            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
-                minC.constant = targetTopFromPhysicalEdge
+            let leftTargetTop: CGFloat
+            let rightTargetTop: CGFloat
+            if padHeaderLayout.isSingleRow {
+                let dockTop = Double(statusBarClearance) + 8.0
+                let dockHeight = Double(MarcoPadTopTabBarView.standardHeight)
+                let logoHeight: Double = brandHeaderView.compact ? 36.0 : 40.0
+                let pillHeight: Double = compactOuterPills ? 30.0 : 34.0
+                leftTargetTop = CGFloat(DuoPostureLayoutMath.padHeaderAlignedTopOffset(
+                    dockTop: dockTop,
+                    dockHeight: dockHeight,
+                    itemHeight: logoHeight
+                ))
+                rightTargetTop = CGFloat(DuoPostureLayoutMath.padHeaderAlignedTopOffset(
+                    dockTop: dockTop,
+                    dockHeight: dockHeight,
+                    itemHeight: pillHeight
+                ))
+            } else {
+                let baseRow2Top = CGFloat(padHeaderLayout.topFromPhysicalEdge)
+                leftTargetTop = baseRow2Top
+                let logoH: CGFloat = brandHeaderView.compact ? 36.0 : 40.0
+                let pillH: CGFloat = compactOuterPills ? 30.0 : 34.0
+                rightTargetTop = baseRow2Top + round((logoH - pillH) * 0.5)
             }
-            if let c = leftHeaderTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
-                c.constant = topSafeConstant
+            let leftSafeConstant = leftTargetTop - currentSafeTop
+            let rightSafeConstant = rightTargetTop - currentSafeTop
+            if let minC = leftHeaderMinTopConstraint, abs(minC.constant - leftTargetTop) > 0.5 {
+                minC.constant = leftTargetTop
             }
-            if let minC = rightPillsMinTopConstraint, abs(minC.constant - targetTopFromPhysicalEdge) > 0.5 {
-                minC.constant = targetTopFromPhysicalEdge
+            if let c = leftHeaderTopConstraint, abs(c.constant - leftSafeConstant) > 0.5 {
+                c.constant = leftSafeConstant
             }
-            if let c = rightPillsTopConstraint, abs(c.constant - topSafeConstant) > 0.5 {
-                c.constant = topSafeConstant
+            if let minC = rightPillsMinTopConstraint, abs(minC.constant - rightTargetTop) > 0.5 {
+                minC.constant = rightTargetTop
+            }
+            if let c = rightPillsTopConstraint, abs(c.constant - rightSafeConstant) > 0.5 {
+                c.constant = rightSafeConstant
             }
         } else {
             if let minC = leftHeaderMinTopConstraint, abs(minC.constant - 6.0) > 0.5 {
@@ -5327,9 +5371,9 @@ public final class HomeViewController: UIViewController,
         }
         brandHeaderView.refreshState()
 
-        let leadingInset: CGFloat = isRegular ? 16 : 10
-        let pillGap: CGFloat = isRegular ? 6 : 4
-        let midGap: CGFloat = isRegular ? -10 : -6
+        let leadingInset: CGFloat = isPadPortraitNarrow ? 14 : (isRegular ? 16 : 10)
+        let pillGap: CGFloat = isPadPortraitNarrow ? 5 : (isRegular ? 6 : 4)
+        let midGap: CGFloat = isPadPortraitNarrow ? -6 : (isRegular ? -10 : -6)
         if leftHeaderLeadingConstraint?.constant != leadingInset {
             leftHeaderLeadingConstraint?.constant = leadingInset
         }
@@ -6243,10 +6287,10 @@ public final class HomeViewController: UIViewController,
             return min(max(floor(h * 0.80), 290), 360)
         }
         if snapshot.posture == .padPortrait {
-            return min(max(round(h * 0.50), 420.0), 560.0)
+            return min(max(round(w / 1.62), 440.0), min(round(h * 0.48), 540.0))
         }
         if snapshot.posture == .padLandscape {
-            return round(h * 0.70)
+            return min(max(round(w / 1.82), round(h * 0.72)), round(h * 0.78))
         }
         if traitCollection.horizontalSizeClass == .regular {
             return round(h * 0.70)
@@ -6807,26 +6851,32 @@ public final class HomeViewController: UIViewController,
 
             case .curatedEditorialPicks, .curatedStudioGalleries:
                 let itemCount = self.dataSource?.snapshot().numberOfItems(inSection: kind) ?? 0
-                if posture.isPad && itemCount >= 2 {
-                    // iPadOS 2-row grouped horizontal grid shelf for Editorial Picks & Studio Galleries
-                    let cardW: CGFloat = posture.posture == .padLandscape ? 316 : 290
-                    let rowH: CGFloat = 128
-                    let rowGap: CGFloat = 12
-                    let item = NSCollectionLayoutItem(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(rowH))
+                if posture.isPad && itemCount >= 1 {
+                    let usableW = max(fullWidth - margin - trailingMargin, 320.0)
+                    let metrics = DuoPostureLayoutMath.padEditorialOrStudioMetrics(
+                        usableWidth: Double(usableW),
+                        itemCount: itemCount
                     )
-                    let columnGroup = NSCollectionLayoutGroup.vertical(
+                    let cols = max(1, metrics.columns)
+                    let rowH = CGFloat(metrics.cardHeight)
+                    let itemGap = CGFloat(metrics.interItemSpacing)
+                    let item = NSCollectionLayoutItem(
                         layoutSize: NSCollectionLayoutSize(
-                            widthDimension: .absolute(cardW),
-                            heightDimension: .absolute(rowH * 2.0 + rowGap)
+                            widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
+                            heightDimension: .fractionalHeight(1.0)
+                        )
+                    )
+                    let rowGroup = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .fractionalWidth(1.0),
+                            heightDimension: .absolute(rowH)
                         ),
                         subitem: item,
-                        count: 2
+                        count: cols
                     )
-                    columnGroup.interItemSpacing = .fixed(rowGap)
-                    let sec = NSCollectionLayoutSection(group: columnGroup)
-                    sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
-                    sec.interGroupSpacing = 14
+                    rowGroup.interItemSpacing = .fixed(itemGap)
+                    let sec = NSCollectionLayoutSection(group: rowGroup)
+                    sec.interGroupSpacing = CGFloat(metrics.interRowSpacing)
                     sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
                     sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                     return sec
@@ -6849,26 +6899,26 @@ public final class HomeViewController: UIViewController,
 
             case .curatedHotStream:
                 let itemCount = self.dataSource?.snapshot().numberOfItems(inSection: kind) ?? 0
-                if posture.isPad && itemCount >= 2 {
-                    // iPadOS 2-row grouped horizontal poster shelf keeping strict 2:3 PosterCardCell aspect ratio
-                    let cardW: CGFloat = posture.posture == .padLandscape ? 156 : 148
-                    let cardH: CGFloat = round(cardW * 1.5) + 68
-                    let rowGap: CGFloat = 14
+                if posture.isPad && itemCount >= 1 {
+                    // Single horizontal rank-ordered row (`TOP 1, 2, 3, 4...`) filling exact columns across viewport
+                    let usableW = max(fullWidth - margin - trailingMargin, 320.0)
+                    let isLand = fullWidth > effectiveLayoutSize.height || fullWidth >= 960.0
+                    let metrics = DuoPostureLayoutMath.padHotStreamMetrics(
+                        usableWidth: Double(usableW),
+                        isLandscape: isLand
+                    )
+                    let cardW = CGFloat(metrics.cardWidth)
+                    let cardH = CGFloat(metrics.cardHeight)
                     let item = NSCollectionLayoutItem(
-                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(cardH))
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .fractionalHeight(1.0))
                     )
-                    let columnGroup = NSCollectionLayoutGroup.vertical(
-                        layoutSize: NSCollectionLayoutSize(
-                            widthDimension: .absolute(cardW),
-                            heightDimension: .absolute(cardH * 2.0 + rowGap)
-                        ),
-                        subitem: item,
-                        count: 2
+                    let group = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(widthDimension: .absolute(cardW), heightDimension: .absolute(cardH)),
+                        subitems: [item]
                     )
-                    columnGroup.interItemSpacing = .fixed(rowGap)
-                    let sec = NSCollectionLayoutSection(group: columnGroup)
+                    let sec = NSCollectionLayoutSection(group: group)
                     sec.orthogonalScrollingBehavior = .continuousGroupLeadingBoundary
-                    sec.interGroupSpacing = 14
+                    sec.interGroupSpacing = CGFloat(metrics.interItemSpacing)
                     sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
                     sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
                     return sec
@@ -6890,6 +6940,37 @@ public final class HomeViewController: UIViewController,
                 return sec
 
             case .curatedMoodCapsules:
+                let itemCount = self.dataSource?.snapshot().numberOfItems(inSection: kind) ?? 0
+                if posture.isPad && itemCount >= 1 {
+                    let usableW = max(fullWidth - margin - trailingMargin, 320.0)
+                    let metrics = DuoPostureLayoutMath.padMoodCapsuleMetrics(
+                        usableWidth: Double(usableW),
+                        itemCount: itemCount
+                    )
+                    let cols = max(1, metrics.columns)
+                    let rowH = CGFloat(metrics.cardHeight)
+                    let itemGap = CGFloat(metrics.interItemSpacing)
+                    let item = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
+                            heightDimension: .fractionalHeight(1.0)
+                        )
+                    )
+                    let rowGroup = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .fractionalWidth(1.0),
+                            heightDimension: .absolute(rowH)
+                        ),
+                        subitem: item,
+                        count: cols
+                    )
+                    rowGroup.interItemSpacing = .fixed(itemGap)
+                    let sec = NSCollectionLayoutSection(group: rowGroup)
+                    sec.interGroupSpacing = CGFloat(metrics.interRowSpacing)
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
+                    sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    return sec
+                }
                 let cardW: CGFloat = isRegular ? 176 : 156
                 let cardH: CGFloat = 72
                 let item = NSCollectionLayoutItem(
@@ -6907,6 +6988,37 @@ public final class HomeViewController: UIViewController,
                 return sec
 
             case .curatedPosterMosaics:
+                let itemCount = self.dataSource?.snapshot().numberOfItems(inSection: kind) ?? 0
+                if posture.isPad && itemCount >= 1 {
+                    let usableW = max(fullWidth - margin - trailingMargin, 320.0)
+                    let metrics = DuoPostureLayoutMath.padMosaicMetrics(
+                        usableWidth: Double(usableW),
+                        itemCount: itemCount
+                    )
+                    let cols = max(1, metrics.columns)
+                    let rowH = CGFloat(metrics.cardHeight)
+                    let itemGap = CGFloat(metrics.interItemSpacing)
+                    let item = NSCollectionLayoutItem(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .fractionalWidth(1.0 / CGFloat(cols)),
+                            heightDimension: .fractionalHeight(1.0)
+                        )
+                    )
+                    let rowGroup = NSCollectionLayoutGroup.horizontal(
+                        layoutSize: NSCollectionLayoutSize(
+                            widthDimension: .fractionalWidth(1.0),
+                            heightDimension: .absolute(rowH)
+                        ),
+                        subitem: item,
+                        count: cols
+                    )
+                    rowGroup.interItemSpacing = .fixed(itemGap)
+                    let sec = NSCollectionLayoutSection(group: rowGroup)
+                    sec.interGroupSpacing = CGFloat(metrics.interRowSpacing)
+                    sec.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: margin, bottom: 26, trailing: trailingMargin)
+                    sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                    return sec
+                }
                 let cardW: CGFloat = isRegular ? 276 : 244
                 let cardH: CGFloat = 172
                 let item = NSCollectionLayoutItem(
@@ -7128,7 +7240,7 @@ public final class HomeViewController: UIViewController,
                 }
                 let spacing: CGFloat = (posture.isPad || useRegularCols) ? 16 : (cols >= 4 ? 9 : 11)
                 let itemWidth = max(44.0, floor((containerWidth - spacing * CGFloat(cols - 1)) / CGFloat(cols)))
-                let itemHeight = itemWidth * 1.5 + 68
+                let itemHeight = itemWidth * 1.5 + (posture.isPad ? 76 : 68)
 
                 let item = NSCollectionLayoutItem(
                     layoutSize: NSCollectionLayoutSize(

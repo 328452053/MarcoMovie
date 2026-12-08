@@ -375,8 +375,16 @@ final class DuoPostureLayoutMathTests: XCTestCase {
             effectiveWidth: 820.0,
             statusBarClearance: minVisibleClearance
         )
-        XCTAssertFalse(portraitHeader.isSingleRow)
-        XCTAssertGreaterThanOrEqual(portraitHeader.topFromPhysicalEdge, 82.0)
+        XCTAssertTrue(portraitHeader.isSingleRow, "Full-screen iPad Portrait must keep Logo, Dock, and Right Pills on one top row")
+        XCTAssertGreaterThanOrEqual(portraitHeader.topFromPhysicalEdge, 34.0)
+
+        let narrowSplitHeader = DuoPostureLayoutMath.homeHeaderLayout(
+            isPad: true,
+            effectiveWidth: 600.0,
+            statusBarClearance: minVisibleClearance
+        )
+        XCTAssertFalse(narrowSplitHeader.isSingleRow, "Narrow iPad Split View must drop cleanly onto row 2")
+        XCTAssertGreaterThanOrEqual(narrowSplitHeader.topFromPhysicalEdge, 82.0)
 
         XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 1100.0), 4)
         XCTAssertEqual(DuoPostureLayoutMath.curatedTopicBentoColumns(usableWidth: 760.0), 3)

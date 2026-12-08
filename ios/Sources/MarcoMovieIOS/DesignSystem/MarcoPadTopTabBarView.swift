@@ -80,6 +80,16 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
         }
     }
 
+    /// Tightens tab padding/font and switches the paired search capsule to an icon-only circle
+    /// while preserving full iPadOS `standardHeight` (`46pt`) and `standardConcentricInset` (`4pt`),
+    /// so iPad Portrait (`744–834pt`) keeps Logo, Top Dock, and Right Pills level on ONE top row.
+    public var isCompactPortraitPadLayout: Bool = false {
+        didSet {
+            guard isCompactPortraitPadLayout != oldValue else { return }
+            applyLayoutMode()
+        }
+    }
+
     /// Equidistant 4-way concentric inset (`4.0pt` standard iPad 46pt bar -> 38pt/r19 indicator;
     /// `3.0pt` compact Duo 42pt bar -> 36pt/r18 indicator).
     public var concentricInset: CGFloat {
@@ -440,7 +450,8 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
     // MARK: - Layout Mode & Styling
 
     private func applyLayoutMode() {
-        let gap: CGFloat = isCompactDuoLayout ? 8.0 : 10.0
+        let isCompactWidth = isCompactDuoLayout || isCompactPortraitPadLayout
+        let gap: CGFloat = isCompactWidth ? 8.0 : 10.0
         let inset = concentricInset
         let radius: CGFloat = (isCompactDuoLayout ? Self.compactDuoHeight : Self.standardHeight) * 0.5
 
@@ -454,8 +465,8 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
         tabCapsuleSurface.cornerRadius = radius
         searchCapsuleSurface.cornerRadius = radius
 
-        searchSquareWidthConstraint?.isActive = isCompactDuoLayout
-        searchRegularMinWidthConstraint?.isActive = !isCompactDuoLayout
+        searchSquareWidthConstraint?.isActive = isCompactWidth
+        searchRegularMinWidthConstraint?.isActive = !isCompactWidth
 
         refreshAllButtonStyles()
         invalidateIntrinsicContentSize()
@@ -503,11 +514,11 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
     private func configureTabButton(_ button: UIButton, spec: TabSpec, isSelected: Bool) {
         let foreground: UIColor = (isSelected ? Self.activeForegroundColor : MarcoColors.secondaryText)
             .resolvedColor(with: traitCollection)
-        let fontSize: CGFloat = isCompactDuoLayout ? 12.0 : 13.5
-        let iconSize: CGFloat = isCompactDuoLayout ? 12.0 : 13.5
+        let fontSize: CGFloat = isCompactDuoLayout ? 12.0 : (isCompactPortraitPadLayout ? 12.5 : 13.5)
+        let iconSize: CGFloat = isCompactDuoLayout ? 12.0 : (isCompactPortraitPadLayout ? 12.5 : 13.5)
         let font = UIFont.systemFont(ofSize: fontSize, weight: isSelected ? .semibold : .medium)
-        let imagePadding: CGFloat = isCompactDuoLayout ? 3.5 : 5.0
-        let horizontalInset: CGFloat = isCompactDuoLayout ? 7.0 : 12.0
+        let imagePadding: CGFloat = (isCompactDuoLayout || isCompactPortraitPadLayout) ? 3.5 : 5.0
+        let horizontalInset: CGFloat = isCompactDuoLayout ? 7.0 : (isCompactPortraitPadLayout ? 8.0 : 12.0)
         let symbol = MarcoSymbols.image(
             spec.symbolName,
             pointSize: iconSize,
@@ -562,16 +573,17 @@ public final class MarcoPadTopTabBarView: UIView, UIPointerInteractionDelegate {
     }
 
     private func configureSearchButton(isSelected: Bool) {
+        let isCompactWidth = isCompactDuoLayout || isCompactPortraitPadLayout
         let foreground: UIColor = (isSelected ? Self.activeForegroundColor : MarcoColors.primaryText)
             .resolvedColor(with: traitCollection)
-        let iconSize: CGFloat = isCompactDuoLayout ? 14.5 : 14.0
+        let iconSize: CGFloat = isCompactWidth ? 14.5 : 14.0
         let font = UIFont.systemFont(ofSize: 13.5, weight: isSelected ? .semibold : .medium)
         let symbol = MarcoSymbols.image(
             "magnifyingglass",
             pointSize: iconSize,
             weight: .semibold
         )
-        let showTitle = !isCompactDuoLayout
+        let showTitle = !isCompactWidth
 
         searchButton.isSelected = false
         searchButton.backgroundColor = .clear

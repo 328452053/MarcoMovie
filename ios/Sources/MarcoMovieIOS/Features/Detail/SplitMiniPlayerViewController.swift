@@ -97,6 +97,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var selectedLineIndex: Int
     private let initialRequestedLineIndex: Int
     private var hasUserExplicitlySelectedLine: Bool = false
+    private var userSelectedLineSnapshot: SelectedLineSnapshot?
+    private var detailFetchGeneration: Int = 0
     private var attemptedLineIndicesForCurrentEpisode: Set<Int> = []
     private var initialRequestedEpisodeIndex: Int
     private var initialStartPositionMs: Int64
@@ -329,13 +331,19 @@ public final class SplitMiniPlayerViewController: UIViewController,
         fallbackStillUrls: [String] = [],
         initialPosterImage: UIImage? = nil,
         initialDepotOptionId: String = "",
+        userExplicitlySelectedLine: Bool = false,
         onActorSearch: ((String) -> Void)? = nil
     ) {
         self.store = store
         self.activeSite = site
         self.video = video
-        self.selectedLineIndex = max(0, selectedLineIndex)
-        self.initialRequestedLineIndex = max(0, selectedLineIndex)
+        let safeRequestedLine = max(0, selectedLineIndex)
+        self.selectedLineIndex = safeRequestedLine
+        self.initialRequestedLineIndex = safeRequestedLine
+        self.hasUserExplicitlySelectedLine = userExplicitlySelectedLine
+        if userExplicitlySelectedLine {
+            self.userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: safeRequestedLine)
+        }
         self.initialRequestedEpisodeIndex = max(0, selectedEpisodeIndex)
         self.initialStartPositionMs = max(0, startPositionMs)
         self.episodeMetaByNumber = episodeMetadataMap
@@ -3266,10 +3274,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private func handleExhaustedMiniPlaybackFailure(positionMs: Int64, failureReason: String) {
         let currentEpIdx = sharedPlaybackSession.currentEpisodeIndex
-        if let nextLineIdx = findNextPlayableFailoverLineIndex(
-            excluding: attemptedLineIndicesForCurrentEpisode,
-            forEpisodeIndex: currentEpIdx
-        ) {
+        if PlaybackLineSelectionResolver.shouldAutoFailoverOnPlaybackError(
+            userExplicitlySelectedLine: hasUserExplicitlySelectedLine
+        ),
+           let nextLineIdx = findNextPlayableFailoverLineIndex(
+               excluding: attemptedLineIndicesForCurrentEpisode,
+               forEpisodeIndex: currentEpIdx
+           )
+        {
             performSeamlessLineFailover(
                 to: nextLineIdx,
                 fromLine: currentActiveLine,
@@ -3982,10 +3994,14 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     self.sharedPlaybackSession.isBuffering = false
                     self.miniLoadingSpinner.stopAnimating()
 
-                    if let nextLineIdx = self.findNextPlayableFailoverLineIndex(
-                        excluding: self.attemptedLineIndicesForCurrentEpisode,
-                        forEpisodeIndex: episodeIndex
-                    ) {
+                    if PlaybackLineSelectionResolver.shouldAutoFailoverOnPlaybackError(
+                        userExplicitlySelectedLine: self.hasUserExplicitlySelectedLine
+                    ),
+                       let nextLineIdx = self.findNextPlayableFailoverLineIndex(
+                           excluding: self.attemptedLineIndicesForCurrentEpisode,
+                           forEpisodeIndex: episodeIndex
+                       )
+                    {
                         self.performSeamlessLineFailover(
                             to: nextLineIdx,
                             fromLine: line,
@@ -4635,6 +4651,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let cmsClient = store.cmsClient
         let storage = store.storage
 
+        detailFetchGeneration += 1
+        let fetchGen = detailFetchGeneration
+
         detailTask?.cancel()
         detailTask = Task { [weak self] in
             var stage1Video: CmsVideo?
@@ -4647,7 +4666,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     stage1TimeoutSeconds: 1.1,
                     onRemainingExpanded: { [weak self] mergedStage2 in
                         Task { @MainActor [weak self] in
-                            guard let self = self, self.activeSourceId == targetSourceId else { return }
+                            guard let self = self,
+                                  self.activeSourceId == targetSourceId,
+                                  self.detailFetchGeneration == fetchGen
+                            else { return }
                             self.applyStage2MergedDetail(mergedStage2, forSourceId: targetSourceId)
                         }
                     }
@@ -4668,7 +4690,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
             guard !Task.isCancelled else { return }
             await MainActor.run { [weak self] in
-                guard let self = self, self.activeSourceId == targetSourceId else { return }
+                guard let self = self,
+                      self.activeSourceId == targetSourceId,
+                      self.detailFetchGeneration == fetchGen
+                else { return }
                 self.isLoadingSelectedSourceLines = false
                 self.loadingSourceName = nil
                 guard let hydrated = stage1Video else {
@@ -4680,7 +4705,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 let hasPlayableEpisodes = hydrated.lines.contains(where: { !$0.episodes.isEmpty })
                 self.video = hydrated
                 self.sourceDetailCache[targetSourceId] = hydrated
-                self.selectedLineIndex = 0
+                if !self.hasUserExplicitlySelectedLine {
+                    self.selectedLineIndex = 0
+                }
                 self.applyLineSortingAndScrape()
                 self.renderAllSections()
                 if !hasPlayableEpisodes {
@@ -4696,8 +4723,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func applyStage2MergedDetail(_ merged: CmsVideo, forSourceId sourceId: String) {
-        let prevLineId = currentActiveLine?.id
-        let prevLineName = currentActiveLine?.name
+        let prevIndex = selectedLineIndex
+        let prevSnap = userSelectedLineSnapshot
+            ?? SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
         video = merged
         isLoadingSelectedSourceLines = false
         loadingSourceName = nil
@@ -4714,40 +4742,27 @@ public final class SplitMiniPlayerViewController: UIViewController,
         )
         sourceDetailCache[sourceId] = video
 
-        let preservedIndex: Int? = {
-            if let prevId = prevLineId, !prevId.isEmpty,
-               let preserved = video.lines.firstIndex(where: { $0.id == prevId })
-            {
-                return preserved
-            }
-            if let prevName = prevLineName, !prevName.isEmpty,
-               let preserved = video.lines.firstIndex(where: { $0.name == prevName })
-            {
-                return preserved
-            }
-            return nil
+        let hist = matchingWatchHistory()
+        let resolvedIdx = PlaybackLineSelectionResolver.resolveLineIndex(
+            in: video.lines,
+            currentIndex: selectedLineIndex,
+            userExplicitlySelected: hasUserExplicitlySelectedLine,
+            explicitSnapshot: userSelectedLineSnapshot ?? prevSnap,
+            preferredInitialSnapshot: prevSnap,
+            historyLineId: hist?.lineId,
+            historyLineName: hist?.line,
+            preferredLineKeyword: prefs.preferredLine,
+            loggedInDrives: loggedIn
+        )
+        let didChangeLineId: Bool = {
+            guard video.lines.indices.contains(resolvedIdx), let old = prevSnap else { return true }
+            let nextSnap = SelectedLineSnapshot.capture(from: video.lines, index: resolvedIdx)
+            return nextSnap?.id != old.id && nextSnap?.name != old.name
         }()
-
-        var didUpgradeLine = false
-        if let preserved = preservedIndex {
-            let preservedLine = video.lines[preserved]
-            let preservedTier = CmsClient.netdiskLinePlayabilityTier(preservedLine, loggedInDrives: loggedIn)
-            let bestIdx = bestPlayableLineIndex(in: video.lines, loggedInDrives: loggedIn)
-            let bestTier = video.lines.indices.contains(bestIdx)
-                ? CmsClient.netdiskLinePlayabilityTier(video.lines[bestIdx], loggedInDrives: loggedIn)
-                : 3
-            let shouldUpgradeToPlayable = !hasUserExplicitlySelectedLine
-                && ((preservedTier >= 3 && bestTier < 3)
-                    || (preservedLine.episodes.isEmpty && video.lines.indices.contains(bestIdx) && !video.lines[bestIdx].episodes.isEmpty))
-            if shouldUpgradeToPlayable {
-                selectedLineIndex = bestIdx
-                didUpgradeLine = (bestIdx != preserved)
-            } else {
-                selectedLineIndex = preserved
-            }
-        } else {
-            selectPreferredLineIndex()
-            didUpgradeLine = true
+        let didUpgradeLine = !hasUserExplicitlySelectedLine && (resolvedIdx != prevIndex || didChangeLineId)
+        selectedLineIndex = resolvedIdx
+        if hasUserExplicitlySelectedLine {
+            userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
         }
 
         rebuildEpisodeOrderingForCurrentLine()
@@ -5021,70 +5036,39 @@ public final class SplitMiniPlayerViewController: UIViewController,
             return
         }
         let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
-        let bestIdx = bestPlayableLineIndex(in: video.lines, loggedInDrives: loggedIn)
-        let bestTier = CmsClient.netdiskLinePlayabilityTier(video.lines[bestIdx], loggedInDrives: loggedIn)
-        let anyNonEmpty = video.lines.contains(where: { !$0.episodes.isEmpty })
+        let hist = matchingWatchHistory()
+        let prefLine = store.storage.preferences().preferredLine
+        let initSnap: SelectedLineSnapshot? = {
+            let id = (preferredInitialLineId ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let name = (preferredInitialLineName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !id.isEmpty || !name.isEmpty {
+                return SelectedLineSnapshot(id: id, name: name, fallbackIndex: selectedLineIndex)
+            }
+            return nil
+        }()
 
-        if let initId = preferredInitialLineId, !initId.isEmpty,
-           let matched = video.lines.firstIndex(where: { $0.id == initId })
-        {
-            let line = video.lines[matched]
-            let tier = CmsClient.netdiskLinePlayabilityTier(line, loggedInDrives: loggedIn)
-            if !(tier >= 3 && bestTier < 3) && !(line.episodes.isEmpty && anyNonEmpty) {
-                selectedLineIndex = matched
-                return
-            }
-        } else if let initName = preferredInitialLineName, !initName.isEmpty,
-                  let matched = video.lines.firstIndex(where: { $0.name == initName })
-        {
-            let line = video.lines[matched]
-            let tier = CmsClient.netdiskLinePlayabilityTier(line, loggedInDrives: loggedIn)
-            if !(tier >= 3 && bestTier < 3) && !(line.episodes.isEmpty && anyNonEmpty) {
-                selectedLineIndex = matched
-                return
-            }
+        selectedLineIndex = PlaybackLineSelectionResolver.resolveLineIndex(
+            in: video.lines,
+            currentIndex: selectedLineIndex,
+            userExplicitlySelected: hasUserExplicitlySelectedLine,
+            explicitSnapshot: userSelectedLineSnapshot,
+            preferredInitialSnapshot: initSnap,
+            historyLineId: hist?.lineId,
+            historyLineName: hist?.line,
+            preferredLineKeyword: prefLine,
+            loggedInDrives: loggedIn
+        )
+        if hasUserExplicitlySelectedLine {
+            userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
         }
-
-        if let hist = matchingWatchHistory(),
-           let matched = video.lines.firstIndex(where: {
-               (!hist.lineId.isEmpty && $0.id == hist.lineId) || (!hist.line.isEmpty && $0.name == hist.line)
-           })
-        {
-            let matchedLine = video.lines[matched]
-            if !matchedLine.episodes.isEmpty || !anyNonEmpty {
-                selectedLineIndex = matched
-                return
-            }
-        }
-
-        let prefLine = store.storage.preferences().preferredLine.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !prefLine.isEmpty, let idx = video.lines.firstIndex(where: { $0.name == prefLine }) {
-            let candidateLine = video.lines[idx]
-            let candidateTier = CmsClient.netdiskLinePlayabilityTier(candidateLine, loggedInDrives: loggedIn)
-            let isUnloggedAuthRequiredWithBetter = candidateTier >= 3 && bestTier < 3
-            let isEmptyWithNonEmptyAvailable = candidateLine.episodes.isEmpty && anyNonEmpty
-            if !isUnloggedAuthRequiredWithBetter && !isEmptyWithNonEmptyAvailable {
-                selectedLineIndex = idx
-                return
-            }
-        }
-
-        if hasUserExplicitlySelectedLine, video.lines.indices.contains(selectedLineIndex) {
-            let currentLine = video.lines[selectedLineIndex]
-            let currentTier = CmsClient.netdiskLinePlayabilityTier(currentLine, loggedInDrives: loggedIn)
-            if !(currentTier >= 3 && bestTier < 3) && !(currentLine.episodes.isEmpty && anyNonEmpty) {
-                return
-            }
-        }
-
-        selectedLineIndex = bestIdx
     }
 
     private func applyInitialLineAndEpisodeSelection() {
         if !video.lines.isEmpty {
-            let initialLine: CmsLine? = video.lines.indices.contains(selectedLineIndex) ? video.lines[selectedLineIndex] : nil
-            let initialLineId = initialLine?.id
-            let initialLineName = initialLine?.name
+            let initialSnap = userSelectedLineSnapshot
+                ?? SelectedLineSnapshot.capture(from: video.lines, index: selectedLineIndex)
+            let initialLineId = initialSnap?.id
+            let initialLineName = initialSnap?.name
 
             let prefs = store.storage.preferences()
             let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
@@ -5098,9 +5082,9 @@ public final class SplitMiniPlayerViewController: UIViewController,
             sourceDetailCache[activeSourceId] = video
 
             if hasExistingLiveSessionOnInit {
-                if let lid = initialLineId, !lid.isEmpty, let idx = video.lines.firstIndex(where: { $0.id == lid }) {
-                    selectedLineIndex = idx
-                } else if let lname = initialLineName, !lname.isEmpty, let idx = video.lines.firstIndex(where: { $0.name == lname }) {
+                if let snap = initialSnap,
+                   let idx = PlaybackLineSelectionResolver.matchPreservedLineIndex(snapshot: snap, in: video.lines)
+                {
                     selectedLineIndex = idx
                 } else {
                     selectedLineIndex = min(max(0, selectedLineIndex), video.lines.count - 1)
@@ -5118,8 +5102,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 }
             } else {
                 selectPreferredLineIndex(
-                    preferredInitialLineId: initialRequestedLineIndex > 0 ? initialLineId : nil,
-                    preferredInitialLineName: initialRequestedLineIndex > 0 ? initialLineName : nil
+                    preferredInitialLineId: (hasUserExplicitlySelectedLine || initialRequestedLineIndex > 0) ? initialLineId : nil,
+                    preferredInitialLineName: (hasUserExplicitlySelectedLine || initialRequestedLineIndex > 0) ? initialLineName : nil
                 )
             }
         } else {
@@ -6244,6 +6228,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         loadingSourceName = hasReadyLines ? nil : ref.sourceLabel
         selectedLineIndex = 0
         hasUserExplicitlySelectedLine = false
+        userSelectedLineSnapshot = nil
+        detailFetchGeneration += 1
         attemptedLineIndicesForCurrentEpisode.removeAll()
         selectedPage = 0
         focusedVisibleIndex = 0
@@ -6270,6 +6256,8 @@ public final class SplitMiniPlayerViewController: UIViewController,
         loadingSourceName = item.video.lines.isEmpty ? ref.sourceLabel : nil
         selectedLineIndex = 0
         hasUserExplicitlySelectedLine = false
+        userSelectedLineSnapshot = nil
+        detailFetchGeneration += 1
         attemptedLineIndicesForCurrentEpisode.removeAll()
         selectedPage = 0
         focusedVisibleIndex = 0
@@ -6287,6 +6275,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         hasUserExplicitlySelectedLine = true
         attemptedLineIndicesForCurrentEpisode.removeAll()
         selectedLineIndex = index
+        userSelectedLineSnapshot = SelectedLineSnapshot.capture(from: video.lines, index: index)
         selectedPage = 0
         focusedVisibleIndex = 0
         rebuildEpisodeOrderingForCurrentLine()
