@@ -2197,31 +2197,31 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             for headroom in headrooms {
                 // 1. Exact pure black preservation (zero milky lift)
                 let black = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
-                    [0.0, 0.0, 0.0],
+                    DolbyVisionProfile5ColorMath.RGB(r: 0.0, g: 0.0, b: 0.0),
                     sourcePeakNits: sourcePeak,
                     edrHeadroom: headroom
                 )
-                XCTAssertEqual(black[0], 0.0, accuracy: 1e-6)
-                XCTAssertEqual(black[1], 0.0, accuracy: 1e-6)
-                XCTAssertEqual(black[2], 0.0, accuracy: 1e-6)
+                XCTAssertEqual(black.r, 0.0, accuracy: 1e-6)
+                XCTAssertEqual(black.g, 0.0, accuracy: 1e-6)
+                XCTAssertEqual(black.b, 0.0, accuracy: 1e-6)
 
                 // 2. Dark shadow detail (10 nits = 0.001 norm) must stay accurate (~10/203 = 0.0493) without crushing
                 let shadow = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
-                    [0.001, 0.001, 0.001],
+                    DolbyVisionProfile5ColorMath.RGB(r: 0.001, g: 0.001, b: 0.001),
                     sourcePeakNits: sourcePeak,
                     edrHeadroom: headroom
                 )
-                XCTAssertGreaterThan(shadow[0], 0.035, "10-nit shadow must not be crushed (peak=\(sourcePeak), headroom=\(headroom))")
-                XCTAssertLessThan(shadow[0], 0.065)
+                XCTAssertGreaterThan(shadow.r, 0.035, "10-nit shadow must not be crushed (peak=\(sourcePeak), headroom=\(headroom))")
+                XCTAssertLessThan(shadow.r, 0.065)
 
                 // 3. BT.2408 diffuse white (203 nits = 0.0203 norm) stays anchored at/below 1.0 (never overexposed)
                 let diffuseWhite = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
-                    [0.0203, 0.0203, 0.0203],
+                    DolbyVisionProfile5ColorMath.RGB(r: 0.0203, g: 0.0203, b: 0.0203),
                     sourcePeakNits: sourcePeak,
                     edrHeadroom: headroom
                 )
-                XCTAssertGreaterThan(diffuseWhite[0], 0.55)
-                XCTAssertLessThanOrEqual(diffuseWhite[0], 1.01)
+                XCTAssertGreaterThan(diffuseWhite.r, 0.55)
+                XCTAssertLessThanOrEqual(diffuseWhite.r, 1.01)
 
                 // 4. Highlights stay strictly bounded <= live edrHeadroom AND preserve smooth monotonic gradation
                 let nitsLadder: [Double] = sourcePeak >= 3000.0
@@ -2231,10 +2231,10 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
                 for nits in nitsLadder {
                     let norm = nits / 10_000.0
                     let out = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
-                        [norm, norm, norm],
+                        DolbyVisionProfile5ColorMath.RGB(r: norm, g: norm, b: norm),
                         sourcePeakNits: sourcePeak,
                         edrHeadroom: headroom
-                    )[0]
+                    ).r
                     XCTAssertLessThanOrEqual(
                         out,
                         headroom + 1e-3,
