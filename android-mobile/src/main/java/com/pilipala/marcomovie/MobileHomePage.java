@@ -1384,9 +1384,47 @@ final class MobileHomePage {
                     fetchListing[0].run();
                 });
 
+        final Cms.Site curatedHeroSite = MobileCuratedDiscovery.curatedSiteSentinel();
+        final String[] lastCuratedHeroSig = {""};
+        final Runnable syncCuratedHero =
+                () -> {
+                    boolean heroAllowedNow =
+                            MobileHomeSections.isVisible(a, MobileHomeSections.ID_HERO_BILLBOARD);
+                    if (a.privateMode || !selectedCategoryId.isEmpty() || !heroAllowedNow) {
+                        return;
+                    }
+                    List<Cms.Video> heroPool = MobileCuratedDiscovery.buildMultiCategoryHeroItems();
+                    if (heroPool.isEmpty()) return;
+                    String sig = buildHeroListSignature(heroPool);
+                    if (heroHolder.getChildCount() > 0 && sig.equals(lastCuratedHeroSig[0])) {
+                        return;
+                    }
+                    lastCuratedHeroSig[0] = sig;
+                    MobilePostureLayout.Spec liveSpec = computeHomePostureSpec(shell);
+                    int contentPx = resolveHomeStageWidthPx(shell, liveSpec);
+                    if (liveSpec != null) {
+                        heroHeightRef[0] = resolveHeroBillboardHeightPx(a, liveSpec);
+                    }
+                    ImageLoader.detachImageViews(heroHolder);
+                    heroHolder.removeAllViews();
+                    buildImmersiveHeroBillboard(
+                            shell,
+                            curatedHeroSite,
+                            heroPool,
+                            heroHolder,
+                            heroAtmosphereView,
+                            historyWrap,
+                            curatedWrap,
+                            contentPx,
+                            heroHeightRef[0],
+                            applyHeroLayoutMode[0]);
+                    applyHeroLayoutMode[0].run();
+                };
+
         final Runnable[] refreshCuratedRef = {null};
         final Runnable debouncedCuratedRefresh =
                 () -> {
+                    syncCuratedHero.run();
                     if (curatedWrap.getVisibility() == View.VISIBLE) {
                         final int savedScrollY = sv.getScrollY();
                         boolean curatedIsFirst = historyWrap.getVisibility() != View.VISIBLE;
@@ -1461,14 +1499,29 @@ final class MobileHomePage {
                     gridWrap.setVisibility(showSourceCatalog ? View.VISIBLE : View.GONE);
                     boolean allOff = catId.isEmpty() && MobileHomeSections.areAllHidden(a, true);
                     allHiddenRecovery.setVisibility(allOff ? View.VISIBLE : View.GONE);
-                    if (showCurated) {
+                    boolean useCuratedHero = !a.privateMode && catId.isEmpty() && heroAllowed;
+                    if (showCurated || useCuratedHero) {
                         MobileCuratedDiscovery.hydrateFromDiskIfNeeded(a);
+                    }
+                    if (useCuratedHero) {
+                        syncCuratedHero.run();
+                    } else if (!heroAllowed || !catId.isEmpty()) {
+                        lastCuratedHeroSig[0] = "";
+                        if (heroHolder.getChildCount() > 0) {
+                            ImageLoader.detachImageViews(heroHolder);
+                            heroHolder.removeAllViews();
+                            applyHeroLayoutMode[0].run();
+                        }
+                    }
+                    if (showCurated) {
                         MobileCuratedSection.renderInto(
                                 a, curatedWrap, true, heroAllowed && !showHistory, enabledCurated);
-                        MobileCuratedDiscovery.fetchAllAsync(a, a.generation, refreshCuratedRef[0]);
                     } else {
                         ImageLoader.detachImageViews(curatedWrap);
                         curatedWrap.removeAllViews();
+                    }
+                    if (showCurated || useCuratedHero) {
+                        MobileCuratedDiscovery.fetchAllAsync(a, a.generation, refreshCuratedRef[0]);
                     }
                     if (!showSourceCatalog) {
                         statusView.setVisibility(View.GONE);
@@ -1481,6 +1534,9 @@ final class MobileHomePage {
                             applyHeroLayoutMode[0].run();
                             return;
                         }
+                        if (useCuratedHero) {
+                            return;
+                        }
                     }
 
                     // Instant in-memory snapshot hit for page 1 home (already fetched this session)
@@ -1491,8 +1547,10 @@ final class MobileHomePage {
                                 && hasAnyPoster(cached.videos)) {
                             ImageLoader.detachImageViews(gridWrap);
                             gridWrap.removeAllViews();
-                            ImageLoader.detachImageViews(heroHolder);
-                            heroHolder.removeAllViews();
+                            if (!useCuratedHero) {
+                                ImageLoader.detachImageViews(heroHolder);
+                                heroHolder.removeAllViews();
+                            }
                             moreBtn.setVisibility(View.GONE);
                             clearFilterBtn.setVisibility(View.GONE);
                             recoverSwitchBtn.setVisibility(View.GONE);
@@ -1514,7 +1572,7 @@ final class MobileHomePage {
                                     historyWrap,
                                     curatedWrap,
                                     gridWrap,
-                                    true,
+                                    a.privateMode,
                                     heroHeightRef[0],
                                     applyHeroLayoutMode[0]);
                             applyHeroLayoutMode[0].run();
@@ -1539,8 +1597,10 @@ final class MobileHomePage {
                     if (displayedColdCache) {
                         ImageLoader.detachImageViews(gridWrap);
                         gridWrap.removeAllViews();
-                        ImageLoader.detachImageViews(heroHolder);
-                        heroHolder.removeAllViews();
+                        if (!useCuratedHero) {
+                            ImageLoader.detachImageViews(heroHolder);
+                            heroHolder.removeAllViews();
+                        }
                         moreBtn.setVisibility(View.GONE);
                         clearFilterBtn.setVisibility(View.GONE);
                         recoverSwitchBtn.setVisibility(View.GONE);
@@ -1562,16 +1622,18 @@ final class MobileHomePage {
                                 historyWrap,
                                 curatedWrap,
                                 gridWrap,
-                                true,
+                                a.privateMode,
                                 heroHeightRef[0],
                                 applyHeroLayoutMode[0]);
                         applyHeroLayoutMode[0].run();
                     } else if (pageToLoad == 1) {
                         ImageLoader.detachImageViews(gridWrap);
                         gridWrap.removeAllViews();
-                        ImageLoader.detachImageViews(heroHolder);
-                        heroHolder.removeAllViews();
-                        applyHeroLayoutMode[0].run();
+                        if (!useCuratedHero) {
+                            ImageLoader.detachImageViews(heroHolder);
+                            heroHolder.removeAllViews();
+                            applyHeroLayoutMode[0].run();
+                        }
                         moreBtn.setVisibility(View.GONE);
                         clearFilterBtn.setVisibility(View.GONE);
                         recoverSwitchBtn.setVisibility(View.GONE);
@@ -1676,8 +1738,10 @@ final class MobileHomePage {
                                                     if (displayedColdCache) {
                                                         ImageLoader.detachImageViews(gridWrap);
                                                         gridWrap.removeAllViews();
-                                                        if (!hasSameHeroLead(
-                                                                coldSnapshotVideos, displayList)) {
+                                                        if (!useCuratedHero
+                                                                && !hasSameHeroLead(
+                                                                        coldSnapshotVideos,
+                                                                        displayList)) {
                                                             ImageLoader.detachImageViews(
                                                                     heroHolder);
                                                             heroHolder.removeAllViews();
@@ -2814,7 +2878,12 @@ final class MobileHomePage {
             spLp.rightMargin = a.dp(4);
             eyebrow.addView(sp, spLp);
 
-            final TextView eyeText = a.text("今日首推 · " + site.name, 11f, Color.WHITE);
+            String eyebrowLabel =
+                    (MobileCuratedDiscovery.isCuratedSite(site)
+                                    || (featured.id != null && featured.id.startsWith("curated:")))
+                            ? MobileCuratedDiscovery.heroEyebrowFor(featured)
+                            : ("今日首推 · " + site.name);
+            final TextView eyeText = a.text(eyebrowLabel, 11f, Color.WHITE);
             eyeText.setTypeface(null, Typeface.BOLD);
             eyeText.setSingleLine(true);
             eyeText.setEllipsize(TextUtils.TruncateAt.END);
@@ -3417,6 +3486,22 @@ final class MobileHomePage {
         return true;
     }
 
+    private static String buildHeroListSignature(List<Cms.Video> items) {
+        if (items == null || items.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < items.size(); i++) {
+            Cms.Video v = items.get(i);
+            if (v == null) continue;
+            sb.append(v.id == null ? "" : v.id)
+                    .append('|')
+                    .append(v.title == null ? "" : v.title)
+                    .append('|')
+                    .append(v.poster == null ? "" : v.poster)
+                    .append(';');
+        }
+        return sb.toString();
+    }
+
     private static List<Cms.Video> collectHeroCandidates(List<Cms.Video> videos) {
         List<Cms.Video> out = new ArrayList<>();
         if (videos == null) return out;
@@ -3475,6 +3560,7 @@ final class MobileHomePage {
         int contentPx = resolveHomeStageWidthPx(shell, spec);
 
         if (allowHero
+                && a.privateMode
                 && MobileHomeSections.isVisible(a, MobileHomeSections.ID_HERO_BILLBOARD)
                 && heroHolder.getChildCount() == 0) {
             final List<Cms.Video> featuredList = new ArrayList<>();
@@ -3870,34 +3956,19 @@ final class MobileHomePage {
                         }
                         return;
                     }
-                    List<Cms.Video> heroPool = new ArrayList<>();
-                    List<Cms.Video> trend =
-                            MobileCuratedDiscovery.peekById(
-                                    MobileCuratedDiscovery.ID_WEEKLY_TRENDING);
-                    List<Cms.Video> cnHot =
-                            MobileCuratedDiscovery.peekById(MobileCuratedDiscovery.ID_CN_HOT);
-                    for (Cms.Video v : trend) {
+                    List<Cms.Video> heroPool = MobileCuratedDiscovery.buildMultiCategoryHeroItems();
+                    boolean hasLiveHero = false;
+                    for (Cms.Video v : heroPool) {
                         if (v != null && v.poster != null && !v.poster.trim().isEmpty()) {
-                            heroPool.add(v);
-                            if (heroPool.size() >= 3) break;
-                        }
-                    }
-                    for (Cms.Video v : cnHot) {
-                        if (v != null && v.poster != null && !v.poster.trim().isEmpty()) {
-                            heroPool.add(v);
-                            if (heroPool.size() >= 5) break;
-                        }
-                    }
-                    boolean hasLiveHero = !heroPool.isEmpty();
-                    if (!hasLiveHero) {
-                        for (int i = 0; i < Math.min(5, trend.size()); i++) {
-                            heroPool.add(trend.get(i));
+                            hasLiveHero = true;
+                            break;
                         }
                     }
 
                     if (!heroPool.isEmpty()
                             && (heroHolder.getChildCount() == 0
                                     || (hasLiveHero && !heroBuiltWithLivePosters[0]))) {
+                        ImageLoader.detachImageViews(heroHolder);
                         heroHolder.removeAllViews();
                         buildImmersiveHeroBillboard(
                                 shell,

@@ -1165,6 +1165,193 @@ public final class TvOverhaulAcceptanceChecks {
                 "TvNavCustomizeDialog uses compact 690dp layout, iOS capsule switches, and vector pencil edit icon buttons");
     }
 
+    private static void testTask7HomeSpeedSectionsAndGlobalCharts() throws Exception {
+        // 7a. Req 1: Artwork HTTP/2 pool, persisted ArtworkBundle round-trip, parallel Douban/Bing
+        // probes, and ClearLogo O(1) dark-ink cache + parallel Bing logo race
+        java.util.Map<String, ImmersivePoster.ArtworkBundle> bundleMap =
+                new java.util.LinkedHashMap<>();
+        long nowMs = 1_800_000_000_000L;
+        bundleMap.put(
+                "dune#2024",
+                new ImmersivePoster.ArtworkBundle(
+                        "https://img3.doubanio.com/view/photo/l/public/p1.jpg",
+                        "file:///cache/tv_clearlogo_v7_dune.png",
+                        0xff112233,
+                        0xff445566,
+                        nowMs - 1000L));
+        bundleMap.put(
+                "expired#2020",
+                new ImmersivePoster.ArtworkBundle(
+                        "https://img3.doubanio.com/old.jpg",
+                        "",
+                        0xff010203,
+                        0xff040506,
+                        nowMs - 10L * 24L * 3600L * 1000L));
+        String encodedBundles = ImmersivePoster.encodeArtworkBundlesJson(bundleMap);
+        java.util.Map<String, ImmersivePoster.ArtworkBundle> parsedBundles =
+                ImmersivePoster.parseArtworkBundlesJson(encodedBundles, nowMs);
+        check(
+                parsedBundles.size() == 1
+                        && parsedBundles.containsKey("dune#2024")
+                        && !parsedBundles.containsKey("expired#2020")
+                        && "file:///cache/tv_clearlogo_v7_dune.png"
+                                .equals(parsedBundles.get("dune#2024").logoUrl)
+                        && parsedBundles.get("dune#2024").leftColor == 0xff112233,
+                "ImmersivePoster persists and expires ArtworkBundle JSON cleanly across restarts");
+
+        String posterSrc = readTvSrc("ImmersivePoster.java");
+        String logoSrc = readTvSrc("TvClearLogoResolver.java");
+        String loaderSrc = readTvSrc("ImageLoader.java");
+        String httpSrc = readTvSrc("TvArtworkHttp.java");
+        check(
+                httpSrc.contains("new ConnectionPool(")
+                        && httpSrc.contains("canUsePooledClient(")
+                        && posterSrc.contains("TvArtworkHttp.getText(")
+                        && posterSrc.contains("TvArtworkHttp.getBytes(")
+                        && posterSrc.contains("PREWARM_POOL")
+                        && posterSrc.contains("SUB_PROBE_POOL")
+                        && posterSrc.contains("collectDoubanOfficialPhotosParallel(")
+                        && posterSrc.contains("TvArtisticTitleView.resolveArtisticTypeface()")
+                        && logoSrc.contains("LOGO_DARK_INK")
+                        && logoSrc.contains("LOGO_FETCH_POOL")
+                        && logoSrc.contains("LOGO_PREWARM_POOL")
+                        && logoSrc.contains("TvArtworkHttp.getText(")
+                        && loaderSrc.contains("TvArtworkHttp.getBytesWithStatus("),
+                "TV artwork pipeline uses pooled HTTP/2 transport, isolated prewarm pools, parallel Douban/Bing probes, and O(1) ClearLogo dark-ink cache");
+
+        // 7b. Req 2: TV Search keyboard right-boundary focus transfer & collapse
+        check(
+                GlobalSearchScreen.rectanglesShareRow(100, 140, 102, 138)
+                        && !GlobalSearchScreen.rectanglesShareRow(100, 140, 20, 60)
+                        && !GlobalSearchScreen.rectanglesShareRow(100, 140, 139, 180)
+                        && GlobalSearchScreen.shouldFocusRightFromLeftPanelBoundary(
+                                true, false, false, false)
+                        && !GlobalSearchScreen.shouldFocusRightFromLeftPanelBoundary(
+                                true, true, false, false)
+                        && !GlobalSearchScreen.shouldFocusRightFromLeftPanelBoundary(
+                                true, false, true, false)
+                        && !GlobalSearchScreen.shouldFocusRightFromLeftPanelBoundary(
+                                true, false, false, true)
+                        && !GlobalSearchScreen.shouldFocusRightFromLeftPanelBoundary(
+                                false, false, false, false),
+                "GlobalSearchScreen same-row overlap & left-panel right-boundary transfer rules reject diagonal false neighbors");
+        String searchSrc = readTvSrc("GlobalSearchScreen.java");
+        check(
+                searchSrc.contains("searchMultiSourceRev = 0L;")
+                        && searchSrc.contains("shouldFocusRightFromLeftPanelBoundary(")
+                        && searchSrc.contains("isSameRowRightNeighbor(")
+                        && searchSrc.contains("isSameRowLeftNeighbor(")
+                        && searchSrc.contains("suppressGlobalCollapseSync"),
+                "GlobalSearchScreen resets stale multi-source rev and wires same-row right-boundary focus transfer + collapse");
+
+        // 7c. Req 3: Configurable TV Home sections (capsule toggles) & full-row Continue Watching
+        java.util.Set<String> emptyHidden = TvHomeSections.parseHiddenIds("");
+        java.util.Set<String> almostAllHidden =
+                TvHomeSections.parseHiddenIds(
+                        TvHomeSections.ID_HERO
+                                + ","
+                                + TvHomeSections.ID_HOT_DRAMAS
+                                + ","
+                                + TvHomeSections.ID_HOT_MOVIES
+                                + ","
+                                + TvHomeSections.ID_HOT_ANIME
+                                + ","
+                                + TvHomeSections.ID_HOT_VARIETY
+                                + ","
+                                + TvHomeSections.ID_SOURCE_LIBRARY);
+        boolean expandWhenBothVisible =
+                TvHomeSections.shouldExpandContinueWatchingFullRow(true, true, true);
+        boolean expandWhenDramasHidden =
+                TvHomeSections.shouldExpandContinueWatchingFullRow(true, false, true);
+        check(
+                TvHomeSections.ALL_SPECS.size() == 7
+                        && emptyHidden.isEmpty()
+                        && !expandWhenBothVisible
+                        && TvHomeSections.maxContinueWatchingCards(expandWhenBothVisible) == 2
+                        && expandWhenDramasHidden
+                        && TvHomeSections.maxContinueWatchingCards(expandWhenDramasHidden) == 14
+                        && TvHomeSections.canHide(emptyHidden, TvHomeSections.ID_HOT_DRAMAS)
+                        && !TvHomeSections.canHide(
+                                almostAllHidden, TvHomeSections.ID_CONTINUE_WATCHING)
+                        && TvSettingsRegistry.CATEGORY_COUNT == 6
+                        && Prefs.KEYS.length == 46,
+                "TvHomeSections enforces 7 toggleable sections, safety floor >= 1, and expands Continue Watching to full row (14 cards) when Hot Dramas is hidden");
+
+        List<WatchHistory.Entry> histEntries = new java.util.ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            WatchHistory.Entry e = new WatchHistory.Entry();
+            e.site = "s1";
+            e.id = "vid" + i;
+            e.title = "剧集" + i;
+            histEntries.add(e);
+        }
+        check(
+                HomeScreen.selectCuratedRecentHistory(histEntries, false).size() == 2
+                        && HomeScreen.selectCuratedRecentHistory(histEntries, false, 14).size() == 6
+                        && HomeScreen.selectCuratedRecentHistory(histEntries, true, 14).isEmpty(),
+                "HomeScreen.selectCuratedRecentHistory preserves 2-card compact default and supports full-row expansion");
+
+        String settingsSrc = readTvSrc("SettingsScreen.java");
+        String homeSrc = readTvSrc("HomeScreen.java");
+        check(
+                settingsSrc.contains("addTvHomeSectionsCapsuleCard(")
+                        && settingsSrc.contains("MobileShell.IosSwitchView")
+                        && homeSrc.contains("TvHomeSections.shouldExpandContinueWatchingFullRow(")
+                        && homeSrc.contains("home-curated-history-fullrow-scroll"),
+                "SettingsScreen renders capsule switches for TV Home sections and HomeScreen expands Continue Watching to a scrollable full row");
+
+        // 7d. Req 4 & 5 (TV): Global 4-category Hero (电影 / 电视剧 / 动漫 / 综艺) & dynamic shelves
+        Cms.Video m1 = new Cms.Video();
+        m1.id = "curated:douban:101";
+        m1.title = "沙丘2";
+        m1.tag = "电影";
+        m1.poster = "https://img3.doubanio.com/m1.jpg";
+        Cms.Video d1 = new Cms.Video();
+        d1.id = "curated:douban:201";
+        d1.title = "幕府将军";
+        d1.tag = "电视剧";
+        d1.poster = "https://img3.doubanio.com/d1.jpg";
+        Cms.Video a1 = new Cms.Video();
+        a1.id = "curated:bilibili:301";
+        a1.title = "葬送的芙莉莲";
+        a1.tag = "动漫";
+        a1.poster = "https://i0.hdslb.com/a1.jpg";
+        Cms.Video v1 = new Cms.Video();
+        v1.id = "curated:douban:401";
+        v1.title = "黑白大厨";
+        v1.tag = "综艺";
+        v1.poster = "https://img3.doubanio.com/v1.jpg";
+        TvCuratedHome.Catalog cat =
+                TvCuratedHome.buildCatalog(
+                        java.util.Collections.singletonList(d1),
+                        java.util.Collections.singletonList(m1),
+                        java.util.Collections.singletonList(a1),
+                        java.util.Collections.singletonList(v1),
+                        true,
+                        false);
+        String biliSample =
+                "{\"code\":0,\"data\":{\"list\":[{\"season_id\":47654,\"title\":\"胆大党\","
+                        + "\"cover\":\"https://i0.hdslb.com/c.jpg\","
+                        + "\"horizontal_cover\":\"https://i0.hdslb.com/h.jpg\","
+                        + "\"rating\":{\"score\":9.6},\"new_ep\":{\"index_show\":\"全12话\"}}]}}";
+        List<Cms.Video> parsedBili = TvCuratedHome.parseBilibiliPgcRankJson(biliSample);
+        check(
+                cat.hero.size() == 4
+                        && cat.hotAnime.size() == 1
+                        && cat.hotVariety.size() == 1
+                        && TvCuratedHome.heroEyebrowFor(m1).contains("电影")
+                        && TvCuratedHome.heroEyebrowFor(d1).contains("电视剧")
+                        && TvCuratedHome.heroEyebrowFor(a1).contains("动漫")
+                        && TvCuratedHome.heroEyebrowFor(v1).contains("综艺")
+                        && parsedBili.size() == 1
+                        && "胆大党".equals(parsedBili.get(0).title)
+                        && "动漫".equals(parsedBili.get(0).tag)
+                        && homeSrc.contains("热门动漫")
+                        && homeSrc.contains("热门综艺")
+                        && homeSrc.contains("TvCuratedHome.heroEyebrowFor("),
+                "TvCuratedHome interleaves global Movies/Dramas/Anime/Variety into Hero & HomeScreen mounts dynamic Anime/Variety shelves");
+    }
+
     public static void main(String[] args) throws Exception {
         testTask1SeamlessStage();
         testTask2KeyFreeArtworkAndClearLogo();
@@ -1172,6 +1359,7 @@ public final class TvOverhaulAcceptanceChecks {
         testTask4Round2FixesAndErgonomics();
         testTask5Round3FixesAndPopups();
         testTask6ReleasePolishFixes();
+        testTask7HomeSpeedSectionsAndGlobalCharts();
         System.out.println("{\"ok\":true,\"checks\":" + passed + "}");
     }
 }

@@ -1395,6 +1395,7 @@ final class SettingsScreen {
     }
 
     private void tvAppearanceRemoteRows() {
+        addTvHomeSectionsCapsuleCard();
         toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
         toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);
         link("TMDB 高清横版海报", "配置海报来源与致谢", "setting-tmdb-artwork", this::tmdbArtworkDialog);
@@ -1682,6 +1683,7 @@ final class SettingsScreen {
                                     edit.apply();
                                     resetTvNavigationMemory();
                                     TvNavConfig.reset(a);
+                                    TvHomeSections.reset(a);
                                     a.reduced = false;
                                     a.recreate();
                                 }));
@@ -2419,6 +2421,141 @@ final class SettingsScreen {
                         });
         b.setOnFocusChangeListener((v, focused) -> pillSpring.setFocused(focused));
         return b;
+    }
+
+    private void addTvHomeSectionsCapsuleCard() {
+        boolean reducedTrans = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
+        LinearLayout card = a.vertical();
+        card.setTag(TvHomeSections.SETTINGS_GROUP_TAG);
+        card.setClipChildren(false);
+        card.setClipToPadding(false);
+        card.setPadding(a.dp(18), a.dp(16), a.dp(18), a.dp(16));
+        card.setBackground(
+                TvV17Surface.rounded(
+                        reducedTrans ? 0xee1c212b : 0x991a1f29, a.dp(18), 0x24ffffff, a.dp(1)));
+
+        LinearLayout head = a.row();
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView titleView = a.text("首页展示板块", 15.5f, MainActivity.WHITE);
+        titleView.setTypeface(null, Typeface.BOLD);
+        head.addView(titleView, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        final TextView countBadge = a.text(TvHomeSections.summaryLabel(a), 11.5f, 0xd8d8e6ff);
+        countBadge.setTypeface(null, Typeface.BOLD);
+        countBadge.setSingleLine(true);
+        countBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+        countBadge.setBackground(TvV17Surface.rounded(0x24ffffff, a.dp(999), 0x30ffffff, a.dp(1)));
+        head.addView(countBadge, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(head, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView subView =
+                a.text("自由控制首页各板块的显示与收起（关闭「近期热剧」并保留「未完待续」时，未完待续将自动铺满整行）", 12f, 0xa6ebebf5);
+        subView.setPadding(0, a.dp(5), 0, a.dp(14));
+        card.addView(subView, new LinearLayout.LayoutParams(-1, -2));
+
+        java.util.List<TvHomeSections.SectionSpec> specs = TvHomeSections.ALL_SPECS;
+        int cols = 2;
+        int totalRows = (specs.size() + cols - 1) / cols;
+        final int idleStrokePx = Math.max(1, a.dp(1));
+        for (int r = 0; r < totalRows; r++) {
+            LinearLayout row = a.row();
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            LinearLayout prevCapsule = null;
+            for (int c = 0; c < cols; c++) {
+                int idx = r * cols + c;
+                if (idx >= specs.size()) {
+                    LinearLayout.LayoutParams blankLp = new LinearLayout.LayoutParams(0, 1, 1f);
+                    if (c > 0) blankLp.leftMargin = a.dp(12);
+                    row.addView(new View(a), blankLp);
+                    continue;
+                }
+                final TvHomeSections.SectionSpec spec = specs.get(idx);
+                final boolean[] enabled = {TvHomeSections.isVisible(a, spec.id)};
+
+                final LinearLayout capsule = a.row();
+                capsule.setTag(TvHomeSections.TOGGLE_TAG_PREFIX + spec.id);
+                capsule.setId(View.generateViewId());
+                capsule.setGravity(Gravity.CENTER_VERTICAL);
+                capsule.setPadding(a.dp(18), a.dp(10), a.dp(12), a.dp(10));
+                capsule.setFocusable(true);
+                capsule.setFocusableInTouchMode(true);
+                capsule.setClickable(true);
+                capsule.setContentDescription(spec.title + "，" + (enabled[0] ? "已开启" : "已关闭"));
+
+                final TextView nameTv =
+                        a.text(spec.title, 14f, enabled[0] ? MainActivity.WHITE : 0x99d0d6e4);
+                nameTv.setTypeface(null, Typeface.BOLD);
+                nameTv.setSingleLine(true);
+                nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                capsule.addView(nameTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                final MobileShell.IosSwitchView capsuleSwitch =
+                        new MobileShell.IosSwitchView(a, enabled[0]);
+                LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(a.dp(44), a.dp(26));
+                swLp.leftMargin = a.dp(10);
+                capsule.addView(capsuleSwitch, swLp);
+
+                final android.graphics.drawable.GradientDrawable capBg =
+                        TvV17Surface.rounded(
+                                enabled[0] ? 0x2a80c2ff : 0x16ffffff,
+                                a.dp(999),
+                                enabled[0] ? 0x5880c2ff : 0x22ffffff,
+                                idleStrokePx);
+                capsule.setBackground(capBg);
+
+                final FocusMotion.SpringHandle capSpring =
+                        FocusMotion.bindCustomSpring(
+                                a,
+                                capsule,
+                                1.032f,
+                                p -> {
+                                    int baseFill = enabled[0] ? 0x2a80c2ff : 0x16ffffff;
+                                    int baseStroke = enabled[0] ? 0x5880c2ff : 0x22ffffff;
+                                    int baseText = enabled[0] ? MainActivity.WHITE : 0x99d0d6e4;
+                                    capBg.setColor(FocusMotion.lerpColor(baseFill, 0xfff5f5f7, p));
+                                    capBg.setStroke(
+                                            idleStrokePx,
+                                            FocusMotion.lerpColor(baseStroke, 0xffffffff, p));
+                                    nameTv.setTextColor(
+                                            FocusMotion.lerpColor(baseText, 0xff101013, p));
+                                });
+                capsule.setOnFocusChangeListener((v, f) -> capSpring.setFocused(f));
+                a.pressFeedback(capsule);
+                capsule.setOnClickListener(
+                        v -> {
+                            boolean next = !enabled[0];
+                            if (!TvHomeSections.setVisible(a, spec.id, next)) {
+                                a.toast("至少保留 1 个首页展示板块");
+                                return;
+                            }
+                            enabled[0] = next;
+                            capsuleSwitch.setChecked(next, !a.reduced);
+                            capsule.setContentDescription(
+                                    spec.title + "，" + (next ? "已开启" : "已关闭"));
+                            capSpring.refresh();
+                            countBadge.setText(TvHomeSections.summaryLabel(a));
+                        });
+
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(0, a.dp(46), 1f);
+                if (c > 0) cLp.leftMargin = a.dp(12);
+                row.addView(capsule, cLp);
+                if (c == 0) {
+                    registerTvRightControl(capsule);
+                } else if (prevCapsule != null) {
+                    prevCapsule.setNextFocusRightId(capsule.getId());
+                    capsule.setNextFocusLeftId(prevCapsule.getId());
+                }
+                prevCapsule = capsule;
+            }
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(-1, -2);
+            if (r + 1 < totalRows) rowLp.bottomMargin = a.dp(10);
+            card.addView(row, rowLp);
+        }
+
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(-1, -2);
+        cardLp.bottomMargin = a.dp(18);
+        a.body.addView(card, cardLp);
     }
 
     private void addTvBackgroundStudioInline(boolean compact) {
@@ -3972,6 +4109,7 @@ final class SettingsScreen {
                                     edit.remove(Prefs.TV_PLAYER_TOOLBAR_ORDER);
                                     edit.apply();
                                     TvNavConfig.reset(a);
+                                    TvHomeSections.reset(a);
                                     a.reduced = false;
                                     a.recreate();
                                 }));

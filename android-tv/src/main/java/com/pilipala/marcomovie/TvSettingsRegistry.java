@@ -269,9 +269,13 @@ final class TvSettingsRegistry {
                     "setting-" + Prefs.REDUCED,
                     "setting-" + Prefs.TV_PLAYER_TOP_RIGHT_HUD,
                     "setting-player_slim_progress",
-                    "setting-player_start_spec_hud"
+                    "setting-player_start_spec_hud",
+                    TvHomeSections.SETTINGS_GROUP_TAG
                 }) {
             r.put(tag, CAT_APPEARANCE_REMOTE);
+        }
+        for (TvHomeSections.SectionSpec spec : TvHomeSections.ALL_SPECS) {
+            r.put(TvHomeSections.settingTag(spec.id), CAT_APPEARANCE_REMOTE);
         }
         // Data & Sync
         for (String tag :

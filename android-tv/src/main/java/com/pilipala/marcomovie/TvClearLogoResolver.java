@@ -175,13 +175,16 @@ final class TvClearLogoResolver {
     private static final ConcurrentHashMap<String, Long> LOGO_NEGATIVE_UNTIL =
             new ConcurrentHashMap<>();
     private static final SingleFlight<String> LOGO_IN_FLIGHT = new SingleFlight<>();
-    static final ExecutorService LOGO_POOL = createLogoPool();
+    static final ExecutorService LOGO_POOL = createLogoPool(8, "tv-clearlogo-resolver");
+    private static final ExecutorService LOGO_PREWARM_POOL =
+            createLogoPool(3, "tv-clearlogo-prewarm");
+    private static final ExecutorService LOGO_FETCH_POOL = createLogoPool(10, "tv-clearlogo-fetch");
 
-    private static ExecutorService createLogoPool() {
+    private static ExecutorService createLogoPool(int threads, final String name) {
         ThreadPoolExecutor pool =
                 new ThreadPoolExecutor(
-                        6,
-                        6,
+                        threads,
+                        threads,
                         20L,
                         TimeUnit.SECONDS,
                         new LinkedBlockingQueue<Runnable>(),
@@ -197,7 +200,7 @@ final class TvClearLogoResolver {
                                                 }
                                                 r.run();
                                             },
-                                            "tv-clearlogo-resolver");
+                                            name);
                             t.setDaemon(true);
                             return t;
                         });
@@ -1002,8 +1005,6 @@ final class TvClearLogoResolver {
                     bucket.add("https://tse1-mm.cn.bing.net/th/id/" + fullId + "?o=7&pid=1.7");
                 }
             }
-
-
         }
 
         Set<String> merged = new LinkedHashSet<>();
@@ -1265,7 +1266,7 @@ final class TvClearLogoResolver {
         if (isNegativeCached(
                 lookupKey(cleanTitle, cleanYear, likelyTvSeries, siteKey, item, altTitles))) return;
         final int gen = a.generation;
-        LOGO_POOL.execute(
+        LOGO_PREWARM_POOL.execute(
                 () -> {
                     if (gen != a.generation || a.isFinishing()) return;
                     String uri =
@@ -1378,30 +1379,52 @@ final class TvClearLogoResolver {
             }
         };
 
+        // Fire both Bing transparent PNG queries concurrently while preserving tier-0 priority
+        List<java.util.concurrent.Future<String>> queryFutures =
+                new ArrayList<>(bingQueries.length);
+        for (final String[] qSpec : bingQueries) {
+            queryFutures.add(
+                    LOGO_FETCH_POOL.submit(() -> fetchBingImagesHtml(qSpec[0], qSpec[1], 1500)));
+        }
+        String[] queryHtml = new String[bingQueries.length];
+        long queryDeadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(1850L);
+        for (int i = 0; i < queryFutures.size(); i++) {
+            if (Thread.currentThread().isInterrupted()) break;
+            try {
+                long remNs = Math.max(50_000_000L, queryDeadlineNs - System.nanoTime());
+                queryHtml[i] = queryFutures.get(i).get(remNs, TimeUnit.NANOSECONDS);
+            } catch (Throwable ignored) {
+                queryFutures.get(i).cancel(true);
+            }
+        }
+        for (java.util.concurrent.Future<String> qf : queryFutures) {
+            if (!qf.isDone()) qf.cancel(true);
+        }
+
         boolean anyDefinitiveSearchOk = false;
         Set<String> triedCandidates = new LinkedHashSet<>();
 
         for (int i = 0; i < bingQueries.length; i++) {
-            String[] qSpec = bingQueries[i];
             if (Thread.currentThread().isInterrupted()) return "";
-            String html = fetchBingImagesHtml(qSpec[0], qSpec[1], 1800);
+            String html = queryHtml[i];
             if (html == null) continue;
             anyDefinitiveSearchOk |= BING_CARD_ATTR_PATTERN.matcher(html).find();
             List<String> candidates =
                     parseBingClearLogoCandidates(html, primaryQuery, allowEnglish && i > 0, i == 0);
-            int checked = 0;
+            List<String> batch = new ArrayList<>(3);
             for (String candUrl : candidates) {
-                if (Thread.currentThread().isInterrupted()) return "";
                 if (!triedCandidates.add(candUrl)) continue;
-                if (checked >= 3) break;
-                checked++;
+                batch.add(candUrl);
+                if (batch.size() >= 3) break;
+            }
+            if (batch.isEmpty()) continue;
 
-                Bitmap validated = loadWebLogo(candUrl, 1600);
-                if (validated == null) continue;
+            CandidateLogoResult winner = downloadFirstValidWebLogoParallel(batch, 1450);
+            if (winner != null && winner.bitmap != null && !winner.bitmap.isRecycled()) {
                 if (galleryUrl == null && i > 0) {
                     // Use a lower-priority result for this view while the official gallery is down.
-                    LOGO_BITMAP_CACHE.put(candUrl, validated);
-                    return candUrl;
+                    LOGO_BITMAP_CACHE.put(winner.url, winner.bitmap);
+                    return winner.url;
                 }
                 return rememberSelection(
                         ctx,
@@ -1410,8 +1433,8 @@ final class TvClearLogoResolver {
                         cleanTitle,
                         cleanYear,
                         cacheKey,
-                        candUrl,
-                        validated,
+                        winner.url,
+                        winner.bitmap,
                         false);
             }
         }
@@ -1424,6 +1447,87 @@ final class TvClearLogoResolver {
             recordNegative(flightKey);
         }
         return "";
+    }
+
+    private static final class CandidateLogoResult {
+        final String url;
+        final Bitmap bitmap;
+
+        CandidateLogoResult(String url, Bitmap bitmap) {
+            this.url = url;
+            this.bitmap = bitmap;
+        }
+    }
+
+    private static CandidateLogoResult downloadFirstValidWebLogoParallel(
+            List<String> candidates, final int perReqTimeoutMs) {
+        if (candidates == null || candidates.isEmpty() || Thread.currentThread().isInterrupted()) {
+            return null;
+        }
+        if (candidates.size() == 1) {
+            String u = candidates.get(0);
+            Bitmap bmp = loadWebLogo(u, perReqTimeoutMs);
+            return bmp != null ? new CandidateLogoResult(u, bmp) : null;
+        }
+        java.util.concurrent.CompletionService<CandidateLogoResult> cs =
+                new java.util.concurrent.ExecutorCompletionService<>(LOGO_FETCH_POOL);
+        List<java.util.concurrent.Future<CandidateLogoResult>> futs =
+                new ArrayList<>(candidates.size());
+        for (final String candUrl : candidates) {
+            futs.add(
+                    cs.submit(
+                            () -> {
+                                if (Thread.currentThread().isInterrupted()) return null;
+                                Bitmap validated = loadWebLogo(candUrl, perReqTimeoutMs);
+                                return validated != null
+                                        ? new CandidateLogoResult(candUrl, validated)
+                                        : null;
+                            }));
+        }
+        CandidateLogoResult winner = null;
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(perReqTimeoutMs + 400L);
+        try {
+            for (int i = 0; i < futs.size(); i++) {
+                long remNs = deadlineNs - System.nanoTime();
+                if (remNs <= 0L) break;
+                java.util.concurrent.Future<CandidateLogoResult> done =
+                        cs.poll(remNs, TimeUnit.NANOSECONDS);
+                if (done == null) break;
+                try {
+                    CandidateLogoResult res = done.get();
+                    if (res != null && res.bitmap != null && !res.bitmap.isRecycled()) {
+                        if (winner == null) {
+                            winner = res;
+                            break;
+                        } else {
+                            res.bitmap.recycle();
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } finally {
+            for (java.util.concurrent.Future<CandidateLogoResult> f : futs) {
+                if (!f.isDone()) {
+                    f.cancel(true);
+                } else if (winner != null) {
+                    try {
+                        CandidateLogoResult extra = f.get();
+                        if (extra != null
+                                && extra != winner
+                                && extra.bitmap != null
+                                && !extra.bitmap.isRecycled()
+                                && extra.bitmap != winner.bitmap) {
+                            extra.bitmap.recycle();
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+        }
+        return winner;
     }
 
     private static String rememberSelection(
@@ -1548,42 +1652,20 @@ final class TvClearLogoResolver {
 
     private static String fetchBingImagesHtml(String query, String qft, int timeoutMs) {
         if (Thread.currentThread().isInterrupted()) return null;
-        HttpURLConnection conn = null;
         try {
             String urlStr =
                     "https://cn.bing.com/images/async?q="
                             + URLEncoder.encode(query, "UTF-8")
                             + "&first=1&count=20&qft="
                             + URLEncoder.encode(qft, "UTF-8");
-            conn = (HttpURLConnection) new URL(urlStr).openConnection();
-            RequestScope.attach(conn);
-            conn.setConnectTimeout(timeoutMs);
-            conn.setReadTimeout(timeoutMs);
-            conn.setInstanceFollowRedirects(true);
-            conn.setRequestProperty("User-Agent", DESKTOP_CHROME_UA);
-            conn.setRequestProperty("Referer", "https://cn.bing.com/");
-            conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
-            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
-            int code = conn.getResponseCode();
-            if (code < 200 || code >= 300) return null;
-            try (InputStream in = conn.getInputStream();
-                    ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (Thread.currentThread().isInterrupted()) return null;
-                    if (out.size() + n > 1024 * 1024) break;
-                    out.write(buf, 0, n);
-                }
-                return new String(out.toByteArray(), StandardCharsets.UTF_8);
-            }
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+            headers.put("User-Agent", DESKTOP_CHROME_UA);
+            headers.put("Referer", "https://cn.bing.com/");
+            headers.put("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+            headers.put("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8");
+            return TvArtworkHttp.getText(urlStr, headers, timeoutMs, timeoutMs, 1024 * 1024);
         } catch (Throwable ignored) {
             return null;
-        } finally {
-            if (conn != null) {
-                RequestScope.detach(conn);
-                conn.disconnect();
-            }
         }
     }
 
@@ -1592,6 +1674,17 @@ final class TvClearLogoResolver {
             return null;
         }
         String currentUrl = normalizeCandidateImageUrl(urlStr);
+        if (TvArtworkHttp.canUsePooledClient(currentUrl)) {
+            java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+            headers.put("User-Agent", DESKTOP_CHROME_UA);
+            headers.put("Accept", "image/png,image/webp,*/*;q=0.8");
+            String ref = ImageLoader.defaultArtworkReferer(currentUrl);
+            if (!ref.isEmpty()) headers.put("Referer", ref);
+            byte[] pooled =
+                    TvArtworkHttp.getBytes(
+                            currentUrl, headers, timeoutMs, timeoutMs, MAX_LOGO_BYTES);
+            if (pooled != null && pooled.length >= 128) return pooled;
+        }
         for (int hop = 0; hop < 3; hop++) {
             HttpURLConnection conn = null;
             try {
