@@ -38,10 +38,11 @@ final class DuoPostureAndVerticalDockTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(outer.verticalSideDockRect.minY, 182.0)
         XCTAssertEqual(outer.contentRightInsetForVerticalDock, 100.0, accuracy: 1e-6)
 
-        // Runtime-reflected verticalBarEdge == .trailing classifies .duoOuterCompact and keeps vertical side dock
+        // Runtime-reflected verticalBarEdge == .trailing on a genuine wide-short Duo outer screen
+        // (`460x720`, aspect ~0.639 >= 0.62) classifies .duoOuterCompact and keeps vertical side dock
         let reflectedOuter = DuoPostureLayoutMath.resolvePosture(
-            boundsWidth: 420.0,
-            boundsHeight: 740.0,
+            boundsWidth: 460.0,
+            boundsHeight: 720.0,
             isPadIdiom: false,
             horizontalRegular: false,
             verticalCompact: false,

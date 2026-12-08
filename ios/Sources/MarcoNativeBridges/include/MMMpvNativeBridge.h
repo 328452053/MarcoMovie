@@ -14,6 +14,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic, readonly) BOOL isHalfFloatFboActive;
 @property (nonatomic, readonly) BOOL isNativeGpuNextActive;
+@property (nonatomic, readonly) uint64_t committedColorEpoch;
 
 - (nullable instancetype)initWithRenderSize:(CGSize)size;
 
@@ -31,6 +32,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (void)resizeDrawable:(CGSize)size;
 - (void)renderIfNeeded;
+- (void)commitColorEpochAndRender:(uint64_t)epoch;
 - (void)destroy;
 
 @end

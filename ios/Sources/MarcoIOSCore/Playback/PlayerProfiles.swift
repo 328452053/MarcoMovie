@@ -2437,6 +2437,56 @@ public struct DolbyVisionProfile5ColorMath: Equatable, Hashable, Sendable {
         return applyDisplayOetf ? encodeDisplayOetf(mapped) : mapped
     }
 
+    /// ITU-R BT.2390-9 perceptual Hermite EETF tone mapping in PQ domain (1:1 with `marcoBt2390ToneMapBt2020ToLinear203`).
+    /// Input: linear BT.2020 RGB normalized to `10,000 nits` (`1.0 == 10,000 nits`).
+    /// Output: linear BT.2020 RGB normalized to BT.2408 diffuse white (`1.0 == 203 nits`,
+    /// peak strictly bounded to `edrHeadroom`, preserving shadows and midtones with zero hard clipping).
+    public static func bt2390ToneMapBt2020ToLinear203(
+        _ linBt2020Norm: RGB,
+        sourcePeakNits: Double = 1000.0,
+        edrHeadroom: Double = 1.0
+    ) -> RGB {
+        let r = max(0.0, linBt2020Norm.r.isFinite ? linBt2020Norm.r : 0.0)
+        let g = max(0.0, linBt2020Norm.g.isFinite ? linBt2020Norm.g : 0.0)
+        let b = max(0.0, linBt2020Norm.b.isFinite ? linBt2020Norm.b : 0.0)
+        let maxRgb = max(r, max(g, b))
+        let lum = max(bt2020Kr * r + bt2020Kg * g + bt2020Kb * b, 0.0)
+        let eLin = max(maxRgb, lum)
+        guard eLin > 1e-7 else {
+            return RGB(r: 0.0, g: 0.0, b: 0.0)
+        }
+        let safeHeadroom = clamp(edrHeadroom.isFinite ? edrHeadroom : 1.0, min: 1.0, max: 4.0)
+        let safeTargetNits = clamp(referenceWhiteNits * safeHeadroom, min: 100.0, max: 4000.0)
+        let safeSourceNits = max(clamp(sourcePeakNits.isFinite ? sourcePeakNits : 1000.0, min: 400.0, max: 10_000.0), safeTargetNits)
+        if safeSourceNits <= safeTargetNits + 1.0 {
+            let capNorm = safeTargetNits / pqPeakNits
+            let scale = (eLin > capNorm) ? (capNorm / eLin) : 1.0
+            let gain = scale * (pqPeakNits / referenceWhiteNits)
+            return RGB(r: r * gain, g: g * gain, b: b * gain)
+        }
+        let srcPeakPq = pqOetf(safeSourceNits / pqPeakNits)
+        let dstPeakPq = pqOetf(safeTargetNits / pqPeakNits)
+        let maxLum = clamp(dstPeakPq / max(srcPeakPq, 1e-5), min: 0.1, max: 1.0)
+        let ks = max(0.0, 1.5 * maxLum - 0.5)
+        let e1 = clamp(pqOetf(clamp(eLin, min: 0.0, max: 1.0)) / max(srcPeakPq, 1e-5), min: 0.0, max: 1.0)
+        let e2: Double
+        if e1 >= ks {
+            let span = max(1.0 - ks, 1e-5)
+            let t = clamp((e1 - ks) / span, min: 0.0, max: 1.0)
+            let t2 = t * t
+            let t3 = t2 * t
+            e2 = (2.0 * t3 - 3.0 * t2 + 1.0) * ks
+                + (t3 - 2.0 * t2 + t) * span
+                + (-2.0 * t3 + 3.0 * t2) * maxLum
+        } else {
+            e2 = e1
+        }
+        let mappedLinNorm = pqEotf(clamp(e2 * srcPeakPq, min: 0.0, max: 1.0))
+        let scale = mappedLinNorm / max(eLin, 1e-7)
+        let gain = scale * (pqPeakNits / referenceWhiteNits)
+        return RGB(r: r * gain, g: g * gain, b: b * gain)
+    }
+
     /// Full Steps 1 -> 5 pipeline matching `marcoMpvFragment` on OpenGLES `ra_gl` BGRA output.
     public static func reconstructFromRaGlRgb(
         _ rgb: RGB,
@@ -2607,6 +2657,9 @@ public struct HdrCompositeDecision: Equatable, Sendable {
         }
 
         // Case 1: Dolby Vision Profile 5 IPT-PQ-C2 custom Metal reconstruction (OpenGLES ra_gl).
+        // On EDR displays, target `.extendedLinearDisplayP3` (1.0 == 203 nits BT.2408 diffuse white)
+        // with ITU-R BT.2390-9 perceptual EETF bound to live `UIScreen.currentEDRHeadroom` rather than
+        // un-tonemapped `.itur2100PQ` (which maps 100 nits -> 1.0 and hard-clips highlights above headroom).
         if input.isDolbyVisionProfile5 && !input.isNativeGpuNextActive {
             if input.supportsEdr && input.hasHalfFloatPipeline {
                 return HdrCompositeDecision(
@@ -2617,13 +2670,13 @@ public struct HdrCompositeDecision: Equatable, Sendable {
                     mpvHdrComputePeak: "no",
                     mpvTargetColorspaceHint: "no",
                     pixelFormat: .rgba16Float,
-                    colorSpace: .itur2100PQ,
+                    colorSpace: .extendedLinearDisplayP3,
                     wantsExtendedDynamicRangeContent: true,
                     shaderMode: 1,
-                    shaderOutputTransfer: 2,
+                    shaderOutputTransfer: 1,
                     shaderGammaMode: 2.0,
                     shaderSourcePrimaries: 2,
-                    shaderOutputGamut: 2
+                    shaderOutputGamut: 1
                 )
             }
             return HdrCompositeDecision(

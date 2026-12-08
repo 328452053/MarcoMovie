@@ -197,7 +197,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         let bundled = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if bundled.isEmpty {
-            XCTAssertEqual(version, "0.8.7", "CLI/unit-test fallback must resolve to 0.8.7")
+            XCTAssertEqual(version, "0.8.8", "CLI/unit-test fallback must resolve to 0.8.8")
         } else {
             XCTAssertEqual(version, bundled)
         }
@@ -208,7 +208,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         )
         XCTAssertTrue(authHeader.contains("Version=\"\(version)\""))
         if bundled.isEmpty {
-            XCTAssertTrue(authHeader.contains("Version=\"0.8.7\""))
+            XCTAssertTrue(authHeader.contains("Version=\"0.8.8\""))
         }
         XCTAssertFalse(authHeader.contains("Version=\"0.8.0\""))
         XCTAssertTrue(authHeader.contains("DeviceId=\"v20-ipad-pro\""))
@@ -423,13 +423,13 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         XCTAssertEqual(dv5Edr.mpvGamutMappingMode, "clip")
         XCTAssertEqual(dv5Edr.mpvHdrComputePeak, "no")
         XCTAssertEqual(dv5Edr.pixelFormat, .rgba16Float)
-        XCTAssertEqual(dv5Edr.colorSpace, .itur2100PQ)
+        XCTAssertEqual(dv5Edr.colorSpace, .extendedLinearDisplayP3)
         XCTAssertTrue(dv5Edr.wantsExtendedDynamicRangeContent)
         XCTAssertEqual(dv5Edr.shaderMode, 1)
-        XCTAssertEqual(dv5Edr.shaderOutputTransfer, 2)
+        XCTAssertEqual(dv5Edr.shaderOutputTransfer, 1)
         XCTAssertEqual(dv5Edr.shaderGammaMode, 2.0)
         XCTAssertEqual(dv5Edr.shaderSourcePrimaries, 2)
-        XCTAssertEqual(dv5Edr.shaderOutputGamut, 2)
+        XCTAssertEqual(dv5Edr.shaderOutputGamut, 1)
 
         // Leaving DV5 -> standard HDR10 on Display P3 must restore explicit non-auto color targets.
         let restoredP3 = HdrCompositeDecision.resolve(
@@ -1169,7 +1169,7 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         XCTAssertEqual(persistedBundle.accessToken, "ghu_marco_test_tok")
         XCTAssertEqual(persistedBundle.apiBaseUrlOverride, "https://api.githubcopilot.com")
         XCTAssertEqual(capturedCopilotHeaders.value["Authorization"], "token ghu_marco_test_tok")
-        XCTAssertEqual(capturedCopilotHeaders.value["Editor-Version"], "MarcoMovie/0.8.7")
+        XCTAssertEqual(capturedCopilotHeaders.value["Editor-Version"], "MarcoMovie/0.8.8")
         XCTAssertEqual(capturedCopilotHeaders.value["Copilot-Integration-Id"], "vscode-chat")
 
         let copilotInstance = AiProviderInstance(

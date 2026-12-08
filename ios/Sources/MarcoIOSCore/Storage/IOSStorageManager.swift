@@ -8,6 +8,11 @@ public protocol KeychainStoreProtocol: Sendable {
     func setData(_ data: Data, forAccount account: String) throws
     func data(forAccount account: String) throws -> Data?
     func removeData(forAccount account: String) throws
+    func removeAllData() throws
+}
+
+public extension KeychainStoreProtocol {
+    func removeAllData() throws {}
 }
 
 /// System Keychain store backed by Apple Security (`kSecClassGenericPassword`), with an automatic
@@ -119,11 +124,38 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
             kSecAttrAccount as String: account,
         ]
         let status = SecItemDelete(query as CFDictionary)
+        var syncQuery = query
+        syncQuery[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        _ = SecItemDelete(syncQuery as CFDictionary)
         try? removeFallbackData(forAccount: account)
         if status == errSecSuccess || status == errSecItemNotFound || Self.shouldUseEncryptedFallback(for: status) {
             return
         }
         throw MarcoError.storageError("Keychain delete failed (\(status))")
+    }
+
+    public func removeAllData() throws {
+        if forceEncryptedFallback {
+            try removeAllFallbackData()
+            return
+        }
+        let baseQuery: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        let statusLocal = SecItemDelete(baseQuery as CFDictionary)
+        var syncQuery = baseQuery
+        syncQuery[kSecAttrSynchronizable as String] = kSecAttrSynchronizableAny
+        let statusAny = SecItemDelete(syncQuery as CFDictionary)
+        try? removeAllFallbackData()
+        let okStatuses: Set<OSStatus> = [errSecSuccess, errSecItemNotFound]
+        if okStatuses.contains(statusLocal) || okStatuses.contains(statusAny)
+            || Self.shouldUseEncryptedFallback(for: statusLocal)
+            || Self.shouldUseEncryptedFallback(for: statusAny)
+        {
+            return
+        }
+        throw MarcoError.storageError("Keychain purge failed (\(statusLocal)/\(statusAny))")
     }
 
     // MARK: - AES-256-GCM Local Vault Fallback (Apple Silicon Mac PlayCover / Ad-hoc / LiveContainer)
@@ -224,6 +256,16 @@ public final class SystemKeychainStore: KeychainStoreProtocol, @unchecked Sendab
         guard dict.removeValue(forKey: account) != nil else { return }
         try saveFallbackDictionaryLocked(dict, in: dir, key: key)
     }
+
+    private func removeAllFallbackData() throws {
+        fallbackLock.lock()
+        defer { fallbackLock.unlock() }
+        let dir = try resolvedVaultDirectory()
+        let vaultUrl = vaultFileUrlLocked(in: dir)
+        if FileManager.default.fileExists(atPath: vaultUrl.path) {
+            try? FileManager.default.removeItem(at: vaultUrl)
+        }
+    }
 }
 
 /// Deterministic in-memory Keychain double for isolated CI and unit tests.
@@ -250,6 +292,12 @@ public final class InMemoryKeychainStore: KeychainStoreProtocol, @unchecked Send
     public func removeData(forAccount account: String) throws {
         lock.lock()
         records.removeValue(forKey: account)
+        lock.unlock()
+    }
+
+    public func removeAllData() throws {
+        lock.lock()
+        records.removeAll()
         lock.unlock()
     }
 
@@ -797,7 +845,9 @@ public enum PrivacyPinCrypto {
 /// Persistent iOS storage manager backed by `Application Support/MarcoMovie/`,
 /// Apple Keychain (`com.pilipala.marcomovie`), and `UserDefaults`.
 public final class IOSStorageManager: @unchecked Sendable {
-    public static let shared = IOSStorageManager()
+    public static let shared = IOSStorageManager(purgeOrphanedKeychainIfFreshInstall: true)
+    public static let installSentinelDefaultsKey = "marco_ios_install_sentinel_v1"
+    public static let installSentinelFilename = ".install_sentinel_v1"
 
     private struct PrivacyAndIdentityMetadata: Codable, Sendable {
         var knownPrivateSubscriptionIds: [String] = []
@@ -1074,7 +1124,10 @@ public final class IOSStorageManager: @unchecked Sendable {
         storageDirectory: URL? = nil,
         keychain: KeychainStoreProtocol = SystemKeychainStore(),
         defaults: UserDefaults = .standard,
-        documentsDirectory: URL? = nil
+        documentsDirectory: URL? = nil,
+        purgeOrphanedKeychainIfFreshInstall: Bool = false,
+        legacyApplicationSupportDir: URL? = nil,
+        legacyKeychain: KeychainStoreProtocol? = nil
     ) {
         let resolvedStorageDir: URL
         if let customDir = storageDirectory {
@@ -1095,7 +1148,115 @@ public final class IOSStorageManager: @unchecked Sendable {
         self.defaults = defaults
         self.persistCoordinator = Self.persistCoordinator(forDirectory: resolvedStorageDir)
         Self.flushPendingWrites(forDirectory: resolvedStorageDir)
+        if purgeOrphanedKeychainIfFreshInstall {
+            _ = self.purgeOrphanedKeychainIfFreshInstall(
+                legacyApplicationSupportDir: legacyApplicationSupportDir,
+                legacyKeychain: legacyKeychain,
+                reloadAfterPurge: false
+            )
+        }
         loadFromDisk()
+    }
+
+    /// Detects a clean fresh install (or reinstall after deleting the app from iOS, where iOS wipes the
+    /// sandbox container & `UserDefaults` but leaves Apple Keychain items orphaned) and purges stale
+    /// Keychain credentials across both `com.pilipala.marcomovie` and `flutter_secure_storage_service`.
+    ///
+    /// Strictly preserves ALL Keychain credentials on every in-place overwrite upgrade (both existing
+    /// native `0.8.0+` installs and legacy Flutter `<= 0.7.13` installs) by checking 6 container signals
+    /// before deciding whether the sandbox is brand new.
+    @discardableResult
+    public func purgeOrphanedKeychainIfFreshInstall(
+        legacyApplicationSupportDir: URL? = nil,
+        legacyKeychain: KeychainStoreProtocol? = nil,
+        reloadAfterPurge: Bool = true
+    ) -> Bool {
+        lock.lock()
+        let isExisting = hasExistingInstallArtifactsLocked(
+            legacyApplicationSupportDir: legacyApplicationSupportDir
+        )
+        if isExisting {
+            stampInstallSentinelsLocked()
+            lock.unlock()
+            return false
+        }
+
+        // Confirmed fresh install / post-uninstall reinstall: wipe orphaned Keychain records across
+        // both the native service and legacy Flutter secure storage so deleted-app netdisk cookies,
+        // WebDAV credentials, AI keys, and tokens never resurrect automatically.
+        try? keychain.removeAllData()
+        let effectiveLegacyKeychain = legacyKeychain
+            ?? SystemKeychainStore(service: LegacyFlutterMigrator.legacyFlutterKeychainService)
+        try? effectiveLegacyKeychain.removeAllData()
+
+        keychainCacheLock.lock()
+        keychainMemCache.removeAll()
+        webDavConfigCache = nil
+        webDavConfigLoaded = false
+        keychainCacheLock.unlock()
+
+        stampInstallSentinelsLocked()
+        lock.unlock()
+
+        if reloadAfterPurge {
+            loadFromDisk()
+        }
+        return true
+    }
+
+    private func hasExistingInstallArtifactsLocked(legacyApplicationSupportDir: URL?) -> Bool {
+        let fm = FileManager.default
+        // 1. Native install sentinel in UserDefaults (stamped on first launch of this fix or newer).
+        if defaults.bool(forKey: Self.installSentinelDefaultsKey) {
+            return true
+        }
+        // 2. Native install sentinel file inside Application Support/MarcoMovie/.
+        if fm.fileExists(atPath: file(Self.installSentinelFilename).path) {
+            return true
+        }
+        // 3. Existing native 0.8.0–0.8.7 install upgrading in-place (`LegacyFlutterMigrator` already ran).
+        if defaults.bool(forKey: LegacyFlutterMigrator.migrationFlagKey) {
+            return true
+        }
+        // 4. Existing native JSON data files inside Application Support/MarcoMovie/.
+        if let entries = try? fm.contentsOfDirectory(atPath: storageDirectory.path),
+           entries.contains(where: { $0.lowercased().hasSuffix(".json") })
+        {
+            return true
+        }
+        // 5. Existing legacy Flutter <= 0.7.13 install upgrading in-place (`flutter.*` SharedPreferences keys).
+        if defaults.dictionaryRepresentation().keys.contains(where: { $0.hasPrefix("flutter.") }) {
+            return true
+        }
+        // 6. Existing legacy Flutter data files inside Application Support/ or Application Support/data/.
+        let appSupportRoot = legacyApplicationSupportDir ?? storageDirectory.deletingLastPathComponent()
+        let legacyDataDir = appSupportRoot.appendingPathComponent("data", isDirectory: true)
+        let legacyCandidateNames = [
+            "subscriptions.json",
+            "subscriptions.json.bak",
+            "watch_history.json",
+            "watch_history.json.bak",
+            "secure_credentials.enc",
+            "marco_downloads.json",
+            "marco_downloads.json.bak",
+        ]
+        for name in legacyCandidateNames {
+            if fm.fileExists(atPath: appSupportRoot.appendingPathComponent(name).path)
+                || fm.fileExists(atPath: legacyDataDir.appendingPathComponent(name).path)
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func stampInstallSentinelsLocked() {
+        defaults.set(true, forKey: Self.installSentinelDefaultsKey)
+        try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        let sentinelUrl = file(Self.installSentinelFilename)
+        if !FileManager.default.fileExists(atPath: sentinelUrl.path) {
+            try? Data("v1\n".utf8).write(to: sentinelUrl, options: [.atomic])
+        }
     }
 
     /// Synchronously drains all coalesced pending asynchronous writes for this storage directory.

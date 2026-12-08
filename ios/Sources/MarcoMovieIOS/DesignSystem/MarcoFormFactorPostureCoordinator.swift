@@ -93,7 +93,10 @@ public final class MarcoFormFactorPostureCoordinator {
             }
         }
         if let attached {
-            hasConfirmedFoldableHardwareSession = true
+            // Do NOT set `hasConfirmedFoldableHardwareSession = true` here!
+            // `UIHingeInteraction` is a standard UIKit class present on ALL iOS 27.1+ devices
+            // (including straight slab iPhones and iPads), so successfully attaching the interaction
+            // only subscribes to hinge callbacks and NEVER proves foldable Duo hardware.
             objc_setAssociatedObject(
                 view,
                 &Self.hingeInteractionAssociatedKey,
@@ -188,30 +191,61 @@ public final class MarcoFormFactorPostureCoordinator {
         let resolvedWindowScene = windowScene ?? window?.windowScene
         let effectiveInterfaceOrientation = interfaceOrientation ?? resolvedWindowScene?.interfaceOrientation
         let orientationHint = Self.interfaceOrientationHint(from: effectiveInterfaceOrientation)
+        let screenSize = resolvedWindowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
+        let screenShort = min(screenSize.width, screenSize.height)
+        let screenLong = max(screenSize.width, screenSize.height)
+        let screenIsNaturallyFoldableGeometry = screenLong > 0.0
+            && Double(screenShort / screenLong) >= DuoPostureLayoutMath.duoOuterMinPortraitAspectRatio
+        let matchesFullWindowBounds: Bool = {
+            guard let winSize = window?.bounds.size, winSize.width > 1.0, winSize.height > 1.0 else {
+                return true
+            }
+            return abs(size.width - winSize.width) <= 24.0 && abs(size.height - winSize.height) <= 24.0
+        }()
+
         let detectedRegions = probeReservedRegions(
             from: resolvedWindowScene,
             window: window,
             rootView: rootView ?? window?.rootViewController?.view,
             bounds: size
         )
-        let detectedVerticalBarEdge = probeVerticalBarEdge(
-            from: traitCollection,
-            windowScene: resolvedWindowScene,
-            safeAreaInsets: safeAreaInsets,
-            detectedRegions: detectedRegions,
-            bounds: size
-        )
+        let hasFoldDivision = detectedRegions.contains {
+            $0.kind == .horizontalFoldCrease || $0.kind == .verticalFoldHinge
+        }
 
         let activeOverride = effectiveOverride
+        // Any non-iPad device without a simulated override, without an active `.division` fold crease,
+        // and whose physical screen aspect ratio is tall slab (`short/long < 0.62`, covering ALL straight
+        // iPhones from iPhone SE 0.562 / Display Zoom 0.563 through iPhone 17 Pro Max 0.460) is definitively
+        // a straight iPhone — never probe side-edge occlusion as a Duo vertical bar, never latch foldable
+        // hardware session, and keep even near-square `.medium` sheets strictly `.compactPhone`.
+        let isDefinitiveStraightPhoneHardware = activeOverride == nil
+            && !isPadIdiom
+            && !hasFoldDivision
+            && !screenIsNaturallyFoldableGeometry
+
+        let detectedVerticalBarEdge: DuoVerticalBarEdge? = isDefinitiveStraightPhoneHardware
+            ? nil
+            : probeVerticalBarEdge(
+                from: traitCollection,
+                windowScene: resolvedWindowScene,
+                safeAreaInsets: safeAreaInsets,
+                detectedRegions: detectedRegions,
+                bounds: size
+            )
+
         if activeOverride == nil && !isPadIdiom {
-            let hasFoldDivision = detectedRegions.contains {
-                $0.kind == .horizontalFoldCrease || $0.kind == .verticalFoldHinge
-            }
             let hasHardwareBarEdge = (detectedVerticalBarEdge != nil && detectedVerticalBarEdge != .none)
-            if hasFoldDivision || hasHardwareBarEdge {
+            if hasFoldDivision || (hasHardwareBarEdge && screenIsNaturallyFoldableGeometry && matchesFullWindowBounds) {
                 hasConfirmedFoldableHardwareSession = true
             }
         }
+
+        let effectiveConfirmedDuoSession = (activeOverride == nil && !isDefinitiveStraightPhoneHardware)
+            ? hasConfirmedFoldableHardwareSession
+            : false
+        let effectiveOverrideForMath: MarcoSimulatedPostureOverride? = activeOverride
+            ?? (isDefinitiveStraightPhoneHardware ? .compactPhone : nil)
 
         let metrics = DuoPostureLayoutMath.resolvePosture(
             boundsWidth: Double(size.width),
@@ -226,21 +260,10 @@ public final class MarcoFormFactorPostureCoordinator {
             hingeWidth: DuoPostureLayoutMath.defaultVerticalHingeWidth,
             detectedVerticalBarEdge: detectedVerticalBarEdge,
             detectedReservedRegions: detectedRegions,
-            simulatedOverride: activeOverride,
-            confirmedDuoHardwareSession: (activeOverride == nil) ? hasConfirmedFoldableHardwareSession : false,
+            simulatedOverride: effectiveOverrideForMath,
+            confirmedDuoHardwareSession: effectiveConfirmedDuoSession,
             interfaceOrientation: orientationHint
         )
-        let screenSize = resolvedWindowScene?.screen.bounds.size ?? UIScreen.main.bounds.size
-        let screenShort = min(screenSize.width, screenSize.height)
-        let screenLong = max(screenSize.width, screenSize.height)
-        let screenIsNaturallyFoldableGeometry = screenLong > 0.0
-            && Double(screenShort / screenLong) >= DuoPostureLayoutMath.duoOuterMinPortraitAspectRatio
-        let matchesFullWindowBounds: Bool = {
-            guard let winSize = window?.bounds.size, winSize.width > 1.0, winSize.height > 1.0 else {
-                return true
-            }
-            return abs(size.width - winSize.width) <= 24.0 && abs(size.height - winSize.height) <= 24.0
-        }()
         if activeOverride == nil && !isPadIdiom && metrics.isAnyDuoPosture && matchesFullWindowBounds && screenIsNaturallyFoldableGeometry {
             hasConfirmedFoldableHardwareSession = true
         }
@@ -363,16 +386,22 @@ public final class MarcoFormFactorPostureCoordinator {
         _ = windowScene
         #endif
 
-        // 3. Active occlusion region side-edge hint (if a side occlusion bar hugs leading or trailing edge).
+        // 3. Active occlusion region side-edge hint (ONLY valid on wide Duo screen geometry >= 0.62;
+        //    on straight slab iPhones in landscape `h/w <= 0.5634`, Dynamic Island / notch sits on
+        //    the left or right edge with height ~125pt and must NEVER be mistaken for a Duo bar!).
         if bounds.width > 0.0, bounds.height > 0.0 {
             let w = Double(bounds.width)
-            for region in detectedRegions where region.kind == .topRightCameraOrDynamicIsland {
-                let r = region.rect
-                if r.minX <= 8.0 && r.maxX <= min(124.0, w * 0.35) && r.height >= 40.0 {
-                    return .leading
-                }
-                if r.maxX >= w - 8.0 && r.minX >= max(w - 124.0, w * 0.65) && r.height >= 40.0 {
-                    return .trailing
+            let h = Double(bounds.height)
+            let shortToLong = min(w, h) / max(w, h)
+            if shortToLong >= DuoPostureLayoutMath.duoOuterMinPortraitAspectRatio {
+                for region in detectedRegions where region.kind == .topRightCameraOrDynamicIsland {
+                    let r = region.rect
+                    if r.minX <= 8.0 && r.maxX <= min(124.0, w * 0.35) && r.height >= 40.0 {
+                        return .leading
+                    }
+                    if r.maxX >= w - 8.0 && r.minX >= max(w - 124.0, w * 0.65) && r.height >= 40.0 {
+                        return .trailing
+                    }
                 }
             }
         }
