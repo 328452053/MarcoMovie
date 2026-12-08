@@ -461,6 +461,22 @@ public final class MarcoAvPlayerEngine: NSObject,
         return screen.traitCollection.displayGamut == .P3 ? 1.25 : 1.0
     }
 
+    /// Returns the display's LIVE current EDR headroom (`UIScreen.currentEDRHeadroom`, iOS 16+),
+    /// which dynamically reflects screen brightness and EDR ramp-up so Metal BT.2390 tone-mapping
+    /// never hard-clips highlights above the real instantaneous headroom.
+    public static func currentEdrHeadroom(for screen: UIScreen? = nil) -> Double {
+        let targetScreen = screen ?? activeWindowScene()?.screen ?? UIScreen.main
+        if #available(iOS 16.0, *) {
+            let live = Double(targetScreen.currentEDRHeadroom)
+            if live.isFinite && live >= 1.0 {
+                return live
+            }
+            let potential = Double(targetScreen.potentialEDRHeadroom)
+            return (potential.isFinite && potential >= 1.0) ? potential : 1.0
+        }
+        return 1.0
+    }
+
     public static func thermalStateString(_ state: ProcessInfo.ThermalState) -> String {
         switch state {
         case .nominal: return "nominal"

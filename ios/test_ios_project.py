@@ -4285,9 +4285,73 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for token in (
             "testStraightSlabIPhonesNeverMisclassifyAsDuoEvenWithLatchOrAsymmetricEdges",
             "testFreshInstallPurgesOrphanedKeychainWhileInPlaceUpgradesPreserveCredentials",
+            "testDolbyVisionRpuReshapingCurveExtractionValidationAndInheritance",
+            "testDolbyVisionStartupHintDetectionAndEmptyVuiProfile5Guard",
+            "testDolbyVisionBt2390EdrToneMappingShadowsMidtonesAndLiveHeadroomCap",
         ):
             self.assertIn(token, v26_test_src, f"V26 Swift test suite missing regression test {token}")
+
+        # 10. Dolby Vision Startup Anti-Distortion, RPU Reshaping LUTs & BT.2390 Live EDR Tone-Mapping Guardrails
+        dv_probe_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DolbyVisionStreamProbe.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public struct DolbyVisionReshapingProfile",
+            "public static func hasDolbyVisionHint(",
+            "private static func parseRpuDataMappingAndNlq(",
+            "private static func buildValidatedReshapingProfile(",
+            "public func probeRpuEnrichment(",
+            "let hasObservedColorMetadata =",
+        ):
+            self.assertIn(token, dv_probe_src, f"DolbyVisionStreamProbe.swift missing DV reshaping/anti-distortion token {token}")
+
+        profiles_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerProfiles.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func bt2390ToneMapBt2020ToLinear203(",
+            "colorSpace: .extendedLinearDisplayP3,",
+        ):
+            self.assertIn(token, profiles_src, f"PlayerProfiles.swift missing DV BT.2390 EDR token {token}")
+
+        av_engine_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoAvPlayerEngine.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "public static func currentEdrHeadroom(",
+            av_engine_src,
+            "MarcoAvPlayerEngine.swift missing live currentEdrHeadroom helper",
+        )
+
+        mpv_h_src = (
+            IOS_DIR / "Sources" / "MarcoNativeBridges" / "include" / "MMMpvNativeBridge.h"
+        ).read_text(encoding="utf-8")
+        mpv_mm_src = (
+            IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm"
+        ).read_text(encoding="utf-8")
+        for token in ("committedColorEpoch", "commitColorEpochAndRender:"):
+            self.assertIn(token, mpv_h_src, f"MMMpvNativeBridge.h missing {token}")
+            self.assertIn(token, mpv_mm_src, f"MMMpvNativeBridge.mm missing {token}")
+
+        mpv_view_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marcoSampleLumaReshapeLut",
+            "marcoSampleChromaReshapeLut",
+            "marcoBt2390ToneMapBt2020ToLinear203",
+            "lockedMinAcceptedColorEpoch",
+            "lockedHoldInitialFrameUntilFileSync",
+            "commitColorEpochAndRender(",
+            "MarcoAvPlayerEngine.currentEdrHeadroom(",
+            "refreshLiveEdrHeadroomIfNeeded(",
+            "UIScreen.brightnessDidChangeNotification",
+            "DolbyVisionStreamProbe.hasDolbyVisionHint(",
+            "scheduleBackgroundRpuEnrichmentIfNeeded(",
+        ):
+            self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing DV fix token {token}")
 
 
 if __name__ == "__main__":
     unittest.main()
+

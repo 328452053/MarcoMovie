@@ -148,6 +148,110 @@ public struct DolbyVisionDvcCConfig: Equatable, Hashable, Sendable {
     }
 }
 
+// MARK: - Dolby Vision Profile 5 RPU Reshaping Curve Profile
+
+/// Validated 1D lookup tables derived from an HEVC Dolby Vision RPU `rpu_data_mapping`
+/// piecewise polynomial reshaping curve (matching `ETSI GS CCM 001` / FFmpeg `dovi_rpu.c`),
+/// plus optional mastering display luminance bounds (`source_min_pq` / `source_max_pq`).
+///
+/// Reshaping undoes the Profile 5 encoder's `[min_PQ, max_PQ] -> [0, 1]` stretch so dark shadows
+/// are not crushed 5x-40x and specular highlights do not overshoot 7x-10x into blown-out clipping.
+public struct DolbyVisionReshapingProfile: Equatable, Hashable, Sendable {
+    public static let lumaLutSampleCount: Int = 33
+    public static let chromaLutSampleCount: Int = 17
+    public static let defaultSourceMinNits: Float = 0.005
+    public static let defaultSourceMaxNits: Float = 1000.0
+
+    /// 33-sample uniform LUT mapping `x in [0, 1]` (`I_bl`) to un-reshaped PQ intensity `I_pq in [0, 1]`.
+    /// Sample `0` is anchored to `0.0` (OLED pure black floor) so letterbox / true-black scenes never glow gray.
+    public let lumaLut: [Float]
+    public let hasLumaReshaping: Bool
+    /// Optional 17-sample uniform LUTs for polynomial chroma channels (`P`, `T`).
+    public let chromaPLut: [Float]
+    public let chromaTLut: [Float]
+    public let hasChromaReshaping: Bool
+    /// Mastering display minimum luminance (nits) parsed from RPU `source_min_pq` (default `0.005`).
+    public let sourceMinNits: Float
+    /// Mastering display peak luminance (nits) parsed from RPU `source_max_pq` (clamped `[400, 10000]`, default `1000.0`).
+    public let sourceMaxNits: Float
+
+    public static let identityLumaLut: [Float] = (0..<lumaLutSampleCount).map {
+        Float($0) / Float(lumaLutSampleCount - 1)
+    }
+
+    public static let identityChromaLut: [Float] = (0..<chromaLutSampleCount).map {
+        Float($0) / Float(chromaLutSampleCount - 1)
+    }
+
+    public static let identity = DolbyVisionReshapingProfile(
+        lumaLut: identityLumaLut,
+        hasLumaReshaping: false,
+        chromaPLut: identityChromaLut,
+        chromaTLut: identityChromaLut,
+        hasChromaReshaping: false,
+        sourceMinNits: defaultSourceMinNits,
+        sourceMaxNits: defaultSourceMaxNits
+    )
+
+    public init(
+        lumaLut: [Float] = DolbyVisionReshapingProfile.identityLumaLut,
+        hasLumaReshaping: Bool = false,
+        chromaPLut: [Float] = DolbyVisionReshapingProfile.identityChromaLut,
+        chromaTLut: [Float] = DolbyVisionReshapingProfile.identityChromaLut,
+        hasChromaReshaping: Bool = false,
+        sourceMinNits: Float = DolbyVisionReshapingProfile.defaultSourceMinNits,
+        sourceMaxNits: Float = DolbyVisionReshapingProfile.defaultSourceMaxNits
+    ) {
+        self.lumaLut = (lumaLut.count == Self.lumaLutSampleCount) ? lumaLut : Self.identityLumaLut
+        self.hasLumaReshaping = hasLumaReshaping && (lumaLut.count == Self.lumaLutSampleCount)
+        self.chromaPLut = (chromaPLut.count == Self.chromaLutSampleCount) ? chromaPLut : Self.identityChromaLut
+        self.chromaTLut = (chromaTLut.count == Self.chromaLutSampleCount) ? chromaTLut : Self.identityChromaLut
+        self.hasChromaReshaping = hasChromaReshaping
+            && (chromaPLut.count == Self.chromaLutSampleCount)
+            && (chromaTLut.count == Self.chromaLutSampleCount)
+        self.sourceMinNits = sourceMinNits.isFinite ? max(0.0, min(sourceMinNits, 10.0)) : Self.defaultSourceMinNits
+        self.sourceMaxNits = sourceMaxNits.isFinite ? max(400.0, min(sourceMaxNits, 10_000.0)) : Self.defaultSourceMaxNits
+    }
+
+    /// Evaluates the 33-point luma LUT with piecewise-linear interpolation (1:1 with `marcoSampleLumaReshapeLut` in MSL).
+    public func evaluateLuma(_ x: Double) -> Double {
+        let clamped = max(0.0, min(1.0, x.isFinite ? x : 0.0))
+        guard hasLumaReshaping, lumaLut.count == Self.lumaLutSampleCount else { return clamped }
+        let scaled = clamped * Double(Self.lumaLutSampleCount - 1)
+        let lo = min(Int(scaled), Self.lumaLutSampleCount - 2)
+        let frac = scaled - Double(lo)
+        return Double(lumaLut[lo]) * (1.0 - frac) + Double(lumaLut[lo + 1]) * frac
+    }
+
+    /// Returns a copy overriding mastering luminance bounds while preserving validated LUTs.
+    public func withMasteringLuminance(minNits: Float, maxNits: Float) -> DolbyVisionReshapingProfile {
+        DolbyVisionReshapingProfile(
+            lumaLut: lumaLut,
+            hasLumaReshaping: hasLumaReshaping,
+            chromaPLut: chromaPLut,
+            chromaTLut: chromaTLut,
+            hasChromaReshaping: hasChromaReshaping,
+            sourceMinNits: minNits,
+            sourceMaxNits: maxNits
+        )
+    }
+
+    /// ST.2084 PQ EOTF returning optical luminance in nits (`0..10000`) for normalized `pq in [0, 1]`.
+    public static func pqCodeToNits(_ pq: Double) -> Double {
+        let m1 = 2610.0 / 16384.0
+        let m2 = (2523.0 / 4096.0) * 128.0
+        let c1 = 3424.0 / 4096.0
+        let c2 = (2413.0 / 4096.0) * 32.0
+        let c3 = (2392.0 / 4096.0) * 32.0
+        let x = max(0.0, min(1.0, pq.isFinite ? pq : 0.0))
+        if x <= 0.0 { return 0.0 }
+        let p = pow(x, 1.0 / m2)
+        let num = max(p - c1, 0.0)
+        let den = max(c2 - c3 * p, 1e-6)
+        return pow(num / den, 1.0 / m1) * 10_000.0
+    }
+}
+
 /// Parsed HEVC `NAL_UNSPEC62` (`nal_unit_type == 62`, `rpu_nal_prefix == 25`) RPU metadata.
 public struct DolbyVisionRpuMetadata: Equatable, Hashable, Sendable {
     public let rpuType: Int
@@ -159,6 +263,7 @@ public struct DolbyVisionRpuMetadata: Equatable, Hashable, Sendable {
     public let hasUncompressedDmData: Bool
     public let signalColorSpace: Int?
     public let matrices: DolbyVisionColorMatrices
+    public let reshaping: DolbyVisionReshapingProfile
 
     public init(
         rpuType: Int,
@@ -169,7 +274,8 @@ public struct DolbyVisionRpuMetadata: Equatable, Hashable, Sendable {
         inferredProfile: Int,
         hasUncompressedDmData: Bool,
         signalColorSpace: Int?,
-        matrices: DolbyVisionColorMatrices
+        matrices: DolbyVisionColorMatrices,
+        reshaping: DolbyVisionReshapingProfile = .identity
     ) {
         self.rpuType = rpuType
         self.rpuFormat = rpuFormat
@@ -180,6 +286,7 @@ public struct DolbyVisionRpuMetadata: Equatable, Hashable, Sendable {
         self.hasUncompressedDmData = hasUncompressedDmData
         self.signalColorSpace = signalColorSpace
         self.matrices = matrices
+        self.reshaping = reshaping
     }
 }
 
@@ -200,6 +307,7 @@ public struct DolbyVisionProbeResult: Equatable, Hashable, Sendable {
     public let rpuDetected: Bool
     public let rpuDmDataExtracted: Bool
     public let matrices: DolbyVisionColorMatrices
+    public let reshaping: DolbyVisionReshapingProfile
 
     public var isProfile5: Bool {
         guard isDolbyVision else { return false }
@@ -215,7 +323,8 @@ public struct DolbyVisionProbeResult: Equatable, Hashable, Sendable {
         source: .none,
         rpuDetected: false,
         rpuDmDataExtracted: false,
-        matrices: .profile5Default
+        matrices: .profile5Default,
+        reshaping: .identity
     )
 
     public init(
@@ -225,7 +334,8 @@ public struct DolbyVisionProbeResult: Equatable, Hashable, Sendable {
         source: Source,
         rpuDetected: Bool,
         rpuDmDataExtracted: Bool,
-        matrices: DolbyVisionColorMatrices = .profile5Default
+        matrices: DolbyVisionColorMatrices = .profile5Default,
+        reshaping: DolbyVisionReshapingProfile = .identity
     ) {
         self.isDolbyVision = isDolbyVision
         self.profile = profile
@@ -234,6 +344,7 @@ public struct DolbyVisionProbeResult: Equatable, Hashable, Sendable {
         self.rpuDetected = rpuDetected
         self.rpuDmDataExtracted = rpuDmDataExtracted
         self.matrices = matrices
+        self.reshaping = reshaping
     }
 }
 
@@ -415,12 +526,98 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         return result
     }
 
+    /// Background-only secondary Range sniff (e.g. at 1.5 MiB offset) for attachment-heavy MKVs
+    /// whose first 384 KiB contained `BlockAdditionMapping` (`dvcC` Profile 5) before the first video Cluster.
+    /// Does not modify the single-request contract of `probe(url:headers:session:timeoutSeconds:)`.
+    public func probeRpuEnrichment(
+        url: URL,
+        headers: [String: String] = [:],
+        offsetBytes: Int = 1_572_864,
+        session: URLSession? = nil,
+        timeoutSeconds: TimeInterval = 2.0
+    ) async -> DolbyVisionRpuMetadata? {
+        let safeOffset = max(Self.probeByteCount, offsetBytes)
+        if url.isFileURL {
+            return await Task.detached(priority: .utility) {
+                guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+                defer { try? handle.close() }
+                if #available(iOS 13.4, macOS 10.15.4, *) {
+                    try? handle.seek(toOffset: UInt64(safeOffset))
+                    guard let chunk = try? handle.read(upToCount: Self.probeByteCount), !chunk.isEmpty else {
+                        return nil
+                    }
+                    return Self.scanHevcRpuNals(in: chunk)
+                } else {
+                    handle.seek(toFileOffset: UInt64(safeOffset))
+                    let chunk = handle.readData(ofLength: Self.probeByteCount)
+                    guard !chunk.isEmpty else { return nil }
+                    return Self.scanHevcRpuNals(in: chunk)
+                }
+            }.value
+        }
+
+        let scheme = url.scheme?.lowercased() ?? ""
+        guard scheme == "http" || scheme == "https" else { return nil }
+        let targetSession = session ?? Self.probeSession
+        let safeTimeout = max(0.3, min(timeoutSeconds, 6.0))
+        var req = URLRequest(
+            url: url,
+            cachePolicy: .reloadIgnoringLocalCacheData,
+            timeoutInterval: safeTimeout
+        )
+        req.httpMethod = "GET"
+        for (k, v) in headers where k.lowercased() != "range" {
+            req.setValue(v, forHTTPHeaderField: k)
+        }
+        let rangeEnd = safeOffset + Self.probeByteCount - 1
+        req.setValue("bytes=\(safeOffset)-\(rangeEnd)", forHTTPHeaderField: "Range")
+
+        let fetchedData: Data? = await withTaskGroup(of: Data?.self) { group in
+            group.addTask {
+                guard let (data, resp) = try? await targetSession.marcoData(for: req),
+                      let http = resp as? HTTPURLResponse,
+                      http.statusCode == 206,
+                      !data.isEmpty
+                else {
+                    return nil
+                }
+                return data.count > Self.probeByteCount ? Data(data.prefix(Self.probeByteCount)) : data
+            }
+            group.addTask {
+                try? await Task.sleep(nanoseconds: UInt64(safeTimeout * 1_000_000_000))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+
+        guard let chunk = fetchedData, !chunk.isEmpty else { return nil }
+        guard let rpu = Self.scanHevcRpuNals(in: chunk) else { return nil }
+        if let existing = cachedResult(for: url), existing.isProfile5 {
+            let mergedMatrices = rpu.hasUncompressedDmData ? rpu.matrices : existing.matrices
+            let mergedReshaping = rpu.reshaping.hasLumaReshaping ? rpu.reshaping : existing.reshaping
+            let updated = DolbyVisionProbeResult(
+                isDolbyVision: existing.isDolbyVision,
+                profile: existing.profile,
+                blSignalCompatibilityId: existing.blSignalCompatibilityId,
+                source: existing.source,
+                rpuDetected: true,
+                rpuDmDataExtracted: existing.rpuDmDataExtracted || rpu.hasUncompressedDmData,
+                matrices: mergedMatrices,
+                reshaping: mergedReshaping
+            )
+            storeCachedResult(updated, for: url)
+        }
+        return rpu
+    }
+
     // MARK: - Unified Binary Container + Bitstream Probe
 
     /// Inspects raw stream prefix bytes for:
     /// 1) MP4/fMP4 `dvcC`/`dvvC` 24-byte configuration boxes,
     /// 2) Matroska EBML `TrackEntry -> BlockAdditionMapping (0x41E4 -> 0x41ED)` `dvcC`/`dvvC`,
-    /// 3) HEVC `NAL_UNSPEC62` (`nal_unit_type == 62`, `rpu_nal_prefix == 25`) RPU headers & `VdrDmData`.
+    /// 3) HEVC `NAL_UNSPEC62` (`nal_unit_type == 62`, `rpu_nal_prefix == 25`) RPU headers, `rpu_data_mapping`, & `VdrDmData`.
     public static func probeData(_ data: Data) -> DolbyVisionProbeResult {
         guard data.count >= 12 else { return .notDolbyVision }
 
@@ -445,10 +642,13 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         if let dvcc = mkvDvcC ?? mp4DvcC {
             let source: DolbyVisionProbeResult.Source = (mkvDvcC != nil) ? .mkvBlockAddition : .mp4DvcC
             let matrices: DolbyVisionColorMatrices
-            if dvcc.profile == 5, let rpu = rpuMeta, rpu.hasUncompressedDmData {
-                matrices = rpu.matrices
+            let reshaping: DolbyVisionReshapingProfile
+            if dvcc.profile == 5, let rpu = rpuMeta {
+                matrices = rpu.hasUncompressedDmData ? rpu.matrices : .profile5Default
+                reshaping = rpu.reshaping
             } else {
                 matrices = .profile5Default
+                reshaping = .identity
             }
             return DolbyVisionProbeResult(
                 isDolbyVision: true,
@@ -457,7 +657,8 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 source: source,
                 rpuDetected: rpuMeta != nil || dvcc.rpuPresent,
                 rpuDmDataExtracted: rpuMeta?.hasUncompressedDmData ?? false,
-                matrices: matrices
+                matrices: matrices,
+                reshaping: reshaping
             )
         }
 
@@ -476,17 +677,45 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 source: .hevcRpuNal,
                 rpuDetected: true,
                 rpuDmDataExtracted: rpu.hasUncompressedDmData,
-                matrices: rpu.matrices
+                matrices: rpu.matrices,
+                reshaping: rpu.inferredProfile == 5 ? rpu.reshaping : .identity
             )
         }
 
         return .notDolbyVision
     }
 
-    // MARK: - Heuristic DV5 Pre-Activation (Before Range Probe Completes / Non-Range Streams)
+    // MARK: - Heuristic DV5 Pre-Activation & Pre-Load Hint Gate
+
+    /// Returns `true` when title, remarks, or URL carry an explicit Dolby Vision cue
+    /// (used to trigger a tight bounded pre-load Range probe so frame 0 opens with the exact
+    /// DV5 vs DV7/8 color pipeline instead of flashing distorted SDR frames at startup).
+    public static func hasDolbyVisionHint(
+        title: String,
+        originalUrl: String,
+        remarks: String
+    ) -> Bool {
+        let combinedText = "\(title) \(remarks) \(originalUrl)"
+        let lowerText = combinedText.lowercased()
+        if lowerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return false
+        }
+        if matchesWordToken("sdr", in: lowerText) {
+            return false
+        }
+        return combinedText.contains("杜比视界")
+            || lowerText.contains("dolby vision")
+            || lowerText.contains("dolby.vision")
+            || lowerText.contains("dolby_vision")
+            || lowerText.contains("dolbyvision")
+            || lowerText.contains("dvh1")
+            || lowerText.contains("dvhe")
+            || matchesWordToken("dovi", in: lowerText)
+            || matchesWordToken("dv", in: lowerText)
+    }
 
     /// Immediately pre-activates DV Profile 5 when the decoded stream is 10-bit HEVC with VUI
-    /// unspecified (`colormatrix == "bt.709"` or empty, no HDR10/HLG VUI) AND title/URL/remarks
+    /// unspecified (`colormatrix == "bt.709"` or `"auto"`, no HDR10/HLG VUI) AND title/URL/remarks
     /// carry an explicit Dolby Vision tag without HDR10/HLG/Profile 7/8 compatibility-layer cues.
     public static func shouldPreActivateHeuristicProfile5(
         videoCodec: String,
@@ -519,6 +748,12 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         let cmLower = colormatrix.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let gammaLower = gamma.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let primLower = primaries.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Require at least one observed color property before heuristically assuming VUI-unspecified DV5;
+        // otherwise a DV Profile 7/8 stream whose `video-codec` arrives before `video-params/gamma == "pq"`
+        // would prematurely flash the DV5 shader before real HDR10 VUI properties arrive.
+        let hasObservedColorMetadata = !cmLower.isEmpty || !gammaLower.isEmpty || !primLower.isEmpty
+        guard hasObservedColorMetadata else { return false }
 
         // Must be VUI unspecified (mpv maps unspecified HD/UHD VUI to bt.709 / bt.1886).
         let isVuiUnspecified = (cmLower.isEmpty || cmLower == "bt.709" || cmLower == "auto")
@@ -918,11 +1153,14 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
 
     private static func scanHevcRpuNals(in bytes: [UInt8]) -> DolbyVisionRpuMetadata? {
         guard bytes.count >= 12 else { return nil }
+        var bestWithDm: DolbyVisionRpuMetadata?
         var bestFallback: DolbyVisionRpuMetadata?
+        var previousMappingsById: [Int: DolbyVisionReshapingProfile] = [:]
+        var validParsedCount = 0
 
         var i = 0
         let limit = bytes.count - 6
-        while i < limit {
+        while i < limit && validParsedCount < 8 {
             let b0 = bytes[i]
             let b1 = bytes[i + 1]
             let b2 = bytes[i + 2]
@@ -947,12 +1185,22 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 }
 
                 if payloadEnd - payloadStart >= 6,
-                   let parsed = parseHevcRpuNalPayload(bytes[payloadStart..<payloadEnd])
+                   let parsed = parseHevcRpuNalPayload(
+                       bytes[payloadStart..<payloadEnd],
+                       previousMappingsById: &previousMappingsById
+                   )
                 {
+                    validParsedCount += 1
                     if parsed.hasUncompressedDmData {
-                        return parsed
-                    }
-                    if bestFallback == nil {
+                        if parsed.reshaping.hasLumaReshaping {
+                            return parsed
+                        }
+                        if bestWithDm == nil {
+                            bestWithDm = parsed
+                        }
+                    } else if bestFallback == nil
+                        || (!bestFallback!.reshaping.hasLumaReshaping && parsed.reshaping.hasLumaReshaping)
+                    {
                         bestFallback = parsed
                     }
                     i = payloadEnd
@@ -960,6 +1208,30 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 }
             }
             i += 1
+        }
+        if let dm = bestWithDm {
+            if !dm.reshaping.hasLumaReshaping,
+               let fb = bestFallback,
+               fb.reshaping.hasLumaReshaping
+            {
+                let mergedReshaping = fb.reshaping.withMasteringLuminance(
+                    minNits: dm.reshaping.sourceMinNits,
+                    maxNits: dm.reshaping.sourceMaxNits
+                )
+                return DolbyVisionRpuMetadata(
+                    rpuType: dm.rpuType,
+                    rpuFormat: dm.rpuFormat,
+                    vdrRpuProfile: dm.vdrRpuProfile,
+                    blVideoFullRange: dm.blVideoFullRange,
+                    disableResidual: dm.disableResidual,
+                    inferredProfile: dm.inferredProfile,
+                    hasUncompressedDmData: dm.hasUncompressedDmData,
+                    signalColorSpace: dm.signalColorSpace,
+                    matrices: dm.matrices,
+                    reshaping: mergedReshaping
+                )
+            }
+            return dm
         }
         return bestFallback
     }
@@ -982,10 +1254,19 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
     }
 
     /// Parses an HEVC `NAL_UNSPEC62` RPU payload (starting right after `rpu_nal_prefix == 0x19`),
-    /// stripping `00 00 03` emulation prevention bytes and extracting `vdr_rpu_profile` plus
-    /// uncompressed `VdrDmData` (`ycc_to_rgb_coef/8192`, `ycc_to_rgb_offset/2^28`, `rgb_to_lms_coef/16384`).
+    /// stripping `00 00 03` emulation prevention bytes and extracting `vdr_rpu_profile`, piecewise
+    /// polynomial `rpu_data_mapping` reshaping LUTs, plus uncompressed `VdrDmData`
+    /// (`ycc_to_rgb_coef/8192`, `ycc_to_rgb_offset/2^28`, `rgb_to_lms_coef/16384`, `source_min/max_pq`).
     /// Falls back to `dovi_tool` `Profile5::dm_data()` when DM data is compressed or absent.
     public static func parseHevcRpuNalPayload(_ rawAfterPrefix: ArraySlice<UInt8>) -> DolbyVisionRpuMetadata? {
+        var emptyCache: [Int: DolbyVisionReshapingProfile] = [:]
+        return parseHevcRpuNalPayload(rawAfterPrefix, previousMappingsById: &emptyCache)
+    }
+
+    private static func parseHevcRpuNalPayload(
+        _ rawAfterPrefix: ArraySlice<UInt8>,
+        previousMappingsById: inout [Int: DolbyVisionReshapingProfile]
+    ) -> DolbyVisionRpuMetadata? {
         let rbsp = removeEmulationPreventionBytes(rawAfterPrefix)
         guard rbsp.count >= 5 else { return nil }
 
@@ -1058,11 +1339,16 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
 
         var dmMatrices: DolbyVisionColorMatrices?
         var parsedSignalColorSpace: Int?
+        var parsedReshaping: DolbyVisionReshapingProfile = .identity
+        var parsedSourceMinNits: Float?
+        var parsedSourceMaxNits: Float?
 
         if usePrevVdrRpu {
-            _ = reader.readUE() // prev_vdr_rpu_id
+            if let prevId = reader.readUE(), let inherited = previousMappingsById[prevId] {
+                parsedReshaping = inherited
+            }
         } else {
-            let skippedMapping = skipRpuDataMappingAndNlq(
+            guard let mappingResult = parseRpuDataMappingAndNlq(
                 reader: &reader,
                 rpuFormat: rpuFormat,
                 coeffDataType: coeffDataType,
@@ -1070,8 +1356,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 blBitDepth: blBitDepth,
                 elBitDepth: elBitDepth,
                 disableResidual: disableResidual
-            )
-            if !skippedMapping {
+            ) else {
                 // Header was valid; fallback to `dovi_tool` Profile 5 default matrices.
                 return DolbyVisionRpuMetadata(
                     rpuType: rpuType,
@@ -1082,8 +1367,13 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                     inferredProfile: inferredProfile,
                     hasUncompressedDmData: false,
                     signalColorSpace: nil,
-                    matrices: .profile5Default
+                    matrices: .profile5Default,
+                    reshaping: .identity
                 )
+            }
+            parsedReshaping = mappingResult.reshaping
+            if mappingResult.reshaping.hasLumaReshaping {
+                previousMappingsById[mappingResult.vdrRpuId] = mappingResult.reshaping
             }
         }
 
@@ -1091,7 +1381,13 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             if let dm = parseUncompressedVdrDmData(reader: &reader) {
                 dmMatrices = dm.matrices
                 parsedSignalColorSpace = dm.signalColorSpace
+                parsedSourceMinNits = dm.sourceMinNits
+                parsedSourceMaxNits = dm.sourceMaxNits
             }
+        }
+
+        if let minNits = parsedSourceMinNits, let maxNits = parsedSourceMaxNits {
+            parsedReshaping = parsedReshaping.withMasteringLuminance(minNits: minNits, maxNits: maxNits)
         }
 
         let finalProfile = inferDolbyProfileFromRpu(
@@ -1110,7 +1406,8 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             inferredProfile: finalProfile,
             hasUncompressedDmData: dmMatrices != nil,
             signalColorSpace: parsedSignalColorSpace,
-            matrices: dmMatrices ?? .profile5Default
+            matrices: dmMatrices ?? .profile5Default,
+            reshaping: finalProfile == 5 ? parsedReshaping : .identity
         )
     }
 
@@ -1138,7 +1435,161 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         return blFullRange ? 5 : 8
     }
 
-    private static func skipRpuDataMappingAndNlq(
+    private struct ParsedPolyCurve {
+        let pivots: [Double] // normalized [0, 1], count == pieces + 1
+        let pieces: [[Double]] // each piece has [c0, c1] or [c0, c1, c2]
+
+        func evaluate(_ x: Double) -> Double {
+            guard pivots.count >= 2, pieces.count == pivots.count - 1 else { return x }
+            let clamped = max(pivots[0], min(pivots[pivots.count - 1], x))
+            var idx = pieces.count - 1
+            for i in 0..<pieces.count {
+                if clamped <= pivots[i + 1] {
+                    idx = i
+                    break
+                }
+            }
+            let coef = pieces[idx]
+            var y = coef[0]
+            if coef.count >= 2 {
+                y += coef[1] * clamped
+            }
+            if coef.count >= 3 {
+                y += coef[2] * clamped * clamped
+            }
+            return y
+        }
+    }
+
+    private static func readSignedRpuCoef(
+        reader: inout BitReader,
+        coeffDataType: Int,
+        coeffLog2Denom: Int
+    ) -> Double? {
+        if coeffDataType == 0 {
+            guard let ipart = reader.readSE(),
+                  let fpart = reader.readUInt64(coeffLog2Denom)
+            else {
+                return nil
+            }
+            let scale = Double(UInt64(1) << UInt64(coeffLog2Denom))
+            return Double(ipart) + Double(fpart) / scale
+        } else {
+            guard let raw = reader.readUInt32() else { return nil }
+            let f = Float(bitPattern: raw)
+            return f.isFinite ? Double(f) : nil
+        }
+    }
+
+    private static func buildValidatedReshapingProfile(
+        lumaCurve: ParsedPolyCurve?,
+        chromaPCurve: ParsedPolyCurve?,
+        chromaTCurve: ParsedPolyCurve?
+    ) -> DolbyVisionReshapingProfile {
+        var lumaLut = DolbyVisionReshapingProfile.identityLumaLut
+        var hasLumaReshaping = false
+
+        if let luma = lumaCurve {
+            let count = DolbyVisionReshapingProfile.lumaLutSampleCount
+            var rawSamples: [Double] = []
+            rawSamples.reserveCapacity(count)
+            var allValid = true
+            var maxDeltaFromIdentity = 0.0
+            for k in 0..<count {
+                let x = Double(k) / Double(count - 1)
+                let y = luma.evaluate(x)
+                if !y.isFinite || y < -0.05 || y > 1.05 {
+                    allValid = false
+                    break
+                }
+                let clampedY = max(0.0, min(1.0, y))
+                if let prev = rawSamples.last, clampedY < prev - 1e-3 {
+                    allValid = false
+                    break
+                }
+                rawSamples.append(clampedY)
+                maxDeltaFromIdentity = max(maxDeltaFromIdentity, abs(clampedY - x))
+            }
+
+            if allValid && rawSamples.count == count {
+                let minPq = rawSamples[0]
+                let maxPq = rawSamples[count - 1]
+                let dynamicSpan = maxPq - minPq
+                // Accept genuine non-degenerate Profile 5 reshaping curves (rejects identity & pure-black intro curves):
+                // - minPq <= 0.16 (~0.8 nits) prevents lifted milky blacks
+                // - maxPq >= 0.48 (~76 nits) rejects collapsed dark fade-in intro RPUs
+                // - dynamicSpan >= 0.35 guarantees healthy tonal range
+                if maxDeltaFromIdentity >= 0.015
+                    && minPq <= 0.16
+                    && maxPq >= 0.48
+                    && dynamicSpan >= 0.35
+                {
+                    var finalLut: [Float] = []
+                    finalLut.reserveCapacity(count)
+                    // Anchor sample 0 (`x = 0.0`) strictly to `0.0` so OLED pure black / letterbox bars stay 0.000 nits,
+                    // while sample 1 (`x = 1/32 = 0.03125`) already reaches the exact RPU shadow curve.
+                    finalLut.append(0.0)
+                    var runningMax: Float = 0.0
+                    for k in 1..<count {
+                        let sample = max(runningMax, Float(rawSamples[k]))
+                        runningMax = sample
+                        finalLut.append(sample)
+                    }
+                    lumaLut = finalLut
+                    hasLumaReshaping = true
+                }
+            }
+        }
+
+        var chromaPLut = DolbyVisionReshapingProfile.identityChromaLut
+        var chromaTLut = DolbyVisionReshapingProfile.identityChromaLut
+        var hasChromaReshaping = false
+
+        if hasLumaReshaping, let pCurve = chromaPCurve, let tCurve = chromaTCurve {
+            let count = DolbyVisionReshapingProfile.chromaLutSampleCount
+            func sampleChroma(_ curve: ParsedPolyCurve) -> ([Float], Double)? {
+                var out: [Float] = []
+                out.reserveCapacity(count)
+                var maxDelta = 0.0
+                for k in 0..<count {
+                    let x = Double(k) / Double(count - 1)
+                    let y = curve.evaluate(x)
+                    guard y.isFinite, y >= -0.05, y <= 1.05 else { return nil }
+                    let clampedY = max(0.0, min(1.0, y))
+                    if let prev = out.last, Float(clampedY) < prev - 1e-3 {
+                        return nil
+                    }
+                    let monoVal = out.last.map { max($0, Float(clampedY)) } ?? Float(clampedY)
+                    out.append(monoVal)
+                    maxDelta = max(maxDelta, abs(clampedY - x))
+                }
+                // Preserve achromatic neutral D65 gray axis (`x = 0.5 -> y ≈ 0.5`).
+                let mid = out[count / 2]
+                let span = out[count - 1] - out[0]
+                guard abs(mid - 0.5) <= 0.03, span >= 0.30, span <= 1.0 else { return nil }
+                return (out, maxDelta)
+            }
+
+            if let (pSamples, pDelta) = sampleChroma(pCurve),
+               let (tSamples, tDelta) = sampleChroma(tCurve),
+               max(pDelta, tDelta) >= 0.015
+            {
+                chromaPLut = pSamples
+                chromaTLut = tSamples
+                hasChromaReshaping = true
+            }
+        }
+
+        return DolbyVisionReshapingProfile(
+            lumaLut: lumaLut,
+            hasLumaReshaping: hasLumaReshaping,
+            chromaPLut: chromaPLut,
+            chromaTLut: chromaTLut,
+            hasChromaReshaping: hasChromaReshaping
+        )
+    }
+
+    private static func parseRpuDataMappingAndNlq(
         reader: inout BitReader,
         rpuFormat: Int,
         coeffDataType: Int,
@@ -1146,111 +1597,145 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         blBitDepth: Int,
         elBitDepth: Int,
         disableResidual: Bool
-    ) -> Bool {
-        guard reader.readUE() != nil, // vdr_rpu_id
+    ) -> (vdrRpuId: Int, reshaping: DolbyVisionReshapingProfile)? {
+        guard let vdrRpuId = reader.readUE(),
               reader.readUE() != nil, // mapping_color_space
               reader.readUE() != nil  // mapping_chroma_format_idc
         else {
-            return false
+            return nil
         }
 
+        let blMaxCode = Double((1 << blBitDepth) - 1)
+        guard blMaxCode > 0 else { return nil }
+
         var numPivots: [Int] = []
+        var componentPivots: [[Double]] = []
         numPivots.reserveCapacity(3)
+        componentPivots.reserveCapacity(3)
         for _ in 0..<3 {
-            guard let nMinus2 = reader.readUE(), nMinus2 <= 32 else { return false }
+            guard let nMinus2 = reader.readUE(), nMinus2 <= 32 else { return nil }
             let count = nMinus2 + 2
             numPivots.append(count)
+            var runningPivot = 0
+            var normalizedPivots: [Double] = []
+            normalizedPivots.reserveCapacity(count)
             for _ in 0..<count {
-                guard reader.readUInt(blBitDepth) != nil else { return false }
+                guard let delta = reader.readUInt(blBitDepth) else { return nil }
+                runningPivot += delta
+                normalizedPivots.append(min(1.0, Double(runningPivot) / blMaxCode))
             }
+            componentPivots.append(normalizedPivots)
         }
 
         var nlqMethodIdc = 0
         if (rpuFormat & 0x700) == 0 && !disableResidual {
-            guard let method = reader.readUInt(3) else { return false }
+            guard let method = reader.readUInt(3) else { return nil }
             nlqMethodIdc = method
         }
 
         guard let numXMinus1 = reader.readUE(), numXMinus1 == 0,
               let numYMinus1 = reader.readUE(), numYMinus1 == 0
         else {
-            return false
+            return nil
         }
 
         let fpBits = (coeffDataType == 0) ? coeffLog2Denom : 32
+        var polyCurves: [ParsedPolyCurve?] = [nil, nil, nil]
 
         // rpu_data_mapping
         for cmp in 0..<3 {
             let pieces = max(0, numPivots[cmp] - 1)
+            var allPiecesPoly = pieces > 0
+            var pieceCoefs: [[Double]] = []
+            pieceCoefs.reserveCapacity(pieces)
+
             for _ in 0..<pieces {
-                guard let mappingIdc = reader.readUE(), mappingIdc <= 1 else { return false }
+                guard let mappingIdc = reader.readUE(), mappingIdc <= 1 else { return nil }
                 if mappingIdc == 0 {
                     // Polynomial
-                    guard let orderMinus1 = reader.readUE(), orderMinus1 <= 2 else { return false }
+                    guard let orderMinus1 = reader.readUE(), orderMinus1 <= 2 else { return nil }
                     let order = orderMinus1 + 1
                     var linearInterp = false
                     if order == 1 {
-                        guard let lin = reader.readBit() else { return false }
+                        guard let lin = reader.readBit() else { return nil }
                         linearInterp = lin
                     }
                     if order == 1 && linearInterp {
                         if coeffDataType == 0 {
-                            guard reader.readSE() != nil else { return false }
+                            guard reader.readSE() != nil else { return nil }
                         }
-                        guard reader.skipBits(fpBits) else { return false }
+                        guard reader.skipBits(fpBits) else { return nil }
+                        allPiecesPoly = false
                     } else {
+                        var coefs: [Double] = []
+                        coefs.reserveCapacity(order + 1)
                         for _ in 0...order {
-                            if coeffDataType == 0 {
-                                guard reader.readSE() != nil else { return false }
+                            guard let val = readSignedRpuCoef(
+                                reader: &reader,
+                                coeffDataType: coeffDataType,
+                                coeffLog2Denom: coeffLog2Denom
+                            ) else {
+                                return nil
                             }
-                            guard reader.skipBits(fpBits) else { return false }
+                            coefs.append(val)
                         }
+                        pieceCoefs.append(coefs)
                     }
                 } else {
-                    // MMR
-                    guard let mmrOrderMinus1 = reader.readUInt(2) else { return false }
+                    // MMR (depends jointly on I, P, T; skip bits cleanly and fall back to identity on this component)
+                    allPiecesPoly = false
+                    guard let mmrOrderMinus1 = reader.readUInt(2) else { return nil }
                     let mmrOrder = mmrOrderMinus1 + 1
                     if coeffDataType == 0 {
-                        guard reader.readSE() != nil else { return false }
+                        guard reader.readSE() != nil else { return nil }
                     }
-                    guard reader.skipBits(fpBits) else { return false }
+                    guard reader.skipBits(fpBits) else { return nil }
                     for _ in 1...mmrOrder {
                         for _ in 0..<7 {
                             if coeffDataType == 0 {
-                                guard reader.readSE() != nil else { return false }
+                                guard reader.readSE() != nil else { return nil }
                             }
-                            guard reader.skipBits(fpBits) else { return false }
+                            guard reader.skipBits(fpBits) else { return nil }
                         }
                     }
                 }
+            }
+
+            if allPiecesPoly && pieceCoefs.count == pieces {
+                polyCurves[cmp] = ParsedPolyCurve(pivots: componentPivots[cmp], pieces: pieceCoefs)
             }
         }
 
         // rpu_data_nlq (present only when disable_residual_flag == 0)
         if !disableResidual {
             for _ in 0..<3 {
-                guard reader.readUInt(elBitDepth) != nil else { return false } // nlq_offset
+                guard reader.readUInt(elBitDepth) != nil else { return nil } // nlq_offset
                 if coeffDataType == 0 {
-                    guard reader.readSE() != nil else { return false }
+                    guard reader.readSE() != nil else { return nil }
                 }
-                guard reader.skipBits(fpBits) else { return false } // vdr_in_max
+                guard reader.skipBits(fpBits) else { return nil } // vdr_in_max
                 if nlqMethodIdc == 0 {
                     for _ in 0..<2 { // linear_deadzone_slope & linear_deadzone_threshold
                         if coeffDataType == 0 {
-                            guard reader.readSE() != nil else { return false }
+                            guard reader.readSE() != nil else { return nil }
                         }
-                        guard reader.skipBits(fpBits) else { return false }
+                        guard reader.skipBits(fpBits) else { return nil }
                     }
                 }
             }
         }
 
-        return true
+        let reshaping = buildValidatedReshapingProfile(
+            lumaCurve: polyCurves[0],
+            chromaPCurve: polyCurves[1],
+            chromaTCurve: polyCurves[2]
+        )
+        return (vdrRpuId: vdrRpuId, reshaping: reshaping)
     }
 
     private static func parseUncompressedVdrDmData(
         reader: inout BitReader
-    ) -> (matrices: DolbyVisionColorMatrices, signalColorSpace: Int)? {
+    ) -> (matrices: DolbyVisionColorMatrices, signalColorSpace: Int, sourceMinNits: Float?, sourceMaxNits: Float?)? {
         guard let affectedId = reader.readUE(),
               let currentId = reader.readUE(),
               reader.readUE() != nil // scene_refresh_flag
@@ -1303,6 +1788,28 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             return nil
         }
 
+        // Optional mastering display bounds (`source_min_pq` 12b + `source_max_pq` 12b + `source_diagonal` 10b
+        // followed by at least 32-bit CRC trailer). Kept optional so compact/synthetic RPUs remain compatible.
+        var sourceMinNits: Float?
+        var sourceMaxNits: Float?
+        if reader.remainingBits >= (12 + 12 + 10 + 32) {
+            if let minPq12 = reader.readUInt(12),
+               let maxPq12 = reader.readUInt(12),
+               reader.readUInt(10) != nil,
+               minPq12 <= 1024,
+               maxPq12 >= 2048,
+               maxPq12 <= 4095,
+               maxPq12 > minPq12
+            {
+                let minNits = DolbyVisionReshapingProfile.pqCodeToNits(Double(minPq12) / 4095.0)
+                let maxNits = DolbyVisionReshapingProfile.pqCodeToNits(Double(maxPq12) / 4095.0)
+                if minNits.isFinite && maxNits.isFinite && maxNits >= 400.0 && maxNits <= 10_000.0 {
+                    sourceMinNits = Float(max(0.0, min(minNits, 10.0)))
+                    sourceMaxNits = Float(maxNits)
+                }
+            }
+        }
+
         // Validate matrix sanity: ycc_to_rgb column 0 (luma/intensity weights) ~1.0,
         // offsets in [0, 1], and rgb_to_lms row sums ~1.0.
         guard yccCoefs[0] >= 0.5 && yccCoefs[0] <= 2.0,
@@ -1327,7 +1834,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
             rgbToLmsMatrix: rgbToLmsCoefs,
             isFromRpu: true
         )
-        return (matrices, signalColorSpace)
+        return (matrices, signalColorSpace, sourceMinNits, sourceMaxNits)
     }
 
     // MARK: - Low-Level Big-Endian & Bitstream Readers
@@ -1356,6 +1863,7 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
         private let bytes: [UInt8]
         private var bitOffset: Int = 0
         private var totalBits: Int { bytes.count * 8 }
+        var remainingBits: Int { max(0, totalBits - bitOffset) }
 
         init(bytes: [UInt8]) {
             self.bytes = bytes
@@ -1376,6 +1884,18 @@ public final class DolbyVisionStreamProbe: @unchecked Sendable {
                 let byteIdx = bitOffset >> 3
                 let shift = 7 - (bitOffset & 7)
                 result = (result << 1) | Int((bytes[byteIdx] >> shift) & 1)
+                bitOffset += 1
+            }
+            return result
+        }
+
+        mutating func readUInt64(_ count: Int) -> UInt64? {
+            guard count >= 0, count <= 63, bitOffset + count <= totalBits else { return nil }
+            var result: UInt64 = 0
+            for _ in 0..<count {
+                let byteIdx = bitOffset >> 3
+                let shift = 7 - (bitOffset & 7)
+                result = (result << 1) | UInt64((bytes[byteIdx] >> shift) & 1)
                 bitOffset += 1
             }
             return result

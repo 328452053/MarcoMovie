@@ -96,6 +96,7 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     std::atomic<bool> _destroyed;
     std::atomic<bool> _renderPending;
     std::atomic<bool> _halfFloatFboActive;
+    std::atomic<uint64_t> _committedColorEpoch;
     std::recursive_mutex _mpvMutex;
     std::mutex _callbackMutex;
     dispatch_queue_t _renderQueue;
@@ -154,6 +155,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return _halfFloatFboActive.load() ? YES : NO;
 }
 
+- (uint64_t)committedColorEpoch {
+    return _committedColorEpoch.load(std::memory_order_acquire);
+}
+
 - (BOOL)isNativeGpuNextActive {
     std::lock_guard<std::recursive_mutex> guard(_mpvMutex);
     if (_destroyed.load() || !_mpv) {
@@ -192,6 +197,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         _destroyed.store(false);
         _renderPending.store(false);
         _halfFloatFboActive.store(false);
+        _committedColorEpoch.store(0);
         _bufferIndex = 0;
         MMDrawableSize initial = MMClampDrawableSize(size, 1280, 720);
         _desiredWidth = initial.width;
@@ -876,6 +882,17 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     });
 }
 
+- (void)commitColorEpochAndRender:(uint64_t)epoch {
+    if (_destroyed.load()) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(_renderQueue, ^{
+        MMMpvNativeBridge *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_destroyed.load()) return;
+        strongSelf->_committedColorEpoch.store(epoch, std::memory_order_release);
+        [strongSelf renderOnRenderQueueForce:YES];
+    });
+}
+
 - (void)destroy {
     bool expected = false;
     if (!_destroyed.compare_exchange_strong(expected, true)) {
@@ -987,6 +1004,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     return NO;
 }
 
+- (uint64_t)committedColorEpoch {
+    return 0;
+}
+
 - (nullable instancetype)initWithRenderSize:(CGSize)size {
     (void)size;
     return nil;
@@ -1043,6 +1064,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 }
 
 - (void)renderIfNeeded {
+}
+
+- (void)commitColorEpochAndRender:(uint64_t)epoch {
+    (void)epoch;
 }
 
 - (void)destroy {

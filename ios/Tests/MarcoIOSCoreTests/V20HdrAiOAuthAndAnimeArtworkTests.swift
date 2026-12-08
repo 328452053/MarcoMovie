@@ -423,13 +423,13 @@ final class V20HdrAiOAuthAndAnimeArtworkTests: XCTestCase {
         XCTAssertEqual(dv5Edr.mpvGamutMappingMode, "clip")
         XCTAssertEqual(dv5Edr.mpvHdrComputePeak, "no")
         XCTAssertEqual(dv5Edr.pixelFormat, .rgba16Float)
-        XCTAssertEqual(dv5Edr.colorSpace, .itur2100PQ)
+        XCTAssertEqual(dv5Edr.colorSpace, .extendedLinearDisplayP3)
         XCTAssertTrue(dv5Edr.wantsExtendedDynamicRangeContent)
         XCTAssertEqual(dv5Edr.shaderMode, 1)
-        XCTAssertEqual(dv5Edr.shaderOutputTransfer, 2)
+        XCTAssertEqual(dv5Edr.shaderOutputTransfer, 1)
         XCTAssertEqual(dv5Edr.shaderGammaMode, 2.0)
         XCTAssertEqual(dv5Edr.shaderSourcePrimaries, 2)
-        XCTAssertEqual(dv5Edr.shaderOutputGamut, 2)
+        XCTAssertEqual(dv5Edr.shaderOutputGamut, 1)
 
         // Leaving DV5 -> standard HDR10 on Display P3 must restore explicit non-auto color targets.
         let restoredP3 = HdrCompositeDecision.resolve(

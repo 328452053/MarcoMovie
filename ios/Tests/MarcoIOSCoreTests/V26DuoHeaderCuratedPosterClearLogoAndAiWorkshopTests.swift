@@ -1929,5 +1929,327 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
             XCTAssertNil(try store.data(forAccount: NetdiskProvider.baidu.keychainKey))
         }
     }
+
+    // MARK: - 10. Dolby Vision RPU Reshaping, Startup Anti-Distortion & BT.2390 Live EDR Tone-Mapping
+
+    private struct V26RpuBitWriter {
+        private(set) var bytes: [UInt8] = []
+        private var currentByte: UInt8 = 0
+        private var bitCount: Int = 0
+
+        mutating func writeBit(_ bit: Bool) {
+            currentByte = (currentByte << 1) | (bit ? 1 : 0)
+            bitCount += 1
+            if bitCount == 8 {
+                bytes.append(currentByte)
+                currentByte = 0
+                bitCount = 0
+            }
+        }
+
+        mutating func writeUInt(_ value: UInt64, bits: Int) {
+            guard bits > 0 else { return }
+            for shift in stride(from: bits - 1, through: 0, by: -1) {
+                writeBit(((value >> UInt64(shift)) & 1) != 0)
+            }
+        }
+
+        mutating func writeInt16(_ value: Int16) {
+            writeUInt(UInt64(UInt16(bitPattern: value)), bits: 16)
+        }
+
+        mutating func writeUInt32(_ value: UInt32) {
+            writeUInt(UInt64(value), bits: 32)
+        }
+
+        mutating func writeUE(_ value: Int) {
+            let codeNum = UInt64(max(0, value)) + 1
+            var leadingZeros = 0
+            var tmp = codeNum
+            while tmp > 1 {
+                tmp >>= 1
+                leadingZeros += 1
+            }
+            for _ in 0..<leadingZeros {
+                writeBit(false)
+            }
+            writeUInt(codeNum, bits: leadingZeros + 1)
+        }
+
+        mutating func writeSE(_ value: Int) {
+            if value == 0 {
+                writeUE(0)
+            } else if value > 0 {
+                writeUE(2 * value - 1)
+            } else {
+                writeUE(-2 * value)
+            }
+        }
+
+        mutating func writeFixedCoef(_ value: Double, log2Denom: Int = 14) {
+            let scale = Double(1 << log2Denom)
+            let ipart = Int(floor(value))
+            let frac = value - Double(ipart)
+            let fpart = UInt64(max(0, min((1 << log2Denom) - 1, Int((frac * scale).rounded()))))
+            writeSE(ipart)
+            writeUInt(fpart, bits: log2Denom)
+        }
+
+        mutating func finishBytes() -> [UInt8] {
+            if bitCount > 0 {
+                bytes.append(currentByte << (8 - bitCount))
+                currentByte = 0
+                bitCount = 0
+            }
+            return bytes
+        }
+    }
+
+    private func insertHevcEpb(_ rbsp: [UInt8]) -> [UInt8] {
+        var out: [UInt8] = []
+        out.reserveCapacity(rbsp.count + 16)
+        var zeroCount = 0
+        for b in rbsp {
+            if zeroCount == 2 && b <= 0x03 {
+                out.append(0x03)
+                zeroCount = 0
+            }
+            out.append(b)
+            zeroCount = (b == 0x00) ? (zeroCount + 1) : 0
+        }
+        return out
+    }
+
+    private func buildSyntheticDv5RpuWithReshaping(
+        vdrRpuId: Int = 0,
+        usePrevRpuId: Int? = nil,
+        lumaPivots: [Int] = [0, 512, 1023],
+        lumaPieces: [[Double]] = [
+            [0.06, 0.64],
+            [0.015, 0.80, -0.14],
+        ],
+        chromaPieces: [[Double]] = [[0.10, 0.80]],
+        includeDmData: Bool = true,
+        sourceMinPq: UInt64 = 7,
+        sourceMaxPq: UInt64 = 3079
+    ) -> [UInt8] {
+        var w = V26RpuBitWriter()
+        w.writeUInt(2, bits: 6)     // rpu_type = 2
+        w.writeUInt(18, bits: 11)   // rpu_format = 18
+        w.writeUInt(0, bits: 4)     // vdr_rpu_profile = 0 (Profile 5 with fullRange + disableResidual)
+        w.writeUInt(0, bits: 4)     // vdr_rpu_level = 0
+        w.writeBit(true)            // vdr_seq_info_present_flag
+        w.writeBit(false)           // chroma_resampling_explicit_filter_flag
+        w.writeUInt(0, bits: 2)     // coefficient_data_type = 0 (fixed-point)
+        w.writeUE(14)               // coefficient_log2_denom = 14
+        w.writeUInt(1, bits: 2)     // vdr_rpu_normalized_idc = 1
+        w.writeBit(true)            // bl_video_full_range_flag = 1
+        w.writeUE(2)                // bl_bit_depth_minus8 = 2 (10-bit)
+        w.writeUE(2)                // el_bit_depth_minus8 = 2 (10-bit)
+        w.writeUE(4)                // vdr_bit_depth_minus8 = 4 (12-bit)
+        w.writeBit(false)           // spatial_resampling_filter_flag
+        w.writeUInt(0, bits: 3)     // reserved_zero_3bits
+        w.writeBit(false)           // el_spatial_resampling_filter_flag
+        w.writeBit(true)            // disable_residual_flag = 1
+        w.writeBit(includeDmData)   // vdr_dm_metadata_present_flag
+
+        if let prevId = usePrevRpuId {
+            w.writeBit(true)        // use_prev_vdr_rpu_flag = 1
+            w.writeUE(prevId)       // prev_vdr_rpu_id
+        } else {
+            w.writeBit(false)       // use_prev_vdr_rpu_flag = 0
+            w.writeUE(vdrRpuId)     // vdr_rpu_id
+            w.writeUE(0)            // mapping_color_space
+            w.writeUE(0)            // mapping_chroma_format_idc
+
+            let allPivots: [[Int]] = [lumaPivots, [0, 1023], [0, 1023]]
+            for pivots in allPivots {
+                w.writeUE(pivots.count - 2)
+                var prev = 0
+                for p in pivots {
+                    w.writeUInt(UInt64(max(0, p - prev)), bits: 10)
+                    prev = p
+                }
+            }
+            w.writeUE(0)            // num_x_partitions_minus1
+            w.writeUE(0)            // num_y_partitions_minus1
+
+            let allPieces: [[[Double]]] = [lumaPieces, chromaPieces, chromaPieces]
+            for pieces in allPieces {
+                for coefs in pieces {
+                    w.writeUE(0) // mapping_idc = 0 (polynomial)
+                    let order = coefs.count - 1
+                    w.writeUE(order - 1) // poly_order_minus1
+                    if order == 1 {
+                        w.writeBit(false) // linear_interp_flag = 0
+                    }
+                    for c in coefs {
+                        w.writeFixedCoef(c, log2Denom: 14)
+                    }
+                }
+            }
+        }
+
+        if includeDmData {
+            w.writeUE(0) // affected_dm_metadata_id
+            w.writeUE(0) // current_dm_metadata_id
+            w.writeUE(1) // scene_refresh_flag
+            let yccCoefs: [Int16] = [8192, 799, 1681, 8192, -933, 1091, 8192, 267, -5545]
+            let yccOffsets: [UInt32] = [0, 134_217_728, 134_217_728]
+            let rgbToLms: [Int16] = [16384, 0, 0, 0, 16384, 0, 0, 0, 16384]
+            for c in yccCoefs { w.writeInt16(c) }
+            for o in yccOffsets { w.writeUInt32(o) }
+            for c in rgbToLms { w.writeInt16(c) }
+            w.writeUInt(65535, bits: 16) // signal_eotf
+            w.writeUInt(0, bits: 16)     // signal_eotf_param0
+            w.writeUInt(0, bits: 16)     // signal_eotf_param1
+            w.writeUInt32(0)             // signal_eotf_param2
+            w.writeUInt(12, bits: 5)     // signal_bit_depth
+            w.writeUInt(2, bits: 2)      // signal_color_space = 2 (IPT-PQ-C2)
+            w.writeUInt(0, bits: 2)      // signal_chroma_format
+            w.writeUInt(1, bits: 2)      // signal_full_range_flag
+            w.writeUInt(sourceMinPq, bits: 12)
+            w.writeUInt(sourceMaxPq, bits: 12)
+            w.writeUInt(42, bits: 10)    // source_diagonal
+        }
+        w.writeUInt32(0x12345678) // CRC32
+        w.writeUInt(0x80, bits: 8) // stop byte
+
+        let rbsp = w.finishBytes()
+        return [0x00, 0x00, 0x01, 0x7C, 0x01, 0x19] + insertHevcEpb(rbsp)
+    }
+
+    func testDolbyVisionRpuReshapingCurveExtractionValidationAndInheritance() {
+        // 1. Direct extraction of 2-piece quadratic luma reshaping (including negative fixed-point ipart=-1),
+        //    neutral-preserving chroma P/T reshaping, OLED pure-black floor, and 1000-nit source_max_pq.
+        let rpu1000 = buildSyntheticDv5RpuWithReshaping(sourceMaxPq: 3079)
+        let parsed = DolbyVisionStreamProbe.probeData(Data([0x1A, 0x45, 0xDF, 0xA3, 0x81, 0x00] + rpu1000))
+        XCTAssertTrue(parsed.isDolbyVision)
+        XCTAssertTrue(parsed.isProfile5)
+        XCTAssertTrue(parsed.rpuDetected)
+        XCTAssertTrue(parsed.rpuDmDataExtracted)
+        XCTAssertTrue(parsed.reshaping.hasLumaReshaping, "Profile 5 polynomial reshaping curve must be extracted")
+        XCTAssertTrue(parsed.reshaping.hasChromaReshaping, "Neutral-preserving chroma reshaping curve must be extracted")
+        XCTAssertEqual(parsed.reshaping.lumaLut.first ?? -1, 0.0, accuracy: 1e-6, "Sample 0 must stay exact 0.0 for OLED pure black")
+        XCTAssertGreaterThan(parsed.reshaping.evaluateLuma(0.08), 0.11, "Reshaping must lift crushed dark shadows from 0.08 to >0.11 PQ")
+        XCTAssertLessThan(parsed.reshaping.evaluateLuma(0.90), 0.72, "Reshaping must compress 0.90 stretched code down below 0.72 PQ")
+        XCTAssertEqual(Double(parsed.reshaping.sourceMaxNits), 1000.0, accuracy: 20.0, "source_max_pq=3079 must decode to ~1000 nits")
+        XCTAssertEqual(parsed.reshaping.chromaPLut[8], 0.5, accuracy: 0.01, "Chroma P reshaping must keep neutral gray at 0.5")
+        XCTAssertEqual(parsed.reshaping.chromaTLut[8], 0.5, accuracy: 0.01, "Chroma T reshaping must keep neutral gray at 0.5")
+
+        // 2. Degenerate black fade-in intro RPU (maxPq = 0.05) must be rejected, while subsequent scene RPU
+        //    + use_prev_vdr_rpu_flag inheritance with 4000-nit DM metadata succeeds cleanly.
+        let degenerateBlackIntro = buildSyntheticDv5RpuWithReshaping(
+            vdrRpuId: 0,
+            lumaPivots: [0, 1023],
+            lumaPieces: [[0.0, 0.05]],
+            includeDmData: false
+        )
+        let validSceneRpu = buildSyntheticDv5RpuWithReshaping(
+            vdrRpuId: 1,
+            includeDmData: false
+        )
+        let inheritedDmRpu4000 = buildSyntheticDv5RpuWithReshaping(
+            usePrevRpuId: 1,
+            includeDmData: true,
+            sourceMaxPq: 3696
+        )
+        let sequence = Data(degenerateBlackIntro + validSceneRpu + inheritedDmRpu4000)
+        let parsedSeq = DolbyVisionStreamProbe.probeData(sequence)
+        XCTAssertTrue(parsedSeq.isProfile5)
+        XCTAssertTrue(parsedSeq.rpuDmDataExtracted)
+        XCTAssertTrue(parsedSeq.reshaping.hasLumaReshaping, "Inherited RPU id=1 must preserve validated scene reshaping")
+        XCTAssertEqual(Double(parsedSeq.reshaping.sourceMaxNits), 4000.0, accuracy: 60.0, "source_max_pq=3696 must decode to ~4000 nits")
+    }
+
+    func testDolbyVisionStartupHintDetectionAndEmptyVuiProfile5Guard() {
+        // Explicit DV markers trigger bounded pre-load Range sniff
+        XCTAssertTrue(DolbyVisionStreamProbe.hasDolbyVisionHint(title: "沙丘2.2160p.DV.MKV", originalUrl: "", remarks: ""))
+        XCTAssertTrue(DolbyVisionStreamProbe.hasDolbyVisionHint(title: "Dune", originalUrl: "https://cdn.marco.test/movie.DoVi.mp4", remarks: ""))
+        XCTAssertTrue(DolbyVisionStreamProbe.hasDolbyVisionHint(title: "电影", originalUrl: "", remarks: "杜比视界 4K"))
+        XCTAssertTrue(DolbyVisionStreamProbe.hasDolbyVisionHint(title: "Show.S01E01.Dolby.Vision.2160p", originalUrl: "", remarks: ""))
+
+        // Ordinary SDR / HDR10 / DVD / "adventure" titles must NOT trigger pre-load DV delay
+        XCTAssertFalse(DolbyVisionStreamProbe.hasDolbyVisionHint(title: "Adventure.2025.2160p.HDR10.mkv", originalUrl: "https://cdn.marco.test/dvdrip.mp4", remarks: "4K HDR"))
+
+        // Empty VUI (before libmpv emits video-params/*) must NEVER prematurely force DV5 mode
+        // (protects DV Profile 7/8 MKVs from startup green/magenta color flash).
+        XCTAssertFalse(
+            DolbyVisionStreamProbe.shouldPreActivateHeuristicProfile5(
+                videoCodec: "hevc",
+                videoFormat: "yuv420p10",
+                colormatrix: "",
+                gamma: "",
+                primaries: "",
+                title: "Movie.2025.2160p.DV.MKV",
+                originalUrl: "https://cdn.marco.test/movie.dv.mkv",
+                remarks: "杜比视界"
+            ),
+            "Must wait until at least one VUI color parameter is observed before heuristic DV5 pre-activation"
+        )
+    }
+
+    func testDolbyVisionBt2390EdrToneMappingShadowsMidtonesAndLiveHeadroomCap() {
+        let headrooms: [Double] = [1.0, 1.5, 2.0, 4.0]
+        let sourcePeaks: [Double] = [1000.0, 4000.0]
+
+        for sourcePeak in sourcePeaks {
+            for headroom in headrooms {
+                // 1. Exact pure black preservation (zero milky lift)
+                let black = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
+                    [0.0, 0.0, 0.0],
+                    sourcePeakNits: sourcePeak,
+                    edrHeadroom: headroom
+                )
+                XCTAssertEqual(black[0], 0.0, accuracy: 1e-6)
+                XCTAssertEqual(black[1], 0.0, accuracy: 1e-6)
+                XCTAssertEqual(black[2], 0.0, accuracy: 1e-6)
+
+                // 2. Dark shadow detail (10 nits = 0.001 norm) must stay accurate (~10/203 = 0.0493) without crushing
+                let shadow = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
+                    [0.001, 0.001, 0.001],
+                    sourcePeakNits: sourcePeak,
+                    edrHeadroom: headroom
+                )
+                XCTAssertGreaterThan(shadow[0], 0.035, "10-nit shadow must not be crushed (peak=\(sourcePeak), headroom=\(headroom))")
+                XCTAssertLessThan(shadow[0], 0.065)
+
+                // 3. BT.2408 diffuse white (203 nits = 0.0203 norm) stays anchored at/below 1.0 (never overexposed)
+                let diffuseWhite = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
+                    [0.0203, 0.0203, 0.0203],
+                    sourcePeakNits: sourcePeak,
+                    edrHeadroom: headroom
+                )
+                XCTAssertGreaterThan(diffuseWhite[0], 0.55)
+                XCTAssertLessThanOrEqual(diffuseWhite[0], 1.01)
+
+                // 4. Highlights stay strictly bounded <= live edrHeadroom AND preserve smooth monotonic gradation
+                let nitsLadder: [Double] = sourcePeak >= 3000.0
+                    ? [203.0, 500.0, 1000.0, 2000.0, 4000.0]
+                    : [203.0, 400.0, 700.0, 1000.0]
+                var prevOut = -1.0
+                for nits in nitsLadder {
+                    let norm = nits / 10_000.0
+                    let out = DolbyVisionProfile5ColorMath.bt2390ToneMapBt2020ToLinear203(
+                        [norm, norm, norm],
+                        sourcePeakNits: sourcePeak,
+                        edrHeadroom: headroom
+                    )[0]
+                    XCTAssertLessThanOrEqual(
+                        out,
+                        headroom + 1e-3,
+                        "Output at \(nits) nits must never exceed live EDR headroom \(headroom)"
+                    )
+                    XCTAssertGreaterThan(
+                        out,
+                        prevOut,
+                        "BT.2390 roll-off must remain strictly monotonic (no flat-white clipping) at \(nits) nits"
+                    )
+                    prevOut = out
+                }
+            }
+        }
+    }
 }
+
 
