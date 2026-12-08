@@ -1,3 +1,9 @@
+## 2026-12-08 iOS / iPadOS 0.8.9 零 VPN 透明艺术字 DoH/对冲竞速加速与 TMDB 反代规范化及连通性诊断（iOS 0.8.9）
+
+- [iOS / iPadOS 0.8.9](docs/releases/ios-v0.8.9.md)
+- **零 VPN 透明艺术字（ClearLogo）拉取加速与 DoH 引擎升级**：`DohResolver` 补齐 RFC 8484 二进制 DNS Wire 编解码（接入 `223.5.5.5/dns-query`、`1.12.12.12/dns-query`）、明文 HTTP-DNS 延后 `0.35s` 防抢跑、多源共识合并、IPv4 优先、`AAAA` 宽限不阻塞 `A`、单域名好/坏 IP 亲和冷却与扩充的污染黑洞过滤；`TmdbNetworkCoordinator` 将 API、图床与免 Key 网页升级为 `0.75s` 对冲并发 + 粘性快车道，免 Key 网页并发补拉 `language=zh-CN&image_language=zh` 中文艺术字。
+- **自定义 TMDB 反代纠错、单域反代图床兜底与一键连通性诊断**：支持裸域名自动补全 `https://` 并自动剔除多余 `/3`、`/t/p`、`/t/p/<size>` 后缀杜绝 404；单域统一 API 反代在官方图床受阻时自动探测 `<apiMirror>/t/p/...` 并校验真实图片头；设置页「片方艺术字标与高清剧照」新增「测试 TMDB 连通性（API / 反代 / 图床）」一键诊断入口。
+
 ## 2026-12-08 iOS / iPadOS 0.8.8 杜比视界起播色偏与暗部/高光色调映射修复、直板 iPhone 防误判折叠态与重装清孤立钥匙串（iOS 0.8.8）
 
 - [iOS / iPadOS 0.8.8](docs/releases/ios-v0.8.8.md)
