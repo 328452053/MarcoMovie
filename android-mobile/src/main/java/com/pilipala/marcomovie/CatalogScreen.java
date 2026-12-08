@@ -442,6 +442,21 @@ final class CatalogScreen {
 
     static void resumeHistory(MainActivity a, WatchHistory.Entry e) {
         if (a == null || e == null) return;
+        if (MobileDownloads.DOWNLOAD_SITE_KEY.equals(e.site)) {
+            DownloadManager.Task localTask =
+                    MobileDownloads.findTaskForHistoryEntry(DownloadManager.get(a).snapshot(), e);
+            if (localTask != null) {
+                MobileDownloads.play(a, localTask, e.resume());
+                return;
+            }
+            if (e.title != null && !e.title.trim().isEmpty() && a.config != null) {
+                a.toast("本机未找到该离线缓存文件，已自动为您搜索《" + e.title.trim() + "》");
+                a.openSearch(e.title.trim());
+            } else {
+                a.toast("该离线缓存文件不存在或已被删除");
+            }
+            return;
+        }
         if (PersonalNetdiskBrowser.tryOpenPersonalCloudEntry(a, e.site, e.id)) {
             return;
         }

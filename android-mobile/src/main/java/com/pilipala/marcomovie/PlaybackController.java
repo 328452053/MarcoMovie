@@ -336,6 +336,22 @@ final class PlaybackController {
 
     static void resolvePlayer(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
+        if (s != null
+                && MobileDownloads.DOWNLOAD_SITE_KEY.equals(s.key)
+                && ep != null
+                && ep.url != null
+                && ep.url.startsWith("file:")) {
+            a.activeLine = line;
+            a.activeEpisode = ep;
+            if (a.current != null && a.current.player) {
+                playerPage(a, s, v, ep);
+            } else {
+                MainActivity.Screen screen = new MainActivity.Screen(() -> a.playerPage(s, v, ep));
+                screen.player = true;
+                a.open(screen, true);
+            }
+            return;
+        }
         if (!s.supported() && a.playbackLoading != null) return;
         final int choice = ++a.biliAuthRequest;
         if (BiliPlayback.matches(s, line, ep)
@@ -2781,6 +2797,7 @@ final class PlaybackController {
                                             ? a.activeEpisode.media.optInt("_eofReconnectCount", 0)
                                             : 0);
                     if (MoviePlayer.isPrematureProgressiveEnd("live".equals(s.key), curPos, curDur)
+                            && !MobileDownloads.DOWNLOAD_SITE_KEY.equals(s.key)
                             && eofRetries < 3
                             && a.activeLine != null
                             && a.activeEpisode != null) {
@@ -2838,6 +2855,7 @@ final class PlaybackController {
                                     + mp.getClass().getSimpleName(),
                             null);
                     if (!"live".equals(s.key)
+                            && !MobileDownloads.DOWNLOAD_SITE_KEY.equals(s.key)
                             && what >= 2000
                             && what < 3000
                             && (currentPos > 0

@@ -1648,7 +1648,9 @@ final class TvMultiSourceStore {
             }
             if (!appendToExisting) {
                 for (SubscriptionRecord r : st.subscriptions) {
-                    r.enabled = existing.id.equals(r.id);
+                    boolean enabled = existing.id.equals(r.id);
+                    if (r.enabled != enabled) r.lastUpdated = Math.max(updatedAt, r.lastUpdated + 1);
+                    r.enabled = enabled;
                 }
             }
             if (selectFirstSite
@@ -1773,6 +1775,7 @@ final class TvMultiSourceStore {
             for (SubscriptionRecord r : st.subscriptions) {
                 boolean wantEnabled = keepEnabledIds != null && keepEnabledIds.contains(r.id);
                 if (r.enabled != wantEnabled) {
+                    r.lastUpdated = Math.max(System.currentTimeMillis(), r.lastUpdated + 1);
                     r.enabled = wantEnabled;
                     changed = true;
                 }
@@ -1786,6 +1789,30 @@ final class TvMultiSourceStore {
         }
     }
 
+    void applySyncedSubscription(ConfigLibrary.Entry entry, boolean enabled, long updatedAt)
+            throws Exception {
+        synchronized (LOCK) {
+            State st = readState();
+            SubscriptionRecord record = st.findByLibraryEntryId(entry.id);
+            if (record == null) record = st.findByOrigin(entry.origin);
+            if (record == null) {
+                record = recordFromLibraryEntry(entry, enabled);
+                st.subscriptions.add(record);
+            } else {
+                if (record.lastUpdated > updatedAt) return;
+                if (record.enabled == enabled && record.lastUpdated == updatedAt
+                        && entry.id.equals(record.libraryEntryId) && entry.name.equals(record.name)) return;
+                record.libraryEntryId = entry.id;
+                record.name = entry.name;
+                record.enabled = enabled;
+            }
+            record.lastUpdated = updatedAt;
+            st.initialized = true;
+            st.revision++;
+            saveState(st);
+        }
+    }
+
     /** Toggles a subscription's enabled flag without altering other subscriptions' site keys. */
     State setSubscriptionEnabled(String subscriptionId, boolean enabled) throws IOException {
         synchronized (LOCK) {
@@ -1793,6 +1820,7 @@ final class TvMultiSourceStore {
             SubscriptionRecord target = st.findById(subscriptionId);
             if (target == null) return st;
             if (target.enabled == enabled && st.initialized) return st;
+            target.lastUpdated = Math.max(System.currentTimeMillis(), target.lastUpdated + 1);
             target.enabled = enabled;
             st.initialized = true;
             st.revision++;

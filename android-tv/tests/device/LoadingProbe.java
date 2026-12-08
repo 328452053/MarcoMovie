@@ -10,6 +10,7 @@ import org.json.*;
 
 /** Slow local sources exercise TV request ordering; no external network or user accounts. */
 public final class LoadingProbe extends Instrumentation {
+    private boolean playbackFeedback;
     MainActivity a;
     Cms.Site site;
     final CountDownLatch launched = new CountDownLatch(1);
@@ -18,6 +19,7 @@ public final class LoadingProbe extends Instrumentation {
     @Override
     public void onCreate(Bundle args) {
         super.onCreate(args);
+        playbackFeedback = args != null && "true".equals(args.getString("playbackFeedback"));
         start();
     }
 
@@ -194,6 +196,117 @@ public final class LoadingProbe extends Instrumentation {
         if (error.get() != null) throw error.get();
     }
 
+    private SurfaceView findVideoSurface(View view) {
+        if (view instanceof SurfaceView && view.isShown()) return (SurfaceView) view;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                SurfaceView surface = findVideoSurface(group.getChildAt(i));
+                if (surface != null) return surface;
+            }
+        }
+        return null;
+    }
+
+    private int videoPixel() throws Exception {
+        AtomicReference<SurfaceView> surface = new AtomicReference<>();
+        runOnMainSync(() -> surface.set(findVideoSurface(a.playbackLayer)));
+        if (surface.get() != null && Build.VERSION.SDK_INT >= 24
+                && surface.get().getHolder().getSurface().isValid()) {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(16, 16, android.graphics.Bitmap.Config.ARGB_8888);
+            CountDownLatch done = new CountDownLatch(1);
+            AtomicInteger status = new AtomicInteger(-1);
+            PixelCopy.request(surface.get(), b, code -> { status.set(code); done.countDown(); }, a.ui);
+            if (done.await(1, TimeUnit.SECONDS) && status.get() == PixelCopy.SUCCESS) {
+                int color = b.getPixel(8, 8);
+                b.recycle();
+                return color;
+            }
+        }
+        android.graphics.Bitmap shot = getUiAutomation().takeScreenshot();
+        if (shot == null) return 0;
+        int color = shot.getPixel(shot.getWidth() / 2, shot.getHeight() / 2);
+        shot.recycle();
+        return color;
+    }
+
+    // Uses two short local H.264 clips in the target's external files directory.
+    void checkFeedbackPlayback() throws Exception {
+        Cms.Video series = video("feedback-fixture");
+        Cms.Line line = new Cms.Line();
+        line.name = "fixture";
+        series.lines.add(line);
+        for (int i = 1; i <= 2; i++) {
+            Cms.Episode ep = new Cms.Episode();
+            ep.name = "E" + i;
+            java.io.File clip = new java.io.File(a.getExternalFilesDir(null), "feedback-fixture/e" + i + ".mp4");
+            check("clip_" + i, clip.isFile());
+            ep.url = android.net.Uri.fromFile(clip).toString();
+            line.episodes.add(ep);
+        }
+        check("danmu_defaults_off", !DanmuSettingsPanel.loadConfig(a, true, "seriesA").enabled);
+        DanmuSettingsPanel.setEnabled(a, "seriesA", true);
+        check("only_selected_series", DanmuSettingsPanel.loadConfig(a, true, "seriesA").enabled
+                && !DanmuSettingsPanel.loadConfig(a, true, "seriesB").enabled);
+        DanmuSettingsPanel.setEnabled(a, "", true);
+        DanmuSettingsPanel.setEnabled(a, "seriesA", false);
+        check("series_off_global_on", !DanmuSettingsPanel.loadConfig(a, true, "seriesA").enabled
+                && DanmuSettingsPanel.loadConfig(a, true, "seriesB").enabled);
+        DanmuSettingsPanel.setEnabled(a, "", false);
+        runOnMainSync(() -> a.changeEpisode(site, series, line, line.episodes.get(0), 0));
+        check("first_playing", await(() -> a.player != null && a.prepared && a.player.isPlaying(), 18000));
+        runOnMainSync(() -> {
+            PlaybackControls.TV_DRAMA_SPEED_SESSION.setSpeedForDrama(site, series, 1.5f);
+            a.player.setSpeed(1.5f);
+            a.showControls(false);
+        });
+        check("art_after_hud", await(() -> a.playerChrome.persistentTitleLogo != null
+                && a.playerChrome.persistentTitleLogo.isShown(), 2500));
+        runOnMainSync(() -> a.showControls(true));
+        check("art_hidden_with_controls", ui(() -> a.controlsVisible && !a.playerChrome.persistentTitleLogo.isShown()));
+        runOnMainSync(() -> a.showControls(false));
+        check("second_episode", await(() -> a.activeEpisode == line.episodes.get(1)
+                && a.playerChrome != null && a.playerChrome.automaticEpisode, 20000));
+        check("second_playing", await(() -> a.playbackControls != null && a.player != null
+                && a.prepared && a.player.isPlaying() && a.playerChrome.automaticEpisode, 18000));
+        long end = SystemClock.elapsedRealtime() + 4500;
+        check("second_file_duration", ui(() -> a.player.getDuration() > 24000 && a.player.getDuration() < 26000));
+        int blue = 0, darkAfterBlue = 0, hud = 0, lastFrames = -1;
+        long lastAdvance = 0, longestGap = 0;
+        while (SystemClock.elapsedRealtime() < end) {
+            if (ui(() -> a.controlsVisible || (a.playbackLoading != null && a.playbackLoading.isShown()))) hud++;
+            int frames = a.player.decoderDiagnostics().optInt("video_rendered", 0);
+            long now = SystemClock.elapsedRealtime();
+            if (lastAdvance != 0) longestGap = Math.max(longestGap, now - lastAdvance);
+            if (frames > lastFrames) { lastFrames = frames; lastAdvance = now; }
+            int c = videoPixel();
+            result.put("sample_rgb", Integer.toHexString(c));
+            if (android.graphics.Color.blue(c) > 130 && android.graphics.Color.red(c) < 80) blue++;
+            else if (blue > 0 && android.graphics.Color.blue(c) < 40) darkAfterBlue++;
+            SystemClock.sleep(80);
+        }
+        result.put("blue_samples", blue).put("dark_samples_after_blue", darkAfterBlue).put("hud_samples", hud);
+        check("second_speed", ui(() -> a.prepared && a.player != null && Math.abs(1.5f - a.player.getSpeed()) < 0.01f));
+        check("quiet_autoplay", hud == 0);
+        result.put("rendered_frames", lastFrames).put("max_sampled_render_gap_ms", longestGap);
+        check("frames_advance", lastFrames >= 50 && longestGap < 1000);
+        LiveCatalog.Source live = new LiveCatalog.Source();
+        runOnMainSync(() -> a.prefs.edit().putInt(Prefs.PLAYER_ENGINE, 1).apply());
+        for (int i = 0; i < 4; i++) {
+            LiveCatalog.Channel channel = new LiveCatalog.Channel();
+            channel.name = "fixture " + i;
+            LiveCatalog.Stream stream = new LiveCatalog.Stream();
+            stream.url = line.episodes.get(i % 2).url;
+            channel.streams.add(stream);
+            MoviePlayer previous = a.player;
+            runOnMainSync(() -> LiveController.playLive(a, live, channel, stream));
+            check("system_live_channel_" + i, await(() -> a.player instanceof SystemPlayer
+                    && a.player != previous && a.prepared && a.player.isPlaying(), 12000));
+        }
+        if (blue >= 3) check("continuous_second_picture", darkAfterBlue == 0);
+        else result.put("continuous_second_picture", "unverified: screenshot did not capture the fixture color");
+    }
+
     @Override
     public void onStart() {
         CountDownLatch release = new CountDownLatch(1);
@@ -224,6 +337,11 @@ public final class LoadingProbe extends Instrumentation {
                         a.back.clear();
                     });
 
+            if (playbackFeedback) {
+                checkFeedbackPlayback();
+                result.put("passed", true);
+                return;
+            }
             AtomicInteger recommendations = new AtomicInteger(), categories = new AtomicInteger();
             CountDownLatch recommendationEntered = new CountDownLatch(1),
                     recommendationCancelled = new CountDownLatch(1);
@@ -512,10 +630,10 @@ public final class LoadingProbe extends Instrumentation {
         } finally {
             release.countDown();
             if (a != null) runOnMainSync(() -> a.cancelPageRequests());
+            Bundle report = new Bundle();
+            report.putString("result", result.toString());
+            sendStatus(0, report);
+            finish(Activity.RESULT_OK, new Bundle());
         }
-        Bundle report = new Bundle();
-        report.putString("result", result.toString());
-        sendStatus(0, report);
-        finish(Activity.RESULT_OK, new Bundle());
     }
 }

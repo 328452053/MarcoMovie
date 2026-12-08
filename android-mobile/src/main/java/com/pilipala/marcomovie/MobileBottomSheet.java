@@ -653,6 +653,7 @@ final class MobileBottomSheet {
     private static void configureSheetWindow(MainActivity a, Dialog dlg, boolean playerMode) {
         Window w = dlg.getWindow();
         if (w == null) return;
+        w.setWindowAnimations(0);
         w.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
         w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         w.setLayout(
@@ -660,11 +661,52 @@ final class MobileBottomSheet {
         w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         if (playerMode) {
             w.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        } else {
+            // Keep the sheet truly edge-to-edge without expensive cross-window blur-behind so the
+            // system status bar stays responsive, tear-free, and zero-lag on Android 12-16.
+            if (Build.VERSION.SDK_INT >= 21) {
+                w.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+                w.clearFlags(
+                        WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+                w.setStatusBarColor(Color.TRANSPARENT);
+                w.setNavigationBarColor(Color.TRANSPARENT);
+            }
+            if (Build.VERSION.SDK_INT >= 28) {
+                WindowManager.LayoutParams lp = w.getAttributes();
+                lp.layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                w.setAttributes(lp);
+            }
+            if (Build.VERSION.SDK_INT >= 29) {
+                w.setNavigationBarContrastEnforced(false);
+            }
+            if (Build.VERSION.SDK_INT >= 30) {
+                w.setDecorFitsSystemWindows(false);
+            }
         }
-        MobileTheme.applyWindowBlurIfSupported(w, a.isReducedTransparency(), 24);
         View decor = w.getDecorView();
         if (decor != null) {
             decor.setTag(DRAWER_TAG);
+            if (!playerMode && Build.VERSION.SDK_INT >= 21 && Build.VERSION.SDK_INT < 30) {
+                decor.setSystemUiVisibility(
+                        View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+            }
+            if (!playerMode && Build.VERSION.SDK_INT >= 30) {
+                try {
+                    android.view.WindowInsetsController ctrl = w.getInsetsController();
+                    if (ctrl != null) {
+                        int mask =
+                                android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                        | android.view.WindowInsetsController
+                                                .APPEARANCE_LIGHT_NAVIGATION_BARS;
+                        ctrl.setSystemBarsAppearance(0, mask);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
         }
     }
 
@@ -751,33 +793,49 @@ final class MobileBottomSheet {
         backdrop.setAlpha(0f);
         backdrop.animate()
                 .alpha(1f)
-                .setDuration(MotionTokens.DURATION_STANDARD_MS)
+                .setDuration(MotionTokens.DURATION_FAST_MS)
                 .setInterpolator(MotionTokens.createDecelerateInterpolator())
                 .start();
-        sheet.post(
-                () -> {
-                    if (isActivityGone(a) || !UiCompat.isAttached(sheet)) return;
-                    if (fromRight) {
-                        float dx = Math.max(a.dp(140), sheet.getWidth());
-                        sheet.setTranslationX(dx);
-                        sheet.animate()
-                                .translationX(0f)
-                                .setDuration(MotionTokens.DURATION_MOBILE_SHARED_BOUNDS_MS)
-                                .setInterpolator(MotionTokens.createDecelerateInterpolator())
-                                .start();
-                    } else {
-                        float dy =
-                                sheet.getHeight() > 0
-                                        ? Math.max(a.dp(140), sheet.getHeight())
-                                        : a.dp(220);
-                        sheet.setTranslationY(dy);
-                        sheet.animate()
-                                .translationY(0f)
-                                .setDuration(MotionTokens.DURATION_MOBILE_SHARED_BOUNDS_MS)
-                                .setInterpolator(MotionTokens.createDecelerateInterpolator())
-                                .start();
-                    }
-                });
+        final float fallbackOffset = fromRight ? a.dp(240) : a.dp(260);
+        if (fromRight) {
+            sheet.setTranslationX(fallbackOffset);
+        } else {
+            sheet.setTranslationY(fallbackOffset);
+        }
+        sheet.getViewTreeObserver()
+                .addOnPreDrawListener(
+                        new android.view.ViewTreeObserver.OnPreDrawListener() {
+                            @Override
+                            public boolean onPreDraw() {
+                                if (sheet.getViewTreeObserver().isAlive()) {
+                                    sheet.getViewTreeObserver().removeOnPreDrawListener(this);
+                                }
+                                if (isActivityGone(a) || !UiCompat.isAttached(sheet)) return true;
+                                if (fromRight) {
+                                    float dx = Math.max(a.dp(140), sheet.getWidth());
+                                    sheet.setTranslationX(dx);
+                                    sheet.animate()
+                                            .translationX(0f)
+                                            .setDuration(MotionTokens.DURATION_STANDARD_MS)
+                                            .setInterpolator(
+                                                    MotionTokens.createDecelerateInterpolator())
+                                            .start();
+                                } else {
+                                    float dy =
+                                            sheet.getHeight() > 0
+                                                    ? Math.max(a.dp(140), sheet.getHeight())
+                                                    : fallbackOffset;
+                                    sheet.setTranslationY(dy);
+                                    sheet.animate()
+                                            .translationY(0f)
+                                            .setDuration(MotionTokens.DURATION_STANDARD_MS)
+                                            .setInterpolator(
+                                                    MotionTokens.createDecelerateInterpolator())
+                                            .start();
+                                }
+                                return true;
+                            }
+                        });
     }
 
     /** Custom Dialog with idempotent animated exit across backdrop tap, close, Back, and programmatic dismiss. */
@@ -791,7 +849,7 @@ final class MobileBottomSheet {
         private boolean userDismissFired;
 
         SheetDialog(MainActivity a, boolean sideMode) {
-            super(a);
+            super(a, android.R.style.Theme_Translucent_NoTitleBar);
             this.a = a;
             this.sideMode = sideMode;
         }

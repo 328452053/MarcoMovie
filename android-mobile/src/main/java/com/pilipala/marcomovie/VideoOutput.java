@@ -366,10 +366,29 @@ final class VideoOutput extends FrameLayout
         return advancing && current != null;
     }
 
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private void replaceGlassFrame(Bitmap next) {
+        Bitmap prev = glassFrame;
+        glassFrame = next;
+        if (prev != null && prev != next && !prev.isRecycled()) {
+            prev.recycle();
+        }
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        frameGeneration++;
+        framePending = false;
+        replaceGlassFrame(null);
+        finishGlassFrame();
+        super.onDetachedFromWindow();
+    }
+
     /** All visible controls share one bounded readback per 100 ms. */
     public void prepareGlassFrame(Runnable ready) {
         if (tvDevice || hdrContent) {
-            glassFrame = null;
+            replaceGlassFrame(null);
             ready.run();
             return;
         }
@@ -392,18 +411,25 @@ final class VideoOutput extends FrameLayout
                         Math.min(
                                 320.0 / Math.max(getWidth(), getHeight()),
                                 Math.sqrt(57600.0 / ((double) getWidth() * getHeight()))));
-        final Bitmap frame =
-                Bitmap.createBitmap(
-                        Math.max(1, (int) (getWidth() * scale)),
-                        Math.max(1, (int) (getHeight() * scale)),
-                        Bitmap.Config.ARGB_8888);
+        final int targetW = Math.max(1, (int) (getWidth() * scale));
+        final int targetH = Math.max(1, (int) (getHeight() * scale));
+        final Bitmap frame;
+        try {
+            frame = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888);
+        } catch (OutOfMemoryError oom) {
+            replaceGlassFrame(null);
+            frameAt = now;
+            framePending = false;
+            finishGlassFrame();
+            return;
+        }
         if (texture != null) {
             try {
-                glassFrame = texture.getBitmap(frame);
+                replaceGlassFrame(texture.getBitmap(frame));
                 frameAt = now;
             } catch (RuntimeException unavailable) {
                 frame.recycle();
-                glassFrame = null;
+                replaceGlassFrame(null);
             }
             frameAt = now;
             framePending = false;
@@ -418,16 +444,20 @@ final class VideoOutput extends FrameLayout
                                 frame.recycle();
                                 return;
                             }
-                            glassFrame = result == PixelCopy.SUCCESS ? frame : null;
-                            if (glassFrame == null) frame.recycle();
+                            if (result == PixelCopy.SUCCESS) {
+                                replaceGlassFrame(frame);
+                            } else {
+                                frame.recycle();
+                                replaceGlassFrame(null);
+                            }
                             frameAt = android.os.SystemClock.uptimeMillis();
                             framePending = false;
                             finishGlassFrame();
                         },
-                        new Handler(Looper.getMainLooper()));
+                        mainHandler);
             } catch (RuntimeException unavailable) {
                 frame.recycle();
-                glassFrame = null;
+                replaceGlassFrame(null);
                 frameAt = now;
                 framePending = false;
                 finishGlassFrame();

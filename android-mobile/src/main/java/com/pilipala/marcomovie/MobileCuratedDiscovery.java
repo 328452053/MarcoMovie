@@ -494,6 +494,17 @@ final class MobileCuratedDiscovery {
         if (a.equals(b)) return 100;
         if (b.startsWith(a) || a.startsWith(b)) return 80;
         if (b.contains(a) || a.contains(b)) return 60;
+        // Handle franchise subtitle variations like "蜘蛛侠：英雄无归" vs "蜘蛛侠3：英雄无归"
+        // or "蝙蝠侠：黑暗骑士" vs "蝙蝠侠前传2：黑暗骑士".
+        int colon = targetTitle.indexOf('：');
+        if (colon < 0) colon = targetTitle.indexOf(':');
+        if (colon > 0 && colon < targetTitle.length() - 1) {
+            String pref = normalizeMatchKey(targetTitle.substring(0, colon));
+            String suff = normalizeMatchKey(targetTitle.substring(colon + 1));
+            if (pref.length() >= 2 && suff.length() >= 3 && b.contains(pref) && b.contains(suff)) {
+                return 85;
+            }
+        }
         return 0;
     }
 

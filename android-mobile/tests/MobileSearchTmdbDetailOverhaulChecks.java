@@ -468,8 +468,9 @@ public final class MobileSearchTmdbDetailOverhaulChecks {
                 mobileDetail.contains("hasPlayableLines(listing)")
                         && mobileDetail.contains("postDelayed(")
                         && sourceCtrl.contains("hasWarmEngine(")
-                        && mainAct.contains("details = Executors.newFixedThreadPool(8)"),
-                "#3 wiring: inline-playable fast-path, staggered secondary enrichment, and 8-thread details pool");
+                        && (mainAct.contains("details = Executors.newFixedThreadPool(8)")
+                                || mainAct.contains("details = Executors.newFixedThreadPool(12)")),
+                "#3 wiring: inline-playable fast-path, staggered secondary enrichment, and >=8-thread details pool");
     }
 
     private static void testItem7ScrollAppendAndPauseResumeStop(File srcRoot) throws Exception {

@@ -20,8 +20,9 @@ public final class MainActivity extends Activity {
     static final int WHITE = 0xfff5f5f7, MUTED = 0xffa1a1aa, DARK = 0xff101013;
     final Handler ui = new Handler(Looper.getMainLooper());
     int cloudFilePlaySequence;
-    final ExecutorService worker = Executors.newFixedThreadPool(6);
-    final ExecutorService details = Executors.newFixedThreadPool(8);
+    final ExecutorService worker = Executors.newFixedThreadPool(8);
+    final ExecutorService details = Executors.newFixedThreadPool(12);
+    final ExecutorService raceCoord = Executors.newFixedThreadPool(4);
     final DetailCache detailCache = new DetailCache();
     final SingleFlight<String> detailFlights = new SingleFlight<>();
     Future<?> detailPrefetch;
@@ -2123,6 +2124,7 @@ public final class MainActivity extends Activity {
     }
 
     void closeEngines() {
+        CuratedSourceRace.clearCache();
         SourceController.closeEngines(this);
     }
 
@@ -2284,6 +2286,16 @@ public final class MainActivity extends Activity {
         if (history && current != null) back.push(current);
         current = s;
         s.render.run();
+        if (!isTvDevice()
+                && history
+                && s != null
+                && !s.player
+                && !s.home
+                && !suppressTransitionContentView
+                && !MobilePosterTransition.isRunning()
+                && root != null) {
+            MobileMotion.animateScreenReveal(root, false);
+        }
         restore(s);
     }
 
@@ -2708,6 +2720,9 @@ public final class MainActivity extends Activity {
             capture();
             current = back.pop();
             renderReturn(current);
+            if (!isTvDevice() && current != null && !current.player && root != null) {
+                MobileMotion.animateScreenReveal(root, true);
+            }
             restore(current);
         } else if (isTvDevice()) {
             confirmExitApp();
@@ -4170,6 +4185,7 @@ public final class MainActivity extends Activity {
         cancelArtwork();
         cancelPageRequests();
         details.shutdownNow();
+        raceCoord.shutdownNow();
         worker.shutdownNow();
         artwork.shutdownNow();
         phoneticWork.shutdownNow();

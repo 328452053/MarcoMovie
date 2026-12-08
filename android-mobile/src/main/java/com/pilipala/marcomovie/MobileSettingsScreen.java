@@ -105,7 +105,7 @@ final class MobileSettingsScreen {
 
         populate(shell, body, sv);
 
-        if (transitionDir != 0) {
+        if (transitionDir != 0 && container.getChildCount() <= 1) {
             MobileMotion.animatePageSwap(sv, transitionDir, 28f);
         }
     }
@@ -4878,13 +4878,6 @@ final class MobileSettingsScreen {
         return et;
     }
 
-    private static ScrollView wrapScroll(MainActivity a, View child) {
-        ScrollView sv = new ScrollView(a);
-        sv.setVerticalScrollBarEnabled(false);
-        sv.addView(child, new ScrollView.LayoutParams(-1, -2));
-        return sv;
-    }
-
     private static int computeOffsetInAncestor(View target, View ancestor) {
         int y = 0;
         View cur = target;
@@ -5066,21 +5059,5 @@ final class MobileSettingsScreen {
             }
             child.delete();
         }
-    }
-
-    private static String buttonDisplayName(String token) {
-        if ("episodes".equals(token)) return "选集";
-        if ("lines".equals(token)) return "换源 / 线路";
-        if ("speed".equals(token)) return "播放倍速";
-        if ("subtitles".equals(token)) return "内嵌与本地字幕";
-        if ("online-sub".equals(token)) return "在线字幕搜索";
-        if ("ai-sub".equals(token)) return "AI 双语字幕翻译";
-        if ("danmaku-tool".equals(token)) return "弹幕开关与匹配";
-        if ("aspect".equals(token)) return "画面比例";
-        if ("decoder".equals(token)) return "内核与解码方式";
-        if ("pip-tool".equals(token)) return "画中画小窗 (PiP)";
-        if ("external-player".equals(token)) return "外部播放器打开";
-        if ("more".equals(token)) return "更多工具";
-        return token;
     }
 }

@@ -353,11 +353,13 @@ public final class R3HudChecks {
 
         String chromeSrc = readJava("PlayerChrome.java");
         check(
-                chromeSrc.contains("modernArtisticTitle = new TvArtisticTitleView(a)")
+                chromeSrc.contains("persistentTitleLogo = new TvArtisticTitleView(a)")
+                        && chromeSrc.contains("modernTitleSlot.addView(cardTitleView")
+                        && chromeSrc.contains("boolean eligible = !a.controlsVisible && a.prepared")
                         && chromeSrc.contains(
                                 "actionHost.setGravity(Gravity.START | Gravity.CENTER_VERTICAL)")
                         && chromeSrc.contains("new TvSpecBadgeView(a, label, badgeUnit)"),
-                "PlayerChrome wires Style 0 artistic title, left-aligned actionHost, and skeuomorphic TvSpecBadgeView");
+                "PlayerChrome separates the corner artwork from the HUD title, left-aligned actionHost, and skeuomorphic TvSpecBadgeView");
         check(
                 chromeSrc.contains("modernHeaderRow = a.vertical();")
                         && chromeSrc.contains("modernHeaderRow.addView(modernTitleTopRow")
