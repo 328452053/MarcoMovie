@@ -6,14 +6,15 @@ import android.view.Gravity;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 
-/** The same mark as the system starting window, animated only while startup data is loading. */
+/** Optional branded intro while startup data is loading. */
 final class StartupIntro extends FrameLayout {
     private final MainActivity host;
     final ImageView artwork;
     private ValueAnimator highlight;
 
     static void show(MainActivity host) {
-        if (host.layoutReady || host.startupIntro != null) return;
+        if (host.layoutReady || host.startupIntro != null
+                || !host.prefs.getBoolean(Prefs.STARTUP_ANIMATION, true)) return;
         StartupIntro intro = new StartupIntro(host);
         host.startupIntro = intro;
         host.root.addView(intro, new FrameLayout.LayoutParams(-1, -1));

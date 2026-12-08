@@ -377,6 +377,7 @@ final class TvDetailHost {
                     || v.id == null
                     || v.id.trim().isEmpty()
                     || v.id.startsWith("msearch:")
+                    || "folder".equalsIgnoreCase(v.tag)
                     || !sameEdition(target, v)) continue;
             if (ListingRoute.isRedirect(v.action, v.tag, v.id)) continue;
             int score = Math.max(40, TvCuratedHome.scoreSourceMatch(target, v));
@@ -1221,9 +1222,14 @@ final class TvDetailHost {
         String excludeKey = bindFirstPlayable ? "" : activeKey;
         String primaryKey =
                 !activeKey.isEmpty() ? activeKey : a.prefs.getString(Prefs.SELECTED_SITE, "");
-        final List<Cms.Site> targetSites =
+        if (bindFirstPlayable) allSources = cardSearchSites(a, allSources, primaryKey);
+        final List<Cms.Site> orderedSites =
                 selectPreSearchSources(
-                        allSources, primaryKey, excludeKey, INLINE_PRE_SEARCH_MAX_SOURCES);
+                        allSources, primaryKey, excludeKey,
+                        bindFirstPlayable ? allSources.size() : INLINE_PRE_SEARCH_MAX_SOURCES);
+        final int firstBatchSize = Math.min(INLINE_PRE_SEARCH_MAX_SOURCES, orderedSites.size());
+        final List<Cms.Site> targetSites = orderedSites.subList(0, firstBatchSize);
+        final List<Cms.Site> remainingSites = orderedSites.subList(firstBatchSize, orderedSites.size());
         if (targetSites.isEmpty()) {
             List<SourceCandidate> cur = session.snapshot(activeKey);
             ui.setPreSearchStatus(cur.isEmpty() ? "当前仓库暂无可搜索片源" : ("已聚合 " + cur.size() + " 个可播片源"));
@@ -1238,6 +1244,16 @@ final class TvDetailHost {
         final int[] inFlightAutoBindSerial = {-1};
         final Set<String> failedBindKeys = new HashSet<>();
         final Runnable[] tryAutoBindNextRef = new Runnable[1];
+        final Runnable[] expandSearch = new Runnable[1];
+        final boolean[] expanded = {false};
+        final Runnable onBound = () -> {
+            if (expanded[0] && session.coordinator != null) {
+                session.coordinator.close();
+                int count = session.snapshot(activeSite[0].key).size();
+                ui.setPreSearchStatus(count == 0 ? "" : ("已聚合 " + count + " 个同名片源"));
+            }
+            if (onBoundCallback != null) onBoundCallback.run();
+        };
         tryAutoBindNextRef[0] =
                 () -> {
                     if (inFlightAutoBindSerial[0] >= 0
@@ -1296,7 +1312,7 @@ final class TvDetailHost {
                                         inFlightAutoBindSerial[0] = -1;
                                     }
                                     detailBoundFlag[0] = true;
-                                    if (onBoundCallback != null) onBoundCallback.run();
+                                    onBound.run();
                                 },
                                 () -> {
                                     if (inFlightAutoBindSerial[0] == expectedAttemptSerial) {
@@ -1315,6 +1331,10 @@ final class TvDetailHost {
                                 });
                     } else if (session.completedCount >= session.totalPlanned
                             && !detailBoundFlag[0]) {
+                        if (!expanded[0] && !remainingSites.isEmpty()) {
+                            expandSearch[0].run();
+                            return;
+                        }
                         ui.play.setEnabled(false);
                         ui.play.setText("暂未匹配片源");
                         ui.setLoadingStatus(
@@ -1323,7 +1343,7 @@ final class TvDetailHost {
                 };
         session.bindFirstPlayable = bindFirstPlayable;
         session.detailBoundFlag = detailBoundFlag;
-        session.onAutoBindBoundCallback = onBoundCallback;
+        session.onAutoBindBoundCallback = onBound;
         session.failedBindKeys = failedBindKeys;
         session.retryAutoBindRef = tryAutoBindNextRef[0];
 
@@ -1336,130 +1356,152 @@ final class TvDetailHost {
                                 6,
                                 a.prefs.getInt(
                                         Prefs.SEARCH_THREADS, INLINE_PRE_SEARCH_CONCURRENCY))));
-        final SearchCoordinator coordinator =
-                new SearchCoordinator(
-                        (site, q) -> {
-                            long t0 = System.nanoTime();
-                            List<Cms.Video> res =
-                                    TvNativeCheckClient.fetchPage(a, context, site, q, 1).videos;
-                            long elapsedMs =
-                                    Math.max(
-                                            1L,
-                                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
-                            if (site != null && site.key != null) {
-                                session.latencyBySiteKey.put(site.key, elapsedMs);
+        final SearchCoordinator.Runner search = (site, q) -> {
+            long t0 = System.nanoTime();
+            List<Cms.Video> res = bindFirstPlayable
+                    ? searchCardMatches(a, context, site, targetVideo, q)
+                    : rankedSiteMatches(site, targetVideo,
+                            TvNativeCheckClient.fetchPage(a, context, site, q, 1).videos);
+            long elapsedMs =
+                    Math.max(
+                            1L,
+                            TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0));
+            if (site != null && site.key != null) {
+                session.latencyBySiteKey.put(site.key, elapsedMs);
+            }
+            return res;
+        };
+        final SearchCoordinator.Listener onSource = (site, videos, outcome) ->
+            a.ui.post(
+                    () -> {
+                        if (!valid.get()
+                                || session.cancelled.get()
+                                || !context.matches(
+                                        a.config, a.privateMode, a.engineEpoch))
+                            return;
+                        if (expanded[0] && detailBoundFlag[0]) return;
+                        session.completedCount++;
+                        if (videos != null && !videos.isEmpty()) {
+                            Long measured =
+                                    session.latencyBySiteKey.get(site.key);
+                            long latencyMs = measured == null ? 0L : measured;
+                            SourceCandidate candObj = null;
+                            for (Cms.Video match : videos) {
+                                SourceCandidate candidate =
+                                        new SourceCandidate(
+                                                site,
+                                                match,
+                                                Cms.hasReadyLines(match)
+                                                        ? match
+                                                        : null,
+                                                Math.max(
+                                                        40,
+                                                        TvCuratedHome
+                                                                .scoreSourceMatch(
+                                                                        targetVideo,
+                                                                        match)),
+                                                latencyMs);
+                                if (session.upsert(candidate)) {
+                                    publishAggregatedSource(
+                                            cacheEpoch,
+                                            query,
+                                            targetVideo,
+                                            candidate);
+                                    if (candObj == null) candObj = candidate;
+                                }
                             }
-                            return rankedSiteMatches(site, targetVideo, res);
-                        },
-                        (site, videos, outcome) ->
-                                a.ui.post(
-                                        () -> {
-                                            if (!valid.get()
-                                                    || session.cancelled.get()
-                                                    || !context.matches(
-                                                            a.config, a.privateMode, a.engineEpoch))
-                                                return;
-                                            session.completedCount++;
-                                            if (videos != null && !videos.isEmpty()) {
-                                                Long measured =
-                                                        session.latencyBySiteKey.get(site.key);
-                                                long latencyMs = measured == null ? 0L : measured;
-                                                SourceCandidate candObj = null;
-                                                for (Cms.Video match : videos) {
-                                                    SourceCandidate candidate =
-                                                            new SourceCandidate(
-                                                                    site,
-                                                                    match,
-                                                                    Cms.hasReadyLines(match)
-                                                                            ? match
-                                                                            : null,
-                                                                    Math.max(
-                                                                            40,
-                                                                            TvCuratedHome
-                                                                                    .scoreSourceMatch(
-                                                                                            targetVideo,
-                                                                                            match)),
-                                                                    latencyMs);
-                                                    if (session.upsert(candidate)) {
-                                                        publishAggregatedSource(
-                                                                cacheEpoch,
-                                                                query,
-                                                                targetVideo,
-                                                                candidate);
-                                                        if (candObj == null) candObj = candidate;
-                                                    }
-                                                }
-                                                if (candObj != null) {
-                                                    ui.updateSourceCandidates(
-                                                            session.snapshot(activeSite[0].key));
-                                                    boolean autoBindInFlight =
-                                                            inFlightAutoBindSerial[0] >= 0
-                                                                    && activeSourceRequestSerial[0]
-                                                                            == inFlightAutoBindSerial[
-                                                                                    0];
-                                                    boolean manualBindInFlight =
-                                                            session.inFlightManualSerial >= 0
-                                                                    && activeSourceRequestSerial[0]
-                                                                            == session.inFlightManualSerial;
-                                                    if (bindFirstPlayable
-                                                            && !detailBoundFlag[0]
-                                                            && !autoBindInFlight
-                                                            && !manualBindInFlight
-                                                            && TvCuratedHome.isCuratedSite(
-                                                                    activeSite[0])
-                                                            && (site == null
-                                                                    || site.key == null
-                                                                    || !failedBindKeys.contains(
-                                                                            candObj.key()))) {
-                                                        tryAutoBindNextRef[0].run();
-                                                    } else if (!Cms.hasReadyLines(
-                                                                    candObj.effectiveVideo())
-                                                            && session.detailPrefetchedCount
-                                                                    < INLINE_DETAIL_PREFETCH_CAP) {
-                                                        session.detailPrefetchedCount++;
-                                                        prefetchCandidateDetail(
-                                                                a,
-                                                                ui,
-                                                                valid,
-                                                                context,
-                                                                cacheEpoch,
-                                                                query,
-                                                                session,
-                                                                candObj,
-                                                                activeSite);
-                                                    }
-                                                }
-                                            }
-                                            if (session.completedCount >= session.totalPlanned) {
-                                                List<SourceCandidate> snap =
-                                                        session.snapshot(activeSite[0].key);
-                                                ui.setPreSearchStatus(
-                                                        snap.isEmpty()
-                                                                ? "当前仓库暂未匹配到同名片源"
-                                                                : ("已聚合 "
-                                                                        + snap.size()
-                                                                        + " 个同名片源"));
-                                                boolean autoBindInFlightOnDone =
-                                                        inFlightAutoBindSerial[0] >= 0
-                                                                && activeSourceRequestSerial[0]
-                                                                        == inFlightAutoBindSerial[
-                                                                                0];
-                                                boolean manualBindInFlightOnDone =
-                                                        session.inFlightManualSerial >= 0
-                                                                && activeSourceRequestSerial[0]
-                                                                        == session.inFlightManualSerial;
-                                                if (bindFirstPlayable
-                                                        && !detailBoundFlag[0]
-                                                        && !autoBindInFlightOnDone
-                                                        && !manualBindInFlightOnDone) {
-                                                    tryAutoBindNextRef[0].run();
-                                                }
-                                            }
-                                        }),
-                        INLINE_PRE_SEARCH_SITE_TIMEOUT_MS,
-                        INLINE_PRE_SEARCH_SESSION_TIMEOUT_MS,
-                        8,
-                        INLINE_PRE_SEARCH_CONCURRENCY);
+                            if (candObj != null) {
+                                ui.updateSourceCandidates(
+                                        session.snapshot(activeSite[0].key));
+                                boolean autoBindInFlight =
+                                        inFlightAutoBindSerial[0] >= 0
+                                                && activeSourceRequestSerial[0]
+                                                        == inFlightAutoBindSerial[
+                                                                0];
+                                boolean manualBindInFlight =
+                                        session.inFlightManualSerial >= 0
+                                                && activeSourceRequestSerial[0]
+                                                        == session.inFlightManualSerial;
+                                if (bindFirstPlayable
+                                        && !detailBoundFlag[0]
+                                        && !autoBindInFlight
+                                        && !manualBindInFlight
+                                        && TvCuratedHome.isCuratedSite(
+                                                activeSite[0])
+                                        && (site == null
+                                                || site.key == null
+                                                || !failedBindKeys.contains(
+                                                        candObj.key()))) {
+                                    tryAutoBindNextRef[0].run();
+                                } else if (!Cms.hasReadyLines(
+                                                candObj.effectiveVideo())
+                                        && session.detailPrefetchedCount
+                                                < INLINE_DETAIL_PREFETCH_CAP) {
+                                    session.detailPrefetchedCount++;
+                                    prefetchCandidateDetail(
+                                            a,
+                                            ui,
+                                            valid,
+                                            context,
+                                            cacheEpoch,
+                                            query,
+                                            session,
+                                            candObj,
+                                            activeSite);
+                                }
+                            }
+                        }
+                        if (session.completedCount >= session.totalPlanned) {
+                            List<SourceCandidate> snap =
+                                    session.snapshot(activeSite[0].key);
+                            ui.setPreSearchStatus(
+                                    snap.isEmpty() && !detailBoundFlag[0]
+                                            && bindFirstPlayable && !expanded[0]
+                                            && !remainingSites.isEmpty()
+                                            ? "正在继续匹配其他片源…"
+                                            : snap.isEmpty()
+                                            ? "当前仓库暂未匹配到同名片源"
+                                            : ("已聚合 "
+                                                    + snap.size()
+                                                    + " 个同名片源"));
+                            boolean autoBindInFlightOnDone =
+                                    inFlightAutoBindSerial[0] >= 0
+                                            && activeSourceRequestSerial[0]
+                                                    == inFlightAutoBindSerial[
+                                                            0];
+                            boolean manualBindInFlightOnDone =
+                                    session.inFlightManualSerial >= 0
+                                            && activeSourceRequestSerial[0]
+                                                    == session.inFlightManualSerial;
+                            if (bindFirstPlayable
+                                    && !detailBoundFlag[0]
+                                    && !autoBindInFlightOnDone
+                                    && !manualBindInFlightOnDone) {
+                                tryAutoBindNextRef[0].run();
+                            }
+                        }
+                    });
+        expandSearch[0] = () -> {
+            expanded[0] = true;
+            session.coordinator.close();
+            session.totalPlanned = orderedSites.size();
+            ui.setLoadingStatus("正在继续匹配其余已启用片源…");
+            ui.setPreSearchStatus("正在匹配其余 " + remainingSites.size() + " 个片源…");
+            long requestMs = cardSearchRequestMs(a, remainingSites.size());
+            session.coordinator = new SearchCoordinator(
+                    search, onSource, requestMs,
+                    SearchCoordinator.computeSessionTimeoutMs(
+                            remainingSites.size(), requestMs, INLINE_PRE_SEARCH_CONCURRENCY),
+                    8, INLINE_PRE_SEARCH_CONCURRENCY);
+            session.coordinator.start(remainingSites, query);
+        };
+        long firstRequestMs = bindFirstPlayable
+                ? cardSearchRequestMs(a, targetSites.size()) : INLINE_PRE_SEARCH_SITE_TIMEOUT_MS;
+        long firstSessionMs = bindFirstPlayable
+                ? ((targetSites.size() + 3L) / 4L) * firstRequestMs + 2_000L
+                : INLINE_PRE_SEARCH_SESSION_TIMEOUT_MS;
+        final SearchCoordinator coordinator = new SearchCoordinator(
+                search, onSource, firstRequestMs, firstSessionMs, 8, INLINE_PRE_SEARCH_CONCURRENCY);
         session.coordinator = coordinator;
         coordinator.start(targetSites, query);
     }
@@ -2592,6 +2634,40 @@ final class TvDetailHost {
                                 !(SourcePreferences.isPreferred(a, y)
                                         || Objects.equals(y.key, selected))));
         return sources;
+    }
+
+    static List<Cms.Site> cardSearchSites(
+            MainActivity a, List<Cms.Site> sites, String preferredKey) {
+        List<Cms.Site> eligible = new ArrayList<>();
+        for (Cms.Site site : sites) {
+            if (TvSourceCheck.eligible(a, site)) eligible.add(site);
+        }
+        if (!a.isTvDevice()) return eligible;
+        return a.tvSourceCheck.prioritizeSearch(
+                a.config, a.privateMode, a.engineEpoch,
+                a.tvSourceCheck.included(a.config, eligible, TvSourceCheck.skipped(a.prefs)),
+                preferredKey, android.os.SystemClock.elapsedRealtime());
+    }
+
+    static long cardSearchRequestMs(MainActivity a, int siteCount) {
+        long configured =
+                Prefs.clampSearchTimeoutSeconds(a.prefs.getInt(Prefs.SEARCH_TIMEOUT, 20)) * 1000L;
+        return Math.min(configured, siteCount >= 80 ? 8_000L : 10_000L);
+    }
+
+    static List<Cms.Video> searchCardMatches(
+            MainActivity a, TvSearchContext context, Cms.Site site, Cms.Video target, String query)
+            throws Exception {
+        List<Cms.Video> matches = rankedSiteMatches(
+                site, target, TvNativeCheckClient.fetchPage(a, context, site, query, 1).videos);
+        if (!matches.isEmpty()) return matches;
+        String fallback = HistoryResumeMatcher.cleanSearchTitle(query);
+        if (fallback.equals(query)) fallback = TvSeriesScraper.cleanWorkTitle(query);
+        if (!fallback.isEmpty() && !fallback.equals(query)) {
+            return rankedSiteMatches(
+                    site, target, TvNativeCheckClient.fetchPage(a, context, site, fallback, 1).videos);
+        }
+        return matches;
     }
 
     private static void showCurated(

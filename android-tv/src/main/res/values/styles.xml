@@ -3,7 +3,7 @@
   <dimen name="tv_start_brand_width">288dp</dimen>
   <dimen name="tv_start_brand_height">197.76dp</dimen>
   <style name="TvStartingWindowBase" parent="@style/AppTheme">
-    <item name="android:windowBackground">@drawable/tv_starting_window</item>
+    <item name="android:windowBackground">@color/window_background</item>
   </style>
   <style name="TvStartingWindow" parent="@style/TvStartingWindowBase" />
   <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">

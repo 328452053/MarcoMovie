@@ -3,11 +3,14 @@ package com.pilipala.marcomovie;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.ContextWrapper;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewTreeObserver;
+import java.io.File;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.json.JSONObject;
@@ -16,17 +19,48 @@ import org.json.JSONObject;
 public final class StartupProbe extends Instrumentation {
     private final CountDownLatch ready = new CountDownLatch(1);
     private MainActivity activity;
+    private String animationFixture;
     private boolean firstAppDrawHasBrand;
     private boolean brandGivesFocusToHome;
 
     @Override
     public void onCreate(Bundle args) {
         super.onCreate(args);
+        animationFixture = args == null ? null : args.getString("startupAnimation");
         start();
     }
 
     @Override
     public void callActivityOnCreate(Activity created, Bundle state) {
+        if (created instanceof MainActivity && animationFixture != null) {
+            try {
+                Context base = created.getBaseContext();
+                String name = "startup-probe-" + ("off".equals(animationFixture) ? "off" : "on");
+                base.getSharedPreferences(name, Context.MODE_PRIVATE).edit()
+                        .putBoolean(Prefs.STARTUP_ANIMATION, !"off".equals(animationFixture))
+                        .putBoolean(Prefs.REDUCED, false).commit();
+                java.lang.reflect.Field binding = ContextWrapper.class.getDeclaredField("mBase");
+                binding.setAccessible(true);
+                binding.set(created, new ContextWrapper(base) {
+                    @Override public SharedPreferences getSharedPreferences(String requested, int mode) {
+                        return super.getSharedPreferences(Prefs.FILE.equals(requested) ? name : requested, mode);
+                    }
+                    @Override public File getFilesDir() {
+                        return isolatedDirectory("files");
+                    }
+                    @Override public File getCacheDir() {
+                        return isolatedDirectory("cache");
+                    }
+                    private File isolatedDirectory(String kind) {
+                        File file = new File(base.getCacheDir(), name + "/" + kind);
+                        file.mkdirs();
+                        return file;
+                    }
+                });
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Isolating startup preferences", error);
+            }
+        }
         super.callActivityOnCreate(created, state);
         if (!(created instanceof MainActivity)) return;
         MainActivity host = (MainActivity) created;
@@ -82,6 +116,8 @@ public final class StartupProbe extends Instrumentation {
                     host.startupNavigationAt - host.startupCreatedAt);
             result.put(
                     "activity_to_ready_content_ms", host.startupContentAt - host.startupCreatedAt);
+            boolean expectBrand = host.prefs.getBoolean(Prefs.STARTUP_ANIMATION, true);
+            result.put("animation_enabled", expectBrand);
             result.put("first_app_draw_has_brand", firstAppDrawHasBrand);
             result.put("brand_cannot_steal_focus", brandGivesFocusToHome);
             boolean[] finished = {false};
@@ -97,8 +133,8 @@ public final class StartupProbe extends Instrumentation {
             result.put("ready_content_has_no_logo_overlay", finished[0]);
             result.put(
                     "passed",
-                    firstAppDrawHasBrand
-                            && brandGivesFocusToHome
+                    firstAppDrawHasBrand == expectBrand
+                            && (!expectBrand || brandGivesFocusToHome)
                             && finished[0]
                             && host.startupFirstFrameAt >= host.startupCreatedAt
                             && host.startupNavigationAt >= host.startupFirstFrameAt

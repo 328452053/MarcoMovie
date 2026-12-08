@@ -1,5 +1,0 @@
-<resources>
-  <style name="TvStartingWindow" parent="@style/TvStartingWindowModern">
-    <item name="android:windowSplashScreenBehavior">icon_preferred</item>
-  </style>
-</resources>
