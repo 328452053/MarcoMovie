@@ -4005,6 +4005,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             try? setCachedKeychainString(trimmed, forAccount: Self.tmdbApiKeyAccount)
         }
         if self === Self.shared {
+            DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
         }
@@ -4025,6 +4026,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             try? setCachedKeychainString(trimmed, forAccount: Self.privateTmdbApiKeyAccount)
         }
         if self === Self.shared {
+            DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
         }
@@ -4062,6 +4064,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             prefs.tmdbImageMirror = cleanImage
         }
         if self === Self.shared {
+            DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
         }

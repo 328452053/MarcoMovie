@@ -4664,9 +4664,16 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     ]
 
     private var cacheSizeText = "计算中…"
+    private var tmdbConnectivitySummary = "点击检测"
+    private var isTestingTmdbConnectivity = false
+    private var tmdbConnectivityTask: Task<Void, Never>?
 
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "外观与首页定制", store: store)
+    }
+
+    deinit {
+        tmdbConnectivityTask?.cancel()
     }
 
     public override func viewDidLoad() {
@@ -4701,7 +4708,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         switch section {
         case 2:
-            return "可选填写个人 TMDB v3 API Key 及自建 API / 图片镜像以加速高清 clearlogo 透明片名与分集剧照加载；留空默认官方直连（3.2 秒探测，连续 3 次失败熔断），绝不内置第三方密钥。"
+            return "可选填写个人 TMDB v3 API Key 及自建 API / 图片镜像以加速高清 clearlogo 透明片名与分集剧照加载；留空默认官方直连与内置加密 DoH 加速（3.2 秒探测，连续 3 次失败熔断），绝不内置第三方密钥。"
         default:
             return nil
         }
@@ -4711,7 +4718,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         switch section {
         case 0: return 3
         case 1: return 4
-        case 2: return 3
+        case 2: return 4
         case 3: return 1
         default: return 0
         }
@@ -4787,7 +4794,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 cell.detailTextLabel?.textColor = apiMirror.isEmpty ? MarcoColors.secondaryText : MarcoColors.success
                 return cell
 
-            default:
+            case 2:
                 let imageMirror = store.storage.tmdbImageMirror()
                 let cell = makeValueCell(
                     title: "TMDB 图片镜像（可选）",
@@ -4796,6 +4803,23 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 )
                 cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
                 cell.detailTextLabel?.textColor = imageMirror.isEmpty ? MarcoColors.secondaryText : MarcoColors.success
+                return cell
+
+            default:
+                let cell = makeValueCell(
+                    title: "测试 TMDB 连通性（API / 反代 / 图床）",
+                    detail: isTestingTmdbConnectivity ? "检测中…" : tmdbConnectivitySummary,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.tmdb.test_connectivity"
+                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+                if tmdbConnectivitySummary.contains("✕") {
+                    cell.detailTextLabel?.textColor = MarcoColors.destructive
+                } else if tmdbConnectivitySummary.contains("✓") {
+                    cell.detailTextLabel?.textColor = MarcoColors.success
+                } else {
+                    cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+                }
                 return cell
             }
 
@@ -4858,8 +4882,14 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         case (2, 2):
             promptTmdbImageMirror()
 
+        case (2, 3):
+            runTmdbConnectivityTest()
+
         case (3, 0):
+            DohResolver.shared.clearCache()
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
+            CinemaDepthTitleView.clearAllDecodedLogoCaches()
             PosterImageLoader.shared.clearAllCaches { [weak self] in
                 HeadlessMediaWebSniffer.clearAdBlockCache {
                     self?.refreshCacheSize()
@@ -4872,23 +4902,69 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         }
     }
 
-    private func validatedMirrorBaseUrl(_ raw: String) -> String? {
-        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    private func validatedMirrorBaseUrl(_ raw: String, kind: TmdbHostKind) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
             return ""
         }
-        let lower = trimmed.lowercased()
-        guard lower.hasPrefix("http://") || lower.hasPrefix("https://"),
-              let parsed = URL(string: trimmed),
-              let host = parsed.host,
-              !host.isEmpty
+        guard !trimmed.contains(where: { $0.isWhitespace }) else {
+            return nil
+        }
+        let candidate = trimmed.contains("://") ? trimmed : "https://\(trimmed)"
+        guard let comps = URLComponents(string: candidate),
+              let scheme = comps.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !host.isEmpty,
+              (host.contains(".") || host.contains(":") || host.lowercased() == "localhost")
         else {
             return nil
         }
-        while trimmed.hasSuffix("/") {
-            trimmed.removeLast()
+        switch kind {
+        case .api:
+            return TmdbNetworkCoordinator.normalizeApiMirrorBaseUrl(candidate)
+        case .image:
+            return TmdbNetworkCoordinator.normalizeImageMirrorBaseUrl(candidate)
         }
-        return trimmed
+    }
+
+    private func runTmdbConnectivityTest() {
+        guard !isTestingTmdbConnectivity else { return }
+        isTestingTmdbConnectivity = true
+        tmdbConnectivitySummary = "检测中…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        let apiKey = store.storage.tmdbApiKey()
+        let storage = store.storage
+        tmdbConnectivityTask?.cancel()
+        tmdbConnectivityTask = Task { [weak self] in
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 6
+            cfg.timeoutIntervalForResource = 12
+            let probeSession = URLSession(configuration: cfg)
+            defer { probeSession.finishTasksAndInvalidate() }
+
+            let report = await TmdbNetworkCoordinator.shared.testConnectivity(
+                apiKey: apiKey,
+                session: probeSession,
+                storage: storage
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.isTestingTmdbConnectivity = false
+                self.tmdbConnectivitySummary = report.summaryText
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                let title = (report.apiOk && report.imageOk)
+                    ? "TMDB 连通正常"
+                    : "TMDB 连通性诊断"
+                let detail = """
+                API 通道：\(report.apiMessage)（\(report.apiRoute)，\(report.apiLatencyMs)ms）
+                图床通道：\(report.imageMessage)（\(report.imageRoute)，\(report.imageLatencyMs)ms）
+                """
+                self.showMessage(title: title, message: detail)
+            }
+        }
     }
 
     private func promptTmdbApiKey() {
@@ -4910,6 +4986,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
                 guard let self = self else { return }
                 self.store.storage.saveTmdbApiKey("")
+                self.tmdbConnectivitySummary = "点击检测"
+                DohResolver.shared.clearCache()
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
                 CinemaDepthTitleView.clearAllDecodedLogoCaches()
@@ -4922,6 +5000,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             self.store.storage.saveTmdbApiKey(raw)
+            self.tmdbConnectivitySummary = "点击检测"
+            DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
             CinemaDepthTitleView.clearAllDecodedLogoCaches()
@@ -4936,7 +5016,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         let current = store.storage.tmdbApiMirror()
         let alert = UIAlertController(
             title: "TMDB API 镜像（可选）",
-            message: "填写您自建的 TMDB API 反向代理根地址（留空恢复官方直连与 3.2s 探测、连续 3 次失败自动熔断）。",
+            message: "填写您自建的 TMDB API 反向代理域名或根地址（自动补全 https:// 并剔除多余 /3 后缀；留空恢复官方直连与 3.2s 探测、连续 3 次失败自动熔断）。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -4955,6 +5035,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                     apiMirror: "",
                     imageMirror: self.store.storage.tmdbImageMirror()
                 )
+                self.tmdbConnectivitySummary = "点击检测"
+                DohResolver.shared.clearCache()
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
                 CinemaDepthTitleView.clearAllDecodedLogoCaches()
@@ -4966,10 +5048,10 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text ?? ""
-            guard let normalized = self.validatedMirrorBaseUrl(raw) else {
+            guard let normalized = self.validatedMirrorBaseUrl(raw, kind: .api) else {
                 self.showMessage(
                     title: "镜像地址格式无效",
-                    message: "请输入以 http:// 或 https:// 开头的完整镜像地址，或留空恢复官方直连。"
+                    message: "请输入有效的反代域名或 http(s):// 地址，或留空恢复官方直连。"
                 )
                 return
             }
@@ -4977,6 +5059,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 apiMirror: normalized,
                 imageMirror: self.store.storage.tmdbImageMirror()
             )
+            self.tmdbConnectivitySummary = "点击检测"
+            DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
             CinemaDepthTitleView.clearAllDecodedLogoCaches()
@@ -4991,7 +5075,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         let current = store.storage.tmdbImageMirror()
         let alert = UIAlertController(
             title: "TMDB 图片镜像（可选）",
-            message: "填写您自建的 TMDB 图片反向代理根地址以加速高清剧照与透明片名加载（留空恢复官方直连 w1280/w500）。",
+            message: "填写您自建的 TMDB 图片反向代理域名或根地址（自动补全 https:// 并剔除多余 /t/p 后缀；留空恢复官方直连 w1280/w500）。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -5010,6 +5094,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                     apiMirror: self.store.storage.tmdbApiMirror(),
                     imageMirror: ""
                 )
+                self.tmdbConnectivitySummary = "点击检测"
+                DohResolver.shared.clearCache()
                 TmdbNetworkCoordinator.shared.resetCircuitBreakers()
                 StylizedTitleLogoService.shared.clearAllCaches()
                 CinemaDepthTitleView.clearAllDecodedLogoCaches()
@@ -5024,10 +5110,10 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
         alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text ?? ""
-            guard let normalized = self.validatedMirrorBaseUrl(raw) else {
+            guard let normalized = self.validatedMirrorBaseUrl(raw, kind: .image) else {
                 self.showMessage(
                     title: "镜像地址格式无效",
-                    message: "请输入以 http:// 或 https:// 开头的完整镜像地址，或留空恢复官方直连。"
+                    message: "请输入有效的反代域名或 http(s):// 地址，或留空恢复官方直连。"
                 )
                 return
             }
@@ -5035,6 +5121,8 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 apiMirror: self.store.storage.tmdbApiMirror(),
                 imageMirror: normalized
             )
+            self.tmdbConnectivitySummary = "点击检测"
+            DohResolver.shared.clearCache()
             TmdbNetworkCoordinator.shared.resetCircuitBreakers()
             StylizedTitleLogoService.shared.clearAllCaches()
             CinemaDepthTitleView.clearAllDecodedLogoCaches()

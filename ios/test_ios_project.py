@@ -4352,6 +4352,100 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, mpv_view_src, f"MarcoMpvMetalView.swift missing DV fix token {token}")
 
+    def test_tmdb_novpn_clearlogo_doh_hedged_recovery_and_mirror_proxy_guardrails(self) -> None:
+        """Guardrails for zero-VPN TMDB ClearLogo DoH RFC 8484 wire format, multi-provider merge, hedged recovery, mirror URL normalization, and connectivity diagnostics."""
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        doh_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "DohResolver.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            'makeIpDohEndpointUrl(bootstrapIp: "223.5.5.5", path: "/dns-query")',
+            'makeIpDohEndpointUrl(bootstrapIp: "1.12.12.12", path: "/dns-query")',
+            "multiProviderMergeWindowSeconds: TimeInterval = 0.22",
+            "func recordGoodIp(",
+            "func recordBadIp(",
+            "func prioritizeIpsForHost(",
+            "func mergeMultiProviderOutcomes(",
+            "func orderIpsIpv4First(",
+            "func buildDnsWireQuery(",
+            "func buildDohWireQueryUrl(",
+            "func parseDnsWireResponse(",
+            "func parseDohAutoResponse(",
+            "case aaaaGraceExpired",
+            "knownGfwSinkholeIPv4s",
+        ):
+            self.assertIn(token, doh_src, f"DohResolver.swift missing no-VPN DoH hardening token {token}")
+
+        tmdb_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "noVpnHedgeDelaySeconds: TimeInterval = 0.75",
+            "public struct TmdbConnectivityReport",
+            "public static func normalizeApiMirrorBaseUrl(",
+            "public static func normalizeImageMirrorBaseUrl(",
+            "public func prefersFallbackRoute(for host: TmdbHostKind) -> Bool",
+            "private static func makeUnifiedMirrorImageUrl(",
+            "private static func looksLikeValidImageResponse(",
+            "public func testConnectivity(",
+            'URLQueryItem(name: "image_language", value: "zh")',
+            "self.dohResolver.clearCache()",
+        ):
+            self.assertIn(token, tmdb_src, f"TmdbNetworkCoordinator.swift missing no-VPN ClearLogo/proxy token {token}")
+
+        storage_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "IOSStorageManager.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "DohResolver.shared.clearCache()",
+            storage_src,
+            "IOSStorageManager.swift must clear DohResolver cache when TMDB key or mirrors change",
+        )
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.settings.tmdb.test_connectivity",
+            "func runTmdbConnectivityTest()",
+            "TmdbNetworkCoordinator.normalizeApiMirrorBaseUrl(",
+            "TmdbNetworkCoordinator.normalizeImageMirrorBaseUrl(",
+            "TmdbNetworkCoordinator.shared.testConnectivity(",
+            "测试 TMDB 连通性（API / 反代 / 图床）",
+        ):
+            self.assertIn(token, settings_detail_src, f"SettingsDetailViewControllers.swift missing TMDB diagnostic/proxy token {token}")
+
+        novpn_test_path = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "TmdbNoVpnClearLogoAndMirrorProxyTests.swift"
+        )
+        self.assertTrue(novpn_test_path.is_file(), "TmdbNoVpnClearLogoAndMirrorProxyTests.swift must exist")
+        novpn_test_src = novpn_test_path.read_text(encoding="utf-8")
+        self.assertIsNone(
+            re.search(r"(?m)^\s*import\s+UIKit\b", novpn_test_src),
+            "TmdbNoVpnClearLogoAndMirrorProxyTests.swift must remain strictly UIKit-free for macOS swift test",
+        )
+        self.assertIn(
+            f"../{novpn_test_path.relative_to(IOS_DIR).as_posix()}",
+            referenced_paths,
+            "TmdbNoVpnClearLogoAndMirrorProxyTests.swift must be registered in project.pbxproj",
+        )
+        for test_fn in (
+            "testDohRfc8484WireQueryEncodingAndResponseParsing",
+            "testDohMultiProviderMergePlaintextStaggerAaaaGraceAndGoodBadIpReputation",
+            "testMirrorBaseUrlNormalizationNoDuplicatePathsAndCustomMirrorSuccessTracking",
+            "testNoVpnHedgedRaceFastRecoveryStickyFallbackAndUnifiedApiMirrorImageFallback",
+            "testKeylessReadOnlyWebChineseLogoQueryAndDohHedgedRecovery",
+            "testConnectivityDiagnosticReportsForCustomMirrorAndOfficialFallback",
+        ):
+            self.assertIn(test_fn, novpn_test_src, f"TmdbNoVpnClearLogoAndMirrorProxyTests.swift missing {test_fn}")
+
 
 if __name__ == "__main__":
     unittest.main()
