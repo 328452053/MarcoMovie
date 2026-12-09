@@ -575,7 +575,7 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         # Positive case 1: valid arm64 iOS 15.0 app with .dSYM stripped and IPA executable bits verified
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
-            original_macho = _make_synthetic_macho(minos_packed=0x000F0000)
+            original_macho = _make_synthetic_macho(minos_packed=0x000F0000, sdk_packed=0x001B0200)
             app_dir = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
                 version="0.8.10",
@@ -590,6 +590,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                     str(app_dir),
                     "--min-ios",
                     "15.0",
+                    "--min-sdk",
+                    "27.2",
                     "--expected-version",
                     "0.8.10",
                     "--expected-build",
@@ -672,6 +674,33 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.10", build="116")
             with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
                 patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="117")
+
+    def test_duo_sdk_floor_uses_main_macho_and_allows_older_framework_sdk(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", include_dsym=False)
+            root_executable = app / "MarcoMovieIOS"
+            legacy_sdk = _make_synthetic_macho(sdk_packed=0x001A0500)
+            root_executable.write_bytes(legacy_sdk)
+            framework = app / "Frameworks" / "Python.framework"
+            framework.mkdir(parents=True)
+            (framework / "Python").write_bytes(_make_synthetic_macho(filetype=6, sdk_packed=0x00120500))
+
+            info_path = app / "Info.plist"
+            info = plistlib.loads(info_path.read_bytes())
+            info["DTSDKName"] = "iphoneos27.2"
+            info_path.write_bytes(plistlib.dumps(info))
+            with self.assertRaisesRegex(ValueError, r"linked iOS SDK 26\.5\.0 is below required 27\.2"):
+                patch_ios_ipa.validate_app(app, min_sdk="27.2")
+            patch_ios_ipa.validate_app(app)
+
+            root_executable.write_bytes(_make_synthetic_macho(sdk_packed=0x001B0200))
+            report = patch_ios_ipa.validate_app(app, min_sdk="27.2")
+            self.assertEqual(report["min_ios"], "15.0")
+            self.assertEqual(report["verified_binaries"], ["Frameworks/Python.framework/Python", "MarcoMovieIOS"])
+
+            root_executable.unlink()
+            with self.assertRaisesRegex(ValueError, "missing Mach-O main executable"):
+                patch_ios_ipa.validate_app(app, min_sdk="27.2")
 
     def test_apple_silicon_mac_ipa_compatibility(self) -> None:
         # 1. Generated Info.plist & project.pbxproj must explicitly enable Apple Silicon Mac (Designed for iPad)
