@@ -158,7 +158,15 @@ jobs:
           fi
           (cd ios/dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
           cat "ios/dist/$IPA_NAME.sha256"
+      # The Xcode 27 runner lacks Vision OCR. Run the full suite on the Xcode 26 and simulator runners.
+      - name: Run Duo posture and rotation tests
+        if: matrix.xcode == '27'
+        working-directory: ios
+        run: >-
+          swift test --verbose --filter
+          'DuoPostureLayoutMathTests|DuoPostureAndVerticalDockTests|V22IphoneDuoSixPosturesTests|V23DuoOfficialAlignmentAndRotationTests'
       - name: Run MarcoIOSCore Swift unit & conformance tests
+        if: matrix.xcode == '26'
         working-directory: ios
         run: swift test --verbose
       - uses: actions/upload-artifact@v4

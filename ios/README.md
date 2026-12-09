@@ -45,7 +45,7 @@ python3 ios/build_duo_ipa.py
 
 The package is written to `ios/dist/MarcoMovie-<version>-ios-duo-unsigned.ipa`. Run `python3 ios/build_duo_ipa.py --help` to specify runtime directories or an output path.
 
-The iOS verification and multiplatform workflows use this build to produce the main `MarcoMovie-iOS-iPadOS-IPA` artifact. The independent iOS release verifies its linked SDK again before publishing.
+The iOS verification and multiplatform workflows use this build to produce the main `MarcoMovie-iOS-iPadOS-IPA` artifact. CI runs the Duo posture and rotation suite on Xcode 27 and runs the full Swift suite on the Xcode 26 and simulator runners, which provide Vision OCR. The independent iOS release verifies the main executable's linked SDK again before publishing.
 
 #### Xcode 26 (`iOS 15.0+` & Native iOS 26 Liquid Glass SDK)
 
