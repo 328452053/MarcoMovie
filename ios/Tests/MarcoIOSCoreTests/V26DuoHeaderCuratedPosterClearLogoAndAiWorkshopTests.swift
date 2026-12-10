@@ -1556,16 +1556,16 @@ final class V26DuoHeaderCuratedPosterClearLogoAndAiWorkshopTests: XCTestCase {
         XCTAssertFalse(merged.lives.isEmpty, "Imported M3U live channels must be present in mergedConfig().lives")
     }
 
-    // MARK: - 7. Version Propagation 0.8.10 (117)
+    // MARK: - 7. Version Propagation 0.8.11 (118)
 
     func testVersion087PropagationInClientUserAgentsAndCopilotHeaders() {
         let bundled = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let expectedClientVersion = bundled.isEmpty ? "0.8.10" : bundled
+        let expectedClientVersion = bundled.isEmpty ? "0.8.11" : bundled
         XCTAssertEqual(ExternalMediaLibraryDispatcher.clientAppVersion, expectedClientVersion)
         let copilot = AiOAuthCoordinator.copilotHeaders()
-        XCTAssertEqual(copilot["Editor-Version"], "MarcoMovie/0.8.10")
-        XCTAssertEqual(copilot["Editor-Plugin-Version"], "MarcoMovie/0.8.10")
+        XCTAssertEqual(copilot["Editor-Version"], "MarcoMovie/0.8.11")
+        XCTAssertEqual(copilot["Editor-Plugin-Version"], "MarcoMovie/0.8.11")
     }
 
     // MARK: - 8. V26.2 Real-Device Idiom/Pinyin ClearLogo Rejection, Schema v5 Migration & Targeted Cache Invalidation

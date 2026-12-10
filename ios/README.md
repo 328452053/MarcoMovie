@@ -81,9 +81,9 @@ python3 ios/prepare_ios.py \
 python3 ios/patch_ios_ipa.py \
   ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app \
   --min-ios 15.0 \
-  --expected-version 0.8.10 \
-  --expected-build 117 \
-  --ipa MarcoMovie-0.8.10-ios-unsigned.ipa
+  --expected-version 0.8.11 \
+  --expected-build 118 \
+  --ipa MarcoMovie-0.8.11-ios-unsigned.ipa
 ```
 
 #### Xcode 16 (`iOS 14.0+` Compatibility Build)
@@ -101,9 +101,9 @@ python3 ios/prepare_ios.py \
 python3 ios/patch_ios_ipa.py \
   ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app \
   --min-ios 14.0 \
-  --expected-version 0.8.10 \
-  --expected-build 117 \
-  --ipa MarcoMovie-0.8.10-ios14-unsigned.ipa
+  --expected-version 0.8.11 \
+  --expected-build 118 \
+  --ipa MarcoMovie-0.8.11-ios14-unsigned.ipa
 ```
 
 ## Apple Silicon Mac (M-Series) Installation Compatibility
