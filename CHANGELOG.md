@@ -1,3 +1,7 @@
+## 2026-12-10 iOS / iPadOS 0.8.11
+
+- 用 iOS 27.2 SDK 重新构建主包，修复 iPhone Duo 安装后可能进入直板 iPhone 兼容窗口的问题。主包支持 iOS 15.0 及以上，另提供 iOS 14 兼容包。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.11.md)
+
 ## 2026-12-08 Android 电视 / 盒子 0.7.18
 
 - 大幅优化首页海报与透明艺术字拉取速度：新增 `TvArtworkHttp` 共享 HTTP/2 连接池、持久化 `tv_artwork_bundle_v1.json` 艺术字缓存、拆分预热与前台竞速线程池、并发豆瓣/Bing 宽屏与 ClearLogo 探测并后台预热字体与深色 Logo 亮度检测。[电视端更新说明](docs/releases/android-tv-v0.7.18.md)
