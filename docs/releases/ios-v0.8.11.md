@@ -14,4 +14,12 @@
 
 ## 验证范围
 
-Duo 的外屏、展开内屏和横屏显示仍待物理设备复测。
+构建提交为 [a062fc08](https://github.com/Pilipala9919/MarcoMovie/commit/a062fc087f0a570e96c5c70c62b7b7b8ebae1007)。主包通过 26 项 Duo 姿态与旋转测试，主包和兼容包均通过 Mach-O 验包。Duo 的外屏、展开内屏和横屏显示仍待物理设备复测。[CI 记录](https://github.com/Pilipala9919/MarcoMovie/actions/runs/48443419550)
+
+## 安装包 SHA-256
+
+| 文件 | SHA-256 |
+|---|---|
+| `MarcoMovie-0.8.11-ios-iphone-ipad-unsigned.ipa` | `523cb027950d89cf90178ee0287439f6635dc24377ed528fd8a3db46b9fb5c2e` |
+| `MarcoMovie-0.8.11-ios-unsigned.ipa` | `523cb027950d89cf90178ee0287439f6635dc24377ed528fd8a3db46b9fb5c2e` |
+| `MarcoMovie-0.8.11-ios14-unsigned.ipa` | `27ac035c8301a3ed63794528d390ec2bdcfc3d800fc69a177dd8a9b34ccbe4b6` |
