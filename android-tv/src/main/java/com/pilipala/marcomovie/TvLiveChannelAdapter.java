@@ -1,0 +1,250 @@
+package com.pilipala.marcomovie;
+
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import androidx.recyclerview.widget.LinearLayoutManager;
+import androidx.recyclerview.widget.RecyclerView;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Future;
+
+/** A recycled channel list with snapshots prepared off the UI thread. */
+final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapter.Holder> {
+    interface Listener {
+        void onFocus(ChannelVm row, int position);
+        void onPlay(ChannelVm row, int position);
+        boolean onKey(View view, ChannelVm row, int position, int keyCode, KeyEvent event);
+        void onMenu(ChannelVm row, int position);
+    }
+
+    private final MainActivity a;
+    private final boolean compact;
+    private final Listener listener;
+    private final Runnable finishFocus = this::finishPendingFocus;
+    private List<ChannelVm> rows = Collections.emptyList();
+    private List<LiveCatalog.Channel> channels = Collections.emptyList();
+    private List<LiveCatalog.Channel> tuneOrder = Collections.emptyList();
+    private Set<String> favorites = Collections.emptySet();
+    private LiveEpgService.Guide guide;
+    private LiveCatalog.Channel playing;
+    private boolean selectedGroup;
+    private String reorderKey = "";
+    private Future<?> work;
+    private int loadTicket;
+    private int pendingFocus = RecyclerView.NO_POSITION;
+    private RecyclerView list;
+    private LinearLayoutManager layout;
+
+    TvLiveChannelAdapter(MainActivity a, boolean compact, Listener listener) {
+        this.a = a;
+        this.compact = compact;
+        this.listener = listener;
+        setHasStableIds(true);
+    }
+
+    RecyclerView createList() {
+        list = new RecyclerView(a);
+        list.setClipToPadding(false);
+        list.setClipChildren(false);
+        list.setItemAnimator(null);
+        list.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+        layout = new LinearLayoutManager(a) {
+            @Override
+            public void onLayoutCompleted(RecyclerView.State state) {
+                super.onLayoutCompleted(state);
+                if (pendingFocus != RecyclerView.NO_POSITION && list != null) {
+                    list.removeCallbacks(finishFocus);
+                    list.post(finishFocus);
+                }
+            }
+        };
+        list.setLayoutManager(layout);
+        list.setAdapter(this);
+        return list;
+    }
+
+    void submit(
+            List<LiveCatalog.Channel> channels, List<LiveCatalog.Channel> tuneOrder,
+            Set<String> favorites, LiveEpgService.Guide guide, LiveCatalog.Channel playing,
+            boolean selectedGroup, Runnable onBound) {
+        this.channels = new ArrayList<>(channels);
+        this.tuneOrder = new ArrayList<>(tuneOrder);
+        this.favorites = new HashSet<>(favorites);
+        this.guide = guide;
+        this.playing = playing;
+        this.selectedGroup = selectedGroup;
+        buildRows(onBound);
+    }
+
+    void updateGuide(LiveEpgService.Guide guide, Runnable onBound) {
+        this.guide = guide;
+        buildRows(onBound);
+    }
+
+    private void buildRows(Runnable onBound) {
+        cancelPending();
+        final int ticket = loadTicket;
+        final List<LiveCatalog.Channel> group = channels;
+        final List<LiveCatalog.Channel> order = tuneOrder;
+        final Set<String> favoriteSnapshot = favorites;
+        final LiveEpgService.Guide guideSnapshot = guide;
+        work = a.pageWorker.submit(() -> {
+            List<ChannelVm> next =
+                    ChannelVm.build(group, order, favoriteSnapshot, guideSnapshot, System.currentTimeMillis());
+            if (Thread.currentThread().isInterrupted()) return;
+            a.ui.post(() -> {
+                if (ticket != loadTicket || a.isFinishing()) return;
+                rows = next;
+                work = null;
+                notifyDataSetChanged();
+                if (onBound != null) onBound.run();
+            });
+        });
+    }
+
+    void cancelPending() {
+        loadTicket++;
+        pendingFocus = RecyclerView.NO_POSITION;
+        if (list != null) list.removeCallbacks(finishFocus);
+        if (work != null) {
+            work.cancel(false);
+            work = null;
+        }
+    }
+
+    @Override
+    public void onDetachedFromRecyclerView(RecyclerView recyclerView) {
+        cancelPending();
+        super.onDetachedFromRecyclerView(recyclerView);
+    }
+
+    ChannelVm rowAt(int index) {
+        return index >= 0 && index < rows.size() ? rows.get(index) : null;
+    }
+
+    int indexForKey(String orderKey) {
+        if (orderKey == null || orderKey.isEmpty()) return RecyclerView.NO_POSITION;
+        for (int i = 0; i < rows.size(); i++) {
+            if (orderKey.equals(rows.get(i).channelOrderKey)) return i;
+        }
+        return RecyclerView.NO_POSITION;
+    }
+
+    int indexForChannel(LiveCatalog.Channel channel) {
+        if (channel == null) return RecyclerView.NO_POSITION;
+        for (int i = 0; i < rows.size(); i++) {
+            if (rows.get(i).channel == channel) return i;
+        }
+        return RecyclerView.NO_POSITION;
+    }
+
+    void focusChannel(int position, boolean center) {
+        if (list == null || rowAt(position) == null) return;
+        pendingFocus = position;
+        if (!center && focusAttached(position)) {
+            pendingFocus = RecyclerView.NO_POSITION;
+            return;
+        }
+        int height = a.dp(compact ? TvLiveStyle.COMPACT_ROW_HEIGHT : TvLiveStyle.ROW_HEIGHT);
+        int offset = center ? Math.max(0, (list.getHeight() - height) / 2) : 0;
+        layout.scrollToPositionWithOffset(position, offset);
+    }
+
+    private void finishPendingFocus() {
+        if (pendingFocus != RecyclerView.NO_POSITION && focusAttached(pendingFocus)) {
+            pendingFocus = RecyclerView.NO_POSITION;
+        }
+    }
+
+    private boolean focusAttached(int position) {
+        RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(position);
+        return holder != null && holder.itemView.requestFocus();
+    }
+
+    void setReorderKey(String key) {
+        String previous = reorderKey;
+        reorderKey = key == null ? "" : key;
+        updateReorderBorder(previous);
+        updateReorderBorder(reorderKey);
+    }
+
+    private void updateReorderBorder(String key) {
+        if (list == null) return;
+        int position = indexForKey(key);
+        if (position == RecyclerView.NO_POSITION) return;
+        Holder holder = (Holder) list.findViewHolderForAdapterPosition(position);
+        if (holder != null) holder.row.setReordering(key.equals(reorderKey));
+    }
+
+    @Override
+    public int getItemCount() {
+        return rows.size();
+    }
+
+    @Override
+    public long getItemId(int position) {
+        String key = rows.get(position).channelOrderKey;
+        long hash = 0xcbf29ce484222325L;
+        for (int i = 0; i < key.length(); i++) {
+            hash = (hash ^ key.charAt(i)) * 0x100000001b3L;
+        }
+        return hash == RecyclerView.NO_ID ? Long.MIN_VALUE : hash;
+    }
+
+    @Override
+    public Holder onCreateViewHolder(ViewGroup parent, int viewType) {
+        TvLiveChannelRowView row = new TvLiveChannelRowView(a, compact);
+        int height = a.dp(compact ? TvLiveStyle.COMPACT_ROW_HEIGHT : TvLiveStyle.ROW_HEIGHT);
+        row.setLayoutParams(new RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, height));
+        if (compact) row.setTag("drawer-channel");
+        else row.setTag("v17-live-channel");
+        return new Holder(row);
+    }
+
+    @Override
+    public void onBindViewHolder(Holder holder, int position) {
+        ChannelVm vm = rows.get(position);
+        holder.row.bind(vm, vm.channel == playing, selectedGroup);
+        holder.row.setReordering(!reorderKey.isEmpty() && reorderKey.equals(vm.channelOrderKey));
+    }
+
+    @Override
+    public void onViewRecycled(Holder holder) {
+        holder.row.recycle();
+    }
+
+    final class Holder extends RecyclerView.ViewHolder {
+        final TvLiveChannelRowView row;
+
+        Holder(TvLiveChannelRowView row) {
+            super(row);
+            this.row = row;
+            row.setRowFocusListener((view, focused) -> {
+                int position = getBindingAdapterPosition();
+                ChannelVm vm = rowAt(position);
+                if (focused && vm != null) listener.onFocus(vm, position);
+            });
+            row.setOnClickListener(view -> {
+                int position = getBindingAdapterPosition();
+                ChannelVm vm = rowAt(position);
+                if (vm != null) listener.onPlay(vm, position);
+            });
+            row.setOnLongClickListener(view -> {
+                int position = getBindingAdapterPosition();
+                ChannelVm vm = rowAt(position);
+                if (vm == null) return false;
+                listener.onMenu(vm, position);
+                return true;
+            });
+            row.setOnKeyListener((view, keyCode, event) -> {
+                int position = getBindingAdapterPosition();
+                ChannelVm vm = rowAt(position);
+                return vm != null && listener.onKey(view, vm, position, keyCode, event);
+            });
+        }
+    }
+}

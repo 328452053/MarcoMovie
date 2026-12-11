@@ -163,7 +163,7 @@ final class FocusMotion {
         final GradientDrawable background = new GradientDrawable();
         final MotionSpring emphasis = new MotionSpring(0, TV_SPRING_FREQ, TV_SPRING_THRESH),
                 compression = new MotionSpring(0, 36f, .0025f);
-        MotionLoop.Step animator;
+        MotionLoop.Step animator, preparedAnimator;
         int targetColor, color, stroke, text, normal, active, idleText, activeText, radiusPx;
         int appliedRadiusPx = -1, strokeWidthPx = -1;
         float scale = 1, elevation, gain = 1;
@@ -266,6 +266,12 @@ final class FocusMotion {
         }
     }
 
+    /** Prepare the spring for reused live rows before they can receive focus. */
+    static void prepare(MainActivity a, View view) {
+        State state = state(view);
+        if (state.preparedAnimator == null) state.preparedAnimator = animatorStep(a, view, state);
+    }
+
     static void style(
             MainActivity a,
             View view,
@@ -358,26 +364,30 @@ final class FocusMotion {
             return;
         }
         if (state.animator != null) return;
-        state.animator =
-                seconds -> {
-                    if (!view.isAttachedToWindow()) {
-                        state.animator = null;
-                        return false;
-                    }
-                    if (isReducedMotion(a)) {
-                        state.emphasis.snap(state.emphasis.target);
-                        state.compression.snap(state.compression.target);
-                        paint(a, view, state, true);
-                        state.animator = null;
-                        return false;
-                    }
-                    boolean moving = state.emphasis.step(seconds);
-                    moving |= state.compression.step(seconds);
-                    paint(a, view, state, false);
-                    if (!moving) state.animator = null;
-                    return moving;
-                };
+        state.animator = state.preparedAnimator != null
+                ? state.preparedAnimator : animatorStep(a, view, state);
         MotionLoop.add(state.animator);
+    }
+
+    private static MotionLoop.Step animatorStep(MainActivity a, View view, State state) {
+        return seconds -> {
+            if (!view.isAttachedToWindow()) {
+                state.animator = null;
+                return false;
+            }
+            if (isReducedMotion(a)) {
+                state.emphasis.snap(state.emphasis.target);
+                state.compression.snap(state.compression.target);
+                paint(a, view, state, true);
+                state.animator = null;
+                return false;
+            }
+            boolean moving = state.emphasis.step(seconds);
+            moving |= state.compression.step(seconds);
+            paint(a, view, state, false);
+            if (!moving) state.animator = null;
+            return moving;
+        };
     }
 
     private static boolean hasScrollFocusFrame(View view) {
