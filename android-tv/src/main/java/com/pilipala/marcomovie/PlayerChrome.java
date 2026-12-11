@@ -2456,7 +2456,8 @@ final class PlayerChrome {
         }
         if (width > 0 && height > 0 && startSpecBanner != null) {
             startSpecBanner.setMiniModeSuppressed(a.miniMode);
-            boolean specEnabled = !automaticEpisode && PlayerHudPrefs.isStartSpecHudEnabled(a);
+            boolean specEnabled = !LiveController.isTvLivePlayback(a)
+                    && !automaticEpisode && PlayerHudPrefs.isStartSpecHudEnabled(a);
             startSpecBanner.scheduleIfReady(
                     trackBadges,
                     width,
@@ -2488,6 +2489,7 @@ final class PlayerChrome {
     void setTerminalError(String message) {
         overlayState.setTerminalError(message);
         mirrorOverlayFields();
+        if (LiveController.isTvLivePlayback(a)) a.liveOsd.onError();
         if (a.playStatus != null && !overlayState.statusText.isEmpty()) {
             a.playStatus.setText(overlayState.statusText);
         }
@@ -2680,6 +2682,7 @@ final class PlayerChrome {
     }
 
     void updatePlaybackHud(int displayPosMs, int durationMs, boolean live) {
+        if (LiveController.isTvLivePlayback(a)) return;
         boolean suppressLiveHud =
                 shouldSuppressLiveHudRedraws(a.isTvDevice(), hdrSurfaceActive, a.controlsVisible);
         if (slimProgressBar != null) {
@@ -2772,6 +2775,7 @@ final class PlayerChrome {
         if (persistentTitleLogo == null) return;
         if (a.controlsVisible && a.playerChrome == this) manualHudShown = true;
         boolean eligible = !a.controlsVisible && a.prepared && !quietStartup && !a.miniMode
+                && !LiveController.isTvLivePlayback(a)
                 && (!automaticEpisode || manualHudShown || persistentLogoEnabled)
                 && (android.os.Build.VERSION.SDK_INT < 24 || !a.isInPictureInPictureMode());
         if (eligible == cornerEligible && (eligible || persistentTitleLogo.getVisibility() == View.GONE)) return;
@@ -2796,7 +2800,8 @@ final class PlayerChrome {
             lastWallClock = now;
         }
         if (a.isTvDevice()) {
-            boolean hudEnabled = a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
+            boolean hudEnabled = !LiveController.isTvLivePlayback(a)
+                    && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
             boolean showHud =
                     shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible);
             boolean suppressLiveHud =
@@ -2911,8 +2916,9 @@ final class PlayerChrome {
         int dur = a.player != null && a.prepared ? a.player.getDuration() : 0;
         syncSlimProgressVisibility(dur, isLiveStream);
         syncTvScrubCapsule();
-        boolean showSpinner =
-                !quietStartup && overlayState.shouldShowSpinner(a.prepared, a.playbackLoading != null, a.miniMode);
+        boolean liveOsd = LiveController.isTvLivePlayback(a);
+        boolean showSpinner = !liveOsd
+                && !quietStartup && overlayState.shouldShowSpinner(a.prepared, a.playbackLoading != null, a.miniMode);
         if (loadingPill.getVisibility() != (showSpinner ? View.VISIBLE : View.GONE)) {
             loadingPill.setVisibility(showSpinner ? View.VISIBLE : View.GONE);
         }
@@ -2926,7 +2932,7 @@ final class PlayerChrome {
         }
         if (tvMinimalPauseBadge != null) {
             boolean showMinimalPause =
-                    a.isTvDevice()
+                    !liveOsd && a.isTvDevice()
                             && a.prepared
                             && !a.playing
                             && !a.controlsVisible

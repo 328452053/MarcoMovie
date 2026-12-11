@@ -117,6 +117,10 @@ public final class MainActivity extends Activity {
     TvLiveChannelDrawer preparedLiveDrawer;
     final Runnable tuneLiveNumber = this::commitLiveNumber;
     Runnable pendingLiveStep;
+    TvLiveOsd liveOsd;
+    int pressedLiveStepKey;
+    long lastLiveStepEvent;
+    long liveMenuLongDownTime = -1L;
     LocalProxy localProxy;
     WebResolver webResolver;
     PlaybackControls playbackControls;
@@ -4534,6 +4538,7 @@ public final class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
         if (!focus) {
+            if (liveOsd != null) LiveController.cancelLiveStep(this);
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
             finishSeek(false);

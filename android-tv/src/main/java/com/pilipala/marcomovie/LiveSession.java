@@ -291,9 +291,13 @@ final class LiveSession {
     }
 
     int takeQueuedStep() {
-        int target = pendingStep == null ? -1 : channels.indexOf(pendingStep);
+        int target = peekQueuedTarget();
         pendingStep = null;
         return target;
+    }
+
+    int peekQueuedTarget() {
+        return pendingStep == null ? -1 : channels.indexOf(pendingStep);
     }
 
     private int stepFrom(int current, int direction) {

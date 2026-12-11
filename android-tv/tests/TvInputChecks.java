@@ -253,12 +253,16 @@ public final class TvInputChecks {
         check(live.step(1) == 0, "next wraps to first");
         check(live.queueStep(1) && live.queueStep(1), "rapid channel steps accumulate");
         check(live.index == 11, "queued steps do not change the currently playing channel");
+        check(live.peekQueuedTarget() == 1 && live.peekQueuedTarget() == 1,
+                "banner can read the pending target without taking it");
         check(live.takeQueuedStep() == 1 && live.takeQueuedStep() == -1,
                 "only the last channel in a burst is handed to the player once");
+        check(live.peekQueuedTarget() == -1, "no preview remains after the player takes the target");
         check(live.queueStep(-1) && live.queueStep(1) && live.takeQueuedStep() == 11,
                 "reversing direction during a burst returns to the current channel");
         live.queueStep(1);
         Collections.swap(live.channels, 0, 3);
+        check(live.peekQueuedTarget() == 3, "banner follows the same target across reordering");
         check(live.takeQueuedStep() == 3, "queued target retains channel identity across reordering");
         Collections.swap(live.channels, 0, 3);
 

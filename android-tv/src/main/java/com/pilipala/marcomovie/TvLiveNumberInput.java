@@ -70,7 +70,7 @@ final class TvLiveNumberInput extends LinearLayout {
                 setVisibility(VISIBLE);
                 digits.setText(target.digits);
                 digits.setTextColor(TvLiveStyle.TEXT);
-                resolved.setText(index < 0 ? "无此频道" : target.channels.get(index).name);
+                resolved.setText(index < 0 ? "无此频道" : target.digits + " · " + target.channels.get(index).name);
                 resolved.setTextColor(TvLiveStyle.MUTED);
                 a.ui.removeCallbacks(hide);
                 a.ui.removeCallbacks(commit);

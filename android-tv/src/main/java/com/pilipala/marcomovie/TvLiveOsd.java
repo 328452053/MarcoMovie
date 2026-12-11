@@ -1,0 +1,352 @@
+package com.pilipala.marcomovie;
+
+import android.content.res.ColorStateList;
+import android.graphics.Typeface;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import java.util.Collections;
+import java.util.List;
+import java.util.regex.Pattern;
+
+/** Persistent, non-focusable information layers for TV live playback. */
+final class TvLiveOsd extends FrameLayout {
+    private static final long BANNER_TIMEOUT_MS = 4000L;
+    private static final long STATUS_TIMEOUT_MS = 3000L;
+    private static final Pattern RESOLUTION = Pattern.compile("(?:[248]K|[0-9]{3,4}[PI]|UHD|FHD|HD|SD)",
+            Pattern.CASE_INSENSITIVE);
+
+    private final MainActivity a;
+    private final LiveSession session;
+    private final FrameLayout banner;
+    private final TextView number;
+    private final TextView name;
+    private final TextView source;
+    private final TextView monogram;
+    private final ImageView logo;
+    private final TvLiveEpgCard programme;
+    private final TextView line;
+    private final ProgressBar connectingIndicator;
+    private final TvLiveNumberInput numberInput;
+    private final TextView statusChip;
+    private final Runnable hideBanner = this::hideBannerIfReady;
+    private final Runnable hideStatus;
+    private ChannelVm shown;
+    private String shownLogo = "";
+    private String resolution = "";
+    private boolean connecting;
+    private boolean buffering;
+    private boolean errored;
+    private boolean infoArmed;
+
+    TvLiveOsd(MainActivity a, LiveSession session) {
+        super(a);
+        this.a = a;
+        this.session = session;
+        setTag("live-osd");
+        setClipChildren(false);
+        setFocusable(false);
+
+        banner = new FrameLayout(a);
+        banner.setTag("live-banner");
+        banner.setClipToOutline(true);
+        banner.setBackground(TvLiveStyle.panel(a, TvLiveStyle.BANNER_RADIUS));
+        FrameLayout.LayoutParams bannerParams = new FrameLayout.LayoutParams(
+                -1, a.dp(140), Gravity.BOTTOM);
+        int inset = a.dp(TvLiveStyle.PAGE_X);
+        bannerParams.setMargins(inset, 0, inset, a.dp(TvLiveStyle.PAGE_TOP));
+        addView(banner, bannerParams);
+
+        View hairline = new View(a);
+        hairline.setBackgroundColor(TvLiveStyle.PANEL_HAIRLINE);
+        banner.addView(hairline, new FrameLayout.LayoutParams(-1, 1, Gravity.TOP));
+
+        LinearLayout contents = a.row();
+        contents.setGravity(Gravity.CENTER_VERTICAL);
+        contents.setPadding(a.dp(18), a.dp(12), a.dp(18), a.dp(12));
+        banner.addView(contents, new FrameLayout.LayoutParams(-1, -1));
+        number = label(TvLiveStyle.T_TITLE, TvLiveStyle.MUTED);
+        number.setTag("live-banner-number");
+        number.setGravity(Gravity.CENTER);
+        number.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        contents.addView(number, new LinearLayout.LayoutParams(a.dp(62), -1));
+
+        FrameLayout logoBox = new FrameLayout(a);
+        monogram = label(TvLiveStyle.T_H2, TvLiveStyle.TEXT);
+        monogram.setGravity(Gravity.CENTER);
+        monogram.setBackground(TvLiveStyle.badge(a, TvLiveStyle.RAIL));
+        logoBox.addView(monogram, new FrameLayout.LayoutParams(-1, -1));
+        logo = new ImageView(a);
+        logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        logoBox.addView(logo, new FrameLayout.LayoutParams(-1, -1));
+        LinearLayout.LayoutParams logoParams = new LinearLayout.LayoutParams(a.dp(80), a.dp(60));
+        logoParams.rightMargin = a.dp(TvLiveStyle.GRID * 2);
+        contents.addView(logoBox, logoParams);
+
+        LinearLayout copy = a.vertical();
+        copy.setGravity(Gravity.CENTER_VERTICAL);
+        name = label(TvLiveStyle.T_H1, TvLiveStyle.TEXT);
+        name.setTypeface(null, Typeface.BOLD);
+        copy.addView(name);
+        source = label(TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
+        copy.addView(source);
+        programme = new TvLiveEpgCard(a, TvLiveEpgCard.Mode.BANNER);
+        copy.addView(programme, new LinearLayout.LayoutParams(-1, -2));
+        contents.addView(copy, new LinearLayout.LayoutParams(0, -1, 1f));
+
+        LinearLayout metadata = a.vertical();
+        metadata.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams metadataParams = new LinearLayout.LayoutParams(a.dp(156), -1);
+        metadataParams.leftMargin = a.dp(TvLiveStyle.GRID * 2);
+        contents.addView(metadata, metadataParams);
+        LinearLayout liveBadge = a.row();
+        liveBadge.setGravity(Gravity.CENTER_VERTICAL);
+        View liveDot = new View(a);
+        liveDot.setBackground(TvLiveStyle.rounded(a, TvLiveStyle.LIVE, 4));
+        LinearLayout.LayoutParams dot = new LinearLayout.LayoutParams(a.dp(8), a.dp(8));
+        dot.rightMargin = a.dp(TvLiveStyle.GRID);
+        liveBadge.addView(liveDot, dot);
+        liveBadge.addView(label(TvLiveStyle.T_SUB, TvLiveStyle.TEXT, "直播"));
+        metadata.addView(liveBadge);
+        line = label(TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
+        line.setGravity(Gravity.END);
+        metadata.addView(line, new LinearLayout.LayoutParams(-1, -2));
+        connectingIndicator = new ProgressBar(a, null, android.R.attr.progressBarStyleHorizontal);
+        connectingIndicator.setIndeterminate(true);
+        connectingIndicator.setIndeterminateTintList(ColorStateList.valueOf(TvLiveStyle.PROGRESS_FILL));
+        metadata.addView(connectingIndicator, new LinearLayout.LayoutParams(-1, a.dp(4)));
+        TextView clock = TvPageSurface.clock(a);
+        clock.setTextColor(TvLiveStyle.MUTED);
+        clock.setTextSize(TvLiveStyle.T_SUB);
+        clock.setTypeface(Typeface.MONOSPACE);
+        TvLiveStyle.videoShadow(a, clock);
+        metadata.addView(clock);
+        banner.setVisibility(GONE);
+
+        numberInput = new TvLiveNumberInput(a, (owner, index) -> {
+            if (owner == a.liveSession && LiveController.isTvLivePlayback(a)) {
+                LiveController.cancelLiveStep(a);
+                LiveController.tuneLive(a, index, 0);
+            }
+        });
+        addView(numberInput, numberInput.overlayParams());
+        statusChip = label(TvLiveStyle.T_BODY, TvLiveStyle.TEXT);
+        hideStatus = () -> fadeOut(statusChip);
+        statusChip.setTag("live-status-chip");
+        statusChip.setPadding(a.dp(16), a.dp(8), a.dp(16), a.dp(8));
+        statusChip.setBackground(TvLiveStyle.panel(a, TvLiveStyle.ROW_RADIUS));
+        FrameLayout.LayoutParams statusParams =
+                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+        statusParams.setMargins(inset, a.dp(40), inset, 0);
+        addView(statusChip, statusParams);
+        statusChip.setVisibility(GONE);
+    }
+
+    private TextView label(float size, int color) {
+        return label(size, color, "");
+    }
+
+    private TextView label(float size, int color, String text) {
+        TextView view = a.text(text, size, color);
+        view.setSingleLine(true);
+        view.setEllipsize(TextUtils.TruncateAt.END);
+        TvLiveStyle.videoShadow(a, view);
+        return view;
+    }
+
+    boolean owns(LiveSession owner) {
+        return session == owner;
+    }
+
+    void attach(FrameLayout root) {
+        if (getParent() == root) return;
+        if (getParent() instanceof ViewGroup) ((ViewGroup) getParent()).removeView(this);
+        root.addView(this, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    void onPlayerAttached(int index) {
+        if (index < 0 || index >= session.channels.size()) return;
+        if (shown == null || shown.channel != session.channels.get(index)) {
+            starting(index);
+        } else if (connecting) {
+            updateLine();
+        }
+    }
+
+    void dispose() {
+        clearNumber();
+        a.ui.removeCallbacks(hideBanner);
+        a.ui.removeCallbacks(hideStatus);
+        banner.animate().cancel();
+        statusChip.animate().cancel();
+        ImageLoader.unbindBitmapTarget(a, logo);
+        if (getParent() instanceof ViewGroup) ((ViewGroup) getParent()).removeView(this);
+    }
+
+    boolean handleNumber(KeyEvent event) {
+        return numberInput.handle(session, event);
+    }
+
+    void clearNumber() {
+        numberInput.clear();
+    }
+
+    boolean bannerVisible() {
+        return banner.getVisibility() == VISIBLE;
+    }
+
+    boolean openInfo() {
+        boolean open = infoArmed && bannerVisible();
+        infoArmed = !open;
+        return open;
+    }
+
+    void dismissBanner() {
+        infoArmed = false;
+        a.ui.removeCallbacks(hideBanner);
+        fadeOut(banner);
+    }
+
+    void starting(int index) {
+        buffering = false;
+        errored = false;
+        resolution = "";
+        infoArmed = false;
+        if (connecting && bannerVisible() && shown != null
+                && index >= 0 && index < session.channels.size()
+                && shown.channel == session.channels.get(index)) {
+            updateLine();
+        } else {
+            showBanner(index, true);
+        }
+    }
+
+    void showBanner(int index, boolean pending) {
+        if (index < 0 || index >= session.channels.size()) return;
+        LiveCatalog.Channel channel = session.channels.get(index);
+        boolean updateContent = shown == null || shown.channel != channel;
+        if (pending && updateContent) infoArmed = false;
+        shown = ChannelVm.of(channel, "", index + 1, Collections.emptySet(),
+                session.epgGuide, System.currentTimeMillis());
+        connecting = pending;
+        number.setText(shown.numberLabel);
+        name.setText(shown.name);
+        String sourceName = session.source == null ? "" : session.source.name;
+        if (session.source != null && LiveQualityPolicy.MERGED_SOURCE_URL.equals(session.source.url)) {
+            sourceName = "智能聚合";
+        }
+        String groupName = "";
+        for (LiveCatalog.Group group : session.groups) {
+            if (!LiveSession.FAVORITES_GROUP_NAME.equals(group.name) && group.channels.contains(channel)) {
+                groupName = group.name;
+                break;
+            }
+        }
+        source.setText(groupName.isEmpty() ? sourceName
+                : sourceName.isEmpty() ? groupName : groupName + " · " + sourceName);
+        monogram.setText(LivePreferences.channelMonogram(shown.name));
+        if (!shown.logo.equals(shownLogo)) {
+            shownLogo = shown.logo;
+            TvLiveChannelDrawer.bindChannelLogo(a, logo, monogram, shownLogo);
+        }
+        programme.bind(shown);
+        updateLine();
+        boolean entering = !bannerVisible();
+        banner.animate().cancel();
+        banner.setVisibility(VISIBLE);
+        if (FocusMotion.isReducedMotion(a) || !entering && !updateContent) {
+            banner.setAlpha(1f);
+            banner.setTranslationY(0f);
+        } else {
+            banner.setAlpha(entering ? 0f : .82f);
+            banner.setTranslationY(entering ? a.dp(TvLiveStyle.GRID * 2) : 0f);
+            banner.animate().alpha(1f).translationY(0f)
+                    .setDuration(entering ? TvLiveStyle.BANNER_ENTER_MS : TvLiveStyle.BANNER_CROSSFADE_MS)
+                    .setInterpolator(MotionTokens.createStandardInterpolator()).start();
+        }
+        scheduleBannerHide();
+    }
+
+    void prepared(List<String> badges, int width, int height) {
+        if (shown == null || session.index < 0 || session.index >= session.channels.size()
+                || shown.channel != session.channels.get(session.index)) return;
+        for (String badge : PlayerChrome.buildHudBadgeLabels(badges, width, height, "", "", true)) {
+            if (RESOLUTION.matcher(badge).matches()) {
+                resolution = badge;
+                break;
+            }
+        }
+        boolean wasWaiting = connecting || errored;
+        connecting = false;
+        errored = false;
+        updateLine();
+        if (wasWaiting) scheduleBannerHide();
+    }
+
+    void onBuffering(boolean active) {
+        if (buffering == active) return;
+        buffering = active;
+        if (active && !connecting) {
+            showBanner(session.index, false);
+            status("正在缓冲…");
+        } else if (!active) scheduleBannerHide();
+    }
+
+    void onError() {
+        errored = true;
+        connecting = false;
+        if (!bannerVisible()) showBanner(session.index, false);
+        updateLine();
+        scheduleBannerHide();
+    }
+
+    void status(String message) {
+        statusChip.animate().cancel();
+        statusChip.setAlpha(1f);
+        statusChip.setText(message);
+        statusChip.setVisibility(VISIBLE);
+        a.ui.removeCallbacks(hideStatus);
+        a.ui.postDelayed(hideStatus, STATUS_TIMEOUT_MS);
+    }
+
+    private void updateLine() {
+        if (shown == null) return;
+        Cms.Episode episode = a.playbackControls == null ? null : a.playbackControls.resolved;
+        int selected = 0;
+        int count = shown.lineCount;
+        if (!connecting && episode != null && episode.media != null) {
+            org.json.JSONArray choices = episode.media.optJSONArray("qualities");
+            if (choices != null && choices.length() > 0) count = choices.length();
+            selected = Math.max(0, Math.min(count - 1, episode.media.optInt("_qualityIdx", 0)));
+        }
+        String label = connecting ? "正在连接…" : "线路 " + (selected + 1) + "/" + Math.max(1, count);
+        line.setText(!connecting && !resolution.isEmpty() ? label + " · " + resolution : label);
+        connectingIndicator.setVisibility(connecting && !FocusMotion.isReducedMotion(a) ? VISIBLE : GONE);
+    }
+
+    private void scheduleBannerHide() {
+        a.ui.removeCallbacks(hideBanner);
+        if (!connecting && !buffering && !errored) a.ui.postDelayed(hideBanner, BANNER_TIMEOUT_MS);
+    }
+
+    private void hideBannerIfReady() {
+        if (!connecting && !buffering && !errored) dismissBanner();
+    }
+
+    private void fadeOut(View view) {
+        if (view.getVisibility() != VISIBLE) return;
+        view.animate().cancel();
+        if (FocusMotion.isReducedMotion(a)) view.setVisibility(GONE);
+        else view.animate().alpha(0f).setDuration(TvLiveStyle.BANNER_EXIT_MS)
+                .setInterpolator(MotionTokens.createAccelerateInterpolator())
+                .withEndAction(() -> view.setVisibility(GONE)).start();
+    }
+}

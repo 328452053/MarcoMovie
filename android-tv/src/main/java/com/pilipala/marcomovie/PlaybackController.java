@@ -2904,6 +2904,9 @@ final class PlaybackController {
                     }
                 });
         a.presentRoot(a.root, false);
+        final boolean tvLiveOsd = a.isTvDevice() && a.liveSession != null
+                && "live".equals(s.key) && ep.media.optBoolean("live");
+        LiveController.attachLiveOsd(a, tvLiveOsd);
         if ("live".equals(s.key) && ep.media.optBoolean("live")) {
             a.ui.post(() -> {
                 if (sessionId == a.playbackSessionId) TvLiveChannelDrawer.prepare(a);
@@ -3213,6 +3216,9 @@ final class PlaybackController {
                                                                     a.playerChrome.setBuffering(
                                                                             buf, pct);
                                                                 }
+                                                                if (tvLiveOsd && a.liveOsd != null && (!buf || a.prepared)) {
+                                                                    a.liveOsd.onBuffering(buf);
+                                                                }
                                                             });
                                                     ready.setOnVideoOutputListener(
                                                             new MoviePlayer
@@ -3378,6 +3384,10 @@ final class PlaybackController {
                                                                         || a.player != ready
                                                                         || a.isFinishing()) return;
                                                                 a.prepared = true;
+                                                                if (tvLiveOsd && a.liveOsd != null) {
+                                                                    a.liveOsd.prepared(mp.mediaBadges(),
+                                                                            latestVideoWidth[0], latestVideoHeight[0]);
+                                                                }
                                                                 CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_PREPARED);
                                                                 a.historyFallbackInFlight = false;
                                                                 a.historyFallbackBookmark = null;
@@ -3499,9 +3509,7 @@ final class PlaybackController {
                                                                                                         s.key)
                                                                                         ? (a
                                                                                                         .isTvDevice()
-                                                                                                ? "正在直播 ·"
-                                                                                                        + " 上下换台"
-                                                                                                        + " · 菜单键工具条"
+                                                                                                ? LiveController.TV_LIVE_PLAY_STATUS
                                                                                                 : "正在直播 ·"
                                                                                                         + " 单击显示选台工具栏")
                                                                                         : (a
@@ -3536,16 +3544,6 @@ final class PlaybackController {
                                                                     } else if ("live"
                                                                             .equals(s.key)) {
                                                                         showControls(a, false);
-                                                                        a.toast(
-                                                                                "频道 "
-                                                                                        + (a.liveSession
-                                                                                                        == null
-                                                                                                ? ""
-                                                                                                : (a.liveSession
-                                                                                                                        .index
-                                                                                                                + 1)
-                                                                                                        + " · ")
-                                                                                        + v.title);
                                                                     } else scheduleHide(a);
                                                                 }
                                                             });
@@ -3583,6 +3581,9 @@ final class PlaybackController {
                                                                         }
                                                                     }
                                                                     controls.resize(w, h);
+                                                                    if (tvLiveOsd && a.liveOsd != null && a.prepared) {
+                                                                        a.liveOsd.prepared(mp.mediaBadges(), w, h);
+                                                                    }
                                                                     maybeRecordLiveSuccess(
                                                                             a,
                                                                             s,
@@ -4348,6 +4349,10 @@ final class PlaybackController {
     }
 
     static void showControls(MainActivity a, boolean visible, boolean progressOnly) {
+        if (visible && LiveController.isTvLivePlayback(a)
+                && (a.playerChrome == null || !a.playerChrome.terminalError)) {
+            visible = false;
+        }
         if (!visible) finishSeek(a, false);
         if (visible && !progressOnly) {
             a.seekGestureSerial++;
@@ -4807,7 +4812,8 @@ final class PlaybackController {
                             true, true, SystemClock.elapsedRealtime());
                 }
                 a.playStatus.setText(
-                        a.isTvDevice()
+                        LiveController.isTvLivePlayback(a) ? LiveController.TV_LIVE_PLAY_STATUS
+                        : a.isTvDevice()
                                 ? "正在播放 · 确认暂停 · 上下键显示工具条"
                                 : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量");
             }
@@ -5263,6 +5269,7 @@ final class PlaybackController {
         a.touchPlayerGesture = null;
         LiveController.cancelLiveStep(a);
         a.clearLiveNumber();
+        if (!preserveDanmuScope) LiveController.attachLiveOsd(a, false);
         savePlaybackHistory(a, true);
         a.deferPlayingBookmarkUntilMigrationCommit = false;
         stopEmbySession(a);
