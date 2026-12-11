@@ -950,9 +950,35 @@ final class LiveController {
                 });
     }
 
+    static void showEpgAndCatchupDialog(
+            MainActivity a, LiveSession session, LiveCatalog.Channel channel) {
+        if (session == null || a.liveSession != session || channel == null) return;
+        if (session.epgGuide != null) {
+            presentEpgDialog(a, channel, session.epgGuide, false);
+            return;
+        }
+        String configured = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
+        if (LiveEpgService.firstEpgUrl(session.catalog, configured).isEmpty()) {
+            String inline = channel.options.get("epg");
+            a.toast(inline == null || inline.trim().isEmpty()
+                    ? "该频道暂无节目单" : "正在播出：" + inline.trim());
+            return;
+        }
+        a.toast("正在加载节目单…");
+        ensureEpgGuideAsync(a, session, () -> {
+            if (a.liveSession == session) presentEpgDialog(a, channel, session.epgGuide, false);
+        });
+    }
+
     private static void presentEpgDialog(
             MainActivity a, LiveCatalog.Channel channel, LiveEpgService.Guide guide) {
-        if (a.isFinishing() || a.playbackControls == null) return;
+        presentEpgDialog(a, channel, guide, true);
+    }
+
+    private static void presentEpgDialog(
+            MainActivity a, LiveCatalog.Channel channel, LiveEpgService.Guide guide,
+            boolean inPlayer) {
+        if (a.isFinishing() || guide == null || (inPlayer && a.playbackControls == null)) return;
         long nowMs = System.currentTimeMillis();
         String tvgName = channel.options.get("tvg-name");
         LiveEpgService.Program current =
@@ -967,8 +993,10 @@ final class LiveController {
 
         List<String> labels = new java.util.ArrayList<>();
         final List<LiveEpgService.Program> actionPrograms = new java.util.ArrayList<>();
-        labels.add("🔴 返回实时直播 · " + channel.name);
-        actionPrograms.add(null);
+        if (inPlayer) {
+            labels.add("返回实时直播 · " + channel.name);
+            actionPrograms.add(null);
+        }
         if (current != null) {
             labels.add("正在播出 · " + current.timeRangeLabel() + "  " + current.title);
             actionPrograms.add(null);
@@ -978,29 +1006,31 @@ final class LiveController {
             actionPrograms.add(null);
         }
         for (LiveEpgService.Program p : past) {
-            labels.add((canCatchup ? "⏪ 回看 · " : "已播 · ") + p.dayAndTimeLabel() + "  " + p.title);
+            labels.add((canCatchup ? "回看 · " : "已播 · ") + p.dayAndTimeLabel() + "  " + p.title);
             actionPrograms.add(canCatchup ? p : null);
         }
-        if (labels.size() <= 1) {
+        if (labels.size() <= (inPlayer ? 1 : 0)) {
             a.toast("该频道暂无匹配的 XMLTV 节目单记录");
             return;
         }
-        a.playbackControls.choose(
-                channel.name + (canCatchup ? " · 节目单与回看" : " · 节目单"),
-                labels.toArray(new String[0]),
-                current != null ? 1 : 0,
-                idx -> {
-                    if (idx == 0) {
-                        tuneLive(a, a.liveSession.index, 0);
-                        return;
-                    }
-                    LiveEpgService.Program chosen =
-                            idx >= 0 && idx < actionPrograms.size()
-                                    ? actionPrograms.get(idx)
-                                    : null;
-                    if (chosen == null) return;
-                    playCatchupProgram(a, channel, chosen);
-                });
+        String title = channel.name + (canCatchup ? " · 节目单与回看" : " · 节目单");
+        String[] options = labels.toArray(new String[0]);
+        PlayerBubble.IntAction action = idx -> {
+            if (inPlayer && idx == 0) {
+                tuneLive(a, a.liveSession.index, 0);
+                return;
+            }
+            LiveEpgService.Program chosen =
+                    idx >= 0 && idx < actionPrograms.size() ? actionPrograms.get(idx) : null;
+            if (chosen != null) playCatchupProgram(a, channel, chosen);
+        };
+        if (inPlayer) {
+            a.playbackControls.choose(title, options, current != null ? 1 : 0, action);
+        } else {
+            new AppDialog.Builder(a).setTitle(title)
+                    .setItems(options, (dialog, idx) -> action.accept(idx))
+                    .setNegativeButton("返回", null).show();
+        }
     }
 
     private static void playCatchupProgram(

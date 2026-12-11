@@ -16,6 +16,7 @@ import java.util.concurrent.Future;
 final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapter.Holder> {
     interface Listener {
         void onFocus(ChannelVm row, int position);
+        default void onBlur() {}
         void onPlay(ChannelVm row, int position);
         boolean onKey(View view, ChannelVm row, int position, int keyCode, KeyEvent event);
         void onMenu(ChannelVm row, int position);
@@ -50,6 +51,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         list = new RecyclerView(a);
         list.setClipToPadding(false);
         list.setClipChildren(false);
+        list.setClipToOutline(true);
         list.setItemAnimator(null);
         list.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         layout = new LinearLayoutManager(a) {
@@ -226,7 +228,8 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
             row.setRowFocusListener((view, focused) -> {
                 int position = getBindingAdapterPosition();
                 ChannelVm vm = rowAt(position);
-                if (focused && vm != null) listener.onFocus(vm, position);
+                if (!focused) listener.onBlur();
+                else if (vm != null) listener.onFocus(vm, position);
             });
             row.setOnClickListener(view -> {
                 int position = getBindingAdapterPosition();
