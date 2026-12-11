@@ -2904,6 +2904,11 @@ final class PlaybackController {
                     }
                 });
         a.presentRoot(a.root, false);
+        if ("live".equals(s.key) && ep.media.optBoolean("live")) {
+            a.ui.post(() -> {
+                if (sessionId == a.playbackSessionId) TvLiveChannelDrawer.prepare(a);
+            });
+        }
         if (!a.isTvDevice()) a.root.requestApplyInsets();
         final String resolvedMime = MediaOptions.mime(ep.media);
         final boolean systemContainerUnsupported =

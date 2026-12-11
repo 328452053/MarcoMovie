@@ -87,6 +87,10 @@ public final class MotionTokens {
                 CURVE_STANDARD[0], CURVE_STANDARD[1], CURVE_STANDARD[2], CURVE_STANDARD[3]);
     }
 
+    public static Interpolator createEmphasizedInterpolator() {
+        return createStandardInterpolator();
+    }
+
     public static Interpolator createDecelerateInterpolator() {
         return new PathInterpolator(
                 CURVE_DECELERATE[0], CURVE_DECELERATE[1], CURVE_DECELERATE[2], CURVE_DECELERATE[3]);

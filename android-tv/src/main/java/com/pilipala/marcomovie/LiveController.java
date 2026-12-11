@@ -750,6 +750,7 @@ final class LiveController {
 
     private static void openLivePlayerScreen(
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep) {
+        if (ep.media.optBoolean("live", false)) TvLiveChannelDrawer.prepareRows(a);
         if (a.current != null && a.current.player) {
             if (!Cms.isMedia(ep.url)) {
                 PlaybackController.openPlayer(a, site, video, ep);

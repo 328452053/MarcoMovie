@@ -114,6 +114,7 @@ public final class MainActivity extends Activity {
     CastScreen activeCastScreen;
     SpiderGatewayServer spiderGateway;
     LiveSession liveSession;
+    TvLiveChannelDrawer preparedLiveDrawer;
     final Runnable tuneLiveNumber = this::commitLiveNumber;
     Runnable pendingLiveStep;
     LocalProxy localProxy;
@@ -4381,6 +4382,7 @@ public final class MainActivity extends Activity {
     }
 
     void releasePlayer() {
+        preparedLiveDrawer = null;
         if (player == null
                 && playbackControls == null
                 && playerChrome == null

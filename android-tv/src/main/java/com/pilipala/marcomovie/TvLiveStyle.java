@@ -144,4 +144,22 @@ final class TvLiveStyle {
             track, new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL)
         });
     }
+    /** Compatibility palette for callers of the former channel monogram helper. */
+    static int channelMonogramBgColor(String channelName) {
+        if (channelName == null || channelName.trim().isEmpty()) return 0x26ffffff;
+        String u = channelName.trim().toUpperCase(java.util.Locale.ROOT);
+        if (u.contains("CCTV") || u.contains("央视") || u.contains("CGTN")) {
+            return 0x42b91c1c;
+        }
+        if (u.contains("卫视")) {
+            return 0x3e1d4ed8;
+        }
+        if (u.contains("电影") || u.contains("影院") || u.contains("剧场") || u.contains("CHC")) {
+            return 0x40b45309;
+        }
+        if (u.contains("体育") || u.contains("NBA") || u.contains("足球") || u.contains("电竞")) {
+            return 0x3e047857;
+        }
+        return 0x28334155;
+    }
 }

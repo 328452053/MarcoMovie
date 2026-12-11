@@ -37,6 +37,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     private Future<?> work;
     private int loadTicket;
     private int pendingFocus = RecyclerView.NO_POSITION;
+    private boolean centerOnFirstLayout;
     private RecyclerView list;
     private LinearLayoutManager layout;
 
@@ -56,17 +57,36 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         list.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         layout = new LinearLayoutManager(a) {
             @Override
+            public void onLayoutChildren(RecyclerView.Recycler recycler, RecyclerView.State state) {
+                if (centerOnFirstLayout && !state.isPreLayout()) {
+                    centerOnFirstLayout = false;
+                    scrollToPositionWithOffset(pendingFocus, centeredOffset(getHeight()));
+                }
+                super.onLayoutChildren(recycler, state);
+            }
+
+            @Override
             public void onLayoutCompleted(RecyclerView.State state) {
                 super.onLayoutCompleted(state);
                 if (pendingFocus != RecyclerView.NO_POSITION && list != null) {
+                    finishPendingFocus();
                     list.removeCallbacks(finishFocus);
-                    list.post(finishFocus);
+                    if (pendingFocus != RecyclerView.NO_POSITION) list.post(finishFocus);
                 }
             }
         };
         list.setLayoutManager(layout);
         list.setAdapter(this);
         return list;
+    }
+
+    void prepareCompactRows() {
+        RecyclerView.RecycledViewPool pool = list.getRecycledViewPool();
+        int visibleRows = 1 + a.getWindow().getDecorView().getHeight()
+                / a.dp(TvLiveStyle.COMPACT_ROW_HEIGHT);
+        int count = Math.min(visibleRows, 16);
+        pool.setMaxRecycledViews(0, count);
+        for (int i = 0; i < count; i++) pool.putRecycledView(createViewHolder(list, 0));
     }
 
     void submit(
@@ -85,6 +105,14 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     void updateGuide(LiveEpgService.Guide guide, Runnable onBound) {
         this.guide = guide;
         buildRows(onBound);
+    }
+
+    void submitPrepared(List<ChannelVm> rows, LiveCatalog.Channel playing, Runnable onBound) {
+        cancelPending();
+        this.playing = playing;
+        this.rows = rows;
+        notifyDataSetChanged();
+        onBound.run();
     }
 
     private void buildRows(Runnable onBound) {
@@ -111,6 +139,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     void cancelPending() {
         loadTicket++;
         pendingFocus = RecyclerView.NO_POSITION;
+        centerOnFirstLayout = false;
         if (list != null) list.removeCallbacks(finishFocus);
         if (work != null) {
             work.cancel(false);
@@ -151,9 +180,14 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
             pendingFocus = RecyclerView.NO_POSITION;
             return;
         }
-        int height = a.dp(compact ? TvLiveStyle.COMPACT_ROW_HEIGHT : TvLiveStyle.ROW_HEIGHT);
-        int offset = center ? Math.max(0, (list.getHeight() - height) / 2) : 0;
+        centerOnFirstLayout = center && list.getHeight() == 0;
+        int offset = center ? centeredOffset(list.getHeight()) : 0;
         layout.scrollToPositionWithOffset(position, offset);
+    }
+
+    private int centeredOffset(int viewportHeight) {
+        int rowHeight = a.dp(compact ? TvLiveStyle.COMPACT_ROW_HEIGHT : TvLiveStyle.ROW_HEIGHT);
+        return Math.max(0, (viewportHeight - rowHeight) / 2);
     }
 
     private void finishPendingFocus() {

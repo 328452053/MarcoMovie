@@ -637,8 +637,13 @@ public final class R6NavLiveChecks {
                 "LiveController.liveKey intercepts OK/LEFT to open TvLiveChannelDrawer");
 
         String liveScreenSrc = readSrc("TvV17LiveScreen.java");
-        int focusListenerStart = drawerSrc.indexOf("pill.setOnFocusChangeListener(");
-        int focusListenerEnd = drawerSrc.indexOf("pill.setOnKeyListener(", focusListenerStart);
+        String liveStyleSrc = readSrc("TvLiveStyle.java");
+        String liveRowSrc = readSrc("TvLiveChannelRowView.java");
+        String liveAdapterSrc = readSrc("TvLiveChannelAdapter.java");
+        String liveProgressSrc = readSrc("TvLiveProgressView.java");
+        String liveVmSrc = readSrc("ChannelVm.java");
+        int focusListenerStart = drawerSrc.indexOf("private void onGroupFocused(int index)");
+        int focusListenerEnd = drawerSrc.indexOf("private void enterGroup(int index)", focusListenerStart);
         String focusListenerBody =
                 focusListenerStart >= 0 && focusListenerEnd > focusListenerStart
                         ? drawerSrc.substring(focusListenerStart, focusListenerEnd)
@@ -646,7 +651,7 @@ public final class R6NavLiveChecks {
         int renderListStart =
                 drawerSrc.indexOf("private void renderChannelList(boolean moveFocus)");
         int renderListEnd =
-                drawerSrc.indexOf("private LinearLayout buildChannelRow(", renderListStart);
+                drawerSrc.indexOf("private void bindPendingInspector()", renderListStart);
         String renderListBody =
                 renderListStart >= 0 && renderListEnd > renderListStart
                         ? drawerSrc.substring(renderListStart, renderListEnd)
@@ -655,30 +660,47 @@ public final class R6NavLiveChecks {
                 drawerSrc.contains("FLAG_FULLSCREEN")
                         && drawerSrc.contains("FLAG_LAYOUT_IN_SCREEN")
                         && !drawerSrc.contains("setSystemUiVisibility")
-                        && drawerSrc.contains("computeEpgProgress")
+                        && drawerSrc.contains("new TvLiveEpgCard(a, TvLiveEpgCard.Mode.DRAWER)")
+                        && liveVmSrc.contains("computeProgress(current.startMs, current.stopMs, nowMs)")
                         && drawerSrc.contains("LivePreferences.ORDER_UP")
                         && drawerSrc.contains("LivePreferences.ORDER_DOWN")
                         && !drawerSrc.contains("a.dp(150) * epgPct")
-                        && drawerSrc.contains("remainWeight")
+                        && liveRowSrc.contains("progress.bind(vm.progress, vm.hasProgress)")
+                        && liveProgressSrc.contains("fill.setLevel(")
+                        && liveStyleSrc.contains("new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL)")
                         && drawerSrc.contains("syncReorderUi()")
                         && liveScreenSrc.contains("updateHeaderStatus()"),
-                "TvLiveChannelDrawer uses weighted EPG fill, syncReorderUi, and TvV17LiveScreen syncs header status");
+                "TvLiveChannelDrawer uses width-independent EPG fill, syncReorderUi, and TvV17LiveScreen syncs header status");
 
         check(
-                drawerSrc.contains("auroraFocusRibbon(")
-                        && drawerSrc.contains("0x000a1222")
-                        && drawerSrc.contains("panel.setBackground(null)")
+                drawerSrc.contains("panel.setBackground(TvLiveStyle.drawerBackdrop(a))")
+                        && liveStyleSrc.contains("DRAWER_CLEAR = 0x000a1222")
+                        && liveStyleSrc.contains("GradientDrawable.Orientation.LEFT_RIGHT, new int[] {SCRIM_DARK, DRAWER_CLEAR}")
+                        && drawerSrc.contains("programme.setBackground(null)")
+                        && liveRowSrc.contains("TvLiveStyle.styleRow(a, content, focused, selectedGroup)")
+                        && liveStyleSrc.contains("return FOCUS;")
+                        && !drawerSrc.contains("auroraFocusRibbon(")
                         && !drawerSrc.contains("TvV17Surface.focusPill("),
-                "TvLiveChannelDrawer uses frameless translucent fade scrim and redesigned luminous aurora focus");
+                "TvLiveChannelDrawer keeps the frameless fade scrim and uses shared white focus");
         check(
                 drawerSrc.contains("private void renderChannelList(boolean moveFocus)")
+                        && drawerSrc.contains("new TvLiveChannelAdapter(a, true,")
+                        && liveAdapterSrc.contains("new TvLiveChannelRowView(a, compact)")
+                        && drawerSrc.contains("else onGroupFocused(index);")
+                        && focusListenerBody.contains("if (opening) return;")
                         && focusListenerBody.contains("renderChannelList(false);")
                         && !focusListenerBody.contains("renderChannelList(true)")
                         && !focusListenerBody.contains("renderChannelList()")
-                        && renderListBody.contains("if (moveFocus)")
-                        && renderListBody.indexOf("if (moveFocus)")
-                                < renderListBody.indexOf("focusTarget.requestFocus()"),
-                "TvLiveChannelDrawer invokes renderChannelList(false) on group pill focus change and gates requestFocus on moveFocus");
+                        && renderListBody.contains("a.ui.postDelayed(settleGroup, TvLiveStyle.GROUP_SETTLE_MS)")
+                        && drawerSrc.contains("settleGroup = () -> bindChannelGroup(false)")
+                        && renderListBody.lastIndexOf("if (moveFocus)") >= 0
+                        && renderListBody.lastIndexOf("if (moveFocus)")
+                                < renderListBody.indexOf("adapter.focusChannel(target, opening)")
+                        && renderListBody.contains("adapter.focusChannel(target, opening)")
+                        && liveAdapterSrc.contains("centerOnFirstLayout = center && list.getHeight() == 0")
+                        && liveAdapterSrc.contains("scrollToPositionWithOffset(pendingFocus, centeredOffset(getHeight()))")
+                        && liveAdapterSrc.contains("layout.scrollToPositionWithOffset(position, offset)"),
+                "Drawer group focus uses debounced renderChannelList(false) without moving focus; entry reveals the recycled row");
 
         check(
                 TvV17Theme.BACKGROUND == 0xff0d0f14
