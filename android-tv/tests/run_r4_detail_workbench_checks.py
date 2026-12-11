@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -244,10 +245,38 @@ def verify_source_contracts() -> None:
     assert "a.changeEpisode(" in switcher
     assert "a.leavePlayback();" in switcher  # only in explicit fallback cross-search row, not in switchToSourceInPlace
     assert "DIALOG_GENERATION" in switcher
-    assert "controls.dialogOpen" in switcher and "controls.activeDialog != null" in switcher
-    assert "initialSiteKeys" in switcher, (
-        "warmSourcesInBackground must only fire refresh callback when new candidates arrive"
+    assert (
+        "final android.app.Dialog menu = controls.activeDialog; "
+        "warmSourcesInBackground(a, controls, found -> { "
+        "if (a.playbackControls != controls || controls.activeDialog != menu "
+        "|| menu == null || !menu.isShowing() || DIALOG_GENERATION.get() != openGen) return;"
+        in " ".join(switcher.split())
+    ), "source warmup must update only the current, showing dialog for this open generation"
+    warmup = switcher.split("private static void warmSourcesInBackground(", 1)[1]
+    warmup = warmup.split("\n    }", 1)[0]
+    result_branch = re.search(
+        r"(?ms)^([ \t]*)if \(outcome == SearchCoordinator\.Outcome\.RESULT\) \{\n(.*?)^\1\}",
+        warmup,
     )
+    assert result_branch is not None, "source warmup must handle successful results explicitly"
+    assert (
+        "if (!refreshScheduled[0]) { refreshScheduled[0] = true; a.ui.postDelayed(() -> { "
+        "if (controls.sourceWarmCoordinator != owner[0]) return; refreshScheduled[0] = false; "
+        "WarmListener listener = controls.sourceWarmListener; if (listener != null) listener.accept(true);"
+        in " ".join(result_branch.group(2).split())
+        and warmup.count("refreshScheduled[0] = true;") == 1
+        and warmup.count("listener.accept(true);") == 1
+    ), "only RESULT may schedule a refresh, and pending refreshes must be coalesced"
+    assert (
+        "if (--pending[0] == 0) { owner[0].close(); controls.sourceWarmCoordinator = null; "
+        "WarmListener listener = controls.sourceWarmListener; controls.sourceWarmListener = null; "
+        "if (listener != null) listener.accept(refreshScheduled[0]); }"
+        in " ".join(warmup[result_branch.end():].split())
+    ), "scan completion must clear the scan state and notify the listener with the pending refresh flag"
+    assert (
+        "if (sites.isEmpty()) { controls.sourceWarmListener = null; onResults.accept(false); return; }"
+        in " ".join(warmup.split())
+    ), "an empty scan must notify the listener that no refresh is needed"
 
 
 verify_source_contracts()

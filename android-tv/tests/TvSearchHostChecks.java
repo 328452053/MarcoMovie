@@ -53,9 +53,23 @@ public final class TvSearchHostChecks {
                             owner + ".java");
             String source =
                     new String(java.nio.file.Files.readAllBytes(ownerFile), StandardCharsets.UTF_8);
+            boolean routesThroughSelector = source.contains("TvNativeCheckClient.fetchPage(");
+            if ("CatalogScreen".equals(owner)) {
+                String detailHost =
+                        new String(
+                                java.nio.file.Files.readAllBytes(ownerFile.resolveSibling("TvDetailHost.java")),
+                                StandardCharsets.UTF_8);
+                int methodStart = detailHost.indexOf("static List<Cms.Video> searchCardMatches(");
+                int methodEnd = detailHost.indexOf("\n    }", methodStart);
+                routesThroughSelector =
+                        source.contains("(site, q) -> TvDetailHost.searchCardMatches(a, ctx, site, work, q)")
+                                && methodStart >= 0
+                                && methodEnd > methodStart
+                                && detailHost.substring(methodStart, methodEnd)
+                                        .contains("TvNativeCheckClient.fetchPage(");
+            }
             check(
-                    source.contains("TvNativeCheckClient.fetchPage(")
-                            && !source.contains("eng.search("),
+                    routesThroughSelector && !source.contains("eng.search("),
                     owner + " routes background TV search through the private-process selector");
         }
         check(
