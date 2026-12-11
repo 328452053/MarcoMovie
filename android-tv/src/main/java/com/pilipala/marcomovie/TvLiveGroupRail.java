@@ -54,8 +54,9 @@ final class TvLiveGroupRail extends FrameLayout {
             public void onLayoutCompleted(RecyclerView.State state) {
                 super.onLayoutCompleted(state);
                 if (pendingFocus != RecyclerView.NO_POSITION) {
+                    finishPendingFocus();
                     list.removeCallbacks(finishFocus);
-                    list.post(finishFocus);
+                    if (pendingFocus != RecyclerView.NO_POSITION) list.post(finishFocus);
                 }
             }
         };
@@ -66,6 +67,7 @@ final class TvLiveGroupRail extends FrameLayout {
 
     void submitGroups(List<LiveCatalog.Group> groups, int activeIndex) {
         cancelPending();
+        pendingFocus = RecyclerView.NO_POSITION;
         this.groups = new ArrayList<>(groups);
         active = activeIndex;
         adapter.notifyDataSetChanged();
@@ -96,6 +98,14 @@ final class TvLiveGroupRail extends FrameLayout {
 
     boolean hasGroupFocus() {
         return list.hasFocus();
+    }
+
+    int focusedGroupIndex() {
+        if (pendingFocus != RecyclerView.NO_POSITION) return pendingFocus;
+        View focused = list.findFocus();
+        RecyclerView.ViewHolder holder = focused == null ? null : list.findContainingViewHolder(focused);
+        if (holder == null || holder.getBindingAdapterPosition() == RecyclerView.NO_POSITION) return active;
+        return holder.getBindingAdapterPosition();
     }
 
     private void finishPendingFocus() {
@@ -131,6 +141,19 @@ final class TvLiveGroupRail extends FrameLayout {
         int index = pending;
         pending = RecyclerView.NO_POSITION;
         if (index != RecyclerView.NO_POSITION) listener.onGroup(index, false);
+    }
+
+    private boolean rowKey(View row, int position, int key, KeyEvent event) {
+        int current = pendingFocus != RecyclerView.NO_POSITION ? pendingFocus : position;
+        if (current == RecyclerView.NO_POSITION) return false;
+        if (listener.onKey(row, current, key, event)) return true;
+        if (key != KeyEvent.KEYCODE_DPAD_UP && key != KeyEvent.KEYCODE_DPAD_DOWN) return false;
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
+            int target = current + (key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
+            if (target >= 0 && target < adapter.getItemCount()) focusGroup(target);
+            else if (event.getRepeatCount() == 0) FocusMotion.nudgeBoundary(a, row, key);
+        }
+        return true;
     }
 
     void cancelPending() {
@@ -225,10 +248,8 @@ final class TvLiveGroupRail extends FrameLayout {
                 if (index == groups.size()) listener.onManage();
                 else listener.onGroup(index, true);
             });
-            row.setOnKeyListener((view, keyCode, event) -> {
-                int index = getBindingAdapterPosition();
-                return index != RecyclerView.NO_POSITION && listener.onKey(view, index, keyCode, event);
-            });
+            row.setOnKeyListener((view, keyCode, event) ->
+                    rowKey(view, getBindingAdapterPosition(), keyCode, event));
             style();
         }
 

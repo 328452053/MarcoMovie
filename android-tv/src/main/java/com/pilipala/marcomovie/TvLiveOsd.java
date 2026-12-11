@@ -45,6 +45,7 @@ final class TvLiveOsd extends FrameLayout {
     private boolean buffering;
     private boolean errored;
     private boolean infoArmed;
+    private LinearLayout terminalCard;
 
     TvLiveOsd(MainActivity a, LiveSession session) {
         super(a);
@@ -181,6 +182,13 @@ final class TvLiveOsd extends FrameLayout {
         }
     }
 
+    void guideUpdated() {
+        if (shown == null || !bannerVisible()) return;
+        shown = ChannelVm.of(shown.channel, "", shown.number, Collections.emptySet(),
+                session.epgGuide, System.currentTimeMillis());
+        programme.bind(shown);
+    }
+
     void dispose() {
         clearNumber();
         a.ui.removeCallbacks(hideBanner);
@@ -216,6 +224,7 @@ final class TvLiveOsd extends FrameLayout {
     }
 
     void starting(int index) {
+        clearTerminal();
         buffering = false;
         errored = false;
         resolution = "";
@@ -306,6 +315,61 @@ final class TvLiveOsd extends FrameLayout {
         if (!bannerVisible()) showBanner(session.index, false);
         updateLine();
         scheduleBannerHide();
+    }
+
+    boolean terminalShowing() {
+        return terminalCard != null && terminalCard.getVisibility() == VISIBLE;
+    }
+
+    void showTerminal(String reason) {
+        clearTerminal();
+        dismissBanner();
+        clearNumber();
+        errored = true;
+        connecting = false;
+        buffering = false;
+        terminalCard = a.vertical();
+        terminalCard.setTag("live-terminal-card");
+        terminalCard.setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(20));
+        terminalCard.setBackground(TvLiveStyle.panel(a, TvLiveStyle.BANNER_RADIUS));
+        TextView title = label(TvLiveStyle.T_H1, TvLiveStyle.TEXT, "直播暂时无法播放");
+        title.setTypeface(null, Typeface.BOLD);
+        terminalCard.addView(title, new LinearLayout.LayoutParams(-1, a.dp(40)));
+        TextView detail = label(TvLiveStyle.T_BODY, TvLiveStyle.MUTED, reason);
+        detail.setSingleLine(false);
+        detail.setMaxLines(2);
+        terminalCard.addView(detail, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout buttons = a.row();
+        TvLivePill retry = new TvLivePill(a, "重试", TvLiveGlyphs.Icon.REFRESH, "live-terminal-retry",
+                () -> LiveController.retryLiveChannel(a));
+        TvLivePill next = new TvLivePill(a, "下一台", TvLiveGlyphs.Icon.CHEVRON_RIGHT, "live-terminal-next",
+                () -> LiveController.tuneLive(a, session.step(1), LiveController.AUTO_QUALITY));
+        TvLivePill drawer = new TvLivePill(a, "频道列表", TvLiveGlyphs.Icon.MORE, "live-terminal-drawer",
+                () -> LiveController.chooseLiveChannel(a));
+        TvLivePill[] actions = {retry, next, drawer};
+        for (int i = 0; i < actions.length; i++) {
+            TvLivePill button = actions[i];
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, a.dp(44), 1f);
+            if (i > 0) params.leftMargin = a.dp(TvLiveStyle.GRID);
+            buttons.addView(button, params);
+            button.setNextFocusUpId(button.getId());
+            button.setNextFocusDownId(button.getId());
+            button.setNextFocusLeftId(actions[(i + actions.length - 1) % actions.length].getId());
+            button.setNextFocusRightId(actions[(i + 1) % actions.length].getId());
+        }
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(-1, -2);
+        actionsParams.topMargin = a.dp(20);
+        terminalCard.addView(buttons, actionsParams);
+        addView(terminalCard, new FrameLayout.LayoutParams(Math.min(a.dp(500),
+                a.windowWidth() - a.dp(TvLiveStyle.PAGE_X * 2)), -2, Gravity.CENTER));
+        retry.requestFocus();
+    }
+
+    private void clearTerminal() {
+        if (terminalCard == null) return;
+        removeView(terminalCard);
+        terminalCard = null;
     }
 
     void status(String message) {

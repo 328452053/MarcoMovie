@@ -114,10 +114,12 @@ public final class MainActivity extends Activity {
     CastScreen activeCastScreen;
     SpiderGatewayServer spiderGateway;
     LiveSession liveSession;
+    LiveSession restoredLiveLine;
     TvLiveChannelDrawer preparedLiveDrawer;
     final Runnable tuneLiveNumber = this::commitLiveNumber;
     Runnable pendingLiveStep;
     TvLiveOsd liveOsd;
+    TvLiveWatchdog liveWatchdog;
     int pressedLiveStepKey;
     long lastLiveStepEvent;
     long liveMenuLongDownTime = -1L;
@@ -3216,6 +3218,10 @@ public final class MainActivity extends Activity {
         }
         if (current != null && current.player) {
             if (!miniMode && playbackControls != null) {
+                if (liveOsd != null && liveOsd.terminalShowing()) {
+                    leavePlayback();
+                    return;
+                }
                 if (!prepared && playerChrome != null && playerChrome.terminalError) {
                     leavePlayback();
                     return;

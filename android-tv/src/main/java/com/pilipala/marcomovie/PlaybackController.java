@@ -118,15 +118,28 @@ final class PlaybackController {
     static void resolveWebPage(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Episode ep, String prefix) {
         String address = (prefix == null ? "" : prefix) + ep.url;
+        final boolean timedLive = a.isTvDevice() && a.liveSession != null
+                && "live".equals(s.key) && ep.media != null && ep.media.optBoolean("live");
+        final int ticket = a.generation;
+        final int serial = timedLive ? ++a.playbackResolveSerial : a.playbackResolveSerial;
+        final Runnable timeout = () -> LiveController.failLiveResolve(
+                a, ticket, serial, s, v, ep, "直播网页解析超时");
         if (!Cms.isHttp(address)) {
+            if (timedLive) {
+                LiveController.failLiveResolve(a, ticket, serial, s, v, ep, "解析页面地址不受支持。");
+                return;
+            }
             a.changingMiniEpisode = false;
             clearPlaybackLoading(a);
             failInPlaceSwitch(a, "解析页面地址不受支持。");
             return;
         }
-        final int ticket = a.generation;
-        final int serial = a.playbackResolveSerial;
         try {
+            if (timedLive) {
+                stopWeb(a);
+                ep.media.put("_liveResolveStarted", SystemClock.elapsedRealtime());
+                a.ui.postDelayed(timeout, LiveQualityPolicy.liveStartupTimeout(ep.media));
+            }
             List<Cms.SniffRule> sniffRules =
                     a.config != null ? a.config.rules : java.util.Collections.emptyList();
             List<String> adHosts =
@@ -144,6 +157,7 @@ final class PlaybackController {
                                 public void media(String url, Map<String, String> headers) {
                                     if (ticket != a.generation || serial != a.playbackResolveSerial)
                                         return;
+                                    a.ui.removeCallbacks(timeout);
                                     a.webResolver = null;
                                     clearPlaybackLoading(a);
                                     Cms.Episode resolved = new Cms.Episode();
@@ -151,12 +165,18 @@ final class PlaybackController {
                                     resolved.url = url;
                                     resolved.headers.putAll(headers);
                                     resolved.media = ep.media;
-                                    openPlayer(a, s, v, resolved);
+                                    if (timedLive) LiveController.openLivePlayerScreen(a, s, v, resolved);
+                                    else openPlayer(a, s, v, resolved);
                                 }
 
                                 public void failed(String reason) {
                                     if (ticket == a.generation
                                             && serial == a.playbackResolveSerial) {
+                                        a.ui.removeCallbacks(timeout);
+                                        if (timedLive) {
+                                            LiveController.failLiveResolve(a, ticket, serial, s, v, ep, reason);
+                                            return;
+                                        }
                                         a.changingMiniEpisode = false;
                                         clearPlaybackLoading(a);
                                         stopWeb(a);
@@ -164,11 +184,17 @@ final class PlaybackController {
                                     }
                                 }
                             });
-            if (a.webResolver.view() != null) {
-                a.playbackLoading.addView(a.webResolver.view(), new FrameLayout.LayoutParams(1, 1));
+            ViewGroup host = a.playbackLoading != null ? a.playbackLoading : a.root;
+            if (host != null && a.webResolver.view() != null) {
+                host.addView(a.webResolver.view(), new FrameLayout.LayoutParams(1, 1));
             }
         } catch (Exception error) {
             AppLog.w("PlaybackController", "WebResolver init failed", error);
+            a.ui.removeCallbacks(timeout);
+            if (timedLive) {
+                LiveController.failLiveResolve(a, ticket, serial, s, v, ep, "这台设备无法打开网页播放组件。");
+                return;
+            }
             a.changingMiniEpisode = false;
             clearPlaybackLoading(a);
             failInPlaceSwitch(a, "这台设备无法打开网页播放组件。");
@@ -2906,7 +2932,19 @@ final class PlaybackController {
         a.presentRoot(a.root, false);
         final boolean tvLiveOsd = a.isTvDevice() && a.liveSession != null
                 && "live".equals(s.key) && ep.media.optBoolean("live");
+        if (tvLiveOsd && TvLiveChannelDrawer.isShowing()) a.playbackControls.dialogOpen = true;
         LiveController.attachLiveOsd(a, tvLiveOsd);
+        final TvLiveWatchdog liveWatchdog = tvLiveOsd ? new TvLiveWatchdog(a, ticket, sessionId, s, v, ep) : null;
+        if (liveWatchdog != null) {
+            a.liveWatchdog = liveWatchdog;
+            String resolveFailure = ep.media.optString("_liveResolveFailure", "");
+            if (!resolveFailure.isEmpty()) {
+                liveWatchdog.stop();
+                showLivePlaybackFailure(a, resolveFailure);
+                return;
+            }
+            liveWatchdog.start();
+        }
         if ("live".equals(s.key) && ep.media.optBoolean("live")) {
             a.ui.post(() -> {
                 if (sessionId == a.playbackSessionId) TvLiveChannelDrawer.prepare(a);
@@ -3095,6 +3133,7 @@ final class PlaybackController {
                                             () -> {
                                                 if (ticket != a.generation
                                                         || sessionId != a.playbackSessionId
+                                                        || (liveWatchdog != null && !liveWatchdog.isCurrent())
                                                         || a.isFinishing()) {
                                                     safeReleasePlayer(ready);
                                                     return;
@@ -3219,6 +3258,9 @@ final class PlaybackController {
                                                                 if (tvLiveOsd && a.liveOsd != null && (!buf || a.prepared)) {
                                                                     a.liveOsd.onBuffering(buf);
                                                                 }
+                                                                if (liveWatchdog != null && (!buf || a.prepared)) {
+                                                                    liveWatchdog.buffering(buf);
+                                                                }
                                                             });
                                                     ready.setOnVideoOutputListener(
                                                             new MoviePlayer
@@ -3245,6 +3287,9 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    if (liveWatchdog != null && a.prepared && !hasVideoTrack) {
+                                                                        liveWatchdog.ready();
+                                                                    }
                                                                     outputState
                                                                             .onVideoTrackPresence(
                                                                                     hasVideoTrack,
@@ -3277,6 +3322,7 @@ final class PlaybackController {
                                                                             || a.player != ready
                                                                             || a.isFinishing())
                                                                         return;
+                                                                    if (liveWatchdog != null) liveWatchdog.ready();
                                                                     if (a.playerChrome != null) a.playerChrome.quietStartup = false;
                                                                     TvWatchedEpisodeStill
                                                                             .afterFirstFrame(
@@ -3369,6 +3415,10 @@ final class PlaybackController {
                                                                             configured,
                                                                             SystemClock
                                                                                     .elapsedRealtime());
+                                                                    if (liveWatchdog != null && a.prepared && configured
+                                                                            && surf != null && surf == activeSurface[0]) {
+                                                                        liveWatchdog.ready();
+                                                                    }
                                                                     syncChromeLoadingForOutputState(
                                                                             a,
                                                                             ready,
@@ -3383,6 +3433,7 @@ final class PlaybackController {
                                                                                 != a.playbackSessionId
                                                                         || a.player != ready
                                                                         || a.isFinishing()) return;
+                                                                if (liveWatchdog != null && !liveWatchdog.isCurrent()) return;
                                                                 a.prepared = true;
                                                                 if (tvLiveOsd && a.liveOsd != null) {
                                                                     a.liveOsd.prepared(mp.mediaBadges(),
@@ -3409,6 +3460,11 @@ final class PlaybackController {
                                                                         a.foreground);
                                                                 Boolean knownVideoTrack =
                                                                         mp.hasConfirmedVideoTrack();
+                                                                if (liveWatchdog != null && (Boolean.FALSE.equals(knownVideoTrack)
+                                                                        || mp instanceof MpvPlayer
+                                                                                && isMpvVoConfigured(mp, activeSurface[0]))) {
+                                                                    liveWatchdog.ready();
+                                                                }
                                                                 if (knownVideoTrack != null) {
                                                                     outputState
                                                                             .onVideoTrackPresence(
@@ -3723,6 +3779,10 @@ final class PlaybackController {
                                                                                 != a.playbackSessionId
                                                                         || a.player != ready)
                                                                     return true;
+                                                                if (liveWatchdog != null) {
+                                                                    liveWatchdog.fail(mp.getFailureMessage(what));
+                                                                    return true;
+                                                                }
                                                                 if (a.markerHost != null)
                                                                     a.markerHost.abort();
                                                                 int currentPos =
@@ -4103,7 +4163,7 @@ final class PlaybackController {
                                                                     && !a.isCast()
                                                                     && controls
                                                                             .startsFromBeginning());
-                                                    if ("live".equals(s.key)) {
+                                                    if (liveWatchdog == null && "live".equals(s.key)) {
                                                         JSONArray liveQs =
                                                                 ep.media.optJSONArray("qualities");
                                                         int curQIdx =
@@ -4147,6 +4207,10 @@ final class PlaybackController {
                                             () -> {
                                                 if (ticket == a.generation
                                                         && sessionId == a.playbackSessionId) {
+                                                    if (liveWatchdog != null) {
+                                                        liveWatchdog.fail(a.message(ex));
+                                                        return;
+                                                    }
                                                     clearPendingHistoryMigration(a);
                                                     String failMsg = a.message(ex);
                                                     if (a.playerChrome != null) {
@@ -4349,8 +4413,7 @@ final class PlaybackController {
     }
 
     static void showControls(MainActivity a, boolean visible, boolean progressOnly) {
-        if (visible && LiveController.isTvLivePlayback(a)
-                && (a.playerChrome == null || !a.playerChrome.terminalError)) {
+        if (visible && LiveController.isTvLivePlayback(a)) {
             visible = false;
         }
         if (!visible) finishSeek(a, false);
@@ -4508,6 +4571,10 @@ final class PlaybackController {
         if (a == null || a.playerChrome == null || outputState == null || !a.prepared) return;
         boolean mpvVoOk = isMpvVoConfigured(ready, currentSurface);
         PlaybackOutputState.UiOverlayMode mode = outputState.resolveOverlayMode(mpvVoOk);
+        if (a.liveWatchdog != null && mode == PlaybackOutputState.UiOverlayMode.RECOVERY_STALLED_ERROR) {
+            a.liveWatchdog.fail(STALLED_NO_PICTURE_MESSAGE);
+            return;
+        }
         a.playerChrome.applyOutputOverlayMode(mode, STALLED_NO_PICTURE_MESSAGE);
         if (mode == PlaybackOutputState.UiOverlayMode.RECOVERY_STALLED_ERROR
                 && !a.controlsVisible) {
@@ -4577,6 +4644,10 @@ final class PlaybackController {
         a.prepared = false;
         a.playing = false;
         updatePlaybackScreenOn(a, false);
+        if (a.liveWatchdog != null) {
+            a.liveWatchdog.fail(a.message(error));
+            return;
+        }
         if (failedPlayer instanceof MpvPlayer && !ep.media.optBoolean("_mpvFallback")) {
             try {
                 ep.media.put("_mpvFallback", true);
@@ -4974,22 +5045,40 @@ final class PlaybackController {
 
     static boolean tryAdvanceQualityOrLiveStream(
             MainActivity a, int ticket, Cms.Site s, Cms.Video v, Cms.Episode ep) {
-        if ("live".equals(s.key) && a.prefs != null && ep.url != null && !ep.url.isEmpty()) {
+        boolean tvLive = a.isTvDevice() && "live".equals(s.key) && ep.media.optBoolean("live");
+        JSONArray qualities = ep.media.optJSONArray("qualities");
+        int qIdx = ep.media.optInt("_qualityIdx", 0);
+        JSONObject currentQ = qualities == null ? null : qualities.optJSONObject(qIdx);
+        String failedUrl = currentQ == null ? ep.url : currentQ.optString("url", ep.url);
+        if ("live".equals(s.key) && a.prefs != null && failedUrl != null && !failedUrl.isEmpty()) {
             String failedMetrics =
                     LiveQualityPolicy.recordStreamFailure(
                             a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
-                            ep.url,
+                            failedUrl,
                             System.currentTimeMillis());
             a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, failedMetrics).apply();
         }
-        JSONArray qualities = ep.media.optJSONArray("qualities");
-        int qIdx = ep.media.optInt("_qualityIdx", 0);
-        if (qualities == null || qIdx + 1 >= qualities.length()) return false;
-        JSONObject nextQ = qualities.optJSONObject(qIdx + 1);
+        JSONArray tried = ep.media.optJSONArray("_liveTried");
+        if (tvLive) {
+            if (tried == null) tried = new JSONArray();
+            tried.put(qIdx);
+            try {
+                ep.media.put("_liveTried", tried);
+            } catch (org.json.JSONException ignored) {}
+        }
+        if (qualities == null) return false;
+        int nextIndex = tvLive ? LiveQualityPolicy.nextLiveQuality(ep.media) : qIdx + 1;
+        if (nextIndex < 0 || nextIndex >= qualities.length()) return false;
+        JSONObject nextQ = qualities.optJSONObject(nextIndex);
         String nextUrl = nextQ != null ? nextQ.optString("url", "") : "";
         if (nextUrl.isEmpty()) return false;
         try {
-            ep.media.put("_qualityIdx", qIdx + 1);
+            ep.media.put("_qualityIdx", nextIndex);
+            ep.media.remove("_liveReconnected");
+            ep.media.remove("_livePreferredStart");
+            ep.media.remove("_liveResolveFailure");
+            ep.media.remove("_liveResolveStarted");
+            if (tvLive) ep.media.remove("embySession");
             ep.media.remove("_softwareFallback");
             ep.media.remove("_systemFallback");
             ep.media.remove("_systemErrorFallback");
@@ -4999,10 +5088,23 @@ final class PlaybackController {
         } catch (Exception ignored) {
         }
         applyCandidateHeaders(s, ep, nextQ);
+        if (tvLive && a.liveOsd != null) {
+            a.liveOsd.status("线路 " + (qIdx + 1) + " 无响应，切换至线路 " + (nextIndex + 1));
+            a.liveOsd.starting(a.liveSession.index);
+        }
+        final long owner = a.playbackSessionId;
+        if (tvLive) {
+            a.ui.post(() -> {
+                if (ticket == a.generation && owner == a.playbackSessionId) {
+                    LiveController.openLiveLine(a, s, v, ep, nextUrl);
+                }
+            });
+            return true;
+        }
         if (LiveQualityPolicy.isEmbyLiveUrl(nextUrl)) {
             a.ui.post(
                     () -> {
-                        if (ticket == a.generation) {
+                        if (ticket == a.generation && owner == a.playbackSessionId) {
                             LiveController.playEmbyLiveAsync(a, s, v, ep, nextUrl);
                         }
                     });
@@ -5019,9 +5121,31 @@ final class PlaybackController {
         }
         a.ui.post(
                 () -> {
-                    if (ticket == a.generation) playerPage(a, s, v, ep);
+                    if (ticket == a.generation && owner == a.playbackSessionId) playerPage(a, s, v, ep);
                 });
         return true;
+    }
+
+    static void reconnectTvLiveLine(MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode episode) {
+        JSONArray qualities = episode.media.optJSONArray("qualities");
+        JSONObject line = qualities == null ? null : qualities.optJSONObject(episode.media.optInt("_qualityIdx", 0));
+        String url = line == null ? episode.url : line.optString("url", episode.url);
+        LiveController.openLiveLine(a, site, video, episode, url);
+    }
+
+    static void showLivePlaybackFailure(MainActivity a, String reason) {
+        if (a.liveWatchdog != null) a.liveWatchdog.stop();
+        MoviePlayer failed = a.player;
+        a.player = null;
+        safeReleasePlayer(failed);
+        a.prepared = false;
+        a.playing = false;
+        updatePlaybackScreenOn(a, false);
+        stopEmbySession(a);
+        clearPendingHistoryMigration(a);
+        showControls(a, false);
+        if (a.playStatus != null) a.playStatus.setText(reason);
+        if (a.liveOsd != null) a.liveOsd.showTerminal(reason);
     }
 
     static void applyCandidateHeaders(Cms.Site s, Cms.Episode ep, JSONObject qObj) {
@@ -5244,6 +5368,10 @@ final class PlaybackController {
 
     static void releasePlayer(MainActivity a, boolean preserveDanmuScope) {
         a.playbackSessionId++;
+        if (a.liveWatchdog != null) {
+            a.liveWatchdog.stop();
+            a.liveWatchdog = null;
+        }
         a.playbackOutputState = null;
         if (!preserveDanmuScope) {
             DanmuOwnership.GLOBAL.clearActiveScope();
@@ -5307,6 +5435,7 @@ final class PlaybackController {
                 || !a.current.player
                 || a.miniMode
                 || (a.playbackControls != null && a.playbackControls.dialogOpen)) return false;
+        if (a.liveOsd != null && a.liveOsd.terminalShowing()) return false;
         if (a.playbackControls != null && a.playbackControls.isFirstPlayGuideShowing()) {
             return a.playbackControls.handleFirstPlayGuideKey(event);
         }

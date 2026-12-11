@@ -100,13 +100,15 @@ public final class LiveQualityPolicy {
     static List<QualityLine> qualityLines(
             List<LiveCatalog.Stream> streams, String udpxy, UrlRewriter rewriter) {
         List<QualityLine> lines = new ArrayList<>();
+        List<QualityLine> webLines = new ArrayList<>();
         for (LiveCatalog.Stream stream : streams) {
             String effective = rewriteMulticastUrl(stream.url, udpxy);
             if (effective.isEmpty() || isMulticastUrl(effective)) continue;
             String url = isEmbyLiveUrl(effective) ? effective : rewriter.rewrite(effective);
             if (isDirectQualityUrl(url)) lines.add(new QualityLine(stream, url));
+            else if (isWebLiveUrl(url)) webLines.add(new QualityLine(stream, url));
         }
-        return lines;
+        return lines.isEmpty() ? webLines : lines;
     }
 
     static boolean isDirectQualityUrl(String url) {
@@ -116,6 +118,10 @@ public final class LiveQualityPolicy {
         return lower.startsWith("http://") || lower.startsWith("https://")
                 || lower.startsWith("rtsp://") || lower.startsWith("rtsps://")
                 || lower.startsWith("udp://") || lower.startsWith("rtp://");
+    }
+
+    static boolean isWebLiveUrl(String url) {
+        return url != null && url.regionMatches(true, 0, "webview://", 0, 10);
     }
 
     static int qualityIndex(List<QualityLine> lines, int requested, LiveCatalog.Stream preferred) {
@@ -132,6 +138,41 @@ public final class LiveQualityPolicy {
                 : Math.max(0, Math.min(count - 1, media.optInt("_qualityIdx", 0)));
     }
 
+    static int nextUntriedQuality(org.json.JSONArray lines, int current, org.json.JSONArray tried) {
+        if (lines == null || lines.length() < 2) return -1;
+        for (int offset = 1; offset < lines.length(); offset++) {
+            int candidate = (current + offset) % lines.length();
+            org.json.JSONObject line = lines.optJSONObject(candidate);
+            if (line == null || line.optString("url", "").isEmpty()) continue;
+            boolean used = false;
+            if (tried != null) {
+                for (int i = 0; i < tried.length(); i++) {
+                    if (tried.optInt(i, -1) == candidate) {
+                        used = true;
+                        break;
+                    }
+                }
+            }
+            if (!used) return candidate;
+        }
+        return -1;
+    }
+
+    static int nextLiveQuality(org.json.JSONObject media) {
+        org.json.JSONArray lines = media.optJSONArray("qualities");
+        int current = checkedQualityIndex(media, lines == null ? 0 : lines.length());
+        org.json.JSONArray tried = media.optJSONArray("_liveTried");
+        if (current < 0) return -1;
+        if (media.optBoolean("_livePreferredStart") && current > 0) {
+            return nextUntriedQuality(lines, lines.length() - 1, new org.json.JSONArray().put(current));
+        }
+        return nextUntriedQuality(lines, current, tried);
+    }
+
+    static long liveStartupTimeout(org.json.JSONObject media) {
+        return nextLiveQuality(media) < 0 ? 15_000L : 7_500L;
+    }
+
     public static final class CustomLiveSource {
         public final String name;
         public final String url;
@@ -145,10 +186,16 @@ public final class LiveQualityPolicy {
     public static final class NamedCatalog {
         public final String sourceName;
         public final LiveCatalog.Catalog catalog;
+        final Map<String, String> sourceHeaders;
 
         public NamedCatalog(String sourceName, LiveCatalog.Catalog catalog) {
+            this(sourceName, catalog, Collections.emptyMap());
+        }
+
+        NamedCatalog(String sourceName, LiveCatalog.Catalog catalog, Map<String, String> sourceHeaders) {
             this.sourceName = sourceName == null ? "" : sourceName.trim();
             this.catalog = catalog;
+            this.sourceHeaders = sourceHeaders;
         }
     }
 
@@ -720,9 +767,12 @@ public final class LiveQualityPolicy {
         if (inputs != null) {
             for (NamedCatalog named : inputs) {
                 if (named == null || named.catalog == null) continue;
-                if (!merged.options.containsKey("x-tvg-url")
-                        && named.catalog.options.containsKey("x-tvg-url")) {
-                    merged.options.put("x-tvg-url", named.catalog.options.get("x-tvg-url"));
+                if (!merged.options.containsKey("x-tvg-url")) {
+                    String epgUrl = LiveCatalog.declaredEpgUrl(named.catalog);
+                    if (!epgUrl.isEmpty()) {
+                        merged.options.put("x-tvg-url", epgUrl);
+                        merged.epgHeaders.putAll(named.sourceHeaders);
+                    }
                 }
                 for (LiveCatalog.Group srcGroup : named.catalog.groups) {
                     for (LiveCatalog.Channel srcCh : srcGroup.channels) {

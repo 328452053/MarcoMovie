@@ -14,7 +14,11 @@ final class LiveSession {
     final LiveCatalog.Catalog catalog;
     final List<LiveCatalog.Group> groups = new ArrayList<>();
     final List<LiveCatalog.Channel> channels = new ArrayList<>();
+    List<LiveCatalog.Group> displayGroups = Collections.emptyList();
     volatile LiveEpgService.Guide epgGuide;
+    final List<Runnable> epgListeners = new ArrayList<>();
+    boolean epgLoading;
+    long epgCheckedAt;
     int index = -1;
     private LiveCatalog.Channel pendingStep;
     String digits = "";
@@ -139,6 +143,12 @@ final class LiveSession {
             Set<String> blockedGroups,
             String searchQuery,
             Map<String, List<String>> groupOrders) {
+        return buildDisplayGroups(raw, favorites, blockedGroups, searchQuery, groupOrders, null);
+    }
+
+    static List<LiveCatalog.Group> buildDisplayGroups(
+            LiveCatalog.Catalog raw, Set<String> favorites, Set<String> blockedGroups,
+            String searchQuery, Map<String, List<String>> groupOrders, LiveEpgService.Guide guide) {
         List<LiveCatalog.Group> out = new ArrayList<LiveCatalog.Group>();
         if (raw == null || raw.groups == null || raw.groups.isEmpty()) return out;
         String q = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
@@ -152,13 +162,16 @@ final class LiveSession {
             LiveCatalog.Group searchGroup = new LiveCatalog.Group();
             searchGroup.name = SEARCH_GROUP_NAME;
             Set<String> seen = new LinkedHashSet<String>();
+            long now = System.currentTimeMillis();
             for (LiveCatalog.Group g : raw.groups) {
                 if (g == null || g.channels == null) continue;
                 String gName = g.name == null ? "" : g.name.trim();
                 if (!gName.isEmpty() && blockedSet.contains(gName)) continue;
                 for (LiveCatalog.Channel ch : g.channels) {
                     if (ch == null || ch.name == null) continue;
-                    String epg = ch.options.get("epg");
+                    LiveEpgService.Program programme = guide == null ? null
+                            : guide.currentProgram(ch.id, ch.options.get("tvg-name"), ch.name, now);
+                    String epg = programme == null ? ch.options.get("epg") : programme.title;
                     boolean matchName = ch.name.toLowerCase(Locale.ROOT).contains(q);
                     boolean matchEpg = epg != null && epg.toLowerCase(Locale.ROOT).contains(q);
                     if (matchName || matchEpg) {
@@ -231,11 +244,9 @@ final class LiveSession {
             Map<String, List<String>> groupOrders) {
         groups.clear();
         channels.clear();
-        if (catalog == null || catalog.groups == null) return;
-        List<LiveCatalog.Group> display =
-                buildDisplayGroups(catalog, favorites, blockedGroups, "", groupOrders);
+        displayGroups = buildDisplayGroups(catalog, favorites, blockedGroups, "", groupOrders);
         IdentityHashMap<LiveCatalog.Channel, Boolean> seen = new IdentityHashMap<>();
-        for (LiveCatalog.Group g : display) {
+        for (LiveCatalog.Group g : displayGroups) {
             if (g == null || g.channels == null) continue;
             LiveCatalog.Group playable = new LiveCatalog.Group();
             playable.name = g.name;

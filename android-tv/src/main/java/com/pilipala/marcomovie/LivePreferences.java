@@ -344,6 +344,12 @@ final class LivePreferences {
                 raw, favorites, blockedGroups, searchQuery, groupOrders);
     }
 
+    static List<LiveCatalog.Group> buildDisplayGroups(
+            LiveCatalog.Catalog raw, Set<String> favorites, Set<String> blockedGroups,
+            String searchQuery, Map<String, List<String>> groupOrders, LiveEpgService.Guide guide) {
+        return LiveSession.buildDisplayGroups(raw, favorites, blockedGroups, searchQuery, groupOrders, guide);
+    }
+
     static LiveSession openSession(
             MainActivity a, LiveCatalog.Source source, LiveCatalog.Catalog catalog) {
         return new LiveSession(

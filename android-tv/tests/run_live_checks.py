@@ -52,10 +52,11 @@ try:
         [str(JDK / 'bin' / ('javac.exe' if os.name == 'nt' else 'javac')),
          '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-Xlint:-options',
          '-cp', str(out) + os.pathsep + str(jar), '-d', str(out),
-         str(src / 'LiveSession.java'), str(src / 'ChannelVm.java'),
-         str(ROOT / 'android-tv/tests/ChannelVmChecks.java')],
+         str(src / 'LiveSession.java'), str(src / 'ChannelVm.java'), str(src / 'LiveLineMemory.java'),
+         str(ROOT / 'android-tv/tests/ChannelVmChecks.java'),
+         str(ROOT / 'android-tv/tests/LiveReliabilityChecks.java')],
         check=True,
     )
-    for name,extra in [('LiveNetworkChecks',[f'http://127.0.0.1:{server.server_port}/']),('PrivacyPinChecks',[]),('ChannelVmChecks',[])]:
+    for name,extra in [('LiveNetworkChecks',[f'http://127.0.0.1:{server.server_port}/']),('PrivacyPinChecks',[]),('ChannelVmChecks',[]),('LiveReliabilityChecks',[])]:
         subprocess.run([str(JDK/'bin'/('java.exe' if os.name=='nt' else 'java')),'-Dfile.encoding=UTF-8','-cp',str(out)+os.pathsep+str(jar),'com.pilipala.marcomovie.'+name,*extra],check=True)
 finally:server.shutdown()

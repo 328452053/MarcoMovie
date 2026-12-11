@@ -31,6 +31,7 @@ final class TvLiveEpgDialog {
     private final RecyclerView list;
     private final LinearLayoutManager layout;
     private final TextView empty;
+    private final TextView warning;
     private final int today;
     private final HorizontalScrollView dateScroll;
     private final TvLivePill[] tabs;
@@ -104,6 +105,9 @@ final class TvLiveEpgDialog {
                     new LinearLayout.LayoutParams(a.dp(136), a.dp(38)));
         }
         panel.addView(dates, new LinearLayout.LayoutParams(-1, a.dp(54)));
+        warning = text("节目单过大，已截断", TvLiveStyle.T_SUB, TvLiveStyle.LIVE);
+        warning.setVisibility(View.GONE);
+        panel.addView(warning, new LinearLayout.LayoutParams(-1, a.dp(26)));
 
         empty = text("", TvLiveStyle.T_BODY, TvLiveStyle.MUTED);
         empty.setGravity(Gravity.CENTER);
@@ -155,6 +159,7 @@ final class TvLiveEpgDialog {
 
     private void bind(boolean loading, boolean moveFocus) {
         LiveEpgService.Guide guide = session.epgGuide;
+        warning.setVisibility(guide != null && guide.truncated() ? View.VISIBLE : View.GONE);
         programmes = guide == null ? Collections.emptyList()
                 : guide.programsFor(channel.id, channel.options.get("tvg-name"), channel.name);
         String inline = channel.options.get("epg");
