@@ -438,6 +438,9 @@ public final class R6NavLiveChecks {
         a.miniMode = false;
         a.controlsVisible = false;
         a.liveSession = new LiveSession(src, sampleCatalog());
+        // Unsafe allocation skips the production handler and step-state initializers.
+        setField(a, "ui", new android.os.Handler());
+        setField(a, "liveStepInput", new TvLiveInputPolicy.Step());
 
         PlaybackControls controls = alloc(PlaybackControls.class);
         Cms.Site liveSite = new Cms.Site();

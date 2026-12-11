@@ -42,7 +42,7 @@ final class TvLiveOsd extends FrameLayout {
     private String shownLogo = "";
     private String resolution = "";
     private boolean connecting;
-    private boolean buffering;
+    private final TvLiveInputPolicy.Buffering buffering = new TvLiveInputPolicy.Buffering();
     private boolean errored;
     private boolean infoArmed;
     private LinearLayout terminalCard;
@@ -133,7 +133,9 @@ final class TvLiveOsd extends FrameLayout {
         banner.setVisibility(GONE);
 
         numberInput = new TvLiveNumberInput(a, (owner, index) -> {
-            if (owner == a.liveSession && LiveController.isTvLivePlayback(a)) {
+            if (TvLiveInputPolicy.acceptsNumber(owner == a.liveSession, LiveController.isTvLivePlayback(a),
+                    a.playbackControls != null && a.playbackControls.dialogOpen,
+                    TvLiveChannelDrawer.isShowing())) {
                 LiveController.cancelLiveStep(a);
                 LiveController.tuneLive(a, index, LiveController.AUTO_QUALITY);
             }
@@ -211,6 +213,10 @@ final class TvLiveOsd extends FrameLayout {
         return banner.getVisibility() == VISIBLE;
     }
 
+    boolean hidesBannerOnBack() {
+        return TvLiveInputPolicy.hidesBannerOnBack(bannerVisible(), connecting, buffering.active());
+    }
+
     boolean openInfo() {
         boolean open = infoArmed && bannerVisible();
         infoArmed = !open;
@@ -225,7 +231,7 @@ final class TvLiveOsd extends FrameLayout {
 
     void starting(int index) {
         clearTerminal();
-        buffering = false;
+        buffering.reset();
         errored = false;
         resolution = "";
         infoArmed = false;
@@ -301,12 +307,12 @@ final class TvLiveOsd extends FrameLayout {
     }
 
     void onBuffering(boolean active) {
-        if (buffering == active) return;
-        buffering = active;
-        if (active && !connecting) {
-            showBanner(session.index, false);
+        boolean recovered = buffering.active() && !active;
+        TvLiveInputPolicy.Buffering.Notice notice = buffering.update(active, connecting);
+        if (notice != TvLiveInputPolicy.Buffering.Notice.NONE) {
+            if (notice == TvLiveInputPolicy.Buffering.Notice.BANNER) showBanner(session.index, false);
             status("正在缓冲…");
-        } else if (!active) scheduleBannerHide();
+        } else if (recovered) scheduleBannerHide();
     }
 
     void onError() {
@@ -327,7 +333,7 @@ final class TvLiveOsd extends FrameLayout {
         clearNumber();
         errored = true;
         connecting = false;
-        buffering = false;
+        buffering.reset();
         terminalCard = a.vertical();
         terminalCard.setTag("live-terminal-card");
         terminalCard.setPadding(a.dp(24), a.dp(20), a.dp(24), a.dp(20));
@@ -398,11 +404,11 @@ final class TvLiveOsd extends FrameLayout {
 
     private void scheduleBannerHide() {
         a.ui.removeCallbacks(hideBanner);
-        if (!connecting && !buffering && !errored) a.ui.postDelayed(hideBanner, BANNER_TIMEOUT_MS);
+        if (!connecting && !buffering.active() && !errored) a.ui.postDelayed(hideBanner, BANNER_TIMEOUT_MS);
     }
 
     private void hideBannerIfReady() {
-        if (!connecting && !buffering && !errored) dismissBanner();
+        if (!connecting && !buffering.active() && !errored) dismissBanner();
     }
 
     private void fadeOut(View view) {

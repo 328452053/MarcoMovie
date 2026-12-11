@@ -944,8 +944,6 @@ final class LiveController {
     }
 
     static final String TV_LIVE_PLAY_STATUS = "正在直播 · ↑↓ 换台 · OK 频道列表 · → 线路与设置";
-    private static final long STEP_SETTLE_MS = 400L;
-    private static final long STEP_REPEAT_MS = 120L;
 
     static boolean isTvLivePlayback(MainActivity a) {
         return a.liveOsd != null && a.isTvDevice() && isLive(a) && a.liveOsd.owns(a.liveSession);
@@ -968,7 +966,7 @@ final class LiveController {
         LiveSession session = a.liveSession;
         if (session == null || !session.queueStep(direction)) return false;
         if (isTvLivePlayback(a)) a.liveOsd.showBanner(session.peekQueuedTarget(), true);
-        scheduleLiveStep(a, session, isTvLivePlayback(a) ? STEP_SETTLE_MS : 240L);
+        scheduleLiveStep(a, session, isTvLivePlayback(a) ? TvLiveInputPolicy.STEP_SETTLE_MS : 240L);
         return true;
     }
 
@@ -977,6 +975,7 @@ final class LiveController {
         MainActivity.Screen screen = a.current;
         a.pendingLiveStep = () -> {
             a.pendingLiveStep = null;
+            a.liveStepInput.reset();
             int target = session.takeQueuedStep();
             if (a.liveSession != session || a.current != screen || a.isFinishing()
                     || a.isDestroyed() || !isLive(a) || a.playbackControls.dialogOpen
@@ -994,7 +993,7 @@ final class LiveController {
 
     static void cancelLiveStep(MainActivity a) {
         removeLiveStepCallback(a);
-        a.pressedLiveStepKey = 0;
+        a.liveStepInput.reset();
         if (a.liveSession != null) a.liveSession.takeQueuedStep();
     }
 
@@ -1020,6 +1019,7 @@ final class LiveController {
 
     static void chooseLiveChannel(MainActivity a) {
         if (a == null || a.liveSession == null) return;
+        clearLiveNumber(a);
         cancelLiveStep(a);
         if (a.isTvDevice()) {
             if (a.liveOsd != null) a.liveOsd.dismissBanner();
@@ -1071,6 +1071,7 @@ final class LiveController {
             if (a != null) a.toast("当前没有可查询节目单的直播频道");
             return;
         }
+        clearLiveNumber(a);
         cancelLiveStep(a);
         if (a.liveOsd != null) a.liveOsd.dismissBanner();
         TvLiveEpgDialog.show(a, session, session.channels.get(session.index), true);
@@ -1126,12 +1127,14 @@ final class LiveController {
         }
         if (a.root != null) {
             View old = a.root.findViewWithTag("live-number");
-            if (old != null) a.root.removeView(old);
+            if (old instanceof TvLiveNumberInput) ((TvLiveNumberInput) old).clear();
+            else if (old != null) a.root.removeView(old);
         }
     }
 
     static void commitLiveNumber(MainActivity a) {
-        if (!isLive(a) || a.liveSession == null) {
+        if (!TvLiveInputPolicy.acceptsNumber(a.liveSession != null, isLive(a),
+                a.playbackControls != null && a.playbackControls.dialogOpen, TvLiveChannelDrawer.isShowing())) {
             clearLiveNumber(a);
             return;
         }
@@ -1292,7 +1295,7 @@ final class LiveController {
             }
             return true;
         }
-        if (key == KeyEvent.KEYCODE_BACK && a.liveOsd.bannerVisible()) {
+        if (key == KeyEvent.KEYCODE_BACK && a.liveOsd.hidesBannerOnBack()) {
             if (!down && !event.isCanceled()) {
                 cancelLiveStep(a);
                 a.liveOsd.dismissBanner();
@@ -1306,9 +1309,8 @@ final class LiveController {
         LiveSession session = a.liveSession;
         int key = event.getKeyCode();
         if (event.getAction() == KeyEvent.ACTION_UP) {
-            if (a.pressedLiveStepKey != key) return;
-            a.pressedLiveStepKey = 0;
-            if (!event.isCanceled()) scheduleLiveStep(a, session, STEP_SETTLE_MS);
+            if (!a.liveStepInput.release(key)) return;
+            if (!event.isCanceled()) scheduleLiveStep(a, session, TvLiveInputPolicy.STEP_SETTLE_MS);
             else {
                 cancelLiveStep(a);
                 a.liveOsd.showBanner(session.index, !a.prepared);
@@ -1317,16 +1319,15 @@ final class LiveController {
         }
         if (event.getAction() != KeyEvent.ACTION_DOWN) return;
         boolean first = event.getRepeatCount() == 0;
-        if (!first && (a.pressedLiveStepKey != key
-                || event.getEventTime() - a.lastLiveStepEvent < STEP_REPEAT_MS)) return;
-        removeLiveStepCallback(a);
+        long timeout = a.liveStepInput.press(key, !first, event.getEventTime());
+        if (timeout == 0L) return;
         if (first) clearLiveNumber(a);
-        a.pressedLiveStepKey = key;
-        a.lastLiveStepEvent = event.getEventTime();
         if (session.queueStep(direction)) a.liveOsd.showBanner(session.peekQueuedTarget(), true);
+        scheduleLiveStep(a, session, timeout);
     }
 
     private static void openLiveTools(MainActivity a) {
+        clearLiveNumber(a);
         cancelLiveStep(a);
         a.liveOsd.dismissBanner();
         TvLiveQuickPanel.show(a);

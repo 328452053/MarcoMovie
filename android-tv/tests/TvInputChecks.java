@@ -280,6 +280,52 @@ public final class TvInputChecks {
         live.digit(1);
         check(live.selectedNumber() == 0, "fresh number after maximum digits");
         check(!live.digit(10), "non digit rejected");
+        testTvPlaybackInput();
         System.out.println("OK " + checks + " phone configuration and live input checks");
+    }
+
+    private static void testTvPlaybackInput() {
+        TvLiveInputPolicy.Digits osd = new TvLiveInputPolicy.Digits();
+        TvLiveInputPolicy.Digits drawer = new TvLiveInputPolicy.Digits();
+        osd.append(1, 120);
+        drawer.append(2, 120);
+        check(drawer.index(120) == 1 && osd.index(120) == 0, "drawer and OSD do not share digits");
+        osd.clear();
+        check(osd.index(120) == -1 && drawer.index(120) == 1, "clearing OSD leaves drawer digits alone");
+        check(TvLiveInputPolicy.acceptsNumber(true, true, false, false), "active playback can tune a number");
+        check(!TvLiveInputPolicy.acceptsNumber(true, true, true, false)
+                && !TvLiveInputPolicy.acceptsNumber(true, true, false, true)
+                && !TvLiveInputPolicy.acceptsNumber(false, true, false, false),
+                "late number commit cannot tune through a modal, drawer or changed session");
+        check(!TvLiveInputPolicy.modalOwnsPress(1050, 500)
+                && TvLiveInputPolicy.modalOwnsPress(1050, 1100),
+                "releasing the opening press stays in the panel but a fresh press can dismiss");
+
+        TvLiveInputPolicy.Step step = new TvLiveInputPolicy.Step();
+        check(step.press(20, false, 1000) == 1500, "a press schedules fallback even without an up event");
+        check(step.press(20, true, 1119) == 0 && step.press(20, true, 1120) == 1500,
+                "filtered repeats preserve the fallback and accepted repeats renew it");
+        check(!step.release(19) && step.release(20) && TvLiveInputPolicy.STEP_SETTLE_MS == 400,
+                "matching release replaces the fallback with regular settling");
+        step.press(20, false, 3000);
+        step.reset();
+        check(!step.release(20) && step.press(20, true, 4600) == 0, "timeout ignores a late repeat or release");
+        check(TvLiveInputPolicy.hidesBannerOnBack(true, false, false)
+                && !TvLiveInputPolicy.hidesBannerOnBack(true, true, false)
+                && !TvLiveInputPolicy.hidesBannerOnBack(true, false, true),
+                "BACK during connecting or buffering can exit instead of dismissing the banner");
+
+        TvLiveInputPolicy.Buffering buffering = new TvLiveInputPolicy.Buffering();
+        check(buffering.update(true, true) == TvLiveInputPolicy.Buffering.Notice.NONE,
+                "initial connecting is not a buffering incident");
+        buffering.update(false, false);
+        check(buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.CHIP
+                && buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.NONE,
+                "first buffering incident only shows its chip and duplicate notifications are ignored");
+        buffering.update(false, false);
+        check(buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.BANNER,
+                "a second separate buffering incident opens the banner");
+        buffering.reset();
+        check(buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.CHIP, "tuning resets buffering incidents");
     }
 }

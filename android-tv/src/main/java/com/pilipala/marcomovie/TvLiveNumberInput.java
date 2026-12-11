@@ -18,6 +18,7 @@ final class TvLiveNumberInput extends LinearLayout {
     private final Tune tune;
     private final TextView digits;
     private final TextView resolved;
+    private final TvLiveInputPolicy.Digits entry = new TvLiveInputPolicy.Digits();
     private final Runnable commit = this::commit;
     private final Runnable hide = this::clear;
     private LiveSession session;
@@ -65,12 +66,12 @@ final class TvLiveNumberInput extends LinearLayout {
         if (digit >= 0) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                 session = target;
-                target.digit(digit);
-                int index = target.selectedNumber();
+                entry.append(digit, target.channels.size());
+                int index = entry.index(target.channels.size());
                 setVisibility(VISIBLE);
-                digits.setText(target.digits);
+                digits.setText(entry.value());
                 digits.setTextColor(TvLiveStyle.TEXT);
-                resolved.setText(index < 0 ? "无此频道" : target.digits + " · " + target.channels.get(index).name);
+                resolved.setText(index < 0 ? "无此频道" : entry.value() + " · " + target.channels.get(index).name);
                 resolved.setTextColor(TvLiveStyle.MUTED);
                 a.ui.removeCallbacks(hide);
                 a.ui.removeCallbacks(commit);
@@ -88,16 +89,16 @@ final class TvLiveNumberInput extends LinearLayout {
     }
 
     private void commit() {
-        if (session == null || session.digits.isEmpty()) return;
+        if (session == null || entry.value().isEmpty()) return;
         LiveSession target = session;
-        int index = target.selectedNumber();
+        int index = entry.index(target.channels.size());
         if (index >= 0) {
             clear();
             tune.select(target, index);
             return;
         }
         a.ui.removeCallbacks(commit);
-        target.clear();
+        entry.clear();
         session = null;
         digits.setTextColor(TvLiveStyle.LIVE);
         resolved.setTextColor(TvLiveStyle.LIVE);
@@ -108,7 +109,7 @@ final class TvLiveNumberInput extends LinearLayout {
     void clear() {
         a.ui.removeCallbacks(commit);
         a.ui.removeCallbacks(hide);
-        if (session != null) session.clear();
+        entry.clear();
         session = null;
         setVisibility(GONE);
         setTranslationX(0f);

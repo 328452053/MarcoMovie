@@ -120,8 +120,7 @@ public final class MainActivity extends Activity {
     Runnable pendingLiveStep;
     TvLiveOsd liveOsd;
     TvLiveWatchdog liveWatchdog;
-    int pressedLiveStepKey;
-    long lastLiveStepEvent;
+    final TvLiveInputPolicy.Step liveStepInput = new TvLiveInputPolicy.Step();
     long liveMenuLongDownTime = -1L;
     LocalProxy localProxy;
     WebResolver webResolver;
