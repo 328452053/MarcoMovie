@@ -6466,6 +6466,10 @@ final class PlaybackControls {
     }
 
     void more(int initialFocusActionIndex) {
+        if (LiveController.isTvLivePlayback(a)) {
+            moreLiveSettings(initialFocusActionIndex, () -> TvLiveQuickPanel.show(a));
+            return;
+        }
         if ("live".equals(site.key)) {
             final String clockKey =
                     a.isTvDevice() ? Prefs.TV_PLAYER_TOP_RIGHT_HUD : Prefs.PLAYER_ALWAYS_SHOW_CLOCK;
@@ -6753,6 +6757,41 @@ final class PlaybackControls {
                 "",
                 true,
                 null);
+    }
+
+    void moreLiveSettings(int selected, Runnable onCancelBack) {
+        choose("更多播放设置", new String[] {"画面比例", "画面色彩", "解码方式", "音轨", "字幕"},
+                selected, index -> {
+                    Runnable again = () -> moreLiveSettings(index, onCancelBack);
+                    switch (index) {
+                        case 0: aspect(again); break;
+                        case 1: pictureEffect(again); break;
+                        case 2: decoder(again); break;
+                        case 3: liveTrackMenu(1, again); break;
+                        case 4: liveTrackMenu(3, again); break;
+                        default: break;
+                    }
+                }, onCancelBack);
+    }
+
+    private void liveTrackMenu(int type, Runnable onCancelBack) {
+        boolean audio = type == 1;
+        List<String> raw = a.player != null && a.prepared
+                ? a.player.trackLabels(type) : Collections.emptyList();
+        String[] options = new String[raw.size() + 1];
+        options[0] = audio ? "自动选择默认音轨" : "关闭字幕";
+        int active = 0;
+        for (int i = 0; i < raw.size(); i++) {
+            String track = raw.get(i);
+            if (track == null) track = "";
+            if (track.startsWith("✓")) active = i + 1;
+            options[i + 1] = track.replaceFirst("^✓\\s*", "");
+        }
+        choose(audio ? "音轨" : "字幕", options, active, index -> {
+            if (a.player == null || !a.prepared) return;
+            if (audio) selectAndRememberAudio(index - 1, index == 0 ? null : options[index]);
+            else selectAndRememberSubtitle(index == 0 ? -2 : index - 1, index == 0 ? null : options[index]);
+        }, onCancelBack);
     }
 
     void updateLabels() {

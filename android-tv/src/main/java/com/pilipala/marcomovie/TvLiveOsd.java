@@ -134,7 +134,7 @@ final class TvLiveOsd extends FrameLayout {
         numberInput = new TvLiveNumberInput(a, (owner, index) -> {
             if (owner == a.liveSession && LiveController.isTvLivePlayback(a)) {
                 LiveController.cancelLiveStep(a);
-                LiveController.tuneLive(a, index, 0);
+                LiveController.tuneLive(a, index, LiveController.AUTO_QUALITY);
             }
         });
         addView(numberInput, numberInput.overlayParams());

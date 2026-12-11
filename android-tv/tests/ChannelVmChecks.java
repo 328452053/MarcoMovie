@@ -6,7 +6,8 @@ import java.util.List;
 import java.util.Set;
 
 public final class ChannelVmChecks {
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
+        filteredQualityIndex();
         LiveCatalog.Channel first = channel("新闻台", "news", 3);
         LiveCatalog.Channel second = channel("新闻台", "news-hd", 1);
         first.logo = " http://127.0.0.1/logo.png ";
@@ -57,7 +58,28 @@ public final class ChannelVmChecks {
                         && ChannelVm.computeProgress(base, base + 100, base + 500) == 1000
                         && ChannelVm.computeProgress(base, base, base + 100) == 0,
                 "progress clamps both ends and handles invalid durations");
-        System.out.println("PASS 12 ChannelVm snapshot checks");
+        System.out.println("PASS 12 ChannelVm snapshot checks and 4 live line selection checks");
+    }
+
+    private static void filteredQualityIndex() throws Exception {
+        LiveCatalog.Channel channel = channel("测试台", "test", 4);
+        channel.streams.get(0).url = "rtp://239.0.0.1:1234";
+        channel.streams.get(1).url = "http://127.0.0.1/one.m3u8";
+        channel.streams.get(2).url = "webview://http://127.0.0.1/watch";
+        channel.streams.get(3).url = "http://127.0.0.1/two.m3u8";
+        List<LiveQualityPolicy.QualityLine> qualities =
+                LiveQualityPolicy.qualityLines(channel.streams, "", url -> url);
+        check(qualities.size() == 2, "only direct lines participate in the checked quality list");
+        int requested = LiveQualityPolicy.qualityIndex(qualities, 1, channel.streams.get(0));
+        check(qualities.get(requested).stream == channel.streams.get(3),
+                "choosing filtered index one plays raw line three");
+        int active = LiveQualityPolicy.qualityIndex(qualities, -1, qualities.get(requested).stream);
+        org.json.JSONObject media = new org.json.JSONObject().put("_qualityIdx", active);
+        check(media.getInt("_qualityIdx") == 1
+                        && LiveQualityPolicy.checkedQualityIndex(media, qualities.size()) == requested,
+                "the persisted quality index and checked item use the same filtered position");
+        check(LiveQualityPolicy.qualityLines(channel.streams, "http://127.0.0.1:4022", url -> url).size() == 3,
+                "configured udpxy makes multicast a selectable direct line");
     }
 
     private static LiveCatalog.Channel channel(String name, String id, int lines) {

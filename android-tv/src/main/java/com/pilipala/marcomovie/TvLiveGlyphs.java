@@ -7,7 +7,10 @@ import android.view.View;
 
 /** TV-safe icons drawn on a 24 by 24 grid. */
 final class TvLiveGlyphs extends View {
-    enum Icon { STAR, STAR_OUTLINE, PLAY, SIGNAL, HISTORY, REORDER, SEARCH, MORE, QR, REFRESH, CHEVRON_DOWN }
+    enum Icon {
+        STAR, STAR_OUTLINE, PLAY, SIGNAL, HISTORY, REORDER, SEARCH, MORE, QR, REFRESH,
+        CHEVRON_DOWN, CHEVRON_RIGHT, CHECK
+    }
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -105,6 +108,16 @@ final class TvLiveGlyphs extends View {
                 path.moveTo(5, 9);
                 path.lineTo(12, 16);
                 path.lineTo(19, 9);
+                break;
+            case CHEVRON_RIGHT:
+                path.moveTo(9, 5);
+                path.lineTo(16, 12);
+                path.lineTo(9, 19);
+                break;
+            case CHECK:
+                path.moveTo(5, 12);
+                path.lineTo(10, 17);
+                path.lineTo(19, 7);
                 break;
         }
         invalidate();

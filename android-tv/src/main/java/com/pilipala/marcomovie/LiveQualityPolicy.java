@@ -83,6 +83,55 @@ public final class LiveQualityPolicy {
         }
     }
 
+    interface UrlRewriter {
+        String rewrite(String url);
+    }
+
+    static final class QualityLine {
+        final LiveCatalog.Stream stream;
+        final String url;
+
+        QualityLine(LiveCatalog.Stream stream, String url) {
+            this.stream = stream;
+            this.url = url;
+        }
+    }
+
+    static List<QualityLine> qualityLines(
+            List<LiveCatalog.Stream> streams, String udpxy, UrlRewriter rewriter) {
+        List<QualityLine> lines = new ArrayList<>();
+        for (LiveCatalog.Stream stream : streams) {
+            String effective = rewriteMulticastUrl(stream.url, udpxy);
+            if (effective.isEmpty() || isMulticastUrl(effective)) continue;
+            String url = isEmbyLiveUrl(effective) ? effective : rewriter.rewrite(effective);
+            if (isDirectQualityUrl(url)) lines.add(new QualityLine(stream, url));
+        }
+        return lines;
+    }
+
+    static boolean isDirectQualityUrl(String url) {
+        if (url == null || url.trim().isEmpty()) return false;
+        if (isEmbyLiveUrl(url)) return true;
+        String lower = url.trim().toLowerCase(Locale.ROOT);
+        return lower.startsWith("http://") || lower.startsWith("https://")
+                || lower.startsWith("rtsp://") || lower.startsWith("rtsps://")
+                || lower.startsWith("udp://") || lower.startsWith("rtp://");
+    }
+
+    static int qualityIndex(List<QualityLine> lines, int requested, LiveCatalog.Stream preferred) {
+        if (lines.isEmpty()) return -1;
+        if (requested >= 0) return Math.min(requested, lines.size() - 1);
+        for (int index = 0; index < lines.size(); index++) {
+            if (lines.get(index).stream == preferred) return index;
+        }
+        return 0;
+    }
+
+    static int checkedQualityIndex(org.json.JSONObject media, int count) {
+        return count <= 0 || media == null ? -1
+                : Math.max(0, Math.min(count - 1, media.optInt("_qualityIdx", 0)));
+    }
+
     public static final class CustomLiveSource {
         public final String name;
         public final String url;

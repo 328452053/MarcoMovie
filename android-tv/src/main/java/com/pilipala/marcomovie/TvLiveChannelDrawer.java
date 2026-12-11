@@ -590,7 +590,8 @@ final class TvLiveChannelDrawer {
         favorite.setAvailable(row != null);
         favorite.setIcon(isFavorite ? TvLiveGlyphs.Icon.STAR : TvLiveGlyphs.Icon.STAR_OUTLINE);
         favorite.setContentDescription(isFavorite ? "取消收藏" : "收藏频道");
-        lines.setAvailable(row != null && row.channel == currentPlayingChannel() && row.lineCount > 1);
+        lines.setAvailable(row != null && row.channel == currentPlayingChannel()
+                && LiveController.liveQualityChoices(a.playbackControls).length() > 1);
     }
 
     private boolean channelKey(View view, ChannelVm row, int position, int key, KeyEvent event) {
@@ -680,7 +681,8 @@ final class TvLiveChannelDrawer {
     }
 
     private void chooseLines() {
-        if (inspected != null && inspected.channel == currentPlayingChannel() && inspected.lineCount > 1) {
+        if (inspected != null && inspected.channel == currentPlayingChannel()
+                && LiveController.liveQualityChoices(a.playbackControls).length() > 1) {
             close(() -> LiveController.chooseLiveStream(a));
         }
     }
@@ -692,7 +694,7 @@ final class TvLiveChannelDrawer {
     private void tune(int index) {
         if (!active() || index < 0 || index >= session.channels.size()) return;
         close(() -> {
-            if (session.index != index) LiveController.tuneLive(a, index, 0);
+            if (session.index != index) LiveController.tuneLive(a, index, LiveController.AUTO_QUALITY);
         });
     }
 
