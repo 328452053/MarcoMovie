@@ -143,11 +143,14 @@ public final class LiveReReviewProbe extends Instrumentation {
         waitFor(() -> dialogView("live-epg-retry").hasFocus(), 3000, "F1 date tab DOWN reaches Retry");
         results.putBoolean("f1_retry_focused", true);
         key(KeyEvent.KEYCODE_BACK);
-        waitFor(() -> focusedRow(guideRows()) == 0, 3000, "Focus returns to the guide");
+        waitFor(() -> activity.hasWindowFocus() && focusedRow(guideRows()) == 0,
+                3000, "Focus returns to the guide");
     }
 
     private void reorderFocus(Bundle results) throws Exception {
-        key(KeyEvent.KEYCODE_MENU);
+        long down = SystemClock.uptimeMillis();
+        sendKeySync(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, 0));
+        sendKeySync(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU, 0));
         waitFor(() -> findText(dialogView(null), "调整频道顺序") != null, 4000, "Open channel action menu");
         waitFor(() -> findText(dialogView(null), "调整频道顺序").requestFocus(), 3000, "Focus reorder action");
         key(KeyEvent.KEYCODE_DPAD_CENTER);
@@ -187,7 +190,8 @@ public final class LiveReReviewProbe extends Instrumentation {
                 KeyEvent.KEYCODE_MENU, 1, 0, -1, 0, KeyEvent.FLAG_LONG_PRESS));
         SystemClock.sleep(1150);
         long up = SystemClock.uptimeMillis();
-        sendKeySync(new KeyEvent(down, up, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU, 0));
+        sendKeySync(new KeyEvent(down, up, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU,
+                0, 0, -1, 0, KeyEvent.FLAG_CANCELED | KeyEvent.FLAG_CANCELED_LONG_PRESS));
         check(ui(() -> TvLiveChannelDrawer.isShowing() && !dialogView("live-number").isShown()
                 && activity.liveSession.index == index && activity.playbackSessionId == playback),
                 "F4 holding MENU past the numeric timeout cancels the pending tune");
