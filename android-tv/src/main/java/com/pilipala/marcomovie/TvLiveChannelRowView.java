@@ -141,13 +141,17 @@ final class TvLiveChannelRowView extends FrameLayout {
         catchup.setVisibility(vm.catchup ? VISIBLE : GONE);
         lines.setText(vm.lineTag);
         lines.setVisibility(vm.lineTag.isEmpty() ? GONE : VISIBLE);
-        program.setText(vm.rowProgram);
-        progress.bind(vm.progress, vm.hasProgress);
+        bindProgramme(vm);
         if (!vm.logo.equals(boundLogo)) {
             boundLogo = vm.logo;
             TvLiveChannelDrawer.bindChannelLogo(a, logo, monogram, vm.logo);
         }
         applyFocus(isFocused());
+    }
+
+    void bindProgramme(ChannelVm vm) {
+        program.setText(vm.rowProgram);
+        progress.bind(vm.progress, vm.hasProgress);
     }
 
     void setReordering(boolean reordering) {

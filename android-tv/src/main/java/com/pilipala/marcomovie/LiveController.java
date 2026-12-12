@@ -411,20 +411,14 @@ final class LiveController {
     }
 
     static void ensureEpgGuideAsync(MainActivity a, LiveSession session, Runnable onLoaded) {
+        ensureEpgGuideAsync(a, session, false, onLoaded);
+    }
+
+    static void ensureEpgGuideAsync(MainActivity a, LiveSession session, boolean retry, Runnable onLoaded) {
         if (a == null || session == null || session.catalog == null || session.source == null
                 || a.liveSession != session || a.isFinishing()) return;
         String epgUrl = epgUrlFor(a, session);
         if (epgUrl.isEmpty()) return;
-        if (session.epgLoading) {
-            if (onLoaded != null) session.epgListeners.add(onLoaded);
-            return;
-        }
-        long now = System.currentTimeMillis();
-        long retryDelay = session.epgGuide == null ? 30_000L : 30 * 60_000L;
-        if (session.epgCheckedAt > 0 && now - session.epgCheckedAt < retryDelay) {
-            if (onLoaded != null) onLoaded.run();
-            return;
-        }
         String sourceKey = session.source.selectionKey();
         String cacheKey = catalogCacheKey(a, session.source);
         java.util.Map<String, String> headers = new java.util.LinkedHashMap<>(session.source.headers);
@@ -432,13 +426,30 @@ final class LiveController {
             headers.putAll(session.catalog.epgHeaders);
         }
         java.io.File cacheDir = a.privateMode ? null : a.getCacheDir();
+        LiveEpgService.Request request = new LiveEpgService.Request(epgUrl, headers, cacheDir);
+        long now = System.currentTimeMillis();
+        long retryDelay = session.epgGuide == null || session.epgLoadFailed ? 30_000L : 30 * 60_000L;
+        if (request.equals(session.epgRequest)) {
+            if (session.epgLoading) {
+                if (onLoaded != null) session.epgListeners.add(onLoaded);
+                return;
+            }
+            if (!retry && session.epgCheckedAt > 0 && now - session.epgCheckedAt < retryDelay) {
+                if (onLoaded != null) onLoaded.run();
+                return;
+            }
+        } else session.epgListeners.clear();
         boolean needsDiskRead = session.epgGuide == null;
+        session.epgRequest = request;
         session.epgLoading = true;
+        session.epgLoadFailed = false;
         if (onLoaded != null) session.epgListeners.add(onLoaded);
+        if (!a.liveEpgFlights.join(request, (guide, complete) ->
+                publishEpg(a, session, sourceKey, request, cacheKey, guide, complete))) return;
         a.pageWorker.submit(() -> {
             if (needsDiskRead) {
                 LiveEpgService.Guide disk = LiveEpgService.readCached(epgUrl, cacheDir, now);
-                if (disk != null) a.ui.post(() -> publishEpg(a, session, sourceKey, epgUrl, cacheKey, disk, false));
+                if (disk != null) a.ui.post(() -> a.liveEpgFlights.publish(request, disk, false));
             }
             LiveEpgService.Guide fresh = null;
             try {
@@ -447,7 +458,7 @@ final class LiveController {
                 // Inline data or the last valid guide remains visible during network failures.
             }
             LiveEpgService.Guide result = fresh;
-            a.ui.post(() -> publishEpg(a, session, sourceKey, epgUrl, cacheKey, result, true));
+            a.ui.post(() -> a.liveEpgFlights.publish(request, result, true));
         });
     }
 
@@ -457,13 +468,15 @@ final class LiveController {
     }
 
     private static void publishEpg(MainActivity a, LiveSession session, String sourceKey,
-            String epgUrl, String cacheKey, LiveEpgService.Guide guide, boolean complete) {
+            LiveEpgService.Request request, String cacheKey, LiveEpgService.Guide guide, boolean complete) {
+        if (!request.equals(session.epgRequest)) return;
         boolean ownsSession = !a.isFinishing() && a.liveSession == session
-                && sourceKey.equals(session.source.selectionKey()) && epgUrl.equals(epgUrlFor(a, session))
+                && sourceKey.equals(session.source.selectionKey()) && request.url.equals(epgUrlFor(a, session))
                 && cacheKey.equals(catalogCacheKey(a, session.source));
         List<Runnable> callbacks = new ArrayList<>(session.epgListeners);
         if (complete) {
             session.epgLoading = false;
+            session.epgLoadFailed = guide == null;
             session.epgListeners.clear();
             if (ownsSession) session.epgCheckedAt = System.currentTimeMillis();
         }
@@ -646,6 +659,7 @@ final class LiveController {
     private static void playLive(
             MainActivity a, LiveCatalog.Source source, LiveCatalog.Channel channel,
             LiveCatalog.Stream stream, int qualityIdx, boolean manual) {
+        if (channel == null || channel.streams.isEmpty()) return;
         cancelLiveStep(a);
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
         boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
@@ -678,9 +692,7 @@ final class LiveController {
         LiveCatalog.Stream chosen = qualityIdx >= 0 && requested >= 0
                 ? qualityLines.get(requested).stream : stream;
         if ((qualityIdx < 0 || requested < 0) && a.restoredLiveLine == null) {
-            if (channel != null
-                && !channel.streams.isEmpty()
-                && (chosen == null || !isDirectExoLiveUrl(chosen.url))) {
+            if (chosen == null || !isDirectExoLiveUrl(chosen.url)) {
                 for (LiveCatalog.Stream candidate : channel.streams) {
                     if (isDirectExoLiveUrl(candidate.url)) {
                         chosen = candidate;
@@ -703,7 +715,7 @@ final class LiveController {
         String effectiveUrl = LiveQualityPolicy.rewriteMulticastUrl(chosen.url, udpxy);
         if (LiveQualityPolicy.isMulticastUrl(effectiveUrl)) {
             LiveCatalog.Stream fallback = null;
-            if (channel != null && channel.streams.indexOf(chosen) == 0) {
+            if (channel.streams.indexOf(chosen) == 0) {
                 for (LiveCatalog.Stream cand : channel.streams) {
                     String rw = LiveQualityPolicy.rewriteMulticastUrl(cand.url, udpxy);
                     if (!rw.isEmpty() && !LiveQualityPolicy.isMulticastUrl(rw)) {

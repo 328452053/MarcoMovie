@@ -114,6 +114,7 @@ public final class MainActivity extends Activity {
     CastScreen activeCastScreen;
     SpiderGatewayServer spiderGateway;
     LiveSession liveSession;
+    final LiveEpgService.Flights liveEpgFlights = new LiveEpgService.Flights();
     LiveSession restoredLiveLine;
     TvLiveChannelDrawer preparedLiveDrawer;
     final Runnable tuneLiveNumber = this::commitLiveNumber;

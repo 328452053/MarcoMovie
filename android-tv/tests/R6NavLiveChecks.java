@@ -680,7 +680,7 @@ public final class R6NavLiveChecks {
                 drawerSrc.contains("panel.setBackground(TvLiveStyle.drawerBackdrop(a))")
                         && liveStyleSrc.contains("DRAWER_CLEAR = 0x000a1222")
                         && liveStyleSrc.contains("GradientDrawable.Orientation.LEFT_RIGHT, new int[] {SCRIM_DARK, DRAWER_CLEAR}")
-                        && drawerSrc.contains("programme.setBackground(null)")
+                        && !drawerSrc.contains("programme.setBackground(")
                         && liveRowSrc.contains("TvLiveStyle.styleRow(a, content, focused, selectedGroup)")
                         && liveStyleSrc.contains("return FOCUS;")
                         && !drawerSrc.contains("auroraFocusRibbon(")

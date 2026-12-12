@@ -9,6 +9,7 @@ public final class ChannelVmChecks {
     public static void main(String[] args) throws Exception {
         filteredQualityIndex();
         measuredLiveMetadata();
+        programmesAdvanceAtMinuteBoundary();
         LiveCatalog.Channel first = channel("新闻台", "news", 3);
         LiveCatalog.Channel second = channel("新闻台", "news-hd", 1);
         first.logo = " http://127.0.0.1/logo.png ";
@@ -62,6 +63,28 @@ public final class ChannelVmChecks {
         System.out.println("PASS 12 ChannelVm snapshot checks and 4 live line selection checks");
     }
 
+    private static void programmesAdvanceAtMinuteBoundary() {
+        long start = java.time.Instant.parse("2026-12-11T11:00:00Z").toEpochMilli();
+        LiveCatalog.Channel fixture = channel("节目时钟", "tick", 0);
+        fixture.options.put("epg", "订阅附带信息");
+        LiveEpgService.Guide guide = LiveEpgService.parseXmltvString(
+                "<tv><channel id=\"tick\"><display-name>节目时钟</display-name></channel>"
+                + "<programme channel=\"tick\" start=\"20261211110000 +0000\" stop=\"20261211110200 +0000\">"
+                + "<title>新闻</title></programme>"
+                + "<programme channel=\"tick\" start=\"20261211110200 +0000\" stop=\"20261211110500 +0000\">"
+                + "<title>天气</title></programme></tv>", start);
+        ChannelVm first = ChannelVm.of(fixture, "tick", 7, null, guide, start);
+        check(first.refreshProgrammes(guide, start + 20_000L) == first
+                && ChannelVm.nextMinuteDelay(start + 20_000L) == 40_000L,
+                "the snapshot is reused until the next wall-clock minute");
+        ChannelVm progressed = first.refreshProgrammes(guide, start + 60_000L);
+        ChannelVm next = progressed.refreshProgrammes(guide, start + 120_000L);
+        check(progressed.progress == 500 && "天气".equals(next.nowTitle) && next.number == 7,
+                "minute refresh starts the next programme and advances the progress of the current one");
+        check("订阅附带信息".equals(fixture.options.get("epg")),
+                "publishing XMLTV snapshots leaves original catalogue metadata intact");
+    }
+
     private static void measuredLiveMetadata() {
         LiveCatalog.Channel fixture = channel("测试台", "meta", 2);
         fixture.streams.get(0).url = "http://127.0.0.1/sd.m3u8";
@@ -86,6 +109,9 @@ public final class ChannelVmChecks {
         List<LiveQualityPolicy.QualityLine> qualities =
                 LiveQualityPolicy.qualityLines(channel.streams, "", url -> url);
         check(qualities.size() == 2, "only direct lines participate in the checked quality list");
+        check(LiveQualityPolicy.qualityIndex(qualities, -1, channel.streams.get(0)) == -1
+                && LiveQualityPolicy.checkedQualityIndex(new org.json.JSONObject(), qualities.size()) == -1,
+                "a missing stream or persisted selection cannot check the first playable line");
         int requested = LiveQualityPolicy.qualityIndex(qualities, 1, channel.streams.get(0));
         check(qualities.get(requested).stream == channel.streams.get(3),
                 "choosing filtered index one plays raw line three");

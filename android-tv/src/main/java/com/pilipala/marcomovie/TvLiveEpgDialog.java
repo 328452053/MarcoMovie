@@ -31,6 +31,7 @@ final class TvLiveEpgDialog {
     private final RecyclerView list;
     private final LinearLayoutManager layout;
     private final TextView empty;
+    private final TvLivePill retry;
     private final TextView warning;
     private final int today;
     private final HorizontalScrollView dateScroll;
@@ -88,7 +89,7 @@ final class TvLiveEpgDialog {
             tabs[i] = tab;
             tab.setOnKeyListener((view, key, event) -> {
                 if (key != android.view.KeyEvent.KEYCODE_DPAD_DOWN
-                        || event.getAction() != android.view.KeyEvent.ACTION_DOWN || rows.isEmpty()) return false;
+                        || event.getAction() != android.view.KeyEvent.ACTION_DOWN) return false;
                 selectDay(target, true);
                 return true;
             });
@@ -112,6 +113,9 @@ final class TvLiveEpgDialog {
         empty = text("", TvLiveStyle.T_BODY, TvLiveStyle.MUTED);
         empty.setGravity(Gravity.CENTER);
         panel.addView(empty, new LinearLayout.LayoutParams(-1, 0, 1f));
+        retry = new TvLivePill(a, "重试节目单", TvLiveGlyphs.Icon.REFRESH, "live-epg-retry", () -> requestGuide(true));
+        retry.setVisibility(View.GONE);
+        panel.addView(retry, new LinearLayout.LayoutParams(-1, a.dp(TvLiveStyle.PILL_HEIGHT)));
         list = new RecyclerView(a);
         list.setTag("live-epg-list");
         list.setClipToPadding(false);
@@ -148,13 +152,20 @@ final class TvLiveEpgDialog {
             dialog.dateScroll.scrollTo(Math.max(todayTab.getLeft() - a.dp(188),
                     tomorrowTab.getRight() - dialog.dateScroll.getWidth()), 0);
         });
-        if (loading) {
-            LiveController.ensureEpgGuideAsync(a, session, () -> {
-                if (dialog.modal.isShowing() && a.liveSession == session) {
-                    dialog.bind(false, dialog.day == dialog.today && dialog.tabs[dialog.today].hasFocus());
-                }
-            });
+        if (loading || session.epgLoading) dialog.requestGuide(false);
+    }
+
+    private void requestGuide(boolean force) {
+        if (force) {
+            tabs[day].requestFocus();
+            session.epgLoadFailed = false;
+            bind(true, false);
         }
+        LiveController.ensureEpgGuideAsync(a, session, force, () -> {
+            if (modal.isShowing() && a.liveSession == session) {
+                bind(session.epgLoading && session.epgGuide == null, tabs[day].hasFocus());
+            }
+        });
     }
 
     private void bind(boolean loading, boolean moveFocus) {
@@ -163,7 +174,9 @@ final class TvLiveEpgDialog {
         programmes = guide == null ? Collections.emptyList()
                 : guide.programsFor(channel.id, channel.options.get("tvg-name"), channel.name);
         String inline = channel.options.get("epg");
-        emptyMessage = loading ? "正在加载节目单…"
+        retry.setVisibility(session.epgLoadFailed ? View.VISIBLE : View.GONE);
+        emptyMessage = session.epgLoadFailed ? "节目单加载失败，可重试"
+                : loading ? "正在加载节目单…"
                 : inline != null && !inline.trim().isEmpty() ? "正在播出 · " + inline.trim() : "该日期暂无节目单";
         selectDay(day, moveFocus || !modal.isShowing());
     }

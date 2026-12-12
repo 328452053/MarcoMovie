@@ -3160,6 +3160,9 @@ final class PlaybackController {
                                                                                 == sessionId) {
                                                                     updatePlaybackScreenOn(
                                                                             a, wantsPlayback);
+                                                                    if (liveWatchdog != null) {
+                                                                        liveWatchdog.playIntent(wantsPlayback);
+                                                                    }
                                                                 }
                                                             });
                                                 }

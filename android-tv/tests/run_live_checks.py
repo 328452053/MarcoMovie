@@ -53,6 +53,7 @@ try:
          '-encoding', 'UTF-8', '-source', '8', '-target', '8', '-Xlint:-options',
          '-cp', str(out) + os.pathsep + str(jar), '-d', str(out),
          str(src / 'LiveSession.java'), str(src / 'ChannelVm.java'), str(src / 'LiveLineMemory.java'),
+         str(src / 'LiveRecoveryClock.java'),
          str(ROOT / 'android-tv/tests/ChannelVmChecks.java'),
          str(ROOT / 'android-tv/tests/LiveReliabilityChecks.java')],
         check=True,

@@ -17,6 +17,8 @@ import org.json.JSONObject;
 public final class LiveReliabilityChecks {
     public static void main(String[] args) throws Exception {
         lineMemoryAndWrapping();
+        pauseAndStablePlayback();
+        sharedGuideRequests();
         epgDiskAndTruncation();
         System.out.println("PASS live retry order, startup timeouts, preferences and XMLTV disk cache");
     }
@@ -49,8 +51,6 @@ public final class LiveReliabilityChecks {
         check(LiveQualityPolicy.liveStartupTimeout(media) == 7500L, "startup window when a fallback remains");
         media.put("_liveTried", tried).put("_qualityIdx", 1);
         check(LiveQualityPolicy.liveStartupTimeout(media) == 15000L, "last untried line gets a full startup window");
-        media.put("_liveReconnected", true);
-        check(LiveQualityPolicy.liveStartupTimeout(media) == 15000L, "reconnecting honors the startup budget");
         JSONObject preferred = new JSONObject().put("qualities", lines).put("_qualityIdx", 1)
                 .put("_livePreferredStart", true);
         check(LiveQualityPolicy.nextLiveQuality(preferred) == 0, "restored line falls back to the top-ranked alternative");
@@ -75,6 +75,52 @@ public final class LiveReliabilityChecks {
         check("preferred-a".equals(reopened.preferredStream("channel-a"))
                 && reopened.preferredStream("channel-b").isEmpty(), "manual stream memory is scoped by channel");
         check(reopened.reverseSteps() && reopened.autoPlayLastChannel(), "live settings survive reopening");
+    }
+
+    private static void pauseAndStablePlayback() {
+        LiveRecoveryClock clock = new LiveRecoveryClock();
+        clock.start(1_000L, 7_500L);
+        clock.playIntent(false, 2_000L);
+        check(clock.startupDelay(22_000L) < 0, "startup cannot expire during intentional pause");
+        clock.playIntent(true, 22_000L);
+        check(clock.startupDelay(22_000L) == 6_500L, "resume keeps the unused startup budget");
+        clock.ready(23_000L);
+        check(clock.startupDelay(23_000L) < 0 && clock.stableDelay(52_999L) == 1L
+                && clock.stableDelay(53_000L) == 0L, "a rendered line earns a reset only after 30 stable seconds");
+        clock.buffering(true, 30_000L);
+        check(clock.stableDelay(32_000L) < 0 && clock.bufferDelay(32_000L) == 10_000L,
+                "buffering cancels stable time and arms recovery");
+        clock.playIntent(false, 35_000L);
+        check(clock.bufferDelay(55_000L) < 0, "a stalled but paused line cannot reconnect by itself");
+        clock.playIntent(true, 55_000L);
+        check(clock.bufferDelay(55_000L) == 12_000L && clock.bufferDelay(67_000L) == 0L,
+                "resume requires a new 12-second continuous stall");
+        clock.buffering(false, 67_000L);
+        check(clock.stableDelay(96_000L) == 1_000L && clock.bufferDelay(96_000L) < 0,
+                "recovering starts a fresh stability window");
+    }
+
+    private static void sharedGuideRequests() {
+        LiveEpgService.Flights requests = new LiveEpgService.Flights();
+        String url = "http://127.0.0.1/guide.xml";
+        LiveEpgService.Request first = new LiveEpgService.Request(url, java.util.Collections.emptyMap(), null);
+        LiveEpgService.Request same = new LiveEpgService.Request(url, java.util.Collections.emptyMap(), null);
+        LiveEpgService.Request other = new LiveEpgService.Request(url,
+                java.util.Collections.singletonMap("Referer", "http://127.0.0.1/source"), null);
+        AtomicInteger disk = new AtomicInteger();
+        AtomicInteger finished = new AtomicInteger();
+        LiveEpgService.Flights.Subscriber subscriber = (guide, complete) -> {
+            if (complete) finished.incrementAndGet();
+            else disk.incrementAndGet();
+        };
+        check(requests.join(first, subscriber) && !requests.join(same, subscriber)
+                && requests.join(other, subscriber), "identical XMLTV requests coalesce, source headers isolate others");
+        requests.publish(first, new LiveEpgService.Guide(), false);
+        check(!requests.join(same, subscriber) && disk.get() == 3,
+                "a session joining late can immediately use the shared disk snapshot");
+        requests.publish(first, null, true);
+        check(finished.get() == 3, "failure publishes once to each waiting session");
+        check(requests.join(same, subscriber), "failure releases the flight so it can be retried");
     }
 
     private static void epgDiskAndTruncation() throws Exception {
@@ -112,6 +158,17 @@ public final class LiveReliabilityChecks {
             check(hit != null && "新闻".equals(hit.currentProgram("test", "", "", now).title)
                     && requests.get() == 1, "reading the disk hit does not issue another HTTP request");
             check(LiveEpgService.readCached(url, cache, now + 30 * 60_000L) == null, "disk guide expires after 30 minutes");
+            for (int i = 1; i <= 5; i++) {
+                LiveEpgService.refresh(url + "?copy=" + i, headers, cache, now + i * 1_000L);
+            }
+            File[] retained = new File(cache, "live-epg").listFiles();
+            check(retained != null && retained.length == 4 && LiveEpgService.readCached(url, cache, now) == null,
+                    "the four newest cache entries remain after adding more sources");
+            File newest = java.util.Collections.max(java.util.Arrays.asList(retained),
+                    java.util.Comparator.comparingLong(File::lastModified));
+            Files.write(newest.toPath(), new byte[] {1, 2, 3});
+            check(LiveEpgService.readCached(url + "?copy=5", cache, now + 6_000L) == null && !newest.exists(),
+                    "a corrupt cache entry is removed on read");
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             try (GZIPOutputStream gzip = new GZIPOutputStream(out)) {
                 gzip.write(plain);

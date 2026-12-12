@@ -381,6 +381,12 @@ final class TvLiveChannelDrawer {
             }
 
             @Override
+            public void onProgrammeChanged(ChannelVm row) {
+                if (pendingInspector != null && pendingInspector.channel == row.channel) pendingInspector = row;
+                if (inspected != null && inspected.channel == row.channel) bindInspector(row);
+            }
+
+            @Override
             public void onPlay(ChannelVm row, int position) {
                 if (boundGroup != activeGroup()) return;
                 if (reorderMode) finishReorder();
@@ -422,7 +428,6 @@ final class TvLiveChannelDrawer {
 
     private LinearLayout buildProgrammeColumn() {
         LinearLayout programme = a.vertical();
-        programme.setBackground(null);
         programme.setPadding(a.dp(8), a.dp(4), 0, a.dp(4));
 
         TvScrollView epgScroll = new TvScrollView(a);
@@ -578,7 +583,7 @@ final class TvLiveChannelDrawer {
         PreparedRows ready = preparedRows;
         preparedRows = null;
         if (opening && ready != null && ready.matches(rows, session, favorites)) {
-            adapter.submitPrepared(ready.rows, playing, onBound);
+            adapter.submitPrepared(ready.rows, playing, session.epgGuide, onBound);
         } else {
             adapter.submit(rows, session.channels, favorites, session.epgGuide, playing, false, onBound);
         }

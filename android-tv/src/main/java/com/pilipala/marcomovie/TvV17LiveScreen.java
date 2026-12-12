@@ -288,6 +288,12 @@ final class TvV17LiveScreen {
             }
 
             @Override
+            public void onProgrammeChanged(ChannelVm row) {
+                if (pendingInspector != null && pendingInspector.channel == row.channel) pendingInspector = row;
+                if (inspected != null && inspected.channel == row.channel) bindInspector(row);
+            }
+
+            @Override
             public void onPlay(ChannelVm row, int position) {
                 if (boundGroup != activeGroup()) return;
                 if (reordering) finishReorder(row.channelOrderKey);

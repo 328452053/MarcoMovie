@@ -17,6 +17,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     interface Listener {
         void onFocus(ChannelVm row, int position);
         default void onBlur() {}
+        default void onProgrammeChanged(ChannelVm row) {}
         void onPlay(ChannelVm row, int position);
         boolean onKey(View view, ChannelVm row, int position, int keyCode, KeyEvent event);
         void onMenu(ChannelVm row, int position);
@@ -27,6 +28,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     private final Listener listener;
     private final Runnable finishFocus = this::finishPendingFocus;
     private final Runnable saveOrder = this::flushOrder;
+    private final Runnable refreshMinute = this::refreshVisibleProgrammes;
     private String dirtyGroup;
     private List<ChannelVm> rows = Collections.emptyList();
     private List<LiveCatalog.Channel> channels = Collections.emptyList();
@@ -79,7 +81,46 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         };
         list.setLayoutManager(layout);
         list.setAdapter(this);
+        list.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override public void onViewAttachedToWindow(View view) {
+                scheduleMinute();
+            }
+
+            @Override public void onViewDetachedFromWindow(View view) {
+                a.ui.removeCallbacks(refreshMinute);
+            }
+        });
         return list;
+    }
+
+    private void scheduleMinute() {
+        a.ui.removeCallbacks(refreshMinute);
+        if (list.isAttachedToWindow()) {
+            a.ui.postDelayed(refreshMinute, ChannelVm.nextMinuteDelay(System.currentTimeMillis()));
+        }
+    }
+
+    private ChannelVm currentProgrammeAt(int position, long now) {
+        ChannelVm row = rows.get(position);
+        ChannelVm refreshed = row.refreshProgrammes(guide, now);
+        if (refreshed != row) rows.set(position, refreshed);
+        return refreshed;
+    }
+
+    private void refreshVisibleProgrammes() {
+        long now = System.currentTimeMillis();
+        if (guide != null) for (int i = 0; i < list.getChildCount(); i++) {
+            RecyclerView.ViewHolder child = list.getChildViewHolder(list.getChildAt(i));
+            int position = child.getBindingAdapterPosition();
+            if (!(child instanceof Holder) || rowAt(position) == null) continue;
+            ChannelVm previous = rowAt(position);
+            ChannelVm row = currentProgrammeAt(position, now);
+            if (row != previous) {
+                ((Holder) child).row.bindProgramme(row);
+                listener.onProgrammeChanged(row);
+            }
+        }
+        scheduleMinute();
     }
 
     void prepareCompactRows() {
@@ -110,9 +151,11 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         buildRows(onBound);
     }
 
-    void submitPrepared(List<ChannelVm> rows, LiveCatalog.Channel playing, Runnable onBound) {
+    void submitPrepared(List<ChannelVm> rows, LiveCatalog.Channel playing, LiveEpgService.Guide guide,
+            Runnable onBound) {
         cancelPending();
         this.playing = playing;
+        this.guide = guide;
         this.rows = new ArrayList<>(rows);
         notifyDataSetChanged();
         onBound.run();
@@ -277,7 +320,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
 
     @Override
     public void onBindViewHolder(Holder holder, int position) {
-        ChannelVm vm = rows.get(position);
+        ChannelVm vm = currentProgrammeAt(position, System.currentTimeMillis());
         holder.row.bind(vm, vm.channel == playing, selectedGroup);
         holder.row.setReordering(!reorderKey.isEmpty() && reorderKey.equals(vm.channelOrderKey));
     }

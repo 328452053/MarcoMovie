@@ -26,6 +26,7 @@ final class ChannelVm {
     final boolean catchup;
     final int lineCount;
     final String lineTag;
+    private final long snapshotMinute;
 
     private ChannelVm(
             LiveCatalog.Channel channel, String orderKey, int number, boolean favorite,
@@ -37,6 +38,7 @@ final class ChannelVm {
         name = clean(channel.name);
         logo = clean(channel.logo);
         this.favorite = favorite;
+        snapshotMinute = nowMs / 60_000L;
         catchup = LiveEpgService.supportsCatchup(channel);
         lineCount = channel.streams.size();
         lineTag = lineCount > 1 ? lineCount + " 线" : "";
@@ -102,6 +104,15 @@ final class ChannelVm {
         if (startMs <= 0 || stopMs <= startMs || nowMs <= startMs) return 0;
         if (nowMs >= stopMs) return 1000;
         return (int) Math.round(1000d * (nowMs - startMs) / (stopMs - startMs));
+    }
+
+    ChannelVm refreshProgrammes(LiveEpgService.Guide guide, long nowMs) {
+        if (guide == null || snapshotMinute == nowMs / 60_000L) return this;
+        return new ChannelVm(channel, channelOrderKey, number, favorite, guide, nowMs);
+    }
+
+    static long nextMinuteDelay(long nowMs) {
+        return 60_000L - nowMs % 60_000L;
     }
 
     String liveMeta(java.util.Map<String, LiveQualityPolicy.Metrics> metrics, String udpxy) {

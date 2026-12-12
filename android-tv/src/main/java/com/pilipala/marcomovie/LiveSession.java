@@ -18,6 +18,8 @@ final class LiveSession {
     volatile LiveEpgService.Guide epgGuide;
     final List<Runnable> epgListeners = new ArrayList<>();
     boolean epgLoading;
+    boolean epgLoadFailed;
+    LiveEpgService.Request epgRequest;
     long epgCheckedAt;
     int index = -1;
     private LiveCatalog.Channel pendingStep;

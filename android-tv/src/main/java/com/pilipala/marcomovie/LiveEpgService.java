@@ -45,6 +45,8 @@ public final class LiveEpgService {
     private static final int MAX_XML_BYTES = 20 * 1024 * 1024;
     private static final int MAX_PROGRAMS = 60000;
     private static final long CACHE_TTL_MS = 30L * 60L * 1000L;
+    private static final int MAX_CACHE_FILES = 4;
+    private static final Pattern CACHE_NAME = Pattern.compile("[a-f0-9]{40}\\.gz");
     private static final long PAST_WINDOW_MS = 14L * 24L * 3600L * 1000L;
     private static final long FUTURE_WINDOW_MS = 36L * 3600L * 1000L;
 
@@ -57,6 +59,65 @@ public final class LiveEpgService {
     private static final Pattern ATTR_PATTERN =
             Pattern.compile("([A-Za-z0-9_:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
     private static final Pattern CATCHUP_TOKEN = Pattern.compile("\\$\\{\\(([be])\\)([^}]+)\\}");
+
+    static final class Request {
+        final String url;
+        final Map<String, String> headers;
+        final File cacheDir;
+
+        Request(String url, Map<String, String> headers, File cacheDir) {
+            this.url = url;
+            this.headers = Collections.unmodifiableMap(new LinkedHashMap<>(headers));
+            this.cacheDir = cacheDir;
+        }
+
+        @Override public boolean equals(Object other) {
+            if (!(other instanceof Request)) return false;
+            Request request = (Request) other;
+            return url.equals(request.url) && headers.equals(request.headers)
+                    && java.util.Objects.equals(cacheDir, request.cacheDir);
+        }
+
+        @Override public int hashCode() {
+            return java.util.Objects.hash(url, headers, cacheDir);
+        }
+    }
+
+    /** Main-thread registry. Subscribers keep their own session and source guards. */
+    static final class Flights {
+        interface Subscriber {
+            void receive(Guide guide, boolean complete);
+        }
+
+        private static final class Flight {
+            final List<Subscriber> subscribers = new ArrayList<>();
+            Guide diskSnapshot;
+        }
+
+        private final Map<Request, Flight> pending = new HashMap<>();
+
+        boolean join(Request request, Subscriber subscriber) {
+            Flight existing = pending.get(request);
+            if (existing != null) {
+                existing.subscribers.add(subscriber);
+                if (existing.diskSnapshot != null) subscriber.receive(existing.diskSnapshot, false);
+                return false;
+            }
+            Flight flight = new Flight();
+            flight.subscribers.add(subscriber);
+            pending.put(request, flight);
+            return true;
+        }
+
+        void publish(Request request, Guide guide, boolean complete) {
+            Flight flight = complete ? pending.remove(request) : pending.get(request);
+            if (flight == null) return;
+            if (!complete) flight.diskSnapshot = guide;
+            for (Subscriber subscriber : new ArrayList<>(flight.subscribers)) {
+                subscriber.receive(guide, complete);
+            }
+        }
+    }
 
     public static final class Program {
         public final String title;
@@ -256,12 +317,17 @@ public final class LiveEpgService {
     }
 
     /** Reads a fresh disk snapshot. The caller can display it while a network refresh runs. */
-    static Guide readCached(String url, File cacheDir, long nowMs) {
+    static synchronized Guide readCached(String url, File cacheDir, long nowMs) {
         File file = cacheFile(url, cacheDir);
         if (file == null || !file.isFile() || nowMs - file.lastModified() >= CACHE_TTL_MS) return null;
         try (InputStream in = new FileInputStream(file)) {
-            return parseXmltv(readBounded(in, MAX_COMPRESSED_BYTES), nowMs);
+            byte[] raw = readBounded(in, MAX_COMPRESSED_BYTES);
+            if (!isGzip(raw)) throw new IOException("Invalid cached XMLTV compression");
+            Guide guide = parseXmltv(raw, nowMs);
+            if (guide.isEmpty() && !guide.truncated()) throw new IOException("Empty cached XMLTV guide");
+            return guide;
         } catch (IOException invalid) {
+            file.delete();
             return null;
         }
     }
@@ -326,7 +392,15 @@ public final class LiveEpgService {
             // A cache write failure still leaves the freshly parsed guide available.
         } finally {
             if (temp != null && temp.exists()) temp.delete();
+            trimCache(folder);
         }
+    }
+
+    private static void trimCache(File folder) {
+        File[] files = folder.listFiles((dir, name) -> CACHE_NAME.matcher(name).matches());
+        if (files == null || files.length <= MAX_CACHE_FILES) return;
+        java.util.Arrays.sort(files, (left, right) -> Long.compare(left.lastModified(), right.lastModified()));
+        for (int i = 0; i < files.length - MAX_CACHE_FILES; i++) files[i].delete();
     }
 
     private static byte[] downloadBytes(String urlStr, Map<String, String> sourceHeaders) throws IOException {

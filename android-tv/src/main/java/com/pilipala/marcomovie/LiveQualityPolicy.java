@@ -130,12 +130,12 @@ public final class LiveQualityPolicy {
         for (int index = 0; index < lines.size(); index++) {
             if (lines.get(index).stream == preferred) return index;
         }
-        return 0;
+        return -1;
     }
 
     static int checkedQualityIndex(org.json.JSONObject media, int count) {
-        return count <= 0 || media == null ? -1
-                : Math.max(0, Math.min(count - 1, media.optInt("_qualityIdx", 0)));
+        int selected = media == null ? -1 : media.optInt("_qualityIdx", -1);
+        return selected >= 0 && selected < count ? selected : -1;
     }
 
     static int nextUntriedQuality(org.json.JSONArray lines, int current, org.json.JSONArray tried) {
