@@ -170,6 +170,16 @@ final class TvLiveGroupRail extends FrameLayout {
     }
 
     private final class GroupAdapter extends RecyclerView.Adapter<GroupHolder> {
+        GroupAdapter() {
+            setHasStableIds(true);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position == groups.size() ? LiveOrderPolicy.MANAGE_ID
+                    : LiveOrderPolicy.groupId(groups.get(position).name);
+        }
+
         @Override
         public int getItemCount() {
             return groups.size() + (showManage ? 1 : 0);

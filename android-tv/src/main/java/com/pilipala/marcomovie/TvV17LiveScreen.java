@@ -101,6 +101,7 @@ final class TvV17LiveScreen {
     private String pendingFocusChannelKey = "";
     private String reorderChannelKey = "";
     private boolean reordering;
+    private boolean changedOrder;
     private boolean loading;
     private boolean firstCatalog;
     private long openedAt;
@@ -556,6 +557,7 @@ final class TvV17LiveScreen {
 
     private void rebuildDisplay(boolean moveFocus, boolean refreshSession) {
         if (rawCatalog == null || session == null) return;
+        if (refreshSession) adapter.flushOrder();
         favorites = LivePreferences.loadFavorites(a);
         Set<String> blocked = LivePreferences.loadBlockedGroups(a);
         Map<String, List<String>> orders = LivePreferences.loadGroupOrders(a);
@@ -625,7 +627,7 @@ final class TvV17LiveScreen {
         pendingFocusChannelKey = "";
         a.ui.removeCallbacks(bindInspector);
         pendingInspector = null;
-        if (!sameGroup) bindInspector(null);
+        if (!sameGroup && moveFocus) bindInspector(null);
         channels.setVisibility(group == null || group.channels.isEmpty() ? View.INVISIBLE : View.VISIBLE);
         adapter.setReorderKey(reorderChannelKey);
         List<LiveCatalog.Channel> rows = group == null ? Collections.emptyList() : group.channels;
@@ -667,12 +669,13 @@ final class TvV17LiveScreen {
         }
         menuRelease.reset();
         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-        if (key == KeyEvent.KEYCODE_BOOKMARK || key == KeyEvent.KEYCODE_PROG_YELLOW) {
+        if (key == KeyEvent.KEYCODE_BOOKMARK || key == KeyEvent.KEYCODE_PROG_YELLOW
+                || key == KeyEvent.KEYCODE_STAR) {
             if (event.getRepeatCount() == 0) toggleFavorite(row);
             return true;
         }
         if (reordering && (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
-            if (event.getRepeatCount() == 0) moveOrderedChannel(row, key);
+            moveOrderedChannel(view, position, key);
             return true;
         }
         if (key == KeyEvent.KEYCODE_DPAD_RIGHT) {
@@ -694,24 +697,23 @@ final class TvV17LiveScreen {
         return false;
     }
 
-    private void moveOrderedChannel(ChannelVm row, int key) {
+    private void moveOrderedChannel(View view, int position, int key) {
         LiveCatalog.Group group = activeGroup();
         if (!TvLiveChannelActions.canReorder(group)) return;
-        int index = group.channels.indexOf(row.channel);
-        String operation = key == KeyEvent.KEYCODE_DPAD_UP
-                ? LivePreferences.ORDER_UP : LivePreferences.ORDER_DOWN;
-        int moved = TvLiveChannelActions.reorder(a, group, index, operation);
-        if (index != moved) refreshKeeping(row.channelOrderKey);
-        else {
-            View focused = a.getCurrentFocus();
-            if (focused != null) FocusMotion.nudgeBoundary(a, focused, key);
-        }
+        int direction = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1;
+        if (adapter.moveInGroup(group, position, direction)) changedOrder = true;
+        else FocusMotion.nudgeBoundary(a, view, key);
     }
 
     private void finishReorder(String key) {
         reordering = false;
         reorderChannelKey = "";
         adapter.setReorderKey("");
+        if (changedOrder) {
+            changedOrder = false;
+            refreshKeeping(key);
+            return;
+        }
         updateHeaderStatus();
         if (key != null) {
             int position = adapter.indexForKey(key);
@@ -741,11 +743,12 @@ final class TvV17LiveScreen {
     }
 
     private void refreshKeeping(String key) {
-        pendingFocusChannelKey = key;
-        rebuildDisplay(true);
+        pendingFocusChannelKey = key == null ? "" : key;
+        rebuildDisplay(channels.hasFocus());
     }
 
     private void showChannelMenu(ChannelVm row) {
+        adapter.flushOrder();
         LiveCatalog.Group group = activeGroup();
         if (group == null) return;
         Runnable refresh = () -> refreshKeeping(row.channelOrderKey);
@@ -943,6 +946,7 @@ final class TvV17LiveScreen {
             if (numberInput != null && numberInput.handle(session, event)) return true;
             int key = event.getKeyCode();
             if (key == KeyEvent.KEYCODE_DPAD_LEFT && channels != null && channels.hasFocus()) {
+                if (reordering) return true;
                 if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
                     menuRelease.reset();
                     rail.focusActive();
@@ -969,7 +973,10 @@ final class TvV17LiveScreen {
         @Override
         protected void onDetachedFromWindow() {
             a.ui.removeCallbacks(bindInspector);
-            if (adapter != null) adapter.cancelPending();
+            if (adapter != null) {
+                adapter.flushOrder();
+                adapter.cancelPending();
+            }
             if (inspector != null) inspector.releaseLogo();
             menuRelease.reset();
             super.onDetachedFromWindow();

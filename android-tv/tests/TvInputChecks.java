@@ -281,7 +281,23 @@ public final class TvInputChecks {
         check(live.selectedNumber() == 0, "fresh number after maximum digits");
         check(!live.digit(10), "non digit rejected");
         testTvPlaybackInput();
+        testLiveOrderMoves();
         System.out.println("OK " + checks + " phone configuration and live input checks");
+    }
+
+    private static void testLiveOrderMoves() {
+        java.util.List<String> order = new java.util.ArrayList<>(java.util.Arrays.asList("a", "b", "c", "d"));
+        int position = LiveOrderPolicy.moveAdjacent(order, 2, -1);
+        position = LiveOrderPolicy.moveAdjacent(order, position, -1);
+        check(position == 0 && order.equals(java.util.Arrays.asList("c", "a", "b", "d")),
+                "two repeat events move one selected channel without rebuilding the order");
+        check(LiveOrderPolicy.moveAdjacent(order, position, -1) == -1 && "c".equals(order.get(0)),
+                "repeated moves stop cleanly at the boundary");
+        long favorite = LiveOrderPolicy.groupId("收藏");
+        long news = LiveOrderPolicy.groupId("新闻");
+        check(favorite != news && news != LiveOrderPolicy.MANAGE_ID
+                && news == LiveOrderPolicy.groupId(new String("新闻")),
+                "group ids survive replacement and the manage row has its own id");
     }
 
     private static void testTvPlaybackInput() {

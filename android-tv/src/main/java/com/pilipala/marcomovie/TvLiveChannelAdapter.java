@@ -26,6 +26,8 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     private final boolean compact;
     private final Listener listener;
     private final Runnable finishFocus = this::finishPendingFocus;
+    private final Runnable saveOrder = this::flushOrder;
+    private String dirtyGroup;
     private List<ChannelVm> rows = Collections.emptyList();
     private List<LiveCatalog.Channel> channels = Collections.emptyList();
     private List<LiveCatalog.Channel> tuneOrder = Collections.emptyList();
@@ -93,6 +95,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
             List<LiveCatalog.Channel> channels, List<LiveCatalog.Channel> tuneOrder,
             Set<String> favorites, LiveEpgService.Guide guide, LiveCatalog.Channel playing,
             boolean selectedGroup, Runnable onBound) {
+        flushOrder();
         this.channels = new ArrayList<>(channels);
         this.tuneOrder = new ArrayList<>(tuneOrder);
         this.favorites = new HashSet<>(favorites);
@@ -110,7 +113,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     void submitPrepared(List<ChannelVm> rows, LiveCatalog.Channel playing, Runnable onBound) {
         cancelPending();
         this.playing = playing;
-        this.rows = rows;
+        this.rows = new ArrayList<>(rows);
         notifyDataSetChanged();
         onBound.run();
     }
@@ -128,7 +131,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
             if (Thread.currentThread().isInterrupted()) return;
             a.ui.post(() -> {
                 if (ticket != loadTicket || a.isFinishing()) return;
-                rows = next;
+                rows = new ArrayList<>(next);
                 work = null;
                 notifyDataSetChanged();
                 if (onBound != null) onBound.run();
@@ -147,8 +150,39 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         }
     }
 
+    boolean hasListFocus() {
+        return list != null && list.hasFocus();
+    }
+
+    boolean moveInGroup(LiveCatalog.Group group, int position, int direction) {
+        if (rows.size() != group.channels.size() || rowAt(position) == null
+                || rowAt(position).channel != group.channels.get(position)) return false;
+        int target = LiveOrderPolicy.moveAdjacent(rows, position, direction);
+        if (target < 0) return false;
+        cancelPending();
+        java.util.Collections.swap(group.channels, position, target);
+        dirtyGroup = group.name;
+        notifyItemMoved(position, target);
+        pendingFocus = target;
+        if (target < layout.findFirstVisibleItemPosition()
+                || target > layout.findLastVisibleItemPosition()) layout.scrollToPosition(target);
+        a.ui.removeCallbacks(saveOrder);
+        a.ui.postDelayed(saveOrder, LiveOrderPolicy.SAVE_DELAY_MS);
+        return true;
+    }
+
+    void flushOrder() {
+        if (dirtyGroup == null) return;
+        a.ui.removeCallbacks(saveOrder);
+        List<String> keys = new ArrayList<>(rows.size());
+        for (ChannelVm row : rows) keys.add(row.channelOrderKey);
+        LivePreferences.setGroupCustomOrderKeys(a, dirtyGroup, keys);
+        dirtyGroup = null;
+    }
+
     @Override
     public void onDetachedFromRecyclerView(RecyclerView recyclerView) {
+        flushOrder();
         cancelPending();
         super.onDetachedFromRecyclerView(recyclerView);
     }

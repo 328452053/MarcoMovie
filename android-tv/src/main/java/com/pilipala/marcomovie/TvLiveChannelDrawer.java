@@ -69,6 +69,8 @@ final class TvLiveChannelDrawer {
     private long shownAt;
     private long rowsReadyAt;
     private boolean opening = true;
+    private boolean logFirstFocus = true;
+    private boolean changedOrder;
     private boolean closing;
     private Runnable afterClose;
 
@@ -237,6 +239,7 @@ final class TvLiveChannelDrawer {
         dialog.setOnDismissListener(d -> {
             a.ui.removeCallbacks(settleGroup);
             a.ui.removeCallbacks(bindInspector);
+            adapter.flushOrder();
             adapter.cancelPending();
             epg.releaseLogo();
             numberInput.clear();
@@ -362,8 +365,8 @@ final class TvLiveChannelDrawer {
                 pendingInspector = row;
                 a.ui.removeCallbacks(bindInspector);
                 a.ui.postDelayed(bindInspector, TvLiveStyle.INSPECTOR_SETTLE_MS);
-                if (opening && (currentPlayingChannel() == null || row.channel == currentPlayingChannel())) {
-                    opening = false;
+                if (logFirstFocus) {
+                    logFirstFocus = false;
                     Log.d(TAG, "opened channels=" + adapter.getItemCount() + " focusMs="
                             + (SystemClock.elapsedRealtime() - startedAt)
                             + " setupMs=" + (windowReadyAt - startedAt)
@@ -480,6 +483,7 @@ final class TvLiveChannelDrawer {
     }
 
     private void refreshSession() {
+        if (adapter != null) adapter.flushOrder();
         favorites = LivePreferences.loadFavorites(a);
         session.refresh(favorites, LivePreferences.loadBlockedGroups(a), LivePreferences.loadGroupOrders(a));
         groups = session.groups;
@@ -502,7 +506,7 @@ final class TvLiveChannelDrawer {
     private void refreshKeeping(String key) {
         pendingFocusKey = key;
         refreshSession();
-        applyGroups(true);
+        applyGroups(adapter.hasListFocus());
     }
 
     private void syncReorderUi() {
@@ -549,7 +553,7 @@ final class TvLiveChannelDrawer {
         pendingFocusKey = "";
         a.ui.removeCallbacks(bindInspector);
         pendingInspector = null;
-        if (!sameGroup) bindInspector(null);
+        if (!sameGroup && moveFocus) bindInspector(null);
 
         LiveCatalog.Channel playing = currentPlayingChannel();
         List<LiveCatalog.Channel> rows = group == null ? Collections.emptyList() : group.channels;
@@ -558,14 +562,15 @@ final class TvLiveChannelDrawer {
             if (!active() || activeGroup() != group) return;
             rowsReadyAt = SystemClock.elapsedRealtime();
             boundGroup = group;
+            boolean centerFirst = opening;
+            opening = false;
             int target = adapter.indexForKey(key);
             if (target < 0) target = adapter.indexForChannel(playing);
             target = Math.max(0, target);
             bindInspector(adapter.rowAt(target));
             if (moveFocus) {
-                if (adapter.getItemCount() > 0) adapter.focusChannel(target, opening);
+                if (adapter.getItemCount() > 0) adapter.focusChannel(target, centerFirst);
                 else {
-                    opening = false;
                     rail.focusActive();
                 }
             }
@@ -610,7 +615,7 @@ final class TvLiveChannelDrawer {
         }
         if (reorderMode) {
             if (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN) {
-                if (event.getRepeatCount() == 0) moveOrderedChannel(view, row, key);
+                moveOrderedChannel(view, position, key);
                 return true;
             }
             if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) return true;
@@ -634,20 +639,24 @@ final class TvLiveChannelDrawer {
         return false;
     }
 
-    private void moveOrderedChannel(View view, ChannelVm row, int key) {
+    private void moveOrderedChannel(View view, int position, int key) {
         LiveCatalog.Group group = activeGroup();
         if (!TvLiveChannelActions.canReorder(group)) return;
-        int index = group.channels.indexOf(row.channel);
-        int target = TvLiveChannelActions.reorder(a, group, index, key == KeyEvent.KEYCODE_DPAD_UP
-                ? LivePreferences.ORDER_UP : LivePreferences.ORDER_DOWN);
-        if (index != target) refreshKeeping(row.channelOrderKey);
+        int direction = key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1;
+        if (adapter.moveInGroup(group, position, direction)) changedOrder = true;
         else FocusMotion.nudgeBoundary(a, view, key);
     }
 
     private void finishReorder() {
+        String key = reorderChannelKey;
         reorderMode = false;
         reorderChannelKey = "";
         adapter.setReorderKey("");
+        if (changedOrder) {
+            changedOrder = false;
+            refreshKeeping(key);
+            return;
+        }
         syncReorderUi();
     }
 
@@ -665,6 +674,7 @@ final class TvLiveChannelDrawer {
     }
 
     private void showMenu(ChannelVm row) {
+        adapter.flushOrder();
         LiveCatalog.Group group = activeGroup();
         if (group == null) return;
         Runnable refresh = () -> refreshKeeping(row.channelOrderKey);

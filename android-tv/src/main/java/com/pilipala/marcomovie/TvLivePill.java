@@ -53,7 +53,7 @@ final class TvLivePill extends LinearLayout {
     void setAvailable(boolean available) {
         setFocusable(available);
         setClickable(available);
-        setAlpha(available ? 1f : .55f);
+        FocusMotion.setBaseAlpha(this, available ? 1f : .55f);
     }
 
     void outlinePrimary() {
