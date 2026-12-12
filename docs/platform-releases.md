@@ -1,5 +1,7 @@
 # Independent platform releases
 
+2026-12-12 [Android TV 0.7.19](releases/android-tv-v0.7.19.md) (131) rebuilds the live guide, player channel drawer, programme guide and live overlays. It improves remote focus, channel reordering, numeric tuning, XMLTV retries and live line recovery.
+
 2026-12-08 [Android TV 0.7.18](releases/android-tv-v0.7.18.md) (130) accelerates Home Hero backdrop and ClearLogo loading with pooled HTTP/2 transport (`TvArtworkHttp`), persisted `tv_artwork_bundle_v1.json`, isolated prewarm/foreground pools, parallel Douban/Bing probes, and background font/ink prewarm; fixes Search left-keyboard `DPAD_RIGHT` focus transfer & panel collapse across translated panes; adds capsule Home section visibility switches in Settings with automatic full-row scrollable expansion of「未完待续」(up to 14 cards) when「近期热剧」is hidden; and upgrades both the top Hero and dynamic below-hero shelves (adding「热门动漫」&「热门综艺」) to global Douban/Bilibili trending charts across Movies, Dramas, Anime, and Variety with 2-hour auto-refresh.
 
 2026-12-08 Android Mobile 0.7.20 (120) decouples the top Immersive Hero billboard from the active CMS source's default listing to global Douban/Bilibili recent trending charts across Movies, Dramas, Anime, and Variety with platform-chart eyebrow labels, and upgrades all below-hero curated topic sections to auto-rotate with fresh global trending charts over a pooled HTTP/2 client (`curated_discovery_v2.json`, 2-hour TTL). [Android Mobile 0.7.20](releases/android-mobile-v0.7.20.md)
