@@ -14,6 +14,8 @@ import java.util.concurrent.Future;
 
 /** A recycled channel list with snapshots prepared off the UI thread. */
 final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapter.Holder> {
+    private static final Object NUMBER_PAYLOAD = new Object();
+
     interface Listener {
         void onFocus(ChannelVm row, int position);
         default void onBlur() {}
@@ -38,6 +40,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     private LiveCatalog.Channel playing;
     private boolean selectedGroup;
     private String reorderKey = "";
+    private Set<LiveCatalog.Channel> fixedNumbers = Collections.emptySet();
     private Future<?> work;
     private int loadTicket;
     private int pendingFocus = RecyclerView.NO_POSITION;
@@ -204,11 +207,18 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         if (target < 0) return false;
         cancelPending();
         java.util.Collections.swap(group.channels, position, target);
+        ChannelVm.renumberMovedRows(rows, position, target,
+                LiveSession.FAVORITES_GROUP_NAME.equals(group.name) ? Collections.emptySet() : fixedNumbers);
+        if (a.pendingLiveOrderSave != null && a.pendingLiveOrderSave != saveOrder) a.pendingLiveOrderSave.run();
         dirtyGroup = group.name;
+        a.pendingLiveOrderSave = saveOrder;
         notifyItemMoved(position, target);
+        notifyItemChanged(position, NUMBER_PAYLOAD);
+        notifyItemChanged(target, NUMBER_PAYLOAD);
         pendingFocus = target;
-        if (target < layout.findFirstVisibleItemPosition()
-                || target > layout.findLastVisibleItemPosition()) layout.scrollToPosition(target);
+        int first = layout.findFirstCompletelyVisibleItemPosition();
+        int last = layout.findLastCompletelyVisibleItemPosition();
+        if (first == RecyclerView.NO_POSITION || target < first || target > last) layout.scrollToPosition(target);
         a.ui.removeCallbacks(saveOrder);
         a.ui.postDelayed(saveOrder, LiveOrderPolicy.SAVE_DELAY_MS);
         return true;
@@ -221,6 +231,7 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         for (ChannelVm row : rows) keys.add(row.channelOrderKey);
         LivePreferences.setGroupCustomOrderKeys(a, dirtyGroup, keys);
         dirtyGroup = null;
+        if (a.pendingLiveOrderSave == saveOrder) a.pendingLiveOrderSave = null;
     }
 
     @Override
@@ -281,6 +292,8 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
     void setReorderKey(String key) {
         String previous = reorderKey;
         reorderKey = key == null ? "" : key;
+        fixedNumbers = reorderKey.isEmpty() || a.liveSession == null ? Collections.emptySet()
+                : a.liveSession.numbersAssignedInFavorites();
         updateReorderBorder(previous);
         updateReorderBorder(reorderKey);
     }
@@ -323,6 +336,15 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         ChannelVm vm = currentProgrammeAt(position, System.currentTimeMillis());
         holder.row.bind(vm, vm.channel == playing, selectedGroup);
         holder.row.setReordering(!reorderKey.isEmpty() && reorderKey.equals(vm.channelOrderKey));
+    }
+
+    @Override
+    public void onBindViewHolder(Holder holder, int position, List<Object> payloads) {
+        if (!payloads.isEmpty()) {
+            holder.row.bindNumber(rows.get(position));
+            return;
+        }
+        onBindViewHolder(holder, position);
     }
 
     @Override

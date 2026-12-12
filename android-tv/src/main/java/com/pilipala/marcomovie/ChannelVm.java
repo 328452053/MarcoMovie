@@ -100,6 +100,37 @@ final class ChannelVm {
         return Collections.unmodifiableList(rows);
     }
 
+    private ChannelVm(ChannelVm row, int number) {
+        channel = row.channel;
+        channelOrderKey = row.channelOrderKey;
+        this.number = number;
+        numberLabel = formatNumber(number);
+        name = row.name;
+        logo = row.logo;
+        nowTitle = row.nowTitle;
+        nowRange = row.nowRange;
+        rowProgram = row.rowProgram;
+        upcoming = row.upcoming;
+        progress = row.progress;
+        hasProgress = row.hasProgress;
+        favorite = row.favorite;
+        catchup = row.catchup;
+        lineCount = row.lineCount;
+        lineTag = row.lineTag;
+        snapshotMinute = row.snapshotMinute;
+    }
+
+    static void renumberMovedRows(List<ChannelVm> rows, int from, int to, Set<LiveCatalog.Channel> fixed) {
+        ChannelVm first = rows.get(from);
+        ChannelVm second = rows.get(to);
+        // A channel numbered in the favorites group keeps that number in every other group.
+        if (first.number > 0 && second.number > 0
+                && !fixed.contains(first.channel) && !fixed.contains(second.channel)) {
+            rows.set(from, new ChannelVm(first, second.number));
+            rows.set(to, new ChannelVm(second, first.number));
+        }
+    }
+
     static int computeProgress(long startMs, long stopMs, long nowMs) {
         if (startMs <= 0 || stopMs <= startMs || nowMs <= startMs) return 0;
         if (nowMs >= stopMs) return 1000;

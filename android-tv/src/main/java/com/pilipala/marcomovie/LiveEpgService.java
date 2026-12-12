@@ -83,6 +83,30 @@ public final class LiveEpgService {
         }
     }
 
+    interface GuideLoad {
+        Guide read() throws Exception;
+    }
+
+    static void loadGuide(GuideLoad readDisk, GuideLoad refresh, Flights.Subscriber publish) {
+        Guide fresh = null;
+        try {
+            if (readDisk != null) {
+                Guide disk = null;
+                try {
+                    disk = readDisk.read();
+                } catch (Exception ignored) {
+                    // An unreadable cache still permits a network refresh.
+                }
+                if (disk != null) publish.receive(disk, false);
+            }
+            fresh = refresh.read();
+        } catch (Exception ignored) {
+            // The last usable guide remains available when refresh fails.
+        } finally {
+            publish.receive(fresh, true);
+        }
+    }
+
     /** Main-thread registry. Subscribers keep their own session and source guards. */
     static final class Flights {
         interface Subscriber {

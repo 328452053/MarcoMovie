@@ -78,6 +78,10 @@ final class TvLiveNumberInput extends LinearLayout {
         if (session != null && session != target) clear();
         if (target == null || target.channels.isEmpty()) return false;
         int key = event.getKeyCode();
+        if (key == KeyEvent.KEYCODE_MENU && event.getAction() == KeyEvent.ACTION_DOWN) {
+            if (session != null) clear();
+            return false;
+        }
         int digit = digitForKey(key);
         if (digit >= 0) {
             if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
@@ -129,6 +133,12 @@ final class TvLiveNumberInput extends LinearLayout {
         session = null;
         setInputVisible(false);
         setTranslationX(0f);
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasWindowFocus) {
+        super.onWindowFocusChanged(hasWindowFocus);
+        if (!hasWindowFocus) clear();
     }
 
     @Override

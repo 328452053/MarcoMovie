@@ -117,6 +117,7 @@ public final class MainActivity extends Activity {
     final LiveEpgService.Flights liveEpgFlights = new LiveEpgService.Flights();
     LiveSession restoredLiveLine;
     TvLiveChannelDrawer preparedLiveDrawer;
+    Runnable pendingLiveOrderSave;
     final Runnable tuneLiveNumber = this::commitLiveNumber;
     Runnable pendingLiveStep;
     TvLiveOsd liveOsd;
@@ -4672,6 +4673,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        if (pendingLiveOrderSave != null) pendingLiveOrderSave.run();
         codecWarmupAllowed = false;
         if (playbackControls != null) playbackControls.cancelCommittedSeekPreview();
         startupResumed = false;

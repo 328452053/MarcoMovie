@@ -2,6 +2,7 @@ package com.pilipala.marcomovie;
 
 import android.content.res.ColorStateList;
 import android.graphics.Typeface;
+import android.os.SystemClock;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -308,7 +309,7 @@ final class TvLiveOsd extends FrameLayout {
 
     void onBuffering(boolean active) {
         boolean recovered = buffering.active() && !active;
-        TvLiveInputPolicy.Buffering.Notice notice = buffering.update(active, connecting);
+        TvLiveInputPolicy.Buffering.Notice notice = buffering.update(active, connecting, SystemClock.elapsedRealtime());
         if (notice != TvLiveInputPolicy.Buffering.Notice.NONE) {
             if (notice == TvLiveInputPolicy.Buffering.Notice.BANNER) showBanner(session.index, false);
             status("正在缓冲…");
@@ -390,14 +391,15 @@ final class TvLiveOsd extends FrameLayout {
     private void updateLine() {
         if (shown == null) return;
         Cms.Episode episode = a.playbackControls == null ? null : a.playbackControls.resolved;
-        int selected = 0;
+        int selected = -1;
         int count = shown.lineCount;
         if (!connecting && episode != null && episode.media != null) {
             org.json.JSONArray choices = episode.media.optJSONArray("qualities");
             if (choices != null && choices.length() > 0) count = choices.length();
-            selected = Math.max(0, Math.min(count - 1, episode.media.optInt("_qualityIdx", 0)));
+            selected = LiveQualityPolicy.checkedQualityIndex(episode.media, count);
         }
-        String label = connecting ? "正在连接…" : "线路 " + (selected + 1) + "/" + Math.max(1, count);
+        String label = connecting ? "正在连接…"
+                : "线路 " + LiveQualityPolicy.lineNumberLabel(selected) + "/" + Math.max(1, count);
         line.setText(!connecting && !resolution.isEmpty() ? label + " · " + resolution : label);
         connectingIndicator.setVisibility(connecting && !FocusMotion.isReducedMotion(a) ? VISIBLE : GONE);
     }

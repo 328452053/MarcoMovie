@@ -16,7 +16,13 @@ final class LiveSession {
     final List<LiveCatalog.Channel> channels = new ArrayList<>();
     List<LiveCatalog.Group> displayGroups = Collections.emptyList();
     volatile LiveEpgService.Guide epgGuide;
-    final List<Runnable> epgListeners = new ArrayList<>();
+    enum EpgUpdate { SNAPSHOT, COMPLETE, SUPERSEDED }
+
+    interface EpgListener {
+        void receive(LiveEpgService.Guide guide, EpgUpdate update);
+    }
+
+    private final List<EpgListener> epgListeners = new ArrayList<>();
     boolean epgLoading;
     boolean epgLoadFailed;
     LiveEpgService.Request epgRequest;
@@ -24,6 +30,31 @@ final class LiveSession {
     int index = -1;
     private LiveCatalog.Channel pendingStep;
     String digits = "";
+
+    void addEpgListener(EpgListener listener) {
+        if (listener != null) epgListeners.add(listener);
+    }
+
+    void beginEpgRequest(LiveEpgService.Request request, EpgListener listener) {
+        epgRequest = request;
+        epgLoading = request != null;
+        epgLoadFailed = false;
+        notifyEpgListeners(null, EpgUpdate.SUPERSEDED);
+        addEpgListener(listener);
+    }
+
+    void notifyEpgListeners(LiveEpgService.Guide guide, EpgUpdate update) {
+        List<EpgListener> listeners = new ArrayList<>(epgListeners);
+        if (update != EpgUpdate.SNAPSHOT) epgListeners.clear();
+        for (EpgListener listener : listeners) listener.receive(guide, update);
+    }
+
+    void completeEpgRequest(LiveEpgService.Guide fresh, long checkedAt) {
+        epgLoading = false;
+        epgCheckedAt = checkedAt;
+        epgLoadFailed = fresh == null && (epgGuide == null || epgGuide.isEmpty());
+        notifyEpgListeners(epgGuide, EpgUpdate.COMPLETE);
+    }
 
     LiveSession(LiveCatalog.Source selected, LiveCatalog.Catalog catalog) {
         this(selected, catalog, null, null, null);
@@ -264,6 +295,11 @@ final class LiveSession {
                 groups.add(playable);
             }
         }
+    }
+
+    Set<LiveCatalog.Channel> numbersAssignedInFavorites() {
+        if (groups.isEmpty() || !FAVORITES_GROUP_NAME.equals(groups.get(0).name)) return Collections.emptySet();
+        return new HashSet<>(groups.get(0).channels);
     }
 
     void refresh(

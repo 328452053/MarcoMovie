@@ -143,7 +143,7 @@ final class TvLiveEpgDialog {
         TvLiveEpgDialog dialog = new TvLiveEpgDialog(a, session, channel, inPlayer);
         boolean loading = session.epgGuide == null && !LiveEpgService.firstEpgUrl(session.catalog,
                 a.prefs.getString(Prefs.LIVE_EPG_URL, "")).isEmpty();
-        dialog.bind(loading, false);
+        dialog.bind(session.epgGuide, loading, session.epgLoadFailed, false);
         dialog.modal.present(dialog.panel, Math.min(a.dp(880), a.windowWidth() - a.dp(64)),
                 Math.min(a.dp(470), a.getWindow().getDecorView().getHeight() - a.dp(32)), dialog.tabs[dialog.today]);
         dialog.dateScroll.post(() -> {
@@ -158,24 +158,25 @@ final class TvLiveEpgDialog {
     private void requestGuide(boolean force) {
         if (force) {
             tabs[day].requestFocus();
-            session.epgLoadFailed = false;
-            bind(true, false);
+            bind(session.epgGuide, true, false, false);
         }
-        LiveController.ensureEpgGuideAsync(a, session, force, () -> {
+        LiveController.ensureEpgGuideAsync(a, session, force, (guide, update) -> {
             if (modal.isShowing() && a.liveSession == session) {
-                bind(session.epgLoading && session.epgGuide == null, tabs[day].hasFocus());
+                boolean failed = update == LiveSession.EpgUpdate.SUPERSEDED
+                        || (update == LiveSession.EpgUpdate.COMPLETE && session.epgLoadFailed);
+                boolean loading = update == LiveSession.EpgUpdate.SNAPSHOT && guide == null;
+                bind(guide, loading, failed, tabs[day].hasFocus());
             }
         });
     }
 
-    private void bind(boolean loading, boolean moveFocus) {
-        LiveEpgService.Guide guide = session.epgGuide;
+    private void bind(LiveEpgService.Guide guide, boolean loading, boolean failed, boolean moveFocus) {
         warning.setVisibility(guide != null && guide.truncated() ? View.VISIBLE : View.GONE);
         programmes = guide == null ? Collections.emptyList()
                 : guide.programsFor(channel.id, channel.options.get("tvg-name"), channel.name);
         String inline = channel.options.get("epg");
-        retry.setVisibility(session.epgLoadFailed ? View.VISIBLE : View.GONE);
-        emptyMessage = session.epgLoadFailed ? "节目单加载失败，可重试"
+        retry.setVisibility(failed ? View.VISIBLE : View.GONE);
+        emptyMessage = failed ? "节目单加载失败，可重试"
                 : loading ? "正在加载节目单…"
                 : inline != null && !inline.trim().isEmpty() ? "正在播出 · " + inline.trim() : "该日期暂无节目单";
         selectDay(day, moveFocus || !modal.isShowing());
@@ -217,7 +218,10 @@ final class TvLiveEpgDialog {
         list.setVisibility(rows.isEmpty() ? View.GONE : View.VISIBLE);
         adapter.notifyDataSetChanged();
         layout.scrollToPositionWithOffset(Math.max(0, current >= 0 ? current : first), 0);
-        if (moveFocus && pendingFocus == RecyclerView.NO_POSITION) tabs[day].requestFocus();
+        if (moveFocus && pendingFocus == RecyclerView.NO_POSITION) {
+            View fallback = rows.isEmpty() && retry.getVisibility() == View.VISIBLE ? retry : tabs[day];
+            fallback.requestFocus();
+        }
     }
 
     private boolean canReplay(LiveEpgService.Program programme) {

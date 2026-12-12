@@ -411,14 +411,21 @@ final class LiveController {
     }
 
     static void ensureEpgGuideAsync(MainActivity a, LiveSession session, Runnable onLoaded) {
-        ensureEpgGuideAsync(a, session, false, onLoaded);
+        ensureEpgGuideAsync(a, session, false, onLoaded == null ? null : (guide, update) -> {
+            if (update != LiveSession.EpgUpdate.SUPERSEDED && !epgUrlFor(a, session).isEmpty()) onLoaded.run();
+        });
     }
 
-    static void ensureEpgGuideAsync(MainActivity a, LiveSession session, boolean retry, Runnable onLoaded) {
+    static void ensureEpgGuideAsync(MainActivity a, LiveSession session, boolean retry,
+            LiveSession.EpgListener onLoaded) {
         if (a == null || session == null || session.catalog == null || session.source == null
                 || a.liveSession != session || a.isFinishing()) return;
         String epgUrl = epgUrlFor(a, session);
-        if (epgUrl.isEmpty()) return;
+        if (epgUrl.isEmpty()) {
+            if (session.epgRequest != null) session.beginEpgRequest(null, null);
+            if (onLoaded != null) onLoaded.receive(null, LiveSession.EpgUpdate.COMPLETE);
+            return;
+        }
         String sourceKey = session.source.selectionKey();
         String cacheKey = catalogCacheKey(a, session.source);
         java.util.Map<String, String> headers = new java.util.LinkedHashMap<>(session.source.headers);
@@ -428,38 +435,29 @@ final class LiveController {
         java.io.File cacheDir = a.privateMode ? null : a.getCacheDir();
         LiveEpgService.Request request = new LiveEpgService.Request(epgUrl, headers, cacheDir);
         long now = System.currentTimeMillis();
-        long retryDelay = session.epgGuide == null || session.epgLoadFailed ? 30_000L : 30 * 60_000L;
+        long retryDelay = session.epgGuide == null || session.epgGuide.isEmpty() ? 30_000L : 30 * 60_000L;
         if (request.equals(session.epgRequest)) {
             if (session.epgLoading) {
-                if (onLoaded != null) session.epgListeners.add(onLoaded);
+                session.addEpgListener(onLoaded);
                 return;
             }
             if (!retry && session.epgCheckedAt > 0 && now - session.epgCheckedAt < retryDelay) {
-                if (onLoaded != null) onLoaded.run();
+                if (onLoaded != null) onLoaded.receive(session.epgGuide, LiveSession.EpgUpdate.COMPLETE);
                 return;
             }
-        } else session.epgListeners.clear();
+        }
         boolean needsDiskRead = session.epgGuide == null;
-        session.epgRequest = request;
-        session.epgLoading = true;
-        session.epgLoadFailed = false;
-        if (onLoaded != null) session.epgListeners.add(onLoaded);
+        session.beginEpgRequest(request, onLoaded);
         if (!a.liveEpgFlights.join(request, (guide, complete) ->
                 publishEpg(a, session, sourceKey, request, cacheKey, guide, complete))) return;
-        a.pageWorker.submit(() -> {
-            if (needsDiskRead) {
-                LiveEpgService.Guide disk = LiveEpgService.readCached(epgUrl, cacheDir, now);
-                if (disk != null) a.ui.post(() -> a.liveEpgFlights.publish(request, disk, false));
-            }
-            LiveEpgService.Guide fresh = null;
-            try {
-                fresh = LiveEpgService.refresh(epgUrl, headers, cacheDir, now);
-            } catch (IOException ignored) {
-                // Inline data or the last valid guide remains visible during network failures.
-            }
-            LiveEpgService.Guide result = fresh;
-            a.ui.post(() -> a.liveEpgFlights.publish(request, result, true));
-        });
+        try {
+            a.pageWorker.submit(() -> LiveEpgService.loadGuide(
+                    needsDiskRead ? () -> LiveEpgService.readCached(epgUrl, cacheDir, now) : null,
+                    () -> LiveEpgService.refresh(epgUrl, headers, cacheDir, now),
+                    (guide, complete) -> a.ui.post(() -> a.liveEpgFlights.publish(request, guide, complete))));
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            a.liveEpgFlights.publish(request, null, true);
+        }
     }
 
     private static String epgUrlFor(MainActivity a, LiveSession session) {
@@ -469,18 +467,14 @@ final class LiveController {
 
     private static void publishEpg(MainActivity a, LiveSession session, String sourceKey,
             LiveEpgService.Request request, String cacheKey, LiveEpgService.Guide guide, boolean complete) {
-        if (!request.equals(session.epgRequest)) return;
+        if (request != session.epgRequest) return;
         boolean ownsSession = !a.isFinishing() && a.liveSession == session
                 && sourceKey.equals(session.source.selectionKey()) && request.url.equals(epgUrlFor(a, session))
                 && cacheKey.equals(catalogCacheKey(a, session.source));
-        List<Runnable> callbacks = new ArrayList<>(session.epgListeners);
-        if (complete) {
-            session.epgLoading = false;
-            session.epgLoadFailed = guide == null;
-            session.epgListeners.clear();
-            if (ownsSession) session.epgCheckedAt = System.currentTimeMillis();
+        if (!ownsSession) {
+            if (complete) session.beginEpgRequest(null, null);
+            return;
         }
-        if (!ownsSession) return;
         if (guide != null && (!guide.isEmpty() || guide.truncated())) {
             session.epgGuide = guide;
             synchronized (CATALOG_CACHE) {
@@ -490,7 +484,8 @@ final class LiveController {
                 }
             }
         }
-        for (Runnable callback : callbacks) callback.run();
+        if (complete) session.completeEpgRequest(guide, System.currentTimeMillis());
+        else session.notifyEpgListeners(session.epgGuide, LiveSession.EpgUpdate.SNAPSHOT);
     }
 
     static LiveLineMemory lineMemory(MainActivity a) {
@@ -1131,11 +1126,11 @@ final class LiveController {
     }
 
     static void clearLiveNumber(MainActivity a) {
+        TvLiveChannelDrawer.clearNumber(a);
         a.ui.removeCallbacks(a.tuneLiveNumber);
         if (a.liveSession != null) a.liveSession.clear();
         if (a.liveOsd != null) {
             a.liveOsd.clearNumber();
-            return;
         }
         if (a.root != null) {
             View old = a.root.findViewWithTag("live-number");

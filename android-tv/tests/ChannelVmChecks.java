@@ -10,6 +10,7 @@ public final class ChannelVmChecks {
         filteredQualityIndex();
         measuredLiveMetadata();
         programmesAdvanceAtMinuteBoundary();
+        numbersFollowMovedRows();
         LiveCatalog.Channel first = channel("新闻台", "news", 3);
         LiveCatalog.Channel second = channel("新闻台", "news-hd", 1);
         first.logo = " http://127.0.0.1/logo.png ";
@@ -85,6 +86,24 @@ public final class ChannelVmChecks {
                 "publishing XMLTV snapshots leaves original catalogue metadata intact");
     }
 
+    private static void numbersFollowMovedRows() {
+        LiveCatalog.Channel news = channel("新闻台", "news", 1);
+        LiveCatalog.Channel weather = channel("天气台", "weather", 1);
+        news.options.put("epg", "新闻");
+        List<ChannelVm> rows = new java.util.ArrayList<>(ChannelVm.build(
+                Arrays.asList(news, weather), Arrays.asList(news, weather), null, null, 0L));
+        Collections.swap(rows, 0, 1);
+        ChannelVm.renumberMovedRows(rows, 0, 1, Collections.emptySet());
+        check(rows.get(0).channel == weather && "001".equals(rows.get(0).numberLabel)
+                        && rows.get(1).channel == news && "002".equals(rows.get(1).numberLabel)
+                        && "新闻".equals(rows.get(1).rowProgram),
+                "only the number changes on both moved rows, with channel identity and guide metadata intact");
+        Collections.swap(rows, 0, 1);
+        ChannelVm.renumberMovedRows(rows, 0, 1, Collections.singleton(news));
+        check(rows.get(0).number == 2 && rows.get(1).number == 1,
+                "moving across a channel numbered in favorites preserves its global number");
+    }
+
     private static void measuredLiveMetadata() {
         LiveCatalog.Channel fixture = channel("测试台", "meta", 2);
         fixture.streams.get(0).url = "http://127.0.0.1/sd.m3u8";
@@ -98,6 +117,12 @@ public final class ChannelVmChecks {
         metrics.put(LiveQualityPolicy.metricKey("http://127.0.0.1/hd.m3u8?token=old"), measured);
         check("直播 · 1080P · 2 线路".equals(vm.liveMeta(metrics, "")),
                 "details show the measured resolution across refreshed stream tokens");
+        LiveQualityPolicy.MetricsSnapshot snapshot = new LiveQualityPolicy.MetricsSnapshot();
+        check("直播 · 2 线路".equals(vm.liveMeta(snapshot.read(""), "")), "first bind has no measured resolution");
+        String persisted = LiveQualityPolicy.recordStreamSuccess("", fixture.streams.get(1).url, 1920, 1080, 0, 10L);
+        check("直播 · 1080P · 2 线路".equals(vm.liveMeta(snapshot.read(persisted), ""))
+                        && "直播 · 2 线路".equals(vm.liveMeta(snapshot.read(""), "")),
+                "the same card sees newly measured and cleared resolutions on subsequent binds");
     }
 
     private static void filteredQualityIndex() throws Exception {

@@ -332,16 +332,20 @@ public final class TvInputChecks {
                 "BACK during connecting or buffering can exit instead of dismissing the banner");
 
         TvLiveInputPolicy.Buffering buffering = new TvLiveInputPolicy.Buffering();
-        check(buffering.update(true, true) == TvLiveInputPolicy.Buffering.Notice.NONE,
+        check(buffering.update(true, true, 0L) == TvLiveInputPolicy.Buffering.Notice.NONE,
                 "initial connecting is not a buffering incident");
-        buffering.update(false, false);
-        check(buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.CHIP
-                && buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.NONE,
+        buffering.update(false, false, 1L);
+        check(buffering.update(true, false, 100L) == TvLiveInputPolicy.Buffering.Notice.CHIP
+                && buffering.update(true, false, 500L) == TvLiveInputPolicy.Buffering.Notice.NONE,
                 "first buffering incident only shows its chip and duplicate notifications are ignored");
-        buffering.update(false, false);
-        check(buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.BANNER,
-                "a second separate buffering incident opens the banner");
+        buffering.update(false, false, 600L);
+        check(buffering.update(true, false, 60_100L) == TvLiveInputPolicy.Buffering.Notice.BANNER,
+                "a second separate buffering incident within sixty seconds opens the banner");
+        buffering.update(false, false, 61_000L);
+        check(buffering.update(true, false, 120_101L) == TvLiveInputPolicy.Buffering.Notice.CHIP,
+                "incidents more than sixty seconds apart show only a chip");
         buffering.reset();
-        check(buffering.update(true, false) == TvLiveInputPolicy.Buffering.Notice.CHIP, "tuning resets buffering incidents");
+        check(buffering.update(true, false, 120_102L) == TvLiveInputPolicy.Buffering.Notice.CHIP,
+                "tuning resets buffering incidents");
     }
 }

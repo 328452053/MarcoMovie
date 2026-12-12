@@ -139,9 +139,13 @@ public final class LiveQualityPolicy {
     }
 
     static int nextUntriedQuality(org.json.JSONArray lines, int current, org.json.JSONArray tried) {
-        if (lines == null || lines.length() < 2) return -1;
-        for (int offset = 1; offset < lines.length(); offset++) {
-            int candidate = (current + offset) % lines.length();
+        if (lines == null || lines.length() == 0) return -1;
+        int count = lines.length();
+        boolean known = current >= 0 && current < count;
+        int first = known ? current + 1 : 0;
+        int remaining = known ? count - 1 : count;
+        for (int offset = 0; offset < remaining; offset++) {
+            int candidate = (first + offset) % count;
             org.json.JSONObject line = lines.optJSONObject(candidate);
             if (line == null || line.optString("url", "").isEmpty()) continue;
             boolean used = false;
@@ -162,15 +166,18 @@ public final class LiveQualityPolicy {
         org.json.JSONArray lines = media.optJSONArray("qualities");
         int current = checkedQualityIndex(media, lines == null ? 0 : lines.length());
         org.json.JSONArray tried = media.optJSONArray("_liveTried");
-        if (current < 0) return -1;
         if (media.optBoolean("_livePreferredStart") && current > 0) {
-            return nextUntriedQuality(lines, lines.length() - 1, new org.json.JSONArray().put(current));
+            return nextUntriedQuality(lines, -1, new org.json.JSONArray().put(current));
         }
         return nextUntriedQuality(lines, current, tried);
     }
 
     static long liveStartupTimeout(org.json.JSONObject media) {
         return nextLiveQuality(media) < 0 ? 15_000L : 7_500L;
+    }
+
+    static String lineNumberLabel(int index) {
+        return index < 0 ? "—" : Integer.toString(index + 1);
     }
 
     public static final class CustomLiveSource {
@@ -964,6 +971,19 @@ public final class LiveQualityPolicy {
             sb.append(items.get(i));
         }
         return sb.toString();
+    }
+
+    static final class MetricsSnapshot {
+        private String json = "";
+        private Map<String, Metrics> parsed = Collections.emptyMap();
+
+        Map<String, Metrics> read(String rawJson) {
+            if (!java.util.Objects.equals(json, rawJson)) {
+                parsed = parseMetrics(rawJson);
+                json = rawJson;
+            }
+            return parsed;
+        }
     }
 
     public static Map<String, Metrics> parseMetrics(String rawJson) {

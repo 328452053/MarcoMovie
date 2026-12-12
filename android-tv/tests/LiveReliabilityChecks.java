@@ -19,6 +19,7 @@ public final class LiveReliabilityChecks {
         lineMemoryAndWrapping();
         pauseAndStablePlayback();
         sharedGuideRequests();
+        guideFailureAndReplacement();
         epgDiskAndTruncation();
         System.out.println("PASS live retry order, startup timeouts, preferences and XMLTV disk cache");
     }
@@ -56,6 +57,14 @@ public final class LiveReliabilityChecks {
         check(LiveQualityPolicy.nextLiveQuality(preferred) == 0, "restored line falls back to the top-ranked alternative");
         tried.put(1);
         check(LiveQualityPolicy.nextUntriedQuality(lines, 1, tried) == -1, "exhaustion terminates without another wrap");
+        JSONObject unknown = new JSONObject().put("qualities", lines).put("_qualityIdx", -1);
+        check(LiveQualityPolicy.nextLiveQuality(unknown) == 0, "unknown line starts at the first candidate");
+        unknown.put("_liveTried", new JSONArray().put(0).put(1));
+        check(LiveQualityPolicy.nextLiveQuality(unknown) == 2, "unknown line can reach the final candidate");
+        check(LiveQualityPolicy.nextLiveQuality(new JSONObject().put("qualities", new JSONArray().put(lines.get(0))))
+                        == 0 && "—".equals(LiveQualityPolicy.lineNumberLabel(-1))
+                        && "1".equals(LiveQualityPolicy.lineNumberLabel(0)),
+                "a single candidate can be tried and the unknown label never reports line one");
 
         Map<String, String> preferences = new HashMap<>();
         LiveLineMemory.Store store = new LiveLineMemory.Store() {
@@ -121,6 +130,52 @@ public final class LiveReliabilityChecks {
         requests.publish(first, null, true);
         check(finished.get() == 3, "failure publishes once to each waiting session");
         check(requests.join(same, subscriber), "failure releases the flight so it can be retried");
+    }
+
+    private static void guideFailureAndReplacement() {
+        Map<String, String> headers = java.util.Collections.emptyMap();
+        LiveEpgService.Request first = new LiveEpgService.Request("http://127.0.0.1/a", headers, null);
+        LiveEpgService.Request next = new LiveEpgService.Request("http://127.0.0.1/b", headers, null);
+        LiveEpgService.Flights flights = new LiveEpgService.Flights();
+        AtomicInteger terminal = new AtomicInteger();
+        flights.join(first, (guide, complete) -> {
+            if (complete && guide == null) terminal.incrementAndGet();
+        });
+        AtomicInteger refreshes = new AtomicInteger();
+        LiveEpgService.loadGuide(() -> { throw new IllegalStateException("disk"); }, () -> {
+            refreshes.incrementAndGet();
+            throw new IllegalArgumentException("parser");
+        }, (guide, complete) -> flights.publish(first, guide, complete));
+        check(refreshes.get() == 1 && terminal.get() == 1 && flights.join(first, (guide, complete) -> {}),
+                "exceptions leave exactly one terminal result and release the flight for retry");
+
+        LiveSession session = new LiveSession(null, new LiveCatalog.Catalog());
+        AtomicInteger superseded = new AtomicInteger();
+        session.beginEpgRequest(first, (guide, update) -> {
+            if (guide == null && update == LiveSession.EpgUpdate.SUPERSEDED) superseded.incrementAndGet();
+        });
+        session.addEpgListener((guide, update) -> {
+            if (guide == null && update == LiveSession.EpgUpdate.SUPERSEDED) superseded.incrementAndGet();
+        });
+        AtomicInteger completed = new AtomicInteger();
+        session.beginEpgRequest(next, (guide, update) -> {
+            if (guide == null && update == LiveSession.EpgUpdate.COMPLETE) completed.incrementAndGet();
+        });
+        check(superseded.get() == 2 && session.epgLoading, "both old listeners receive terminal null on replacement");
+        session.completeEpgRequest(null, 1L);
+        check(completed.get() == 1 && !session.epgLoading && session.epgLoadFailed,
+                "network failure without a usable schedule exposes retry");
+        session.beginEpgRequest(next, null);
+        LiveEpgService.Guide cached = new LiveEpgService.Guide();
+        cached.addProgram("news", new LiveEpgService.Program("News", "", 1L, 2L));
+        session.epgGuide = cached;
+        session.completeEpgRequest(null, 2L);
+        check(!session.epgLoadFailed && session.epgGuide == cached && session.epgCheckedAt == 2L,
+                "network failure leaves a usable disk or older guide visible without entering retry");
+        session.beginEpgRequest(next, null);
+        session.epgGuide = new LiveEpgService.Guide();
+        session.completeEpgRequest(null, 3L);
+        check(session.epgLoadFailed, "an empty cached guide does not suppress retry");
     }
 
     private static void epgDiskAndTruncation() throws Exception {

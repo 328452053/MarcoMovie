@@ -5050,7 +5050,8 @@ final class PlaybackController {
             MainActivity a, int ticket, Cms.Site s, Cms.Video v, Cms.Episode ep) {
         boolean tvLive = a.isTvDevice() && "live".equals(s.key) && ep.media.optBoolean("live");
         JSONArray qualities = ep.media.optJSONArray("qualities");
-        int qIdx = ep.media.optInt("_qualityIdx", 0);
+        int qIdx = tvLive ? LiveQualityPolicy.checkedQualityIndex(ep.media, qualities == null ? 0 : qualities.length())
+                : ep.media.optInt("_qualityIdx", 0);
         JSONObject currentQ = qualities == null ? null : qualities.optJSONObject(qIdx);
         String failedUrl = currentQ == null ? ep.url : currentQ.optString("url", ep.url);
         if ("live".equals(s.key) && a.prefs != null && failedUrl != null && !failedUrl.isEmpty()) {
@@ -5062,7 +5063,7 @@ final class PlaybackController {
             a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, failedMetrics).apply();
         }
         JSONArray tried = ep.media.optJSONArray("_liveTried");
-        if (tvLive) {
+        if (tvLive && qIdx >= 0) {
             if (tried == null) tried = new JSONArray();
             tried.put(qIdx);
             try {
@@ -5092,7 +5093,8 @@ final class PlaybackController {
         }
         applyCandidateHeaders(s, ep, nextQ);
         if (tvLive && a.liveOsd != null) {
-            a.liveOsd.status("线路 " + (qIdx + 1) + " 无响应，切换至线路 " + (nextIndex + 1));
+            a.liveOsd.status("线路 " + LiveQualityPolicy.lineNumberLabel(qIdx)
+                    + " 无响应，切换至线路 " + (nextIndex + 1));
             a.liveOsd.starting(a.liveSession.index);
         }
         final long owner = a.playbackSessionId;

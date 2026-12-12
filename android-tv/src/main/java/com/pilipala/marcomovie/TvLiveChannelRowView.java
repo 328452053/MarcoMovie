@@ -131,7 +131,7 @@ final class TvLiveChannelRowView extends FrameLayout {
 
     void bind(ChannelVm vm, boolean playing, boolean focusedGroup) {
         selectedGroup = focusedGroup;
-        number.setText(vm.numberLabel);
+        bindNumber(vm);
         number.setVisibility(playing ? INVISIBLE : VISIBLE);
         play.setVisibility(playing ? VISIBLE : GONE);
         playingBar.setVisibility(playing ? VISIBLE : INVISIBLE);
@@ -147,6 +147,10 @@ final class TvLiveChannelRowView extends FrameLayout {
             TvLiveChannelDrawer.bindChannelLogo(a, logo, monogram, vm.logo);
         }
         applyFocus(isFocused());
+    }
+
+    void bindNumber(ChannelVm vm) {
+        number.setText(vm.numberLabel);
     }
 
     void bindProgramme(ChannelVm vm) {

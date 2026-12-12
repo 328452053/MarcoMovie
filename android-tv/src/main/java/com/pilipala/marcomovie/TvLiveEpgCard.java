@@ -21,7 +21,7 @@ final class TvLiveEpgCard extends LinearLayout {
     private final TextView number;
     private final TextView meta;
     private final View metaRow;
-    private java.util.Map<String, LiveQualityPolicy.Metrics> metrics;
+    private final LiveQualityPolicy.MetricsSnapshot metrics = new LiveQualityPolicy.MetricsSnapshot();
     private final TextView nowHeading;
     private final TextView nowTitle;
     private final TvLiveProgressView progress;
@@ -117,12 +117,9 @@ final class TvLiveEpgCard extends LinearLayout {
             number.setText(empty ? "" : vm.numberLabel);
             number.setVisibility(empty || vm.numberLabel.isEmpty() ? GONE : VISIBLE);
             header.setText(empty ? "选择频道" : vm.name);
-            if (!empty && metrics == null) {
-                metrics = LiveQualityPolicy.parseMetrics(
-                        a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""));
-            }
+            String rawMetrics = a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_STREAM_METRICS, "");
             String udpxy = a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_UDPXY_URL, "");
-            meta.setText(empty ? "" : vm.liveMeta(metrics, udpxy));
+            meta.setText(empty ? "" : vm.liveMeta(metrics.read(rawMetrics), udpxy));
             metaRow.setVisibility(empty || vm.lineCount == 0 ? GONE : VISIBLE);
             TvLiveStyle.bindMonogram(monogram, empty ? "" : vm.name);
             String image = empty ? "" : vm.logo;

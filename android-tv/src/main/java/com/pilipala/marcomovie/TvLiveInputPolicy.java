@@ -71,13 +71,16 @@ final class TvLiveInputPolicy {
         enum Notice { NONE, CHIP, BANNER }
 
         private boolean active;
-        private int sessions;
+        private static final long REPEAT_WINDOW_MS = 60_000L;
+        private long lastIncident = -1L;
 
-        Notice update(boolean buffering, boolean connecting) {
+        Notice update(boolean buffering, boolean connecting, long now) {
             if (active == buffering) return Notice.NONE;
             active = buffering;
             if (!active || connecting) return Notice.NONE;
-            return ++sessions >= 2 ? Notice.BANNER : Notice.CHIP;
+            boolean repeated = lastIncident >= 0L && now - lastIncident <= REPEAT_WINDOW_MS;
+            lastIncident = now;
+            return repeated ? Notice.BANNER : Notice.CHIP;
         }
 
         boolean active() {
@@ -86,7 +89,7 @@ final class TvLiveInputPolicy {
 
         void reset() {
             active = false;
-            sessions = 0;
+            lastIncident = -1L;
         }
     }
 }

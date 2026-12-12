@@ -176,9 +176,9 @@ final class TvV17LiveScreen {
         hints.setGravity(Gravity.CENTER_VERTICAL);
         shell.addView(hints, new LinearLayout.LayoutParams(-1, a.dp(28)));
         numberInput = new TvLiveNumberInput(a, this::tuneNumber);
-        numberInput.setOnInputVisibility(hidden -> {
+        numberInput.setOnInputVisibility(visible -> {
             headerEnd.animate().cancel();
-            float alpha = hidden ? 0f : 1f;
+            float alpha = visible ? 0f : 1f;
             if (FocusMotion.isReducedMotion(a)) headerEnd.setAlpha(alpha);
             else headerEnd.animate().alpha(alpha).setDuration(MotionTokens.DURATION_FAST_MS).start();
         });
@@ -437,6 +437,8 @@ final class TvV17LiveScreen {
     private void loadActiveSource(boolean force) {
         LiveCatalog.Source source = activeSource();
         if (source == null) return;
+        adapter.flushOrder();
+        resetReorder();
         a.prefs.edit().putString(Prefs.LIVE_LAST_SOURCE_URL, source.selectionKey()).apply();
         final int serial = ++loadSerial;
         if (inspected != null && rawCatalog != null) pendingFocusChannelKey = inspected.channelOrderKey;
@@ -590,8 +592,7 @@ final class TvV17LiveScreen {
         if (reordering && (!TvLiveChannelActions.canReorder(group)
                 || (!previousName.isEmpty() && !previousName.equals(activeGroupName))
                 || !LivePreferences.assignGroupChannelKeys(group.channels).contains(reorderChannelKey))) {
-            reordering = false;
-            reorderChannelKey = "";
+            resetReorder();
         }
         updateHeaderStatus();
         if (displayGroups.isEmpty() && searchQuery.isEmpty() && rawCatalog.channelCount() == 0) {
@@ -613,11 +614,15 @@ final class TvV17LiveScreen {
             }
             return;
         }
+        if (reordering) {
+            String destination = displayGroups.get(index).name;
+            finishReorder(null);
+            index = resolveActiveGroupIndex(displayGroups, destination, index);
+            if (index < 0) return;
+        }
         activeGroupIdx = index;
         activeGroupName = displayGroups.get(index).name;
         pendingFocusChannelKey = "";
-        reordering = false;
-        reorderChannelKey = "";
         rail.setActive(index);
         updateHeaderStatus();
         renderChannels(moveFocus);
@@ -680,9 +685,12 @@ final class TvV17LiveScreen {
             if (event.getRepeatCount() == 0) toggleFavorite(row);
             return true;
         }
-        if (reordering && (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN)) {
-            moveOrderedChannel(view, position, key);
-            return true;
+        if (reordering) {
+            if (key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_RIGHT) return true;
+            if (key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN) {
+                moveOrderedChannel(view, position, key);
+                return true;
+            }
         }
         if (key == KeyEvent.KEYCODE_DPAD_RIGHT) {
             a.ui.removeCallbacks(bindInspector);
@@ -711,12 +719,21 @@ final class TvV17LiveScreen {
         else FocusMotion.nudgeBoundary(a, view, key);
     }
 
-    private void finishReorder(String key) {
+    private void resetReorder() {
         reordering = false;
+        changedOrder = false;
         reorderChannelKey = "";
         adapter.setReorderKey("");
-        if (changedOrder) {
-            changedOrder = false;
+    }
+
+    private void finishReorder(String key) {
+        boolean moved = changedOrder;
+        resetReorder();
+        if (moved) {
+            if (key == null) {
+                rebuildDisplay(false);
+                return;
+            }
             refreshKeeping(key);
             return;
         }
@@ -760,8 +777,7 @@ final class TvV17LiveScreen {
         Runnable refresh = () -> refreshKeeping(row.channelOrderKey);
         TvLiveChannelActions.showMenu(a, rawCatalog, group, row, group.channels.indexOf(row.channel),
                 reordering, false, refresh, () -> toggleReorder(row), () -> {
-                    reordering = false;
-                    reorderChannelKey = "";
+                    resetReorder();
                     refresh.run();
                 }, () -> chooseStream(row),
                 () -> TvLiveChannelActions.confirmHide(a, group, () -> rebuildDisplay(true)));
@@ -790,7 +806,9 @@ final class TvV17LiveScreen {
     }
 
     private void tuneNumber(LiveSession owner, int index) {
-        if (!active() || owner != session || index < 0 || index >= owner.channels.size()) return;
+        if (!active() || owner != session || !pageRoot.hasWindowFocus()
+                || TvDialogFocusCoordinator.peekTopShowingDialog(a, null) != null
+                || index < 0 || index >= owner.channels.size()) return;
         LiveCatalog.Channel channel = owner.channels.get(index);
         LiveCatalog.Group group = activeGroup();
         String key = group == null ? "" : LivePreferences.channelOrderKeyAt(
@@ -847,8 +865,6 @@ final class TvV17LiveScreen {
         activeGroupIdx = 0;
         activeGroupName = "";
         rawCatalog = null;
-        reordering = false;
-        reorderChannelKey = "";
         pendingFocusChannelKey = "";
         loadActiveSource(false);
     }
@@ -936,8 +952,7 @@ final class TvV17LiveScreen {
         searchQuery = query;
         activeGroupIdx = 0;
         activeGroupName = "";
-        reordering = false;
-        reorderChannelKey = "";
+        resetReorder();
         pendingFocusChannelKey = "";
         rebuildDisplay(true);
     }

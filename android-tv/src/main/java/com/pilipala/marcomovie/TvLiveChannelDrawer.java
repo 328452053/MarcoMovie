@@ -111,6 +111,11 @@ final class TvLiveChannelDrawer {
         return active != null && active.dialog != null && active.dialog.isShowing();
     }
 
+    static void clearNumber(MainActivity a) {
+        TvLiveChannelDrawer active = activeDrawerRef == null ? null : activeDrawerRef.get();
+        if (active != null && active.a == a && active.numberInput != null) active.numberInput.clear();
+    }
+
     static void dismissIfShowing() {
         TvLiveChannelDrawer active = activeDrawerRef == null ? null : activeDrawerRef.get();
         if (active != null && active.dialog != null && active.dialog.isShowing()) {
@@ -703,7 +708,8 @@ final class TvLiveChannelDrawer {
     }
 
     private void tuneNumber(LiveSession owner, int index) {
-        if (owner == session) tune(index);
+        if (owner == session && active() && dialog.getWindow().getDecorView().hasWindowFocus()
+                && TvDialogFocusCoordinator.peekTopShowingDialog(a, dialog) == null) tune(index);
     }
 
     private void tune(int index) {
