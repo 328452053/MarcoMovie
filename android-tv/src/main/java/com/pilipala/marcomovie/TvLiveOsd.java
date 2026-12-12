@@ -267,7 +267,7 @@ final class TvLiveOsd extends FrameLayout {
         }
         source.setText(groupName.isEmpty() ? sourceName
                 : sourceName.isEmpty() ? groupName : groupName + " · " + sourceName);
-        monogram.setText(LivePreferences.channelMonogram(shown.name));
+        TvLiveStyle.bindMonogram(monogram, shown.name);
         if (!shown.logo.equals(shownLogo)) {
             shownLogo = shown.logo;
             TvLiveChannelDrawer.bindChannelLogo(a, logo, monogram, shownLogo);
@@ -356,7 +356,7 @@ final class TvLiveOsd extends FrameLayout {
         TvLivePill[] actions = {retry, next, drawer};
         for (int i = 0; i < actions.length; i++) {
             TvLivePill button = actions[i];
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, a.dp(44), 1f);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, a.dp(TvLiveStyle.PILL_HEIGHT), 1f);
             if (i > 0) params.leftMargin = a.dp(TvLiveStyle.GRID);
             buttons.addView(button, params);
             button.setNextFocusUpId(button.getId());

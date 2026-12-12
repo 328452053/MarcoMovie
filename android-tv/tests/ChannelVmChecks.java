@@ -8,6 +8,7 @@ import java.util.Set;
 public final class ChannelVmChecks {
     public static void main(String[] args) throws Exception {
         filteredQualityIndex();
+        measuredLiveMetadata();
         LiveCatalog.Channel first = channel("新闻台", "news", 3);
         LiveCatalog.Channel second = channel("新闻台", "news-hd", 1);
         first.logo = " http://127.0.0.1/logo.png ";
@@ -59,6 +60,21 @@ public final class ChannelVmChecks {
                         && ChannelVm.computeProgress(base, base, base + 100) == 0,
                 "progress clamps both ends and handles invalid durations");
         System.out.println("PASS 12 ChannelVm snapshot checks and 4 live line selection checks");
+    }
+
+    private static void measuredLiveMetadata() {
+        LiveCatalog.Channel fixture = channel("测试台", "meta", 2);
+        fixture.streams.get(0).url = "http://127.0.0.1/sd.m3u8";
+        fixture.streams.get(1).url = "http://127.0.0.1/hd.m3u8?token=fresh";
+        ChannelVm vm = ChannelVm.of(fixture, "meta", 1, null, null, 1L);
+        java.util.Map<String, LiveQualityPolicy.Metrics> metrics = new java.util.HashMap<>();
+        check("直播 · 2 线路".equals(vm.liveMeta(metrics, "")), "unmeasured lines do not invent a resolution");
+        LiveQualityPolicy.Metrics measured = new LiveQualityPolicy.Metrics();
+        measured.width = 1920;
+        measured.height = 1080;
+        metrics.put(LiveQualityPolicy.metricKey("http://127.0.0.1/hd.m3u8?token=old"), measured);
+        check("直播 · 1080P · 2 线路".equals(vm.liveMeta(metrics, "")),
+                "details show the measured resolution across refreshed stream tokens");
     }
 
     private static void filteredQualityIndex() throws Exception {

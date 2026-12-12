@@ -108,6 +108,7 @@ final class TvLiveChannelRowView extends FrameLayout {
 
         orderBorder = TvLiveStyle.rounded(a, TvLiveStyle.ROW, TvLiveStyle.ROW_RADIUS);
         orderBorder.setStroke(a.dp(2), TvLiveStyle.PLAYING);
+        FocusMotion.observeEmphasisMidpoint(content, this::paintContent);
         setOnFocusChangeListener((view, focused) -> {
             applyFocus(focused);
             if (rowFocusListener != null) rowFocusListener.onFocusChange(view, focused);
@@ -135,7 +136,7 @@ final class TvLiveChannelRowView extends FrameLayout {
         play.setVisibility(playing ? VISIBLE : GONE);
         playingBar.setVisibility(playing ? VISIBLE : INVISIBLE);
         title.setText(vm.name);
-        monogram.setText(LivePreferences.channelMonogram(vm.name));
+        TvLiveStyle.bindMonogram(monogram, vm.name);
         star.setVisibility(vm.favorite ? VISIBLE : GONE);
         catchup.setVisibility(vm.catchup ? VISIBLE : GONE);
         lines.setText(vm.lineTag);
@@ -162,6 +163,9 @@ final class TvLiveChannelRowView extends FrameLayout {
     private void applyFocus(boolean focused) {
         TvLiveStyle.styleRow(a, content, focused, selectedGroup);
         setTranslationZ(focused && !FocusMotion.isReducedMotion(a) ? a.dp(2) : 0);
+    }
+
+    private void paintContent(boolean focused) {
         number.setSelected(focused);
         title.setSelected(focused);
         catchup.setSelected(focused);

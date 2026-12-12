@@ -23,14 +23,15 @@ final class TvLivePill extends LinearLayout {
         setFocusable(true);
         setFocusableInTouchMode(true);
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
-        setPadding(a.dp(7), 0, a.dp(7), 0);
+        setPadding(a.dp(TvLiveStyle.PILL_PADDING), 0, a.dp(TvLiveStyle.PILL_PADDING), 0);
+        setMinimumHeight(a.dp(TvLiveStyle.PILL_HEIGHT));
         FocusMotion.prepare(a, this);
         if (icon == null) glyph = null;
         else {
             glyph = new TvLiveGlyphs(a, icon, TvLiveStyle.TEXT);
             addView(glyph, new LayoutParams(a.dp(16), a.dp(16)));
         }
-        label = a.text(text, TvLiveStyle.T_CAP, TvLiveStyle.TEXT);
+        label = a.text(text, TvLiveStyle.T_SUB, TvLiveStyle.TEXT);
         label.setGravity(Gravity.CENTER);
         label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
@@ -39,6 +40,7 @@ final class TvLivePill extends LinearLayout {
         addView(label, lp);
         if (text.isEmpty()) label.setVisibility(GONE);
         setOnClickListener(v -> action.run());
+        FocusMotion.observeEmphasisMidpoint(this, this::paintContent);
         setOnFocusChangeListener((view, focused) -> paintPill(focused));
         paintPill(false);
     }
@@ -54,13 +56,23 @@ final class TvLivePill extends LinearLayout {
         setAlpha(available ? 1f : .55f);
     }
 
+    void outlinePrimary() {
+        android.graphics.drawable.GradientDrawable outline =
+                TvLiveStyle.rounded(a, TvLiveStyle.ROW, TvLiveStyle.ROW_RADIUS);
+        outline.setStroke(a.dp(1.5f), TvLiveStyle.FOCUS);
+        setForeground(outline);
+    }
+
     void setIcon(TvLiveGlyphs.Icon icon) {
         if (glyph != null) glyph.setIcon(icon);
     }
 
     private void paintPill(boolean focused) {
         TvLiveStyle.styleControl(a, this, focused, idle);
-        int color = focused || idle == TvLiveStyle.FOCUS ? TvLiveStyle.FOCUS_TEXT : TvLiveStyle.TEXT;
+    }
+
+    private void paintContent(boolean focusedTone) {
+        int color = focusedTone ? TvLiveStyle.FOCUS_TEXT : TvLiveStyle.TEXT;
         label.setTextColor(color);
         if (glyph != null) glyph.setTone(color);
     }

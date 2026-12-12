@@ -92,7 +92,7 @@ final class TvLiveEpgDialog {
                 selectDay(target, true);
                 return true;
             });
-            LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(a.dp(86), a.dp(38));
+            LinearLayout.LayoutParams tabParams = new LinearLayout.LayoutParams(a.dp(86), a.dp(TvLiveStyle.PILL_HEIGHT));
             tabParams.rightMargin = a.dp(TvLiveStyle.GRID);
             dateTabs.addView(tab, tabParams);
         }
@@ -102,7 +102,7 @@ final class TvLiveEpgDialog {
                 && a.playbackControls.resolved.media.optBoolean("catchupReplay")) {
             dates.addView(new TvLivePill(a, "返回实时直播", TvLiveGlyphs.Icon.PLAY, "live-epg-return",
                     () -> modal.finish(() -> LiveController.tuneLive(a, session.index, LiveController.AUTO_QUALITY))),
-                    new LinearLayout.LayoutParams(a.dp(136), a.dp(38)));
+                    new LinearLayout.LayoutParams(a.dp(136), a.dp(TvLiveStyle.PILL_HEIGHT)));
         }
         panel.addView(dates, new LinearLayout.LayoutParams(-1, a.dp(54)));
         warning = text("节目单过大，已截断", TvLiveStyle.T_SUB, TvLiveStyle.LIVE);

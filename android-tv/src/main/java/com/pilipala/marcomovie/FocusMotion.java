@@ -159,6 +159,10 @@ final class FocusMotion {
         return tvSpringCurveCache;
     }
 
+    interface EmphasisListener {
+        void changed(boolean active);
+    }
+
     static final class State {
         final GradientDrawable background = new GradientDrawable();
         final MotionSpring emphasis = new MotionSpring(0, TV_SPRING_FREQ, TV_SPRING_THRESH),
@@ -168,6 +172,8 @@ final class FocusMotion {
         int appliedRadiusPx = -1, strokeWidthPx = -1;
         float scale = 1, elevation, gain = 1;
         boolean ready, pressed, border, unclipped, tvMode;
+        boolean pastMidpoint;
+        EmphasisListener onMidpoint;
         String focusFrameGroup;
     }
 
@@ -270,6 +276,12 @@ final class FocusMotion {
     static void prepare(MainActivity a, View view) {
         State state = state(view);
         if (state.preparedAnimator == null) state.preparedAnimator = animatorStep(a, view, state);
+    }
+
+    static void observeEmphasisMidpoint(View view, EmphasisListener listener) {
+        State state = state(view);
+        state.onMidpoint = listener;
+        listener.changed(state.pastMidpoint);
     }
 
     static void style(
@@ -470,6 +482,10 @@ final class FocusMotion {
                 resolveScale(effectiveGain, f, p, reduced),
                 0,
                 1 - .1f * p);
+        if (state.onMidpoint != null && state.pastMidpoint != (f >= .5f)) {
+            state.pastMidpoint = f >= .5f;
+            state.onMidpoint.changed(state.pastMidpoint);
+        }
     }
 
     static void apply(

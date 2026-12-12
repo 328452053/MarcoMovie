@@ -13,6 +13,10 @@ final class TvLiveNumberInput extends LinearLayout {
         void select(LiveSession session, int index);
     }
 
+    interface VisibilityListener {
+        void changed(boolean visible);
+    }
+
     private static final long TIMEOUT_MS = 1500;
     private final MainActivity a;
     private final Tune tune;
@@ -22,6 +26,7 @@ final class TvLiveNumberInput extends LinearLayout {
     private final Runnable commit = this::commit;
     private final Runnable hide = this::clear;
     private LiveSession session;
+    private VisibilityListener onVisibility;
 
     TvLiveNumberInput(MainActivity a, Tune tune) {
         super(a);
@@ -50,6 +55,17 @@ final class TvLiveNumberInput extends LinearLayout {
         return size;
     }
 
+    void setOnInputVisibility(VisibilityListener callback) {
+        onVisibility = callback;
+    }
+
+    private void setInputVisible(boolean visible) {
+        int visibility = visible ? VISIBLE : GONE;
+        if (getVisibility() == visibility) return;
+        setVisibility(visibility);
+        if (onVisibility != null) onVisibility.changed(visible);
+    }
+
     static int digitForKey(int key) {
         if (key >= KeyEvent.KEYCODE_0 && key <= KeyEvent.KEYCODE_9) return key - KeyEvent.KEYCODE_0;
         if (key >= KeyEvent.KEYCODE_NUMPAD_0 && key <= KeyEvent.KEYCODE_NUMPAD_9) {
@@ -68,7 +84,7 @@ final class TvLiveNumberInput extends LinearLayout {
                 session = target;
                 entry.append(digit, target.channels.size());
                 int index = entry.index(target.channels.size());
-                setVisibility(VISIBLE);
+                setInputVisible(true);
                 digits.setText(entry.value());
                 digits.setTextColor(TvLiveStyle.TEXT);
                 resolved.setText(index < 0 ? "无此频道" : entry.value() + " · " + target.channels.get(index).name);
@@ -111,7 +127,7 @@ final class TvLiveNumberInput extends LinearLayout {
         a.ui.removeCallbacks(hide);
         entry.clear();
         session = null;
-        setVisibility(GONE);
+        setInputVisible(false);
         setTranslationX(0f);
     }
 

@@ -3,6 +3,7 @@ package com.pilipala.marcomovie;
 import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -19,6 +20,8 @@ final class TvLiveEpgCard extends LinearLayout {
     private final TextView header;
     private final TextView number;
     private final TextView meta;
+    private final View metaRow;
+    private java.util.Map<String, LiveQualityPolicy.Metrics> metrics;
     private final TextView nowHeading;
     private final TextView nowTitle;
     private final TvLiveProgressView progress;
@@ -63,8 +66,17 @@ final class TvLiveEpgCard extends LinearLayout {
         channelHeader.addView(header, new LayoutParams(0, -2, 1f));
         if (mode != Mode.BANNER) addView(channelHeader, new LayoutParams(-1, -2));
 
+        LinearLayout live = a.row();
+        live.setGravity(Gravity.CENTER_VERTICAL);
+        View dot = new View(a);
+        dot.setBackground(TvLiveStyle.rounded(a, TvLiveStyle.LIVE, 4));
+        LayoutParams dotParams = new LayoutParams(a.dp(8), a.dp(8));
+        dotParams.rightMargin = a.dp(TvLiveStyle.GRID);
+        live.addView(dot, dotParams);
         meta = label(TvLiveStyle.T_CAP, TvLiveStyle.MUTED, overVideo);
-        if (mode != Mode.BANNER) addView(meta, rowParams(4));
+        live.addView(meta, new LayoutParams(0, -2, 1f));
+        metaRow = live;
+        if (mode != Mode.BANNER) addView(metaRow, rowParams(4));
         nowHeading = label(TvLiveStyle.T_CAP, TvLiveStyle.MUTED, overVideo);
         addView(nowHeading, rowParams(mode == Mode.BANNER ? 0 : 12));
         nowTitle = label(TvLiveStyle.T_H2, TvLiveStyle.TEXT, overVideo);
@@ -105,9 +117,14 @@ final class TvLiveEpgCard extends LinearLayout {
             number.setText(empty ? "" : vm.numberLabel);
             number.setVisibility(empty || vm.numberLabel.isEmpty() ? GONE : VISIBLE);
             header.setText(empty ? "选择频道" : vm.name);
-            meta.setText(empty || vm.lineCount == 0 ? "" : "直播 · " + vm.lineCount + " 条线路");
-            meta.setVisibility(empty || vm.lineCount == 0 ? GONE : VISIBLE);
-            monogram.setText(empty ? "" : LivePreferences.channelMonogram(vm.name));
+            if (!empty && metrics == null) {
+                metrics = LiveQualityPolicy.parseMetrics(
+                        a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""));
+            }
+            String udpxy = a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_UDPXY_URL, "");
+            meta.setText(empty ? "" : vm.liveMeta(metrics, udpxy));
+            metaRow.setVisibility(empty || vm.lineCount == 0 ? GONE : VISIBLE);
+            TvLiveStyle.bindMonogram(monogram, empty ? "" : vm.name);
             String image = empty ? "" : vm.logo;
             if (!image.equals(boundLogo)) {
                 boundLogo = image;

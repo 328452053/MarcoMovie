@@ -258,7 +258,7 @@ final class TvLiveChannelDrawer {
 
         boolean reduced = FocusMotion.isReducedMotion(a);
         if (!reduced) {
-            slideCurve = MotionTokens.createEmphasizedInterpolator();
+            slideCurve = MotionTokens.createStandardInterpolator();
             panel.setTranslationX(-drawerWidth);
             panel.setAlpha(0f);
         }
@@ -433,7 +433,7 @@ final class TvLiveChannelDrawer {
         programme.addView(epgScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
         LinearLayout actions = a.row();
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        programme.addView(actions, new LinearLayout.LayoutParams(-1, a.dp(36)));
+        programme.addView(actions, new LinearLayout.LayoutParams(-1, a.dp(TvLiveStyle.PILL_HEIGHT)));
         favorite = new TvLivePill(a, "", TvLiveGlyphs.Icon.STAR_OUTLINE, "drawer-action-fav",
                 () -> { if (inspected != null) toggleFavorite(inspected); });
         lines = new TvLivePill(a, "线路", TvLiveGlyphs.Icon.SIGNAL, "drawer-action-stream",

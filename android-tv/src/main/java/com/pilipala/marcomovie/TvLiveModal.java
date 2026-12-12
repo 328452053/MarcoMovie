@@ -83,7 +83,7 @@ final class TvLiveModal extends Dialog {
         if (initialFocus != null) initialFocus.requestFocus();
         if (animate) {
             content.animate().translationX(0f).alpha(1f).setDuration(TvLiveStyle.DRAWER_ENTER_MS)
-                    .setInterpolator(MotionTokens.createEmphasizedInterpolator()).start();
+                    .setInterpolator(MotionTokens.createStandardInterpolator()).start();
         }
     }
 

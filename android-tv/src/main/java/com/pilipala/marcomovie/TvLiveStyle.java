@@ -38,6 +38,8 @@ final class TvLiveStyle {
     static final int FOCUS_PROGRESS_FILL = FOCUS_TEXT;
 
     static final float T_DISPLAY = 44f;
+    static final int PILL_HEIGHT = 40;
+    static final int PILL_PADDING = 12;
     static final float T_TITLE = 26f;
     static final float T_H1 = 22f;
     static final float T_H2 = 17f;
@@ -147,19 +149,13 @@ final class TvLiveStyle {
     /** Compatibility palette for callers of the former channel monogram helper. */
     static int channelMonogramBgColor(String channelName) {
         if (channelName == null || channelName.trim().isEmpty()) return 0x26ffffff;
-        String u = channelName.trim().toUpperCase(java.util.Locale.ROOT);
-        if (u.contains("CCTV") || u.contains("央视") || u.contains("CGTN")) {
-            return 0x42b91c1c;
-        }
-        if (u.contains("卫视")) {
-            return 0x3e1d4ed8;
-        }
-        if (u.contains("电影") || u.contains("影院") || u.contains("剧场") || u.contains("CHC")) {
-            return 0x40b45309;
-        }
-        if (u.contains("体育") || u.contains("NBA") || u.contains("足球") || u.contains("电竞")) {
-            return 0x3e047857;
-        }
-        return 0x28334155;
+        int hash = channelName.trim().toUpperCase(java.util.Locale.ROOT).hashCode() * 0x9e3779b9;
+        return android.graphics.Color.HSVToColor(new float[] {(hash >>> 1) % 360, .40f, .42f});
+    }
+
+    static void bindMonogram(TextView monogram, String name) {
+        monogram.setText(LivePreferences.channelMonogram(name));
+        ((GradientDrawable) monogram.getBackground()).setColor(
+                TvLiveChannelDrawer.channelMonogramBgColor(name));
     }
 }

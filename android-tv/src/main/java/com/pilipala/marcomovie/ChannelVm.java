@@ -104,6 +104,20 @@ final class ChannelVm {
         return (int) Math.round(1000d * (nowMs - startMs) / (stopMs - startMs));
     }
 
+    String liveMeta(java.util.Map<String, LiveQualityPolicy.Metrics> metrics, String udpxy) {
+        LiveQualityPolicy.Metrics best = null;
+        for (LiveCatalog.Stream stream : channel.streams) {
+            String url = LiveQualityPolicy.rewriteMulticastUrl(stream.url, udpxy);
+            LiveQualityPolicy.Metrics measurement = metrics.get(LiveQualityPolicy.metricKey(url));
+            if (measurement != null && measurement.minEdge() > 0
+                    && (best == null || measurement.maxEdge() > best.maxEdge())) {
+                best = measurement;
+            }
+        }
+        return "直播 · " + (best == null ? "" : best.resolutionBadge().substring(2) + " · ")
+                + lineCount + " 线路";
+    }
+
     static String formatNumber(int number) {
         if (number <= 0) return "";
         if (number < 10) return "00" + number;

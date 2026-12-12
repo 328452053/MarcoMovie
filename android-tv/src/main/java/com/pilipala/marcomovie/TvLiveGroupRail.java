@@ -237,6 +237,7 @@ final class TvLiveGroupRail extends FrameLayout {
             countParams.leftMargin = a.dp(4);
             row.addView(count, countParams);
 
+            FocusMotion.observeEmphasisMidpoint(row, this::paintContent);
             row.setOnFocusChangeListener((view, focused) -> {
                 style();
                 onGroupFocus(getBindingAdapterPosition(), focused);
@@ -257,10 +258,13 @@ final class TvLiveGroupRail extends FrameLayout {
             boolean selected = getBindingAdapterPosition() == active && active >= 0;
             boolean focused = row.isFocused();
             marker.setVisibility(selected && !focused ? VISIBLE : INVISIBLE);
+            TvLiveStyle.styleControl(a, row, focused, TvLiveStyle.rowBackground(selected));
+        }
+
+        private void paintContent(boolean focused) {
             label.setSelected(focused);
             count.setSelected(focused);
             star.setTone(focused ? TvLiveStyle.FOCUS_TEXT : TvLiveStyle.FAV);
-            TvLiveStyle.styleControl(a, row, focused, TvLiveStyle.rowBackground(selected));
         }
     }
 }

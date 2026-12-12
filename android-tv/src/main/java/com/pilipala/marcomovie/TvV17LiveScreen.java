@@ -76,6 +76,7 @@ final class TvV17LiveScreen {
     private TvLiveEpgCard inspector;
     private TvLiveNumberInput numberInput;
     private TextView headerStatus;
+    private LinearLayout headerEnd;
     private TextView hints;
     private TvLivePill sourcePill;
     private TvLivePill searchPill;
@@ -174,6 +175,12 @@ final class TvV17LiveScreen {
         hints.setGravity(Gravity.CENTER_VERTICAL);
         shell.addView(hints, new LinearLayout.LayoutParams(-1, a.dp(28)));
         numberInput = new TvLiveNumberInput(a, this::tuneNumber);
+        numberInput.setOnInputVisibility(hidden -> {
+            headerEnd.animate().cancel();
+            float alpha = hidden ? 0f : 1f;
+            if (FocusMotion.isReducedMotion(a)) headerEnd.setAlpha(alpha);
+            else headerEnd.animate().alpha(alpha).setDuration(MotionTokens.DURATION_FAST_MS).start();
+        });
         pageRoot.addView(numberInput, numberInput.overlayParams());
         shellReadyAt = android.os.SystemClock.elapsedRealtime();
 
@@ -203,19 +210,22 @@ final class TvV17LiveScreen {
         bar.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
         searchPill = new TvLivePill(a, "搜索", TvLiveGlyphs.Icon.SEARCH, "v17-live-search", this::onSearchActionClicked);
         addHeaderPill(bar, searchPill);
-        addHeaderPill(bar, new TvLivePill(a, "更多", TvLiveGlyphs.Icon.MORE, "v17-live-more", this::showMore));
+        headerEnd = a.row();
+        headerEnd.setGravity(Gravity.CENTER_VERTICAL);
+        addHeaderPill(headerEnd, new TvLivePill(a, "更多", TvLiveGlyphs.Icon.MORE, "v17-live-more", this::showMore));
         TextView clock = TvPageSurface.clock(a);
         clock.setTextColor(TvLiveStyle.MUTED);
         clock.setTextSize(TvLiveStyle.T_SUB);
         clock.setTypeface(Typeface.MONOSPACE);
         LinearLayout.LayoutParams clockParams = new LinearLayout.LayoutParams(-2, -2);
         clockParams.leftMargin = a.dp(12);
-        bar.addView(clock, clockParams);
+        headerEnd.addView(clock, clockParams);
+        bar.addView(headerEnd, new LinearLayout.LayoutParams(-2, -1));
         shell.addView(bar, new LinearLayout.LayoutParams(-1, a.dp(56)));
     }
 
     private void addHeaderPill(LinearLayout bar, TvLivePill pill) {
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, a.dp(36));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, a.dp(TvLiveStyle.PILL_HEIGHT));
         lp.leftMargin = a.dp(TvLiveStyle.GRID);
         bar.addView(pill, lp);
     }
@@ -301,27 +311,31 @@ final class TvV17LiveScreen {
         columns.addView(channels, listParams);
 
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(12));
+        int inset = a.dp(20);
+        panel.setPadding(inset, inset, inset, inset);
         panel.setBackground(TvLiveStyle.panel(a, TvLiveStyle.PANEL_RADIUS));
         columns.addView(panel, new LinearLayout.LayoutParams(
                 a.dp(Math.min(320, (usableWidth * 3) / 8)), -1));
         inspector = new TvLiveEpgCard(a, TvLiveEpgCard.Mode.GUIDE);
         panel.addView(inspector, new LinearLayout.LayoutParams(-1, 0, 1f));
-        LinearLayout actions = a.row();
-        actions.setGravity(Gravity.CENTER_VERTICAL);
-        panel.addView(actions, new LinearLayout.LayoutParams(-1, a.dp(40)));
         watch = new TvLivePill(a, "观看", TvLiveGlyphs.Icon.PLAY, "v17-live-inspector-play", () -> {
             if (inspected != null) play(inspected.channel, inspected.channelOrderKey, 0);
         });
-        watch.setIdle(TvLiveStyle.FOCUS);
+        watch.outlinePrimary();
+        int pillHeight = a.dp(TvLiveStyle.PILL_HEIGHT);
+        panel.addView(watch, new LinearLayout.LayoutParams(-1, pillHeight));
+        LinearLayout actions = a.row();
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, pillHeight);
+        actionParams.topMargin = a.dp(TvLiveStyle.PILL_PADDING);
+        panel.addView(actions, actionParams);
         favorite = new TvLivePill(a, "", TvLiveGlyphs.Icon.STAR_OUTLINE, "v17-live-inspector-fav", () -> {
             if (inspected != null) toggleFavorite(inspected);
         });
         favorite.setContentDescription("收藏频道");
         programme = new TvLivePill(a, "节目单", null, "v17-live-inspector-epg", () -> showProgramme(inspected));
-        addInspectorPill(actions, watch, 1f);
-        addInspectorPill(actions, favorite, 0f);
-        addInspectorPill(actions, programme, 1.1f);
+        addInspectorPill(actions, favorite, 1f);
+        addInspectorPill(actions, programme, 1.7f);
         for (TvLivePill pill : new TvLivePill[] {watch, favorite, programme}) {
             pill.setOnKeyListener((view, key, event) -> {
                 if (key != KeyEvent.KEYCODE_DPAD_LEFT || event.getAction() != KeyEvent.ACTION_DOWN
@@ -335,9 +349,8 @@ final class TvV17LiveScreen {
     }
 
     private void addInspectorPill(LinearLayout actions, TvLivePill pill, float weight) {
-        LinearLayout.LayoutParams lp =
-                new LinearLayout.LayoutParams(weight == 0f ? -2 : 0, -1, weight);
-        if (actions.getChildCount() != 0) lp.leftMargin = a.dp(4);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -1, weight);
+        if (actions.getChildCount() != 0) lp.leftMargin = a.dp(TvLiveStyle.PILL_PADDING);
         actions.addView(pill, lp);
     }
 
