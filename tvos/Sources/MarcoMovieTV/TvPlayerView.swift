@@ -713,55 +713,79 @@ private struct TvPlayerContentView: View {
         engine.subtitleTracks.first(where: { $0.id == engine.selectedSubtitleId })?.label ?? "字幕"
     }
 
+    #if os(tvOS)
+    // Leave native AVKit transport commands alone outside automatic recovery.
+    private var recoveryCommand: (() -> Void)? {
+        guard coordinator.isRecoveringLive else { return nil }
+        return { self.coordinator.cancelLiveRecovery() }
+    }
+
+    private var channelCommand: ((MoveCommandDirection) -> Void)? {
+        guard currentSession.isLiveStream, !currentSession.liveFlatChannels.isEmpty else { return nil }
+        return { direction in self.moveLiveChannel(direction) }
+    }
+    #endif
+
+    @ViewBuilder
+    private var videoSurface: some View {
+        #if os(tvOS)
+        // AVKit owns a fullscreen UIKit focus environment. Give the remote
+        // to the recovery controls while preserving the engine and session.
+        if coordinator.errorMessage == nil && missingEpisodePrompt == nil {
+            NativeTvOSPlayerRepresentable(
+                player: engine.avPlayer,
+                title: currentSession.video.title,
+                subtitle: currentEpisode?.name ?? "",
+                isLiveStream: currentSession.isLiveStream,
+                hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
+                vodLineNames: currentSession.video.lines.map(\.name),
+                activeVodLineIndex: currentSession.lineIndex,
+                liveLineCount: currentSession.liveLineCount,
+                activeLiveLineIndex: currentSession.episodeIndex,
+                onOpenEpisodeSelection: {
+                    openEpisodeSelection()
+                },
+                onSelectVodLine: { lineIdx in
+                    handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
+                },
+                onSelectLiveLine: { lineIdx in
+                    _ = coordinator.switchLiveLine(to: lineIdx)
+                }
+            )
+            .ignoresSafeArea()
+            .onPlayPauseCommand(perform: recoveryCommand)
+            .onMoveCommand(perform: channelCommand)
+        }
+        #else
+        VideoPlayer(player: engine.avPlayer)
+            .ignoresSafeArea()
+        #endif
+    }
+
+    private var resolvingOverlay: some View {
+        let action = coordinator.isRecoveringLive ? "正在恢复直播" : "正在准备"
+        let episode = currentEpisode.map { " · \($0.name)" } ?? ""
+        let message = "\(action)「\(currentSession.video.title)」\(episode)…"
+        return VStack(spacing: 16) {
+            ProgressView()
+            Text(verbatim: message)
+                .font(.callout)
+                .foregroundColor(.white)
+        }
+        .padding(28)
+        .background(.ultraThinMaterial)
+        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.black.ignoresSafeArea()
 
-            #if os(tvOS)
-            // AVKit owns a fullscreen UIKit focus environment. Give the remote
-            // to the recovery controls while preserving the engine and session.
-            if coordinator.errorMessage == nil && missingEpisodePrompt == nil {
-                NativeTvOSPlayerRepresentable(
-                    player: engine.avPlayer,
-                    title: currentSession.video.title,
-                    subtitle: currentEpisode?.name ?? "",
-                    isLiveStream: currentSession.isLiveStream,
-                    hasEpisodePicker: !currentSession.isLiveStream && !currentSession.video.lines.isEmpty,
-                    vodLineNames: currentSession.video.lines.map(\.name),
-                    activeVodLineIndex: currentSession.lineIndex,
-                    liveLineCount: currentSession.liveLineCount,
-                    activeLiveLineIndex: currentSession.episodeIndex,
-                    onOpenEpisodeSelection: {
-                        openEpisodeSelection()
-                    },
-                    onSelectVodLine: { lineIdx in
-                        handleVodLineSwitch(coordinator.switchVodLine(to: lineIdx))
-                    },
-                    onSelectLiveLine: { lineIdx in
-                        _ = coordinator.switchLiveLine(to: lineIdx)
-                    }
-                )
-                .ignoresSafeArea()
-                .onPlayPauseCommand(perform: coordinator.isRecoveringLive ? coordinator.cancelLiveRecovery : nil)
-                .onMoveCommand(perform: currentSession.isLiveStream && !currentSession.liveFlatChannels.isEmpty ? moveLiveChannel : nil)
-            }
-            #else
-            VideoPlayer(player: engine.avPlayer)
-                .ignoresSafeArea()
-            #endif
+            videoSurface
 
             if coordinator.isResolving {
-                VStack(spacing: 16) {
-                    ProgressView()
-                    let action = coordinator.isRecoveringLive ? "正在恢复直播" : "正在准备"
-                    Text("\(action)「\(currentSession.video.title)」\(currentEpisode.map { " · \($0.name)" } ?? "")…")
-                        .font(.callout)
-                        .foregroundColor(.white)
-                }
-                .padding(28)
-                .background(.ultraThinMaterial)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                resolvingOverlay
             } else if missingEpisodePrompt == nil, let err = coordinator.errorMessage {
                 errorOverlayView(errorText: err)
             }
