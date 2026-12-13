@@ -515,8 +515,8 @@ export class OhosSystemPlugin implements FlutterPlugin, AbilityAware, MethodCall
     const info: Record<string, string> = {
       'appName': 'Marco Movie',
       'packageName': String(bundleInfo.name ?? 'com.pilipala.marcomovie'),
-      'version': String(bundleInfo.versionName ?? '0.2.0'),
-      'buildNumber': String(bundleInfo.versionCode ?? 1000006)
+      'version': String(bundleInfo.versionName ?? '0.2.1'),
+      'buildNumber': String(bundleInfo.versionCode ?? 1000007)
     };
     return info;
   }
