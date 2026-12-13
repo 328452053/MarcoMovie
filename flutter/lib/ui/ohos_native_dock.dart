@@ -63,6 +63,8 @@ class _OhosNativeDockState extends State<OhosNativeDock>
   int _revision = 0;
   int? _accepted;
   _Request? _sent;
+  int? _pendingSelectionRevision;
+  int? _queuedSelection;
   _Geometry? _failed;
   bool _missing = false;
   bool _scheduled = false;
@@ -122,6 +124,7 @@ class _OhosNativeDockState extends State<OhosNativeDock>
     if (!mounted || _owner != this) return;
     if (call.method == 'availabilityChanged') {
       _accepted = null;
+      _pendingSelectionRevision = _queuedSelection = null;
       _revision = ++_sequence;
       if (_session == null) _connecting = null;
       _sent = null;
@@ -132,15 +135,27 @@ class _OhosNativeDockState extends State<OhosNativeDock>
       if (!_visible) _hide(force: true);
       return;
     }
-    if (call.method != 'action' || _accepted == null || !_visible) return;
+    if (call.method != 'action' || !_visible || _session == null) return;
     final args = call.arguments;
-    if (args is! Map ||
-        args['session'] != _session ||
-        args['revision'] != _accepted) {
+    if (args is! Map || args['session'] != _session) return;
+    final actionRevision = _wireInt(args['revision']);
+    if (actionRevision == null ||
+        (actionRevision != _accepted &&
+            actionRevision != _pendingSelectionRevision)) {
       return;
     }
     final index = _wireInt(args['index']);
     if (index == null || index >= OhosMobileNavigation.destinations.length) {
+      return;
+    }
+    if (_accepted == null) {
+      // An already mounted ArkUI surface may send a tap on the new selection
+      // before its frame is acknowledged. Keep only the latest distinct tap.
+      if (_pendingSelectionRevision != null &&
+          args['kind'] == 'select' &&
+          index != widget.selectedIndex) {
+        _queuedSelection = index;
+      }
       return;
     }
     if (args['kind'] == 'longPress') {
@@ -169,6 +184,7 @@ class _OhosNativeDockState extends State<OhosNativeDock>
   void _hide({bool force = false}) {
     if ((!force && _sent == null) || _owner != this) return;
     _accepted = null;
+    _pendingSelectionRevision = _queuedSelection = null;
     _sent = null;
     _revision = ++_sequence;
     final session = _session;
@@ -219,6 +235,17 @@ class _OhosNativeDockState extends State<OhosNativeDock>
       if (!_current(revision)) return;
       if (success == true) {
         _accepted = revision;
+        final queued = _queuedSelection;
+        _pendingSelectionRevision = _queuedSelection = null;
+        if (queued != null) {
+          scheduleMicrotask(() {
+            if (_current(revision) &&
+                _visible &&
+                queued != widget.selectedIndex) {
+              widget.onSelect(queued);
+            }
+          });
+        }
         return;
       }
     } on MissingPluginException {
@@ -227,6 +254,7 @@ class _OhosNativeDockState extends State<OhosNativeDock>
       // Timeout and platform errors roll back through the same hide operation.
     }
     if (!_current(revision)) return;
+    _pendingSelectionRevision = _queuedSelection = null;
     final rollback = _revision = ++_sequence;
     final session = _session;
     if (session != null) await _sendHide(session, rollback);
@@ -284,9 +312,14 @@ class _OhosNativeDockState extends State<OhosNativeDock>
     }
     final request = (geometry: geometry, selected: widget.selectedIndex);
     if (request == _sent) return;
+    final mountedSelectionChange = _accepted != null &&
+        _sent?.geometry == request.geometry &&
+        _sent?.selected != request.selected;
     _sent = request;
     _accepted = null;
+    _queuedSelection = null;
     _revision = ++_sequence;
+    _pendingSelectionRevision = mountedSelectionChange ? _revision : null;
     unawaited(_show(request, _revision));
   }
 
