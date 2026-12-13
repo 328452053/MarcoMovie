@@ -19,6 +19,11 @@ final class TvLiveModal extends Dialog {
     private boolean closing;
     private long presentedAt;
     private Runnable continuation;
+    private Runnable onBack;
+
+    void setBackAction(Runnable action) {
+        onBack = action;
+    }
 
     TvLiveModal(MainActivity a, LiveSession session, boolean inPlayer, boolean slideFromRight) {
         super(a);
@@ -37,6 +42,7 @@ final class TvLiveModal extends Dialog {
         setContentView(content);
         Window window = getWindow();
         if (window != null) {
+            window.getDecorView().setTag(R.id.marco_owned_tv_window, Boolean.TRUE);
             window.setBackgroundDrawable(new ColorDrawable(TvLiveStyle.ROW));
             window.setWindowAnimations(0);
             WindowManager.LayoutParams attributes = window.getAttributes();
@@ -74,9 +80,9 @@ final class TvLiveModal extends Dialog {
                     && (owner == null || a.playbackControls == owner)) next.run();
         });
 
-        boolean animate = slideFromRight && !FocusMotion.isReducedMotion(a);
+        boolean animate = !FocusMotion.isReducedMotion(a);
         if (animate) {
-            content.setTranslationX(width);
+            if (slideFromRight) content.setTranslationX(width);
             content.setAlpha(0f);
         }
         show();
@@ -111,7 +117,7 @@ final class TvLiveModal extends Dialog {
             boolean menu = key == KeyEvent.KEYCODE_MENU
                     && MainActivity.isMenuShortPress(event.getAction(), event.isCanceled(), event.getFlags());
             if (back || menu) {
-                finish(null);
+                finish(onBack);
             }
             return true;
         }

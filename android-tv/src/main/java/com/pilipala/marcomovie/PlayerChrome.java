@@ -634,8 +634,13 @@ final class PlayerChrome {
         this(host, video, episode, live, siteKey, false);
     }
 
-    PlayerChrome(MainActivity host, Cms.Video video, Cms.Episode episode, boolean live,
-            String siteKey, boolean automaticEpisode) {
+    PlayerChrome(
+            MainActivity host,
+            Cms.Video video,
+            Cms.Episode episode,
+            boolean live,
+            String siteKey,
+            boolean automaticEpisode) {
         this.automaticEpisode = automaticEpisode;
         quietStartup = automaticEpisode;
         a = host;
@@ -1330,15 +1335,18 @@ final class PlayerChrome {
         errorSwitchLineBtn =
                 buildErrorPanelButton("换线", "error-switch-line", this::onErrorSwitchLineClick);
         errorDecoderBtn = buildErrorPanelButton("切换解码", "error-decoder", this::onErrorDecoderClick);
-        LinearLayout.LayoutParams eb1 = new LinearLayout.LayoutParams(-2, a.dp(38));
-        errorBtnRow.addView(errorRetryBtn, eb1);
-        LinearLayout.LayoutParams eb2 = new LinearLayout.LayoutParams(-2, a.dp(38));
-        eb2.leftMargin = a.dp(10);
-        errorBtnRow.addView(errorSwitchLineBtn, eb2);
-        LinearLayout.LayoutParams eb3 = new LinearLayout.LayoutParams(-2, a.dp(38));
-        eb3.leftMargin = a.dp(10);
-        errorBtnRow.addView(errorDecoderBtn, eb3);
-        errorCard.addView(errorBtnRow, new LinearLayout.LayoutParams(-2, -2));
+        boolean tv = a.isTvDevice();
+        int buttonH = a.dp(tv ? 44 : 38);
+        Button[] errorActions = {errorRetryBtn, errorSwitchLineBtn, errorDecoderBtn};
+        for (int i = 0; i < errorActions.length; i++) {
+            LinearLayout.LayoutParams action =
+                    tv
+                            ? new LinearLayout.LayoutParams(0, buttonH, 1f)
+                            : new LinearLayout.LayoutParams(-2, buttonH);
+            if (i > 0) action.leftMargin = a.dp(tv ? 12 : 10);
+            errorBtnRow.addView(errorActions[i], action);
+        }
+        errorCard.addView(errorBtnRow, new LinearLayout.LayoutParams(tv ? -1 : -2, -2));
 
         errorHintView =
                 a.text(a.isTvDevice() ? "方向键选择操作 · 按返回键退出播放" : "点击下方操作重试或切换", 11.5f, 0x99d0d7e6);
@@ -1347,7 +1355,8 @@ final class PlayerChrome {
         errHintLp.topMargin = a.dp(10);
         errorCard.addView(errorHintView, errHintLp);
         errorCard.setVisibility(View.GONE);
-        overlay.addView(errorCard, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        int errorW = tv ? TvPlayerWindowBounds.extent(a.windowWidth(), a.dp(464), a.dp(32)) : -2;
+        overlay.addView(errorCard, new FrameLayout.LayoutParams(errorW, -2, Gravity.CENTER));
 
         if (a.isTvDevice()) {
             tvMinimalPauseBadge = new MinimalPauseBadge();
@@ -1721,11 +1730,12 @@ final class PlayerChrome {
         btn.setSingleLine(true);
         btn.setTextSize(a.isTvDevice() ? 13.5f : 13f);
         btn.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        btn.setMinWidth(a.dp(a.isTvDevice() ? 88 : 76));
-        btn.setMinimumWidth(a.dp(a.isTvDevice() ? 88 : 76));
+        btn.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        btn.setMinWidth(a.dp(a.isTvDevice() ? 0 : 76));
+        btn.setMinimumWidth(a.dp(a.isTvDevice() ? 0 : 76));
         btn.setMinHeight(a.dp(38));
         btn.setMinimumHeight(a.dp(38));
-        btn.setPadding(a.dp(16), 0, a.dp(16), 0);
+        btn.setPadding(a.dp(a.isTvDevice() ? 8 : 16), 0, a.dp(a.isTvDevice() ? 8 : 16), 0);
         btn.setGravity(Gravity.CENTER);
         UiCompat.setDefaultFocusHighlightEnabled(btn, false);
         btn.setBackground(a.bg(0x28ffffff, 19));
@@ -1742,8 +1752,9 @@ final class PlayerChrome {
                             MainActivity.WHITE,
                             0xff14161b,
                             false,
-                            1.04f);
-                    btn.setPadding(a.dp(16), 0, a.dp(16), 0);
+                            a.isTvDevice() ? 1f : 1.04f);
+                    btn.setPadding(
+                            a.dp(a.isTvDevice() ? 8 : 16), 0, a.dp(a.isTvDevice() ? 8 : 16), 0);
                 });
         return btn;
     }
@@ -1919,6 +1930,14 @@ final class PlayerChrome {
         safe.bottom = Math.max(safe.top, Math.min(measuredHeight, safe.bottom));
         overlay.setPadding(
                 safe.left, safe.top, measuredWidth - safe.right, measuredHeight - safe.bottom);
+        if (a.isTvDevice() && errorCard != null) {
+            android.view.ViewGroup.LayoutParams card = errorCard.getLayoutParams();
+            int width = TvPlayerWindowBounds.extent(safe.width(), a.dp(464), a.dp(32));
+            if (card != null && card.width != width) {
+                card.width = width;
+                errorCard.setLayoutParams(card);
+            }
+        }
         if (tvTopRightHud != null
                 && tvTopRightHud.getLayoutParams() instanceof FrameLayout.LayoutParams) {
             FrameLayout.LayoutParams hLp =
@@ -2456,8 +2475,10 @@ final class PlayerChrome {
         }
         if (width > 0 && height > 0 && startSpecBanner != null) {
             startSpecBanner.setMiniModeSuppressed(a.miniMode);
-            boolean specEnabled = !LiveController.isTvLivePlayback(a)
-                    && !automaticEpisode && PlayerHudPrefs.isStartSpecHudEnabled(a);
+            boolean specEnabled =
+                    !LiveController.isTvLivePlayback(a)
+                            && !automaticEpisode
+                            && PlayerHudPrefs.isStartSpecHudEnabled(a);
             startSpecBanner.scheduleIfReady(
                     trackBadges,
                     width,
@@ -2774,11 +2795,16 @@ final class PlayerChrome {
     private void syncPersistentLogoVisibility() {
         if (persistentTitleLogo == null) return;
         if (a.controlsVisible && a.playerChrome == this) manualHudShown = true;
-        boolean eligible = !a.controlsVisible && a.prepared && !quietStartup && !a.miniMode
-                && !LiveController.isTvLivePlayback(a)
-                && (!automaticEpisode || manualHudShown || persistentLogoEnabled)
-                && (android.os.Build.VERSION.SDK_INT < 24 || !a.isInPictureInPictureMode());
-        if (eligible == cornerEligible && (eligible || persistentTitleLogo.getVisibility() == View.GONE)) return;
+        boolean eligible =
+                !a.controlsVisible
+                        && a.prepared
+                        && !quietStartup
+                        && !a.miniMode
+                        && !LiveController.isTvLivePlayback(a)
+                        && (!automaticEpisode || manualHudShown || persistentLogoEnabled)
+                        && (android.os.Build.VERSION.SDK_INT < 24 || !a.isInPictureInPictureMode());
+        if (eligible == cornerEligible
+                && (eligible || persistentTitleLogo.getVisibility() == View.GONE)) return;
         cornerEligible = eligible;
         persistentTitleLogo.removeCallbacks(fadeCorner);
         persistentTitleLogo.animate().cancel();
@@ -2800,8 +2826,9 @@ final class PlayerChrome {
             lastWallClock = now;
         }
         if (a.isTvDevice()) {
-            boolean hudEnabled = !LiveController.isTvLivePlayback(a)
-                    && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
+            boolean hudEnabled =
+                    !LiveController.isTvLivePlayback(a)
+                            && a.prefs.getBoolean(Prefs.TV_PLAYER_TOP_RIGHT_HUD, true);
             boolean showHud =
                     shouldShowTvTopRightHud(true, hudEnabled, a.miniMode, a.controlsVisible);
             boolean suppressLiveHud =
@@ -2917,8 +2944,11 @@ final class PlayerChrome {
         syncSlimProgressVisibility(dur, isLiveStream);
         syncTvScrubCapsule();
         boolean liveOsd = LiveController.isTvLivePlayback(a);
-        boolean showSpinner = !liveOsd
-                && !quietStartup && overlayState.shouldShowSpinner(a.prepared, a.playbackLoading != null, a.miniMode);
+        boolean showSpinner =
+                !liveOsd
+                        && !quietStartup
+                        && overlayState.shouldShowSpinner(
+                                a.prepared, a.playbackLoading != null, a.miniMode);
         if (loadingPill.getVisibility() != (showSpinner ? View.VISIBLE : View.GONE)) {
             loadingPill.setVisibility(showSpinner ? View.VISIBLE : View.GONE);
         }
@@ -2932,7 +2962,8 @@ final class PlayerChrome {
         }
         if (tvMinimalPauseBadge != null) {
             boolean showMinimalPause =
-                    !liveOsd && a.isTvDevice()
+                    !liveOsd
+                            && a.isTvDevice()
                             && a.prepared
                             && !a.playing
                             && !a.controlsVisible

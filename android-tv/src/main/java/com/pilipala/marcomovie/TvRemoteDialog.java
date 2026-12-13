@@ -15,6 +15,9 @@ class TvRemoteDialog extends Dialog {
     @Override
     protected void onStart() {
         super.onStart();
+        if (getWindow() != null) {
+            getWindow().getDecorView().setTag(R.id.marco_owned_tv_window, Boolean.TRUE);
+        }
         TvGlassTier.frostWindow(host, getWindow());
     }
 

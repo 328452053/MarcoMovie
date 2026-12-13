@@ -80,14 +80,14 @@ final class TvDetailAllSourceSearchDialog {
         float effective = dialogWidthDp / Math.max(1f, fontScale);
         if (effective >= 1080f) return 6;
         if (effective >= 740f) return 5;
-        return 4;
+        if (effective >= 440f) return 4;
+        if (effective >= 300f) return 3;
+        return 2;
     }
 
     static int[] computeDialogBoundsPx(int screenW, int screenH) {
-        int safeW = Math.max(640, screenW);
-        int safeH = Math.max(360, screenH);
-        int w = Math.max(580, Math.round(safeW * 0.93f));
-        int h = Math.max(324, Math.round(safeH * 0.91f));
+        int w = Math.max(1, Math.round(screenW * 0.93f));
+        int h = Math.max(1, Math.round(screenH * 0.91f));
         return new int[] {w, h};
     }
 
@@ -232,7 +232,7 @@ final class TvDetailAllSourceSearchDialog {
         Button closeBtn;
         HorizontalScrollView filterScroll;
         LinearLayout filterRow;
-        LinearLayout emptyBox;
+        TvScrollView emptyScroll;
         TextView emptyText;
         Button retryBtn;
         RecyclerView recycler;
@@ -324,7 +324,8 @@ final class TvDetailAllSourceSearchDialog {
             header.addView(headerMeta, metaLp);
 
             groupBtn = makeHeaderPill("全部分组 ▾", "popup-search-group", this::chooseGroup);
-            LinearLayout.LayoutParams gpLp = new LinearLayout.LayoutParams(-2, a.dp(32));
+            groupBtn.setMaxWidth(Math.min(a.dp(176), Math.max(a.dp(56), dialogW / 4)));
+            LinearLayout.LayoutParams gpLp = new LinearLayout.LayoutParams(-2, -2);
             gpLp.rightMargin = a.dp(6);
             header.addView(groupBtn, gpLp);
 
@@ -335,7 +336,7 @@ final class TvDetailAllSourceSearchDialog {
                             () -> {
                                 if (dialog != null) dialog.dismiss();
                             });
-            header.addView(closeBtn, new LinearLayout.LayoutParams(-2, a.dp(32)));
+            header.addView(closeBtn, new LinearLayout.LayoutParams(-2, -2));
 
             root.addView(header, new LinearLayout.LayoutParams(-1, -2));
 
@@ -351,7 +352,7 @@ final class TvDetailAllSourceSearchDialog {
             filterRow.setClipToPadding(false);
             filterRow.setPadding(a.dp(2), a.dp(6), a.dp(8), a.dp(6));
             filterScroll.addView(filterRow, new FrameLayout.LayoutParams(-2, -2));
-            LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(-1, a.dp(38));
+            LinearLayout.LayoutParams fsLp = new LinearLayout.LayoutParams(-1, -2);
             fsLp.topMargin = a.dp(4);
             root.addView(filterScroll, fsLp);
 
@@ -370,7 +371,7 @@ final class TvDetailAllSourceSearchDialog {
             bodyWrap.setClipChildren(false);
             bodyWrap.setClipToPadding(false);
 
-            emptyBox = a.vertical();
+            LinearLayout emptyBox = a.vertical();
             emptyBox.setGravity(Gravity.CENTER_VERTICAL);
             emptyBox.setPadding(a.dp(18), a.dp(18), a.dp(18), a.dp(18));
             GradientDrawable emptyBg = new GradientDrawable();
@@ -379,6 +380,8 @@ final class TvDetailAllSourceSearchDialog {
             emptyBox.setBackground(emptyBg);
             emptyText = a.text("正在全源并发检索「" + query + "」…", 13.5f, TEXT_SECONDARY);
             emptyText.setLineSpacing(a.dp(3), 1.12f);
+            emptyText.setMaxLines(3);
+            emptyText.setEllipsize(TextUtils.TruncateAt.END);
             emptyBox.addView(emptyText, new LinearLayout.LayoutParams(-1, -2));
 
             LinearLayout emptyActions = a.row();
@@ -393,7 +396,11 @@ final class TvDetailAllSourceSearchDialog {
             retryBtn.setVisibility(View.GONE);
             emptyActions.addView(retryBtn, new LinearLayout.LayoutParams(-2, a.dp(36)));
 
-            bodyWrap.addView(emptyBox, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+            emptyScroll = new TvScrollView(a);
+            emptyScroll.setFocusable(false);
+            emptyScroll.setVerticalScrollBarEnabled(false);
+            emptyScroll.addView(emptyBox, new android.widget.ScrollView.LayoutParams(-1, -2));
+            bodyWrap.addView(emptyScroll, new FrameLayout.LayoutParams(-1, -1));
 
             recycler = new RecyclerView(a);
             recycler.setTag("popup-search-grid");
@@ -426,7 +433,8 @@ final class TvDetailAllSourceSearchDialog {
             root.addView(bodyWrap, new LinearLayout.LayoutParams(-1, 0, 1f));
 
             TextView footerHint = a.text("↑↓←→ 选择结果  ·  确认键直达该源详情  ·  返回键关闭弹窗", 11.5f, TEXT_MUTED);
-            footerHint.setSingleLine(true);
+            footerHint.setMaxLines(2);
+            footerHint.setEllipsize(TextUtils.TruncateAt.END);
             footerHint.setGravity(Gravity.CENTER_HORIZONTAL);
             LinearLayout.LayoutParams fhLp = new LinearLayout.LayoutParams(-1, -2);
             fhLp.topMargin = a.dp(6);
@@ -474,13 +482,14 @@ final class TvDetailAllSourceSearchDialog {
             b.setAllCaps(false);
             b.setSingleLine(true);
             b.setGravity(Gravity.CENTER);
+            b.setEllipsize(TextUtils.TruncateAt.END);
             b.setIncludeFontPadding(false);
             b.setStateListAnimator(null);
             b.setOutlineProvider(null);
             b.setMinWidth(a.dp(56));
             b.setMinimumWidth(a.dp(56));
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
+            b.setMinHeight(a.dp(36));
+            b.setMinimumHeight(a.dp(36));
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             b.setTypeface(null, Typeface.BOLD);
             b.setPadding(a.dp(12), 0, a.dp(12), 0);
@@ -549,7 +558,9 @@ final class TvDetailAllSourceSearchDialog {
                 return;
             }
             groupBtn.setVisibility(View.VISIBLE);
-            groupBtn.setText(activeSearchGroup.isEmpty() ? "全部分组 ▾" : (activeSearchGroup + " ▾"));
+            String groupLabel = activeSearchGroup.isEmpty() ? "全部分组" : activeSearchGroup;
+            groupBtn.setText(groupLabel + " ▾");
+            groupBtn.setContentDescription("搜索分组：" + groupLabel);
             groupBtn.setSelected(!activeSearchGroup.isEmpty());
             stylePill(groupBtn, groupBtn.hasFocus(), groupBtn.isSelected());
         }
@@ -611,7 +622,7 @@ final class TvDetailAllSourceSearchDialog {
                 statusView.setText(formatPopupStatus(0, 0, 0, 0));
                 headerMeta.setText("0 项");
                 emptyText.setText("当前仓库没有可搜索来源，请检查订阅配置。");
-                emptyBox.setVisibility(View.VISIBLE);
+                emptyScroll.setVisibility(View.VISIBLE);
                 recycler.setVisibility(View.GONE);
                 retryBtn.setVisibility(View.GONE);
                 return;
@@ -753,13 +764,14 @@ final class TvDetailAllSourceSearchDialog {
             b.setAllCaps(false);
             b.setSingleLine(true);
             b.setGravity(Gravity.CENTER);
+            b.setEllipsize(TextUtils.TruncateAt.END);
             b.setIncludeFontPadding(false);
             b.setStateListAnimator(null);
             b.setOutlineProvider(null);
             b.setMinWidth(a.dp(54));
             b.setMinimumWidth(a.dp(54));
-            b.setMinHeight(0);
-            b.setMinimumHeight(0);
+            b.setMinHeight(a.dp(36));
+            b.setMinimumHeight(a.dp(36));
             b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
             b.setTypeface(null, Typeface.BOLD);
             b.setPadding(a.dp(12), 0, a.dp(12), 0);
@@ -871,7 +883,7 @@ final class TvDetailAllSourceSearchDialog {
 
             if (hits.isEmpty()) {
                 recycler.setVisibility(View.GONE);
-                emptyBox.setVisibility(View.VISIBLE);
+                emptyScroll.setVisibility(View.VISIBLE);
                 if (finished < sourceCount) {
                     emptyText.setText(
                             "正在搜索"
@@ -891,7 +903,7 @@ final class TvDetailAllSourceSearchDialog {
                 return;
             }
 
-            emptyBox.setVisibility(View.GONE);
+            emptyScroll.setVisibility(View.GONE);
             recycler.setVisibility(View.VISIBLE);
             adapter.setItems(hits);
             if (!initialCardFocused && !userMovedFocus) {

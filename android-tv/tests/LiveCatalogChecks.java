@@ -381,8 +381,8 @@ public final class LiveCatalogChecks {
                 first(mergedMeasured).streams.get(0).url.contains("v4.example.test")
                         && LiveQualityPolicy.formatStreamDisplayLabel(
                                         0, first(mergedMeasured).streams.get(0), "", parsedMetrics)
-                                .contains("实测4K"),
-                "measured 4K resolution cached and prioritized across token changes");
+                                .contains("实测 3840×2160"),
+                "measured dimensions cached and 4K prioritized across token changes without fabricated scan type");
         LiveCatalog.Catalog queryBadgeCat =
                 LiveCatalog.parse(
                         "A,http://live.example.test/play.php?id=cctv1$IPV6-1080P", null, inherited);

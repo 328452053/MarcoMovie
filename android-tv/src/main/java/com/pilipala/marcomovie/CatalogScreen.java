@@ -39,7 +39,9 @@ import java.util.List;
 final class CatalogScreen {
     private CatalogScreen() {}
 
-    /** Modern 10-foot Chinese page header replacing legacy ASCII eyebrows and 82x32dp back buttons. */
+    /**
+     * Modern 10-foot Chinese page header replacing legacy ASCII eyebrows and 82x32dp back buttons.
+     */
     private static void addModernHeader(
             MainActivity a, String titleText, String metaText, View... actions) {
         LinearLayout header = a.row();
@@ -52,13 +54,14 @@ final class CatalogScreen {
         heading.setTypeface(null, Typeface.BOLD);
         heading.setSingleLine(true);
         heading.setEllipsize(TextUtils.TruncateAt.END);
-        header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
         if (metaText != null && !metaText.trim().isEmpty()) {
             TextView pill = a.text(metaText.trim(), 12, 0xccebebf5);
             pill.setTypeface(null, Typeface.BOLD);
             pill.setSingleLine(true);
             pill.setEllipsize(TextUtils.TruncateAt.END);
+            pill.setMaxWidth(Math.round(a.windowWidth() * 0.24f));
             pill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
             pill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0, 0));
             LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
@@ -66,12 +69,10 @@ final class CatalogScreen {
             header.addView(pill, pillLp);
         }
 
-        header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
-
         if (actions != null) {
             for (View act : actions) {
                 if (act == null) continue;
-                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, a.dp(38));
+                LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(-2, -2);
                 alp.leftMargin = a.dp(10);
                 header.addView(act, alp);
             }
@@ -83,8 +84,8 @@ final class CatalogScreen {
     private static Button buildHeaderPill(
             MainActivity a, String label, String tag, Runnable onClick) {
         Button b = a.navButton(label, tag, onClick);
-        b.setMinimumHeight(a.dp(38));
-        b.setMinHeight(a.dp(38));
+        b.setMinimumHeight(a.dp(44));
+        b.setMinHeight(a.dp(44));
         b.setPadding(a.dp(16), 0, a.dp(16), 0);
         return b;
     }

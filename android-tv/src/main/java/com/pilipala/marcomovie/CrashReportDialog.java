@@ -357,12 +357,8 @@ final class CrashReportDialog {
         TextView note =
                 a.text(
                         lanMode
-                                ? ("自动提交 GitHub 失败（"
-                                        + reason
-                                        + "）。\n请用手机连接同一局域网并扫码，打开后可一键跳转 GitHub 提交 Issue、复制或下载完整脱敏日志：")
-                                : ("自动提交 GitHub 失败（"
-                                        + reason
-                                        + "）。\n未检测到局域网地址，请直接用手机扫码打开预填好的 GitHub Issue 提交页："),
+                                ? "自动提交 GitHub 失败。请用手机连接同一局域网并扫码提交，或下载脱敏日志。"
+                                : "自动提交 GitHub 失败。未检测到局域网地址，请用手机扫码打开预填的提交页。",
                         13f,
                         0xbce2e8f0);
         note.setLineSpacing(a.dp(2.5f), 1f);
@@ -375,6 +371,7 @@ final class CrashReportDialog {
             ImageView qr = new ImageView(a);
             qr.setTag("crash-fallback-qr");
             qr.setContentDescription("崩溃日志扫码反馈二维码");
+            qr.setFocusable(a.isTvDevice());
             qr.setImageBitmap(qrBmp);
             panel.addView(qr, new LinearLayout.LayoutParams(qrSize, qrSize));
         }
@@ -400,6 +397,11 @@ final class CrashReportDialog {
         expireTv.setGravity(Gravity.CENTER);
         expireTv.setPadding(0, a.dp(4), 0, 0);
         panel.addView(expireTv, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView details = a.text("失败原因：" + reason, 12f, MainActivity.MUTED);
+        details.setPadding(0, a.dp(10), 0, 0);
+        details.setFocusable(a.isTvDevice());
+        panel.addView(details, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable expiry = CrashReportDialog::closeActiveShareSession;
         final AppDialog dlg =

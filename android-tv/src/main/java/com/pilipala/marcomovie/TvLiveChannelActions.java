@@ -1,6 +1,10 @@
 package com.pilipala.marcomovie;
 
+import android.content.DialogInterface;
+import android.view.Gravity;
+import android.widget.LinearLayout;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -77,17 +81,22 @@ final class TvLiveChannelActions {
             labels.add("手机扫码排台");
             actions.add(() -> showQrOrder(a, catalog, group, playableOnly, onChanged));
             labels.add("恢复本组默认排序");
-            actions.add(() -> {
-                reorder(a, group, position, LivePreferences.ORDER_RESET);
-                a.toast("已恢复「" + group.name + "」默认排序");
-                afterReset.run();
-            });
+            actions.add(() -> new AppDialog.Builder(a).live()
+                    .setTitle("恢复本组默认排序？")
+                    .setMessage("此分组的自定义排台将被替换。")
+                    .setDefaultFocusButton(DialogInterface.BUTTON_NEGATIVE)
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("恢复默认", (d, which) -> {
+                        reorder(a, group, position, LivePreferences.ORDER_RESET);
+                        a.toast("已恢复「" + group.name + "」默认排序");
+                        afterReset.run();
+                    }).show());
         }
         if (canHide(group) && hideGroup != null) {
             labels.add("隐藏分组「" + group.name + "」");
             actions.add(hideGroup);
         }
-        new AppDialog.Builder(a)
+        new AppDialog.Builder(a).live()
                 .setTitle(row.name)
                 .setItems(labels.toArray(new String[0]), (dialog, which) -> {
                     if (which >= 0 && which < actions.size()) actions.get(which).run();
@@ -98,9 +107,10 @@ final class TvLiveChannelActions {
 
     static void confirmHide(MainActivity a, LiveCatalog.Group group, Runnable onChanged) {
         if (!canHide(group)) return;
-        new AppDialog.Builder(a)
+        new AppDialog.Builder(a).live()
                 .setTitle("隐藏分组「" + group.name + "」？")
                 .setMessage("可以在分组管理中恢复显示。")
+                .setDefaultFocusButton(DialogInterface.BUTTON_NEGATIVE)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("隐藏分组", (dialog, which) -> {
                     LivePreferences.toggleBlockedGroup(a, group.name);
@@ -124,28 +134,72 @@ final class TvLiveChannelActions {
             return;
         }
         Set<String> hidden = LivePreferences.loadBlockedGroups(a);
-        String[] labels = new String[groups.size()];
-        for (int i = 0; i < groups.size(); i++) {
-            LiveCatalog.Group group = groups.get(i);
-            labels[i] = group.name + "（" + group.channels.size() + "） · "
-                    + (hidden.contains(group.name) ? "已隐藏" : "显示");
-        }
-        AppDialog.Builder builder = new AppDialog.Builder(a)
+        Set<String> draft = new LinkedHashSet<>(hidden);
+        LinearLayout rows = a.vertical();
+        // Only materialize one page, even if a playlist contains thousands of groups.
+        final int pageSize = 12;
+        final int[] page = {0};
+        Runnable render = new Runnable() {
+            @Override public void run() {
+                rows.removeAllViews();
+                int start = page[0] * pageSize;
+                int end = Math.min(start + pageSize, groups.size());
+                if (start > 0) {
+                    rows.addView(new TvLivePill(a, "上一页", null, "live-groups-prev",
+                            () -> { page[0]--; run(); }));
+                }
+                for (int i = start; i < end; i++) {
+                    LiveCatalog.Group group = groups.get(i);
+                    String key = group.name.trim();
+                    TvLivePill choice = new TvLivePill(a, " ", null, "live-group-toggle-" + i, () -> {});
+                    choice.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    Runnable bind = () -> {
+                        boolean blocked = draft.contains(key);
+                        choice.label.setText((blocked ? "隐藏" : "显示") + "    " + group.name
+                                + "  ·  " + group.channels.size() + " 台");
+                        choice.setIdle(blocked ? TvLiveStyle.ROW : TvLiveStyle.ROW_SELECTED);
+                    };
+                    bind.run();
+                    choice.setOnClickListener(v -> {
+                        if (!draft.remove(key)) draft.add(key);
+                        bind.run();
+                    });
+                    LinearLayout.LayoutParams lp =
+                            new LinearLayout.LayoutParams(-1, a.dp(TvLiveStyle.PILL_HEIGHT));
+                    lp.topMargin = a.dp(4);
+                    rows.addView(choice, lp);
+                }
+                if (end < groups.size()) {
+                    rows.addView(new TvLivePill(a, "下一页", null, "live-groups-next",
+                            () -> { page[0]++; run(); }));
+                }
+                if (rows.isAttachedToWindow()) rows.getChildAt(start > 0 ? 1 : 0).requestFocus();
+            }
+        };
+        render.run();
+        AppDialog dialog = new AppDialog.Builder(a).live()
                 .setTitle("分组管理")
-                .setItems(labels, (dialog, which) -> {
-                    if (which < 0 || which >= groups.size()) return;
-                    String group = groups.get(which).name;
-                    boolean nowHidden = LivePreferences.toggleBlockedGroup(a, group);
-                    a.toast((nowHidden ? "已隐藏分组：" : "已恢复显示：") + group);
+                .setMessage("按确定切换显示或隐藏，保存后生效。")
+                .setView(rows)
+                .setNegativeButton("取消", null)
+                .setNeutralButton("全部显示", null)
+                .setPositiveButton("保存", (d, which) -> {
+                    if (draft.equals(hidden)) return;
+                    Set<String> next = new LinkedHashSet<>(LivePreferences.loadBlockedGroups(a));
+                    for (LiveCatalog.Group group : groups) {
+                        String key = group.name.trim();
+                        if (draft.contains(key) == hidden.contains(key)) continue;
+                        if (draft.contains(key)) next.add(key);
+                        else next.remove(key);
+                    }
+                    a.prefs.edit().putString(Prefs.LIVE_BLOCKED_GROUPS,
+                            LivePreferences.serializeStringSet(next)).apply();
                     onChanged.run();
-                })
-                .setNegativeButton("完成", null);
-        if (!hidden.isEmpty()) {
-            builder.setNeutralButton("全部恢复显示", (dialog, which) -> {
-                LivePreferences.clearBlockedGroups(a);
-                onChanged.run();
-            });
-        }
-        builder.show();
+                }).create();
+        dialog.show();
+        dialog.getButton(DialogInterface.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            for (LiveCatalog.Group group : groups) draft.remove(group.name.trim());
+            render.run();
+        });
     }
 }

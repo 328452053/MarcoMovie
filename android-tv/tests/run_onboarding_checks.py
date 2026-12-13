@@ -33,6 +33,58 @@ def find_android_jar() -> Path:
 
 
 def main() -> int:
+    brand_master = ROOT / "docs/images/brand-horizontal-dark.png"
+    tv_lockup = ROOT / "android-tv/src/main/res/drawable-nodpi/tv_setup_brand_lockup.png"
+    if tv_lockup.read_bytes() != brand_master.read_bytes():
+        raise SystemExit("TV onboarding must use the unchanged dark-background brand lockup")
+    java = ROOT / "android-tv/src/main/java/com/pilipala/marcomovie"
+    tv_text = (java / "TvCompactSetup.java").read_text(encoding="utf-8")
+    demo_text = (java / "TvGuideDemoView.java").read_text(encoding="utf-8")
+    activity = (java / "MainActivity.java").read_text(encoding="utf-8")
+    if (any(term in tv_text + demo_text for term in (
+            "onPrimary", "EditText", "Intent(", "SharedPreferences", "QrInputHelper",
+            "EmbyEngine", "AccountPanel", "CloudSyncDialog", "SourceController"))
+            or tv_text.count("setOnClickListener(") != 1
+            or "onTvSetupAction" in activity
+            or activity.count("if (isTvDevice()) return; // TV guide never") != 1):
+        raise SystemExit("The TV walkthrough must not contain operational configuration or QR routes")
+    # Verify the measured maximum button cannot move beyond its local safe gutter at peak focus.
+    import re
+    focus_scale = float(re.search(r"EXIT_FOCUS_SCALE = ([.0-9]+)f", tv_text)[1])
+    focus_gutter = int(re.search(r"EXIT_FOCUS_GUTTER_DP = (\d+)", tv_text)[1])
+    container_max = int(re.search(r"Math.min\(MeasureSpec.getSize\(w\), dp\((\d+)\)\)", tv_text.split("actionsColumn =", 1)[1])[1])
+    for density in (0.75, 1.0, 1.5, 2.0, 3.0):
+        dp = lambda n: int(n * density + 0.5)
+        for width in (120, 240, container_max):
+            interior = dp(width) - 2 * dp(focus_gutter)
+            overhang = interior * (focus_scale - 1) / 2
+            if overhang + 1 >= dp(focus_gutter):
+                raise SystemExit("TV guide focus transition leaves insufficient edge room")
+    if ("actionsColumn.setPadding(focusGutter, focusGutter, focusGutter, focusGutter)" not in tv_text
+            or "actionsColumn.setClipToPadding(false)" not in tv_text
+            or "focused ? EXIT_FOCUS_SCALE : 1f" not in tv_text):
+        raise SystemExit("Focus gutter and scale must both be applied to the guide CTA")
+    dispatch_start = activity.index("public boolean dispatchKeyEvent(KeyEvent event)")
+    interception = activity.index("activeOnboarding.interceptTvWelcomeKey(event)", dispatch_start)
+    quick_exit = activity.index("handleQuickExit(event)", dispatch_start)
+    if not dispatch_start < interception < quick_exit:
+        raise SystemExit("First-launch press must be captured before app Back shortcuts")
+    onboarding = (java / "OnboardingScreen.java").read_text(encoding="utf-8")
+    welcome = tv_text.split("private final class WelcomeStage", 1)[1].split(
+        "private void updateWelcomeBreath", 1
+    )[0]
+    show_welcome = tv_text.split("void showFirstWelcome", 1)[1].split(
+        "boolean interceptWelcomeKey", 1
+    )[0]
+    if ("compactSetup.interceptWelcomeKey(event)" not in onboarding
+            or "screen.prepareTvWelcome(!isReplay && isFreshTvGuideInstall(), isReplay)" not in activity
+            or "&& !isReplay && shouldShowOnLaunch(store)" not in onboarding
+            or "scroll.setVisibility(GONE)" not in show_welcome
+            or "pinnedExitHost.setVisibility(GONE)" not in show_welcome
+            or "Button" in welcome or "setOnClickListener" in welcome
+            or "按任意键进入首次引导" not in welcome
+            or "WELCOME_MS" in tv_text):
+        raise SystemExit("Welcome must exclusively wait for a first-launch app key; guide owns Home")
     android_jar = find_android_jar()
     out = ROOT / "android-tv" / "build" / "onboarding-check"
     out.mkdir(parents=True, exist_ok=True)
@@ -41,7 +93,17 @@ def main() -> int:
     aosp_sources = sorted((aosp_json_dir / "src").rglob("*.java")) + sorted(
         (aosp_json_dir / "annotations").rglob("*.java")
     )
+    generated_r = out / "R.java"
+    generated_r.write_text(
+        "package com.pilipala.marcomovie; final class R { "
+        "static final class drawable { static final int tv_setup_brand_lockup = 1, tv_setup_cinema_welcome = 2, tv_setup_cinema_source = 3; } }",
+        encoding="utf-8",
+    )
     app_sources = [
+        generated_r,
+        ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/TvCompactSetup.java",
+        ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/TvSetupGuide.java",
+        ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/TvGuideDemoView.java",
         ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/UiCompat.java",
         ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/MotionLoop.java",
         ROOT / "android-tv/src/main/java/com/pilipala/marcomovie/MotionSpring.java",

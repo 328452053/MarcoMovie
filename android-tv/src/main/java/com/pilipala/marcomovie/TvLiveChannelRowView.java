@@ -47,7 +47,7 @@ final class TvLiveChannelRowView extends FrameLayout {
         addView(content, new LayoutParams(-1, -1));
         playingBar = new View(a);
         playingBar.setBackground(TvLiveStyle.rounded(a, TvLiveStyle.PLAYING, 2));
-        addView(playingBar, new LayoutParams(a.dp(3), a.dp(compact ? 36 : 44), Gravity.CENTER_VERTICAL));
+        addView(playingBar, new LayoutParams(a.dp(3), a.dp(28), Gravity.CENTER_VERTICAL));
 
         FrameLayout numberBox = new FrameLayout(a);
         number = label(a, TvLiveStyle.T_BODY, TvLiveStyle.MUTED, compact);
@@ -59,6 +59,9 @@ final class TvLiveChannelRowView extends FrameLayout {
         content.addView(numberBox, new LinearLayout.LayoutParams(a.dp(compact ? 36 : 44), -1));
 
         FrameLayout logoBox = new FrameLayout(a);
+        // Keep transparent network artwork legible on the white focus surface.
+        logoBox.setBackground(TvLiveStyle.badge(a, TvLiveStyle.PANEL_OPAQUE));
+        logoBox.setClipToOutline(true);
         monogram = label(a, TvLiveStyle.T_CAP, TvLiveStyle.TEXT, compact);
         monogram.setGravity(Gravity.CENTER);
         monogram.setTypeface(null, Typeface.BOLD);
@@ -69,8 +72,8 @@ final class TvLiveChannelRowView extends FrameLayout {
         logo.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         logoBox.addView(logo, new LayoutParams(-1, -1));
         LinearLayout.LayoutParams logoParams =
-                new LinearLayout.LayoutParams(a.dp(compact ? 40 : 56), a.dp(compact ? 30 : 42));
-        logoParams.rightMargin = a.dp(TvLiveStyle.GRID);
+                new LinearLayout.LayoutParams(a.dp(compact ? 40 : 44), a.dp(compact ? 30 : 32));
+        logoParams.rightMargin = a.dp(compact ? 8 : 12);
         content.addView(logoBox, logoParams);
 
         LinearLayout copy = a.vertical();

@@ -26,6 +26,7 @@ final class TvLiveNumberInput extends LinearLayout {
     private final Runnable commit = this::commit;
     private final Runnable hide = this::clear;
     private LiveSession session;
+    private LiveCatalog.Channel candidate;
     private VisibilityListener onVisibility;
 
     TvLiveNumberInput(MainActivity a, Tune tune) {
@@ -44,7 +45,10 @@ final class TvLiveNumberInput extends LinearLayout {
         addView(digits, new LayoutParams(-1, -2));
         resolved = a.text("", TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
         resolved.setGravity(Gravity.CENTER);
+        resolved.setSingleLine(true);
+        resolved.setEllipsize(android.text.TextUtils.TruncateAt.END);
         resolved.setMaxWidth(a.dp(252));
+        setMinimumWidth(a.dp(148));
         addView(resolved, new LayoutParams(-1, -2));
     }
 
@@ -78,7 +82,12 @@ final class TvLiveNumberInput extends LinearLayout {
         if (session != null && session != target) clear();
         if (target == null || target.channels.isEmpty()) return false;
         int key = event.getKeyCode();
-        if (key == KeyEvent.KEYCODE_MENU && event.getAction() == KeyEvent.ACTION_DOWN) {
+        boolean navigate = key == KeyEvent.KEYCODE_MENU || key == KeyEvent.KEYCODE_GUIDE
+                || key == KeyEvent.KEYCODE_INFO || key == KeyEvent.KEYCODE_CHANNEL_UP
+                || key == KeyEvent.KEYCODE_CHANNEL_DOWN || key == KeyEvent.KEYCODE_DPAD_LEFT
+                || key == KeyEvent.KEYCODE_DPAD_RIGHT || key == KeyEvent.KEYCODE_DPAD_UP
+                || key == KeyEvent.KEYCODE_DPAD_DOWN;
+        if (navigate && event.getAction() == KeyEvent.ACTION_DOWN) {
             if (session != null) clear();
             return false;
         }
@@ -88,10 +97,11 @@ final class TvLiveNumberInput extends LinearLayout {
                 session = target;
                 entry.append(digit, target.channels.size());
                 int index = entry.index(target.channels.size());
+                candidate = index < 0 ? null : target.channels.get(index);
                 setInputVisible(true);
                 digits.setText(entry.value());
                 digits.setTextColor(TvLiveStyle.TEXT);
-                resolved.setText(index < 0 ? "无此频道" : entry.value() + " · " + target.channels.get(index).name);
+                resolved.setText(index < 0 ? "无此频道" : TvLiveHudPolicy.display(target.channels.get(index).name, "频道 " + entry.value()));
                 resolved.setTextColor(TvLiveStyle.MUTED);
                 a.ui.removeCallbacks(hide);
                 a.ui.removeCallbacks(commit);
@@ -99,10 +109,13 @@ final class TvLiveNumberInput extends LinearLayout {
             }
             return true;
         }
-        boolean confirm = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER;
+        boolean confirm = key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_ENTER
+                || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
         if (session == null || (!confirm && key != KeyEvent.KEYCODE_BACK)) return false;
-        if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
-            if (confirm) commit();
+        // A held Back or OK must own the pending timer before it can auto-tune.
+        if (event.getAction() == KeyEvent.ACTION_DOWN) a.ui.removeCallbacks(commit);
+        if (event.getAction() == KeyEvent.ACTION_UP) {
+            if (confirm && !event.isCanceled()) commit();
             else clear();
         }
         return true;
@@ -112,7 +125,7 @@ final class TvLiveNumberInput extends LinearLayout {
         if (session == null || entry.value().isEmpty()) return;
         LiveSession target = session;
         int index = entry.index(target.channels.size());
-        if (index >= 0) {
+        if (index >= 0 && target.channels.get(index) == candidate) {
             clear();
             tune.select(target, index);
             return;
@@ -120,8 +133,10 @@ final class TvLiveNumberInput extends LinearLayout {
         a.ui.removeCallbacks(commit);
         entry.clear();
         session = null;
-        digits.setTextColor(TvLiveStyle.LIVE);
-        resolved.setTextColor(TvLiveStyle.LIVE);
+        candidate = null;
+        resolved.setText("无此频道");
+        digits.setTextColor(TvLiveStyle.FAV);
+        resolved.setTextColor(TvLiveStyle.FAV);
         FocusMotion.nudgeBoundary(a, this, KeyEvent.KEYCODE_DPAD_RIGHT);
         a.ui.postDelayed(hide, 650L);
     }
@@ -131,6 +146,7 @@ final class TvLiveNumberInput extends LinearLayout {
         a.ui.removeCallbacks(hide);
         entry.clear();
         session = null;
+        candidate = null;
         setInputVisible(false);
         setTranslationX(0f);
     }

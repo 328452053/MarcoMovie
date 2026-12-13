@@ -698,6 +698,8 @@ public class Dialog implements DialogInterface {
     public View getCurrentFocus() { return window != null ? window.getDecorView().findFocus() : null; }
     public boolean isShowing() { return showing; }
     public void show() { showing = true; }
+    public void setCanceledOnTouchOutside(boolean cancel) {}
+    public boolean dispatchKeyEvent(KeyEvent e) { return false; }
     @Override public void dismiss() {
         showing = false;
         if (dismissListener != null) dismissListener.onDismiss(this);
@@ -739,13 +741,14 @@ public class Window {
     }
 
     public View getDecorView() { return decorView; }
+    public void setWindowAnimations(int resId) {}
     public void setBackgroundDrawableResource(int resId) {}
     public void setBackgroundDrawable(Drawable d) {}
-    public void setLayout(int w, int h) {}
+    public void setLayout(int w, int h) { attrs.width = w; attrs.height = h; }
     public void setGravity(int gravity) {}
     public void addFlags(int flags) { attrs.flags |= flags; }
     public void clearFlags(int flags) { attrs.flags &= ~flags; }
-    public void setSoftInputMode(int mode) {}
+    public void setSoftInputMode(int mode) { attrs.softInputMode = mode; }
     public void setSystemUiVisibility(int visibility) {}
     public WindowManager.LayoutParams getAttributes() { return attrs; }
     public void setAttributes(WindowManager.LayoutParams a) { if (a != null) this.attrs = a; }
@@ -770,6 +773,7 @@ public interface WindowManager {
         public int type;
         public int flags;
         public int gravity;
+        public int softInputMode;
         public int x;
         public int y;
         public float alpha = 1f;
@@ -835,6 +839,9 @@ public class KeyEvent {
 
     public int getAction() { return action; }
     public int getKeyCode() { return keyCode; }
+    public long getDownTime() { return android.os.SystemClock.uptimeMillis(); }
+    public boolean isCanceled() { return false; }
+    public int getFlags() { return 0; }
 }
 """,
     "android/text/TextPaint.java": """package android.text;
@@ -910,6 +917,8 @@ public class View {
         public static final int EXACTLY = 1 << 30;
         public static final int AT_MOST = 2 << 30;
         public static int makeMeasureSpec(int size, int mode) { return size | mode; }
+        public static int getMode(int spec) { return spec & (3 << 30); }
+        public static int getSize(int spec) { return spec & ~(3 << 30); }
     }
 
     public interface OnClickListener { void onClick(View v); }
@@ -1002,6 +1011,9 @@ public class View {
     }
     public void setClickable(boolean c) { this.clickable = c; }
     public boolean isClickable() { return clickable; }
+    private boolean selected;
+    public void setSelected(boolean s) { selected = s; }
+    public boolean isSelected() { return selected; }
     public void setEnabled(boolean e) { this.enabled = e; }
     public boolean isEnabled() { return enabled; }
     public void setOnClickListener(OnClickListener l) {
@@ -1089,7 +1101,8 @@ public class View {
     public int getHeight() { return Math.max(0, bottom - top); }
     public int getMeasuredWidth() { return getWidth(); }
     public int getMeasuredHeight() { return getHeight(); }
-    public void measure(int wSpec, int hSpec) {}
+    public void measure(int wSpec, int hSpec) { onMeasure(wSpec, hSpec); }
+    protected void onMeasure(int wSpec, int hSpec) {}
     public void requestLayout() {}
     public void invalidate() {}
     public boolean post(Runnable r) { return new Handler(Looper.getMainLooper()).post(r); }
@@ -1191,6 +1204,9 @@ import java.util.ArrayList;
 import java.util.List;
 
 public class ViewGroup extends View implements ViewParent {
+    private int descendantFocusability;
+    public void setDescendantFocusability(int value) { descendantFocusability = value; }
+    public int getDescendantFocusability() { return descendantFocusability; }
     public static class LayoutParams {
         public static final int MATCH_PARENT = -1;
         public static final int WRAP_CONTENT = -2;
@@ -1381,7 +1397,10 @@ public class TextView extends View {
     public void setShowSoftInputOnFocus(boolean show) {}
     public void setLongClickable(boolean longClickable) {}
     public void setCompoundDrawableTintList(ColorStateList tint) {}
-    public TextPaint getPaint() { return paint; }
+    public TextPaint getPaint() {
+        paint.setTextSize(textSize * getResources().getDisplayMetrics().scaledDensity);
+        return paint;
+    }
 }
 """,
     "android/widget/Button.java": """package android.widget;
@@ -1516,6 +1535,7 @@ public class LinearLayout extends ViewGroup {
     public void setOrientation(int orientation) { this.orientation = orientation; }
     public int getOrientation() { return orientation; }
     public void setGravity(int gravity) { this.gravity = gravity; }
+    public int getGravity() { return gravity; }
     public void setWeightSum(float weightSum) {}
     public void setBaselineAligned(boolean baselineAligned) {}
 }
@@ -1625,7 +1645,7 @@ public class PopupWindow {
     public PopupWindow(View contentView, int width, int height, boolean focusable) {}
     public boolean isShowing() { return showing; }
     public void setBackgroundDrawable(Drawable b) {}
-    public void setOutsideTouchable(boolean t) {}
+    public void setOutsideTouchable(boolean t) {}\n    public void setIsLaidOutInScreen(boolean s) {}
     public void setTouchable(boolean t) {}
     public void setOnDismissListener(OnDismissListener l) {}
     public void showAtLocation(View parent, int gravity, int x, int y) { showing = true; }

@@ -137,6 +137,7 @@ final class TvScrollView extends ScrollView {
 
     final MainActivity a;
     final MotionSpring spring = new MotionSpring(0, 25, .4f);
+    private final boolean animateFocusScroll;
     final Rect tempRect = new Rect();
 
     /** Keep the entire focused episode art, title and summary on screen with minimal movement. */
@@ -190,7 +191,12 @@ final class TvScrollView extends ScrollView {
     }
 
     TvScrollView(MainActivity host) {
+        this(host, true);
+    }
+
+    TvScrollView(MainActivity host, boolean animateFocusScroll) {
         super(host);
+        this.animateFocusScroll = animateFocusScroll;
         a = host;
         focusFrame = (host != null && host.isTvDevice()) ? new TvFocusFrame(host, this) : null;
         setOverScrollMode(OVER_SCROLL_NEVER);
@@ -238,7 +244,7 @@ final class TvScrollView extends ScrollView {
     void moveTo(int y) {
         int end = bound(y);
         goal = end;
-        if (a.reduced) {
+        if (a.reduced || !animateFocusScroll) {
             cancelMotion();
             spring.snap(end);
             super.scrollTo(0, end);

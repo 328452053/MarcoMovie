@@ -233,7 +233,8 @@ final class TvV17MineScreen {
         for (int i = 0; i < tiles.length; i++) {
             final View tile = tiles[i];
             tile.setId(View.generateViewId());
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(minimum, height);
+            tile.setMinimumHeight(height);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(minimum, -2);
             if (i + 1 < tiles.length) lp.rightMargin = gap;
             row.addView(tile, lp);
         }

@@ -10,9 +10,11 @@ import android.widget.EditText;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import com.google.zxing.BarcodeFormat;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
+
 import java.util.Collections;
 
 /**
@@ -145,16 +147,38 @@ final class CastScreen {
 
         a.gap(infoCard, 16);
         Button[] controls = {toggleBtn, renameBtn, refreshBtn, manualBtn};
-        for (int i = 0; i < controls.length; i += 2) {
+        int outerWidth = Math.max(1, a.windowWidth() - a.dp(96));
+        int cardWidth = stacked ? outerWidth : Math.round((outerWidth - a.dp(18)) * 0.575f);
+        int innerWidth = Math.max(1, cardWidth - a.dp(48));
+        int minimumActionWidth = 0;
+        for (Button control : controls) {
+            // All Cast labels are single-line descriptions. If they cannot share a row,
+            // stack the button grid instead of shortening the actions for large text.
+            minimumActionWidth =
+                    Math.max(
+                            minimumActionWidth,
+                            (int)
+                                            Math.ceil(
+                                                    control.getPaint()
+                                                            .measureText(
+                                                                    control.getText().toString()))
+                                    + a.dp(24));
+        }
+        int actionColumns = minimumActionWidth * 2 + a.dp(8) <= innerWidth ? 2 : 1;
+        for (int i = 0; i < controls.length; i += actionColumns) {
             LinearLayout row = a.row();
-            for (int col = 0; col < 2; col++) {
+            for (int col = 0; col < actionColumns && i + col < controls.length; col++) {
                 Button control = controls[i + col];
                 TvPageSurface.button(a, control, 14);
-                control.setSingleLine(true);
-                control.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                control.setPadding(a.dp(8), 0, a.dp(8), 0);
-                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, a.dp(44), 1);
-                if (col == 0) size.rightMargin = a.dp(8);
+                boolean paired = actionColumns == 2;
+                control.setSingleLine(paired);
+                control.setEllipsize(paired ? android.text.TextUtils.TruncateAt.END : null);
+                control.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(6));
+                control.setMinimumHeight(a.dp(44));
+                control.setMinHeight(a.dp(44));
+                // A wrap-content row gives paired controls equal measured heights.
+                LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(0, -1, 1);
+                if (col + 1 < actionColumns) size.rightMargin = a.dp(8);
                 row.addView(control, size);
             }
             infoCard.addView(row);

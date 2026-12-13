@@ -23,6 +23,7 @@ import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
 import java.util.ArrayList;
 import java.util.List;
 
@@ -92,7 +93,7 @@ final class TvNavCustomizeDialog {
         listCol.setClipToPadding(false);
 
         TextView hintTv = a.text("确认抓取后 ↑↓ 排序 · 胶囊开关显隐 · 图标按钮改名", 10.5f, 0xff9fb0c8);
-        hintTv.setSingleLine(true);
+        hintTv.setMaxLines(2);
         hintTv.setEllipsize(TextUtils.TruncateAt.END);
         hintTv.setPadding(a.dp(2), 0, 0, a.dp(4));
         listCol.addView(hintTv);
@@ -191,9 +192,15 @@ final class TvNavCustomizeDialog {
                     renderPreview.run();
 
                     rowsHost.removeAllViews();
-                    int rowHeightPx = a.dp(29);
-                    int switchColW = a.dp(48);
-                    int editBtnSize = a.dp(29);
+                    // Keep all controls in the same row on the same baseline at large system
+                    // text sizes (and size from the actual Button font rather than a scale ratio).
+                    Button rowMeasure = new Button(a);
+                    rowMeasure.setTextSize(12f);
+                    android.graphics.Paint.FontMetricsInt fm =
+                            rowMeasure.getPaint().getFontMetricsInt();
+                    int rowHeightPx = Math.max(a.dp(29), fm.bottom - fm.top + a.dp(10));
+                    int switchColW = Math.max(a.dp(48), a.dp(12) + rowHeightPx);
+                    int editBtnSize = rowHeightPx;
 
                     List<View> moveFocusViews = new ArrayList<>(mods.size());
                     List<View> visFocusViews = new ArrayList<>(mods.size());
@@ -224,6 +231,8 @@ final class TvNavCustomizeDialog {
                         moveBtn.setPadding(a.dp(11), 0, a.dp(10), 0);
                         moveBtn.setMinHeight(rowHeightPx);
                         moveBtn.setMinimumHeight(rowHeightPx);
+                        moveBtn.setMinWidth(0);
+                        moveBtn.setMinimumWidth(0);
                         moveBtn.setFocusable(true);
                         moveBtn.setFocusableInTouchMode(true);
                         styleRowBtn(a, moveBtn, false, isGrabbed);

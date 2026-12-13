@@ -71,19 +71,21 @@ final class FavoritesScreen {
 
         TextView heading = a.text("我的收藏", 28, TvV17Theme.TEXT);
         heading.setTypeface(null, Typeface.BOLD);
-        header.addView(heading, new LinearLayout.LayoutParams(-2, -2));
+        heading.setSingleLine(true);
+        heading.setEllipsize(TextUtils.TruncateAt.END);
+        header.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
         TextView countPill =
                 a.text(entries.isEmpty() ? "暂无片单" : entries.size() + " 部", 12, 0xccebebf5);
         countPill.setTypeface(null, Typeface.BOLD);
         countPill.setSingleLine(true);
+        countPill.setEllipsize(TextUtils.TruncateAt.END);
+        countPill.setMaxWidth(Math.round(a.windowWidth() * 0.18f));
         countPill.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
         countPill.setBackground(TvV17Surface.rounded(0x22ffffff, a.dp(999), 0, 0));
         LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(-2, -2);
         pillLp.leftMargin = a.dp(14);
         header.addView(countPill, pillLp);
-
-        header.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
 
         if (!a.privateMode) {
             Button syncBtn =
@@ -91,18 +93,21 @@ final class FavoritesScreen {
                             "多端云同步",
                             "favorites-cloud-sync",
                             () -> CloudSyncDialog.show(a, a::refresh));
-            syncBtn.setMinHeight(a.dp(38));
-            syncBtn.setMinimumHeight(a.dp(38));
+            syncBtn.setMinHeight(a.dp(44));
+            syncBtn.setMinimumHeight(a.dp(44));
             syncBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, a.dp(38));
+            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+            slp.leftMargin = a.dp(10);
             slp.rightMargin = a.dp(10);
             header.addView(syncBtn, slp);
         }
         Button backBtn = a.navButton("‹ 返回", "favorites-back", a::onBackPressed);
-        backBtn.setMinHeight(a.dp(38));
-        backBtn.setMinimumHeight(a.dp(38));
+        backBtn.setMinHeight(a.dp(44));
+        backBtn.setMinimumHeight(a.dp(44));
         backBtn.setPadding(a.dp(16), 0, a.dp(16), 0);
-        header.addView(backBtn, new LinearLayout.LayoutParams(-2, a.dp(38)));
+        LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(-2, -2);
+        backLp.leftMargin = a.dp(a.privateMode ? 10 : 0);
+        header.addView(backBtn, backLp);
         a.body.addView(header, new LinearLayout.LayoutParams(-1, -2));
         a.gap(a.body, 14);
 

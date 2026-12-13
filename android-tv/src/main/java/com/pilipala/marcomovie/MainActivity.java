@@ -1604,7 +1604,9 @@ public final class MainActivity extends Activity {
             toast("检测到连续异常退出，已清理临时缓存并重置片源");
         } else if (priorBootCrashes == 1) {
             toast("检测到上次异常退出，已自动清理临时缓存");
-        } else if (!privateMode && OnboardingScreen.shouldShow(MainActivity.this)) {
+        } else if (!privateMode
+                && OnboardingScreen.shouldShow(MainActivity.this)
+                && (!isTvDevice() || isFreshTvGuideInstall())) {
             showOnboarding(false);
         } else if (!privateMode
                 && isTvDevice()
@@ -2898,6 +2900,17 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean isFreshTvGuideInstall() {
+        try {
+            android.content.pm.PackageInfo info = getPackageManager().getPackageInfo(getPackageName(), 0);
+            return OnboardingScreen.Controller.isFreshInstallation(
+                    info.firstInstallTime, info.lastUpdateTime);
+        } catch (android.content.pm.PackageManager.NameNotFoundException | RuntimeException ignored) {
+            // Missing platform evidence must not trigger a repeat first-run experience on TV.
+            return false;
+        }
+    }
+
     void showOnboarding(boolean isReplay) {
         if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
         if (root == null) return;
@@ -2919,6 +2932,7 @@ public final class MainActivity extends Activity {
                         new OnboardingScreen.Callbacks() {
                             @Override
                             public void onImportConfig(String initialEmptyUrl) {
+                                if (isTvDevice()) return; // Legacy mobile walkthrough only.
                                 if (activeOnboarding != null) {
                                     activeOnboarding.getController().complete(false);
                                 }
@@ -2933,6 +2947,7 @@ public final class MainActivity extends Activity {
 
                             @Override
                             public void onOpenSync() {
+                                if (isTvDevice()) return; // TV guide never opens configurations.
                                 if (activeOnboarding != null) {
                                     activeOnboarding.getController().complete(false);
                                 }
@@ -2988,25 +3003,21 @@ public final class MainActivity extends Activity {
                                                                                     ::recreate);
                                                         }),
                                         () -> {
-                                            if (current != null) {
+                                            if (isTvDevice()
+                                                    && (current == null || !current.home)) {
+                                                open(new Screen(MainActivity.this::home), false);
+                                            } else if (current != null) {
                                                 restore(current);
                                             }
-                                            if (!isReplay
-                                                    && !privateMode
-                                                    && isTvDevice()
-                                                    && TvOfficialNotice.shouldShowOnLaunch(
-                                                            MainActivity.this)) {
-                                                ui.post(
-                                                        () ->
-                                                                TvOfficialNotice
-                                                                        .showFirstLaunchDialog(
-                                                                                MainActivity.this));
-                                            }
+                                            // The separate post-update notice still has its
+                                            // normal next-launch route. Never insert it into
+                                            // either TV guide exit.
                                         });
                             }
                         });
         screen.setTag("onboarding-screen");
         if (isTvDevice()) {
+            screen.prepareTvWelcome(!isReplay && isFreshTvGuideInstall(), isReplay);
             screen.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
         } else {
             AuroraSurfaceView aurora = new AuroraSurfaceView(this);
@@ -4453,6 +4464,9 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        // Before quick-exit handling or focus dispatch: the matched UP must still belong to
+        // the first welcome after the guide gains focus, even for OK or Back.
+        if (activeOnboarding != null && activeOnboarding.interceptTvWelcomeKey(event)) return true;
         if (event != null && event.getAction() == KeyEvent.ACTION_DOWN && playbackControls != null)
             playbackControls.cancelCommittedSeekPreview();
         if (handleQuickExit(event)) return true;

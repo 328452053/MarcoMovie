@@ -478,6 +478,24 @@ final class UpdateScreen {
         refresh();
     }
 
+    static int alignedTvActionHeight(int minimum, int primary, int secondary, int notes) {
+        return Math.max(minimum, Math.max(Math.max(primary, secondary), notes));
+    }
+
+    private static int visibleActionLabelHeight(Button button) {
+        if (button.getVisibility() != View.VISIBLE || button.getLayout() == null) return 0;
+        return button.getLayout().getHeight()
+                + button.getCompoundPaddingTop()
+                + button.getCompoundPaddingBottom();
+    }
+
+    private static void setActionHeight(View action, int height) {
+        ViewGroup.LayoutParams params = action.getLayoutParams();
+        if (params.height == height) return;
+        params.height = height;
+        action.setLayoutParams(params);
+    }
+
     private void showTvLayout() {
         notesCountBadge = null;
         viewAllNotesBtn = null;
@@ -489,21 +507,21 @@ final class UpdateScreen {
         heading.setTypeface(null, Typeface.BOLD);
         titleRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        TextView mirrorBadge = a.text("镜像站优先 · 自动校验签名", 12f, 0xff34d399);
-        mirrorBadge.setTypeface(null, Typeface.BOLD);
-        mirrorBadge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
-        mirrorBadge.setBackground(cardSurface(0x2630d158, 0x1a30d158, 999, 0x5534d399));
-        titleRow.addView(mirrorBadge, new LinearLayout.LayoutParams(-2, -2));
+        TextView sponsorEntry =
+                TvOfficialNotice.pageAction(
+                        a,
+                        "赞助支持  ›",
+                        "update-donate-link",
+                        () -> TvOfficialNotice.openDonatePage(a));
+        LinearLayout.LayoutParams sponsorSize = new LinearLayout.LayoutParams(-2, -2);
+        sponsorSize.setMarginStart(a.dp(16));
+        titleRow.addView(sponsorEntry, sponsorSize);
         a.body.addView(titleRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(a.body, 16);
 
-        // Two-Column Living-Room Dashboard: Left = Version & Actions, Right = Compact Changelog
-        LinearLayout splitRow = a.row();
-        splitRow.setGravity(Gravity.TOP);
-        splitRow.setClipChildren(false);
-        splitRow.setClipToPadding(false);
+        LinearLayout updateColumn = a.body;
 
-        // LEFT COLUMN: Hero Version + Status + Download Progress + Primary CTA
+        // Version, status, and primary update actions
         LinearLayout leftCard = a.vertical();
         leftCard.setTag("update-tv-hero");
         leftCard.setPadding(a.dp(22), a.dp(20), a.dp(22), a.dp(20));
@@ -617,7 +635,9 @@ final class UpdateScreen {
                                 MainActivity.DARK,
                                 false,
                                 1.025f));
-        leftActionRow.addView(primaryBtn, new LinearLayout.LayoutParams(0, a.dp(46), 1.35f));
+        primaryBtn.setSingleLine(false);
+        primaryBtn.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
+        leftActionRow.addView(primaryBtn, new LinearLayout.LayoutParams(0, -1, 1.35f));
 
         secondaryActionBtn =
                 a.button(
@@ -651,17 +671,16 @@ final class UpdateScreen {
                                 MainActivity.DARK,
                                 false,
                                 1.02f));
-        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(0, a.dp(46), 1f);
+        secondaryActionBtn.setSingleLine(false);
+        secondaryActionBtn.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
+        LinearLayout.LayoutParams secLp = new LinearLayout.LayoutParams(0, -1, 1f);
         secLp.leftMargin = a.dp(10);
         leftActionRow.addView(secondaryActionBtn, secLp);
         leftCard.addView(leftActionRow, new LinearLayout.LayoutParams(-1, a.dp(46)));
 
-        LinearLayout.LayoutParams leftLp =
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.45f);
-        leftLp.rightMargin = a.dp(18);
-        splitRow.addView(leftCard, leftLp);
+        updateColumn.addView(leftCard, new LinearLayout.LayoutParams(-1, -2));
 
-        // RIGHT COLUMN: Condensed Changelog Preview + "查看全部更新内容" Button
+        // The changelog remains part of the left update/controls column.
         LinearLayout rightCard = a.vertical();
         rightCard.setTag("update-tv-notes-card");
         rightCard.setPadding(a.dp(22), a.dp(20), a.dp(22), a.dp(20));
@@ -697,7 +716,6 @@ final class UpdateScreen {
         rightCard.addView(notesBody, new LinearLayout.LayoutParams(-1, -2));
 
         a.gap(rightCard, 14);
-        rightCard.addView(new View(a), new LinearLayout.LayoutParams(1, 0, 1f));
 
         viewAllNotesBtn =
                 a.button("查看全部更新内容  ›", "update-view-all-notes", this::showFullReleaseNotesDialog);
@@ -723,18 +741,31 @@ final class UpdateScreen {
                                 MainActivity.DARK,
                                 false,
                                 1.02f));
+        viewAllNotesBtn.setSingleLine(false);
+        viewAllNotesBtn.setPadding(a.dp(12), a.dp(7), a.dp(12), a.dp(7));
         rightCard.addView(viewAllNotesBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
+        // TextView's layout retains its wrapped line heights even in the initial 46dp row.
+        // Updating both slots together avoids mismatched tops and lets either label set the height.
+        final Button tvPrimary = primaryBtn;
+        final Button tvSecondary = secondaryActionBtn;
+        final Button tvNotes = viewAllNotesBtn;
+        View.OnLayoutChangeListener alignActionSlots =
+                (v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+                    int height =
+                            alignedTvActionHeight(
+                                    a.dp(46),
+                                    visibleActionLabelHeight(tvPrimary),
+                                    visibleActionLabelHeight(tvSecondary),
+                                    visibleActionLabelHeight(tvNotes));
+                    setActionHeight(leftActionRow, height);
+                    setActionHeight(tvNotes, height);
+                };
+        updateColumn.addOnLayoutChangeListener(alignActionSlots);
 
-        splitRow.addView(
-                rightCard,
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.55f));
-        a.body.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
-
-        a.gap(a.body, 16);
-
-        // Compact Bottom Settings Strip (fits comfortably on 1080p/720p single screen)
-        LinearLayout bottomStrip = a.row();
-        bottomStrip.setGravity(Gravity.CENTER_VERTICAL);
+        a.gap(updateColumn, 14);
+        updateColumn.addView(rightCard, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(updateColumn, 14);
+        LinearLayout bottomStrip = a.vertical();
         bottomStrip.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
         bottomStrip.setBackground(cardSurface(0xb81b2320, 0xb8131917, 18, 0x24ffffff));
 
@@ -765,9 +796,7 @@ final class UpdateScreen {
         modeValueView = a.text(modeName(updates.mode()) + "  ›", 12.5f, MainActivity.MUTED);
         modeRow.addView(modeValueView, new LinearLayout.LayoutParams(-2, -2));
         modeRow.setOnClickListener(v -> mode());
-        LinearLayout.LayoutParams modeLp = new LinearLayout.LayoutParams(0, -2, 1f);
-        modeLp.rightMargin = a.dp(8);
-        bottomStrip.addView(modeRow, modeLp);
+        bottomStrip.addView(modeRow, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout installRow = a.row();
         installRow.setId(View.generateViewId());
@@ -796,34 +825,26 @@ final class UpdateScreen {
         TextView installHint = a.text("覆盖保留数据  ›", 12.5f, MainActivity.MUTED);
         installRow.addView(installHint, new LinearLayout.LayoutParams(-2, -2));
         installRow.setOnClickListener(v -> install());
-        LinearLayout.LayoutParams instLp = new LinearLayout.LayoutParams(0, -2, 1f);
-        instLp.rightMargin = a.dp(8);
-        bottomStrip.addView(installRow, instLp);
+        bottomStrip.addView(installRow, new LinearLayout.LayoutParams(-1, -2));
 
-        TextView sourceVal = a.text("线路：镜像站优先 · GitHub 备用", 12f, 0xff34d399);
+        TextView sourceVal = a.text("线路：镜像站优先 · GitHub 备用 · 自动校验签名", 12f, 0xff34d399);
         sourceVal.setPadding(a.dp(10), 0, a.dp(10), 0);
         bottomStrip.addView(sourceVal, new LinearLayout.LayoutParams(-2, -2));
 
-        a.body.addView(bottomStrip, new LinearLayout.LayoutParams(-1, -2));
-
-        a.gap(a.body, 14);
-        LinearLayout donateCard =
-                TvOfficialNotice.buildInlineDonateCard(a, "update-donate-card", "update-donate-qr");
-        a.body.addView(donateCard, new LinearLayout.LayoutParams(-1, -2));
-
-        // Explicit D-pad focus choreography & guaranteed initial focus on primary CTA ("立即下载")
-        primaryBtn.setNextFocusDownId(modeRow.getId());
+        updateColumn.addView(bottomStrip, new LinearLayout.LayoutParams(-1, -2));
+        // Keep the update actions in order; donation opens only after confirmation.
+        primaryBtn.setNextFocusRightId(secondaryActionBtn.getId());
+        primaryBtn.setNextFocusDownId(viewAllNotesBtn.getId());
         secondaryActionBtn.setNextFocusLeftId(primaryBtn.getId());
-        secondaryActionBtn.setNextFocusRightId(viewAllNotesBtn.getId());
-        secondaryActionBtn.setNextFocusDownId(modeRow.getId());
-        viewAllNotesBtn.setNextFocusDownId(installRow.getId());
-        modeRow.setNextFocusUpId(primaryBtn.getId());
-        modeRow.setNextFocusRightId(installRow.getId());
-        modeRow.setNextFocusDownId(donateCard.getId());
-        installRow.setNextFocusLeftId(modeRow.getId());
-        installRow.setNextFocusUpId(viewAllNotesBtn.getId());
-        installRow.setNextFocusDownId(donateCard.getId());
-        donateCard.setNextFocusUpId(modeRow.getId());
+        secondaryActionBtn.setNextFocusDownId(viewAllNotesBtn.getId());
+        viewAllNotesBtn.setNextFocusUpId(primaryBtn.getId());
+        viewAllNotesBtn.setNextFocusDownId(modeRow.getId());
+        modeRow.setNextFocusUpId(viewAllNotesBtn.getId());
+        modeRow.setNextFocusDownId(installRow.getId());
+        installRow.setNextFocusUpId(modeRow.getId());
+        primaryBtn.setNextFocusUpId(sponsorEntry.getId());
+        secondaryActionBtn.setNextFocusUpId(sponsorEntry.getId());
+        sponsorEntry.setNextFocusDownId(primaryBtn.getId());
 
         a.tvInitialFocus = primaryBtn;
         refresh();

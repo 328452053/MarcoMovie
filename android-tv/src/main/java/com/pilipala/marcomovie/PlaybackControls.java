@@ -848,8 +848,7 @@ final class PlaybackControls {
         caption.bottomMargin = a.dp(168);
         mountMediaOverlaysInZOrder(
                 a.playbackLayer, danmaku, new FrameLayout.LayoutParams(-1, -1), subtitle, caption);
-        DanmuSettingsPanel.DanmuConfig initialDanmuCfg =
-                playbackDanmuConfig();
+        DanmuSettingsPanel.DanmuConfig initialDanmuCfg = playbackDanmuConfig();
         lastObservedDanmuServerSignature = danmuServerSignature(initialDanmuCfg);
         danmaku.applyConfig(initialDanmuCfg);
         applySubtitleStyle();
@@ -3446,7 +3445,8 @@ final class PlaybackControls {
         resetEpisodeTransientState();
         markSleepTimerInPlaceSwitch();
         if (a.touchPlayerGesture != null) a.touchPlayerGesture.onEpisodeSwitch();
-        PlaybackController.changeEpisode(a, site, video, line, line.episodes.get(next), 0, automatic);
+        PlaybackController.changeEpisode(
+                a, site, video, line, line.episodes.get(next), 0, automatic);
         return true;
     }
 
@@ -4055,7 +4055,8 @@ final class PlaybackControls {
             return;
         }
         if (a.isLive() || a.isCast()) return;
-        if (!danmakuLoaded && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+        if (!danmakuLoaded
+                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
                 && !collectResolvedDanmakuUrls().isEmpty()) {
             loadDanmakuCandidateChain(collectResolvedDanmakuUrls(), 0, false);
             return;
@@ -4078,8 +4079,8 @@ final class PlaybackControls {
     }
 
     private String danmuSeriesKey() {
-        return VideoSkipStore.recordKey(site == null ? "" : site.key,
-                VideoSkipStore.videoKeyFrom(video, null));
+        return VideoSkipStore.recordKey(
+                site == null ? "" : site.key, VideoSkipStore.videoKeyFrom(video, null));
     }
 
     private DanmuSettingsPanel.DanmuConfig playbackDanmuConfig() {
@@ -4097,8 +4098,7 @@ final class PlaybackControls {
         if (a.touchPlayerGesture != null) {
             a.touchPlayerGesture.onDialogOpened();
         }
-        lastObservedDanmuServerSignature =
-                danmuServerSignature(playbackDanmuConfig());
+        lastObservedDanmuServerSignature = danmuServerSignature(playbackDanmuConfig());
         dialogOpen = true;
         hideButtonTooltip(true);
         if (a.hideControls != null) a.ui.removeCallbacks(a.hideControls);
@@ -4241,8 +4241,7 @@ final class PlaybackControls {
         boolean currentlyShown = dmCur.enabled;
 
         List<PlayerBubble.Row> rows = new ArrayList<>();
-        rows.add(
-                PlayerBubble.Row.item(0, currentlyShown ? "关闭弹幕…" : "开启弹幕…", currentlyShown));
+        rows.add(PlayerBubble.Row.item(0, currentlyShown ? "关闭弹幕…" : "开启弹幕…", currentlyShown));
         rows.add(PlayerBubble.Row.item(1, "重试本集（本集）", false));
         rows.add(PlayerBubble.Row.item(2, "🔍 手动搜索弹幕（适合网盘加长文件名）", false));
         rows.add(PlayerBubble.Row.item(3, "校正集数 / 更换匹配（本剧）", false));
@@ -4267,12 +4266,19 @@ final class PlaybackControls {
                 i -> {
                     if (i == 0) {
                         String series = danmuSeriesKey();
-                        String[] scopes = series.isEmpty() ? new String[] {"全局"} : new String[] {"本剧集", "全局"};
-                        choose(currentlyShown ? "关闭弹幕" : "开启弹幕", scopes, 0, index -> {
-                            DanmuSettingsPanel.setEnabled(a, index == 0 ? series : "", !currentlyShown);
-                            onDanmuConfigUpdated(playbackDanmuConfig());
-                            refreshDanmuBadgeIcon();
-                        }, () -> danmaku(onCancelBack));
+                        String[] scopes =
+                                series.isEmpty() ? new String[] {"全局"} : new String[] {"本剧集", "全局"};
+                        choose(
+                                currentlyShown ? "关闭弹幕" : "开启弹幕",
+                                scopes,
+                                0,
+                                index -> {
+                                    DanmuSettingsPanel.setEnabled(
+                                            a, index == 0 ? series : "", !currentlyShown);
+                                    onDanmuConfigUpdated(playbackDanmuConfig());
+                                    refreshDanmuBadgeIcon();
+                                },
+                                () -> danmaku(onCancelBack));
                         return;
                     }
                     if (i == 1) {
@@ -4588,10 +4594,12 @@ final class PlaybackControls {
 
         FrameLayout.LayoutParams sheetLp =
                 new FrameLayout.LayoutParams(
-                        a.dp(360),
+                        TvPlayerWindowBounds.extent(a.windowWidth(), a.dp(360), a.dp(32)),
                         WindowManager.LayoutParams.MATCH_PARENT,
                         Gravity.RIGHT | Gravity.CENTER_VERTICAL);
-        sheetLp.setMargins(0, a.dp(20), a.dp(20), a.dp(20));
+        int xSafe = TvPlayerWindowBounds.inset(a.windowWidth(), a.dp(32));
+        int ySafe = TvPlayerWindowBounds.inset(a.windowHeight(), a.dp(32));
+        sheetLp.setMargins(xSafe, ySafe, xSafe, ySafe);
         root.addView(sheet, sheetLp);
         final TvDialogFocusCoordinator.Token focusToken =
                 TvDialogFocusCoordinator.captureAndRegister(a, drawer, null, null);
@@ -4606,6 +4614,16 @@ final class PlaybackControls {
                             WindowManager.LayoutParams.MATCH_PARENT);
         }
         TvDialogFocusCoordinator.ensureDialogInitialFocus(drawer, initialFocus);
+    }
+
+    private static void styleSubtitleFooterButton(MainActivity a, Button button) {
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(a.dp(44));
+        button.setMinimumHeight(a.dp(44));
+        button.setSingleLine(true);
+        button.setEllipsize(TextUtils.TruncateAt.END);
+        button.setPadding(a.dp(8), 0, a.dp(8), 0);
     }
 
     static void showSubtitleAdjuster(
@@ -4691,8 +4709,9 @@ final class PlaybackControls {
                                                 : ("水平 " + (ox > 0 ? "+" : "") + ox)));
                     }
                     if (styleBtnTextRef[0] != null) {
-                        styleBtnTextRef[0].setText(
-                                "字幕颜色与样式  ·  " + SubtitleOverlayView.STYLE_LABELS[st] + "  ▸");
+                        styleBtnTextRef[0].setText("颜色与样式");
+                        styleBtnTextRef[0].setContentDescription(
+                                "颜色与样式，当前：" + SubtitleOverlayView.STYLE_LABELS[st]);
                         styleBtnTextRef[0].setTextColor(SubtitleOverlayView.STYLE_COLORS[st]);
                     }
                     if (liveSub != null && onChanged != null) onChanged.run();
@@ -5250,8 +5269,9 @@ final class PlaybackControls {
             styleDrawerBtn.setMinHeight(a.dp(42));
             styleDrawerBtn.setMinimumHeight(a.dp(42));
             styleBtnTextRef[0] = styleDrawerBtn;
-            LinearLayout.LayoutParams styleLp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
-            styleLp.rightMargin = a.dp(8);
+            styleSubtitleFooterButton(a, styleDrawerBtn);
+            LinearLayout.LayoutParams styleLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            styleLp.rightMargin = a.dp(12);
             bottomRow.addView(styleDrawerBtn, styleLp);
 
             Button resetBtn = a.button("恢复默认", "tv-sub-reset", resetDefaults);
@@ -5260,8 +5280,9 @@ final class PlaybackControls {
             resetBtn.setTextSize(13f);
             resetBtn.setMinHeight(a.dp(42));
             resetBtn.setMinimumHeight(a.dp(42));
-            LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(-2, a.dp(42));
-            resetLp.rightMargin = a.dp(8);
+            styleSubtitleFooterButton(a, resetBtn);
+            LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            resetLp.rightMargin = a.dp(12);
             bottomRow.addView(resetBtn, resetLp);
 
             Button doneBtn = a.button("完成", "tv-sub-done", dlg::dismiss);
@@ -5271,16 +5292,23 @@ final class PlaybackControls {
             doneBtn.setTextSize(13f);
             doneBtn.setMinHeight(a.dp(42));
             doneBtn.setMinimumHeight(a.dp(42));
-            bottomRow.addView(doneBtn, new LinearLayout.LayoutParams(-2, a.dp(42)));
+            styleSubtitleFooterButton(a, doneBtn);
+            bottomRow.addView(doneBtn, new LinearLayout.LayoutParams(0, -2, 1f));
             tvPanel.addView(bottomRow, new LinearLayout.LayoutParams(-1, -2));
 
+            int safeY = TvPlayerWindowBounds.inset(a.windowHeight(), a.dp(32));
+            TvScrollView panelViewport = new TvScrollView(a);
+            panelViewport.setTag("tv-subtitle-adjuster");
+            panelViewport.setFocusable(false);
+            panelViewport.setVerticalScrollBarEnabled(false);
+            panelViewport.addView(tvPanel, new ScrollView.LayoutParams(-1, -2));
             FrameLayout.LayoutParams panelLp =
                     new FrameLayout.LayoutParams(
-                            Math.min(a.windowWidth() - a.dp(48), a.dp(660)),
+                            TvPlayerWindowBounds.extent(a.windowWidth(), a.dp(660), a.dp(32)),
                             -2,
                             Gravity.TOP | Gravity.CENTER_HORIZONTAL);
-            panelLp.topMargin = a.dp(24);
-            fullRoot.addView(tvPanel, panelLp);
+            panelLp.setMargins(0, safeY, 0, safeY);
+            fullRoot.addView(panelViewport, panelLp);
         }
 
         syncState.run();
@@ -5903,11 +5931,14 @@ final class PlaybackControls {
         headRow.setGravity(Gravity.CENTER_VERTICAL);
         TextView title = a.text(intro ? "片头时间编辑" : "片尾时间编辑", 16f, MainActivity.WHITE);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setSingleLine(true);
-        headRow.addView(title);
+        title.setMaxLines(tv ? 2 : 1);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        headRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         TextView scope = a.text("  · 本剧通用", 11.5f, MainActivity.MUTED);
         scope.setSingleLine(true);
-        headRow.addView(scope, new LinearLayout.LayoutParams(0, -2, 1f));
+        scope.setEllipsize(TextUtils.TruncateAt.END);
+        scope.setMaxWidth(cardWidth / 4);
+        headRow.addView(scope, new LinearLayout.LayoutParams(-2, -2));
 
         final TextView valueLabel = a.text("", 15.5f, 0xff34d399);
         valueLabel.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -5926,7 +5957,7 @@ final class PlaybackControls {
                                 : "本剧各集自动延续，不全局影响其他影视",
                         11.5f,
                         0xa8ebebf5);
-        sub.setSingleLine(true);
+        sub.setMaxLines(tv ? 2 : 1);
         sub.setEllipsize(TextUtils.TruncateAt.END);
         card.addView(sub, new LinearLayout.LayoutParams(-1, -2));
         a.gap(card, 12);
@@ -6056,21 +6087,22 @@ final class PlaybackControls {
                                 a.toast("播放尚未就绪，请先播放后再记录当前时间");
                             }
                         });
-        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+        int actionHeight = a.dp(tv ? 44 : 38);
+        LinearLayout.LayoutParams capLp = new LinearLayout.LayoutParams(0, actionHeight, 1f);
         capLp.rightMargin = a.dp(8);
         actionRow.addView(captureBtn, capLp);
 
         final TextView clearBtn =
                 makeSkipDialogAction(
                         a, "清除本片", "skip-clear", 0x24ffffff, 0xe6f5f5f7, () -> commitSec.accept(0));
-        LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+        LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(0, actionHeight, 1f);
         clrLp.rightMargin = a.dp(8);
         actionRow.addView(clearBtn, clrLp);
 
         final TextView doneBtn =
                 makeSkipDialogAction(
                         a, "完成", "skip-done", 0xff1e7b52, MainActivity.WHITE, dlg::dismiss);
-        actionRow.addView(doneBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
+        actionRow.addView(doneBtn, new LinearLayout.LayoutParams(0, actionHeight, 1f));
         card.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
 
         // Explicit D-pad navigation across SeekBar <-> Step Row <-> Action Row
@@ -6129,8 +6161,32 @@ final class PlaybackControls {
                     TvDialogFocusCoordinator.onDismiss(a, dlg, focusToken, owner != null);
                 });
 
+        View skipContent = card;
+        if (tv) {
+            final int limit =
+                    TvPlayerWindowBounds.extent(a.windowHeight(), a.windowHeight(), a.dp(32));
+            ScrollView scroll =
+                    new ScrollView(a) {
+                        @Override
+                        protected void onMeasure(int widthSpec, int heightSpec) {
+                            int bound =
+                                    View.MeasureSpec.getMode(heightSpec)
+                                                    == View.MeasureSpec.UNSPECIFIED
+                                            ? limit
+                                            : Math.min(limit, View.MeasureSpec.getSize(heightSpec));
+                            super.onMeasure(
+                                    widthSpec,
+                                    View.MeasureSpec.makeMeasureSpec(
+                                            bound, View.MeasureSpec.AT_MOST));
+                        }
+                    };
+            scroll.setFocusable(false);
+            scroll.setVerticalScrollBarEnabled(false);
+            scroll.addView(card, new ScrollView.LayoutParams(-1, -2));
+            skipContent = scroll;
+        }
         dlg.setContentView(
-                card,
+                skipContent,
                 new android.view.ViewGroup.LayoutParams(
                         cardWidth, android.view.ViewGroup.LayoutParams.WRAP_CONTENT));
         dlg.show();
@@ -6760,24 +6816,41 @@ final class PlaybackControls {
     }
 
     void moreLiveSettings(int selected, Runnable onCancelBack) {
-        choose("更多播放设置", new String[] {"画面比例", "画面色彩", "解码方式", "音轨", "字幕"},
-                selected, index -> {
+        choose(
+                "更多播放设置",
+                new String[] {"画面比例", "画面色彩", "解码方式", "音轨", "字幕"},
+                selected,
+                index -> {
                     Runnable again = () -> moreLiveSettings(index, onCancelBack);
                     switch (index) {
-                        case 0: aspect(again); break;
-                        case 1: pictureEffect(again); break;
-                        case 2: decoder(again); break;
-                        case 3: liveTrackMenu(1, again); break;
-                        case 4: liveTrackMenu(3, again); break;
-                        default: break;
+                        case 0:
+                            aspect(again);
+                            break;
+                        case 1:
+                            pictureEffect(again);
+                            break;
+                        case 2:
+                            decoder(again);
+                            break;
+                        case 3:
+                            liveTrackMenu(1, again);
+                            break;
+                        case 4:
+                            liveTrackMenu(3, again);
+                            break;
+                        default:
+                            break;
                     }
-                }, onCancelBack);
+                },
+                onCancelBack);
     }
 
     private void liveTrackMenu(int type, Runnable onCancelBack) {
         boolean audio = type == 1;
-        List<String> raw = a.player != null && a.prepared
-                ? a.player.trackLabels(type) : Collections.emptyList();
+        List<String> raw =
+                a.player != null && a.prepared
+                        ? a.player.trackLabels(type)
+                        : Collections.emptyList();
         String[] options = new String[raw.size() + 1];
         options[0] = audio ? "自动选择默认音轨" : "关闭字幕";
         int active = 0;
@@ -6787,11 +6860,19 @@ final class PlaybackControls {
             if (track.startsWith("✓")) active = i + 1;
             options[i + 1] = track.replaceFirst("^✓\\s*", "");
         }
-        choose(audio ? "音轨" : "字幕", options, active, index -> {
-            if (a.player == null || !a.prepared) return;
-            if (audio) selectAndRememberAudio(index - 1, index == 0 ? null : options[index]);
-            else selectAndRememberSubtitle(index == 0 ? -2 : index - 1, index == 0 ? null : options[index]);
-        }, onCancelBack);
+        choose(
+                audio ? "音轨" : "字幕",
+                options,
+                active,
+                index -> {
+                    if (a.player == null || !a.prepared) return;
+                    if (audio)
+                        selectAndRememberAudio(index - 1, index == 0 ? null : options[index]);
+                    else
+                        selectAndRememberSubtitle(
+                                index == 0 ? -2 : index - 1, index == 0 ? null : options[index]);
+                },
+                onCancelBack);
     }
 
     void updateLabels() {
@@ -6926,7 +7007,8 @@ final class PlaybackControls {
             resolved.media.put("_danmakuSource", "plugin");
         } catch (Exception ignored) {
         }
-        if (playbackDanmuConfig().enabled && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+        if (playbackDanmuConfig().enabled
+                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
                 && (!danmakuLoaded || !rewritten.equals(previous))) {
             final int loadSer = ++danmuLoadSerial;
             final DanmuOwnership.RequestContext ownerSnap = danmuOwner;
@@ -6966,8 +7048,7 @@ final class PlaybackControls {
                                             0L,
                                             message));
                             if (!a.isLive() && !a.isCast()) {
-                                DanmuSettingsPanel.DanmuConfig dmCfg =
-                                        playbackDanmuConfig();
+                                DanmuSettingsPanel.DanmuConfig dmCfg = playbackDanmuConfig();
                                 if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
                                     startSegmentedDanmuSession(dmCfg, false);
                                 }
@@ -7029,8 +7110,7 @@ final class PlaybackControls {
         if (candidates == null || index >= candidates.size()) {
             danmakuLoaded = false;
             if (!a.isLive() && !a.isCast()) {
-                DanmuSettingsPanel.DanmuConfig dmCfg =
-                        playbackDanmuConfig();
+                DanmuSettingsPanel.DanmuConfig dmCfg = playbackDanmuConfig();
                 danmaku.applyConfig(dmCfg);
                 if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
                     startSegmentedDanmuSession(dmCfg, showUserError);
@@ -7340,7 +7420,8 @@ final class PlaybackControls {
             }
         }
         List<String> dmCandidates = collectResolvedDanmakuUrls();
-        if (playbackDanmuConfig().enabled && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+        if (playbackDanmuConfig().enabled
+                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
                 && !danmakuLoaded
                 && !dmCandidates.isEmpty()) {
             loadDanmakuCandidateChain(dmCandidates, 0, false);
@@ -7436,7 +7517,8 @@ final class PlaybackControls {
                     },
                     750L);
         }
-        if (a.playerChrome == null || !a.playerChrome.automaticEpisode) maybeShowFirstPlayGestureHint();
+        if (a.playerChrome == null || !a.playerChrome.automaticEpisode)
+            maybeShowFirstPlayGestureHint();
     }
 
     private void tickSleepTimer() {

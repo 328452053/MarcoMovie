@@ -25,6 +25,7 @@ final class TvLivePill extends LinearLayout {
         setDescendantFocusability(FOCUS_BLOCK_DESCENDANTS);
         setPadding(a.dp(TvLiveStyle.PILL_PADDING), 0, a.dp(TvLiveStyle.PILL_PADDING), 0);
         setMinimumHeight(a.dp(TvLiveStyle.PILL_HEIGHT));
+        UiCompat.setDefaultFocusHighlightEnabled(this, false);
         FocusMotion.prepare(a, this);
         if (icon == null) glyph = null;
         else {

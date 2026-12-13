@@ -29,8 +29,12 @@ final class ChannelVm {
     private final long snapshotMinute;
 
     private ChannelVm(
-            LiveCatalog.Channel channel, String orderKey, int number, boolean favorite,
-            LiveEpgService.Guide guide, long nowMs) {
+            LiveCatalog.Channel channel,
+            String orderKey,
+            int number,
+            boolean favorite,
+            LiveEpgService.Guide guide,
+            long nowMs) {
         this.channel = channel;
         channelOrderKey = orderKey;
         this.number = number;
@@ -66,24 +70,36 @@ final class ChannelVm {
         nowRange = current == null ? "" : current.timeRangeLabel();
         hasProgress = current != null && current.startMs > 0L && current.stopMs > current.startMs;
         progress = hasProgress ? computeProgress(current.startMs, current.stopMs, nowMs) : 0;
-        rowProgram = current != null ? withRange(nowRange, nowTitle)
-                : !nextRow.isEmpty() ? nextRow
-                : !inlineNow.isEmpty() ? inlineNow
-                : !inlineNext.isEmpty() ? "即将 " + inlineNext : "";
+        rowProgram =
+                current != null
+                        ? withRange(nowRange, nowTitle)
+                        : !nextRow.isEmpty()
+                                ? nextRow
+                                : !inlineNow.isEmpty()
+                                        ? inlineNow
+                                        : !inlineNext.isEmpty() ? "即将 " + inlineNext : "";
     }
 
     static ChannelVm of(
-            LiveCatalog.Channel channel, String orderKey, int number, Set<String> favorites,
-            LiveEpgService.Guide guide, long nowMs) {
-        boolean favorite = favorites != null
-                && !favorites.isEmpty()
-                && favorites.contains(LiveSession.channelFavoriteKey(channel));
+            LiveCatalog.Channel channel,
+            String orderKey,
+            int number,
+            Set<String> favorites,
+            LiveEpgService.Guide guide,
+            long nowMs) {
+        boolean favorite =
+                favorites != null
+                        && !favorites.isEmpty()
+                        && favorites.contains(LiveSession.channelFavoriteKey(channel));
         return new ChannelVm(channel, orderKey, number, favorite, guide, nowMs);
     }
 
     static List<ChannelVm> build(
-            List<LiveCatalog.Channel> group, List<LiveCatalog.Channel> tuneOrder,
-            Set<String> favorites, LiveEpgService.Guide guide, long nowMs) {
+            List<LiveCatalog.Channel> group,
+            List<LiveCatalog.Channel> tuneOrder,
+            Set<String> favorites,
+            LiveEpgService.Guide guide,
+            long nowMs) {
         List<String> keys = LiveSession.assignGroupChannelKeys(group);
         IdentityHashMap<LiveCatalog.Channel, Integer> numbers = new IdentityHashMap<>();
         for (int i = 0; i < tuneOrder.size(); i++) {
@@ -95,7 +111,8 @@ final class ChannelVm {
             LiveCatalog.Channel channel = group.get(i);
             if (channel == null) continue;
             Integer number = numbers.get(channel);
-            rows.add(of(channel, keys.get(i), number == null ? 0 : number, favorites, guide, nowMs));
+            rows.add(
+                    of(channel, keys.get(i), number == null ? 0 : number, favorites, guide, nowMs));
         }
         return Collections.unmodifiableList(rows);
     }
@@ -120,12 +137,15 @@ final class ChannelVm {
         snapshotMinute = row.snapshotMinute;
     }
 
-    static void renumberMovedRows(List<ChannelVm> rows, int from, int to, Set<LiveCatalog.Channel> fixed) {
+    static void renumberMovedRows(
+            List<ChannelVm> rows, int from, int to, Set<LiveCatalog.Channel> fixed) {
         ChannelVm first = rows.get(from);
         ChannelVm second = rows.get(to);
         // A channel numbered in the favorites group keeps that number in every other group.
-        if (first.number > 0 && second.number > 0
-                && !fixed.contains(first.channel) && !fixed.contains(second.channel)) {
+        if (first.number > 0
+                && second.number > 0
+                && !fixed.contains(first.channel)
+                && !fixed.contains(second.channel)) {
             rows.set(from, new ChannelVm(first, second.number));
             rows.set(to, new ChannelVm(second, first.number));
         }
@@ -146,18 +166,8 @@ final class ChannelVm {
         return 60_000L - nowMs % 60_000L;
     }
 
-    String liveMeta(java.util.Map<String, LiveQualityPolicy.Metrics> metrics, String udpxy) {
-        LiveQualityPolicy.Metrics best = null;
-        for (LiveCatalog.Stream stream : channel.streams) {
-            String url = LiveQualityPolicy.rewriteMulticastUrl(stream.url, udpxy);
-            LiveQualityPolicy.Metrics measurement = metrics.get(LiveQualityPolicy.metricKey(url));
-            if (measurement != null && measurement.minEdge() > 0
-                    && (best == null || measurement.maxEdge() > best.maxEdge())) {
-                best = measurement;
-            }
-        }
-        return "直播 · " + (best == null ? "" : best.resolutionBadge().substring(2) + " · ")
-                + lineCount + " 线路";
+    String browseMeta() {
+        return lineCount > 1 ? "直播 · " + lineCount + " 条线路" : lineCount == 1 ? "直播" : "";
     }
 
     static String formatNumber(int number) {

@@ -219,7 +219,7 @@ final class TvLiveGroupRail extends FrameLayout {
             this.row = row;
             row.setLayoutParams(new RecyclerView.LayoutParams(-1, a.dp(TvLiveStyle.GROUP_HEIGHT)));
             row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(a.dp(4), 0, a.dp(8), 0);
+            row.setPadding(a.dp(8), 0, a.dp(12), 0);
             row.setId(View.generateViewId());
             row.setFocusable(true);
             row.setFocusableInTouchMode(true);
@@ -228,9 +228,9 @@ final class TvLiveGroupRail extends FrameLayout {
             UiCompat.setDefaultFocusHighlightEnabled(row, false);
             FocusMotion.prepare(a, row);
             marker = new View(a);
-            marker.setBackground(TvLiveStyle.rounded(a, TvLiveStyle.FOCUS, 2));
+            marker.setBackground(TvLiveStyle.rounded(a, TvLiveStyle.LIVE, 2));
             LinearLayout.LayoutParams markerParams = new LinearLayout.LayoutParams(a.dp(3), a.dp(22));
-            markerParams.rightMargin = a.dp(5);
+            markerParams.rightMargin = a.dp(8);
             row.addView(marker, markerParams);
             star = new TvLiveGlyphs(a, TvLiveGlyphs.Icon.STAR, TvLiveStyle.FAV);
             LinearLayout.LayoutParams starParams = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));

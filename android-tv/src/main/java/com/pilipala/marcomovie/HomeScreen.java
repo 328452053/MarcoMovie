@@ -1202,6 +1202,15 @@ final class HomeScreen {
                 }) values.put(key, prefs.get(key));
         values.put("tv_nav_custom", TvNavConfig.signature(a));
         values.put("tv_home_sections", TvHomeSections.signature(a));
+        if (a.isTvDevice()) {
+            // A retained homepage may contain cards built under the previous filter.
+            values.put(
+                    TvHomeRecommendationPolicy.CATEGORY_KEY,
+                    a.prefs.getInt(
+                            TvHomeRecommendationPolicy.CATEGORY_KEY,
+                            TvHomeRecommendationPolicy.ALL));
+            values.put(TvHomeRecommendationPolicy.GREEN_KEY, greenHomeRecommendations());
+        }
         return values;
     }
 
@@ -1248,9 +1257,7 @@ final class HomeScreen {
             boolean showHistory = TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING);
             boolean showDramas = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS);
             boolean hasDramas =
-                    showDramas
-                            && curatedCatalog.hotDramas != null
-                            && !curatedCatalog.hotDramas.isEmpty();
+                    showDramas && !filterHomeRecommendations(curatedCatalog.hotDramas).isEmpty();
             boolean expandFullRow =
                     TvHomeSections.shouldExpandContinueWatchingFullRow(
                             showHistory, showDramas, hasDramas);
@@ -1736,11 +1743,20 @@ final class HomeScreen {
         boolean showAnime = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_ANIME);
         boolean showVariety = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_VARIETY);
 
-        if (showHero && !catalog.hero.isEmpty()) {
-            if (curatedHeroIndex < 0 || curatedHeroIndex >= catalog.hero.size()) {
+        final int heroCategory =
+                a.isTvDevice()
+                        ? a.prefs.getInt(TvHomeRecommendationPolicy.CATEGORY_KEY, 0)
+                        : TvHomeRecommendationPolicy.ALL;
+        final List<Cms.Video> hero = recommendationHero(catalog, heroCategory);
+        final List<Cms.Video> movies = filterHomeRecommendations(catalog.hotMovies);
+        final List<Cms.Video> anime = filterHomeRecommendations(catalog.hotAnime);
+        final List<Cms.Video> variety = filterHomeRecommendations(catalog.hotVariety);
+
+        if (showHero && !hero.isEmpty()) {
+            if (curatedHeroIndex < 0 || curatedHeroIndex >= hero.size()) {
                 curatedHeroIndex = 0;
             }
-            View heroView = buildCuratedHeroCard(catalog.hero);
+            View heroView = buildCuratedHeroCard(hero);
             int heroH = heroItemHeightPx();
             curatedHost.addView(heroView, new LinearLayout.LayoutParams(-1, heroH));
             a.gap(curatedHost, fullBleedTvHero ? 4 : 20);
@@ -1748,6 +1764,13 @@ final class HomeScreen {
             detachBackdropStageFromRoot();
             if (fullBleedTvHero && tvHeroHiddenTopPadDp > 0) {
                 a.gap(curatedHost, tvHeroHiddenTopPadDp);
+            }
+            if (showHero
+                    && (greenHomeRecommendations()
+                            || heroCategory != TvHomeRecommendationPolicy.ALL)) {
+                TextView empty = a.text("暂无符合条件的沉浸推荐，可在「设置 → 外观与遥控」调整。搜索不受影响。", 14, 0xffd1d1d6);
+                empty.setPadding(a.dp(20), a.dp(12), a.dp(20), a.dp(12));
+                curatedHost.addView(empty, new LinearLayout.LayoutParams(-1, -2));
             }
         }
         curatedFirstShelfHost = a.vertical();
@@ -1760,7 +1783,7 @@ final class HomeScreen {
         if (curatedFirstShelfHost.getChildCount() > 0) {
             a.gap(curatedHost, 18);
         }
-        if (showMovies && !catalog.hotMovies.isEmpty()) {
+        if (showMovies && !movies.isEmpty()) {
             // The regular hero and the first playable shelf are fully wired on the initial frame.
             // Hold only a physically below-fold row. Reserve its space; a fast Down key
             // installs the actual focus targets synchronously before following the remote link.
@@ -1787,7 +1810,7 @@ final class HomeScreen {
                                     slot,
                                     "热门电影",
                                     "home-curated-movie",
-                                    catalog.hotMovies,
+                                    movies,
                                     curatedMovieCards,
                                     false);
                             wireNavigation();
@@ -1803,28 +1826,23 @@ final class HomeScreen {
                         curatedHost,
                         "热门电影",
                         "home-curated-movie",
-                        catalog.hotMovies,
+                        movies,
                         curatedMovieCards,
                         false);
             }
             a.gap(curatedHost, 22);
         }
-        if (showAnime && catalog.hotAnime != null && !catalog.hotAnime.isEmpty()) {
+        if (showAnime && !anime.isEmpty()) {
             buildCuratedShelf(
-                    curatedHost,
-                    "热门动漫",
-                    "home-curated-anime",
-                    catalog.hotAnime,
-                    curatedAnimeCards,
-                    false);
+                    curatedHost, "热门动漫", "home-curated-anime", anime, curatedAnimeCards, false);
             a.gap(curatedHost, 22);
         }
-        if (showVariety && catalog.hotVariety != null && !catalog.hotVariety.isEmpty()) {
+        if (showVariety && !variety.isEmpty()) {
             buildCuratedShelf(
                     curatedHost,
                     "热门综艺",
                     "home-curated-variety",
-                    catalog.hotVariety,
+                    variety,
                     curatedVarietyCards,
                     false);
             a.gap(curatedHost, 22);
@@ -1956,7 +1974,70 @@ final class HomeScreen {
         return sb.toString();
     }
 
+    private boolean greenHomeRecommendations() {
+        return a.isTvDevice() && a.prefs.getBoolean(TvHomeRecommendationPolicy.GREEN_KEY, false);
+    }
+
+    private static boolean eligibleHomeRecommendation(Cms.Video item) {
+        return item != null
+                && TvHomeRecommendationPolicy.assess(item.title, item.genre, item.description)
+                        == TvHomeRecommendationPolicy.Assessment.ELIGIBLE;
+    }
+
+    private List<Cms.Video> filterHomeRecommendations(List<Cms.Video> items) {
+        if (items == null) return java.util.Collections.emptyList();
+        if (!greenHomeRecommendations()) return items;
+        List<Cms.Video> result = new ArrayList<>();
+        for (Cms.Video item : items) if (eligibleHomeRecommendation(item)) result.add(item);
+        return result;
+    }
+
+    private List<Cms.Video> recommendationHero(TvCuratedHome.Catalog catalog, int category) {
+        List<Cms.Video> candidates;
+        switch (category) {
+            case TvHomeRecommendationPolicy.MOVIE:
+                candidates = catalog.hotMovies;
+                break;
+            case TvHomeRecommendationPolicy.DRAMA:
+                candidates = catalog.hotDramas;
+                break;
+            case TvHomeRecommendationPolicy.VARIETY:
+                candidates = catalog.hotVariety;
+                break;
+            case TvHomeRecommendationPolicy.ANIME:
+                candidates = catalog.hotAnime;
+                break;
+            default:
+                List<Cms.Video> existing = filterHomeRecommendations(catalog.hero);
+                if (!greenHomeRecommendations() || !existing.isEmpty()) return existing;
+                List<Cms.Video> fallback = new ArrayList<>();
+                java.util.Set<String> seenTitles = new java.util.HashSet<>();
+                for (List<Cms.Video> shelf :
+                        java.util.Arrays.asList(
+                                catalog.hotDramas,
+                                catalog.hotMovies,
+                                catalog.hotAnime,
+                                catalog.hotVariety)) {
+                    for (Cms.Video item : filterHomeRecommendations(shelf)) {
+                        if (item.title != null && seenTitles.add(item.title)) fallback.add(item);
+                        if (fallback.size() == 8) return fallback;
+                    }
+                }
+                return fallback;
+        }
+        List<Cms.Video> result = new ArrayList<>();
+        for (Cms.Video item : filterHomeRecommendations(candidates)) {
+            if (item != null && TvHomeRecommendationPolicy.matchesCategory(category, item.tag)) {
+                result.add(item);
+                if (result.size() == 8) break;
+            }
+        }
+        return result;
+    }
+
     private void renderCuratedFirstShelfRow(List<Cms.Video> hotDramas) {
+        final List<Cms.Video> eligibleDramas = filterHomeRecommendations(hotDramas);
+
         if (curatedFirstShelfHost == null) return;
         curatedFirstShelfHost.removeAllViews();
         curatedHistoryCards.clear();
@@ -1964,7 +2045,7 @@ final class HomeScreen {
 
         boolean showHistory = TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING);
         boolean showDramas = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS);
-        boolean hasDramas = showDramas && hotDramas != null && !hotDramas.isEmpty();
+        boolean hasDramas = showDramas && !eligibleDramas.isEmpty();
         boolean expandHistoryFullRow =
                 TvHomeSections.shouldExpandContinueWatchingFullRow(
                         showHistory, showDramas, hasDramas);
@@ -1983,7 +2064,7 @@ final class HomeScreen {
                         curatedFirstShelfHost,
                         "近期热剧",
                         "home-curated-drama",
-                        hotDramas,
+                        eligibleDramas,
                         curatedDramaCards,
                         true,
                         false);
@@ -2026,7 +2107,13 @@ final class HomeScreen {
         dramaCol.setClipChildren(true);
         dramaCol.setClipToPadding(true);
         buildCuratedShelf(
-                dramaCol, "近期热剧", "home-curated-drama", hotDramas, curatedDramaCards, true, true);
+                dramaCol,
+                "近期热剧",
+                "home-curated-drama",
+                eligibleDramas,
+                curatedDramaCards,
+                true,
+                true);
         splitRow.addView(dramaCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
         curatedFirstShelfHost.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
@@ -2554,6 +2641,11 @@ final class HomeScreen {
             final String eyebrowLabel,
             final boolean requireTopLibraryScrollZone) {
         if (!fullBleedTvHero || heroBackdropStageHeightPx <= 0 || item == null) return;
+        if (greenHomeRecommendations() && !eligibleHomeRecommendation(item)) {
+            cancelHeroPreview();
+            if (heroPreviewActive) restoreCuratedHeroItem(true);
+            return;
+        }
         if (item.title == null || item.title.trim().isEmpty()) return;
         cancelHeroPreview();
         heroPreviewAnchorView = anchorView;
@@ -2953,7 +3045,7 @@ final class HomeScreen {
         artisticTitle.setMaxTextWidthPx(a.dp(580));
         artisticTitle.setMaxLogoBoundsDp(logoMaxW, logoMaxH);
         artisticTitle.setMaxTextHeightDp(textMaxH);
-        info.addView(artisticTitle, new LinearLayout.LayoutParams(a.dp(580), -2));
+        info.addView(artisticTitle, new LinearLayout.LayoutParams(-1, -2));
         a.gap(info, 6);
 
         final LinearLayout metaRow = a.row();
@@ -2962,7 +3054,10 @@ final class HomeScreen {
         metaTv.setSingleLine(true);
         metaTv.setEllipsize(TextUtils.TruncateAt.END);
         UiCompat.setShadowLayer(metaTv, a.dp(6), 0, a.dp(1), 0xaa000000);
-        metaRow.addView(metaTv);
+        LinearLayout.LayoutParams metaLp = new LinearLayout.LayoutParams(-2, -2);
+        // Reserve room for the separate score badge before measuring long provider metadata.
+        metaLp.weight = 1f;
+        metaRow.addView(metaTv, metaLp);
 
         final TextView scorePill = a.text("", 12f, 0xff101218);
         scorePill.setTypeface(null, Typeface.BOLD);
@@ -2980,7 +3075,8 @@ final class HomeScreen {
         descTv.setEllipsize(TextUtils.TruncateAt.END);
         descTv.setLineSpacing(a.dp(2f), 1.05f);
         UiCompat.setShadowLayer(descTv, a.dp(6), 0, a.dp(1), 0xa8000000);
-        info.addView(descTv, new LinearLayout.LayoutParams(a.dp(520), -2));
+        descTv.setMaxWidth(a.dp(520));
+        info.addView(descTv, new LinearLayout.LayoutParams(-2, -2));
         a.gap(info, 12);
 
         LinearLayout actionRow = a.row();

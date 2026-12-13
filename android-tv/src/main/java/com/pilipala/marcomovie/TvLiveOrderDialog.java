@@ -110,7 +110,7 @@ final class TvLiveOrderDialog {
         }
 
         Dialog qrDlg =
-                new AppDialog.Builder(a)
+                new AppDialog.Builder(a).live()
                         .setTitle("手机扫码排台 · " + groupName)
                         .setView(root)
                         .setPositiveButton("完成", null)

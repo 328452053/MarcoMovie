@@ -72,14 +72,8 @@ public final class LiveQualityPolicy {
         }
 
         public String resolutionBadge() {
-            int longEdge = maxEdge();
-            int shortEdge = minEdge();
-            if (longEdge >= 3800 || shortEdge >= 2000) return "实测4K";
-            if (longEdge >= 2500 || shortEdge >= 1400) return "实测2K";
-            if (longEdge >= 1900 || shortEdge >= 1000) return "实测1080P";
-            if (longEdge >= 1200 || shortEdge >= 700) return "实测720P";
-            if (longEdge > 0) return "实测" + height + "P";
-            return "";
+            // Raster dimensions alone cannot distinguish progressive video from interlaced.
+            return width > 0 && height > 0 ? "实测 " + width + "×" + height : "";
         }
     }
 
@@ -115,9 +109,12 @@ public final class LiveQualityPolicy {
         if (url == null || url.trim().isEmpty()) return false;
         if (isEmbyLiveUrl(url)) return true;
         String lower = url.trim().toLowerCase(Locale.ROOT);
-        return lower.startsWith("http://") || lower.startsWith("https://")
-                || lower.startsWith("rtsp://") || lower.startsWith("rtsps://")
-                || lower.startsWith("udp://") || lower.startsWith("rtp://");
+        return lower.startsWith("http://")
+                || lower.startsWith("https://")
+                || lower.startsWith("rtsp://")
+                || lower.startsWith("rtsps://")
+                || lower.startsWith("udp://")
+                || lower.startsWith("rtp://");
     }
 
     static boolean isWebLiveUrl(String url) {
@@ -199,7 +196,8 @@ public final class LiveQualityPolicy {
             this(sourceName, catalog, Collections.emptyMap());
         }
 
-        NamedCatalog(String sourceName, LiveCatalog.Catalog catalog, Map<String, String> sourceHeaders) {
+        NamedCatalog(
+                String sourceName, LiveCatalog.Catalog catalog, Map<String, String> sourceHeaders) {
             this.sourceName = sourceName == null ? "" : sourceName.trim();
             this.catalog = catalog;
             this.sourceHeaders = sourceHeaders;

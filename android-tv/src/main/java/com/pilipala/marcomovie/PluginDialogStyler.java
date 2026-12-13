@@ -39,6 +39,8 @@ import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RelativeLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
+import android.widget.Spinner;
 import android.widget.Switch;
 import android.widget.TextView;
 
@@ -380,7 +382,11 @@ final class PluginDialogStyler {
                     }
                     continue;
                 }
-                if (containsQrImageView(a, content) || looksLikeQrDialog(content)) {
+                boolean qrCandidate = isStandaloneQrCandidate(a, content);
+                // A genuine source drop-down owns its own anchor and child geometry.
+                // Keep the explicit standalone QR flow working without turning a menu into a dialog.
+                if (!qrCandidate && shouldPreserveBoundedPopup(decor)) continue;
+                if (qrCandidate) {
                     clearDirectDriveForward();
                     if (NetdiskQrBubble.tryCapturePluginQrWindow(a, decor, content)) {
                         CAPTURED_QR_DECORS.add(decor);
@@ -488,12 +494,50 @@ final class PluginDialogStyler {
                         || text.contains("APP扫")
                         || text.contains("App扫")
                         || text.contains("手机扫");
-        if (hasQrHint) return true;
-        Drawable d = firstImg.getDrawable();
-        return d != null
-                && d.getIntrinsicWidth() >= 100
-                && d.getIntrinsicHeight() >= 100
-                && !containsListOrInput(v, 0);
+        return hasQrHint;
+    }
+
+    static boolean mayCompactQr(boolean explicitScanHint, boolean armed, boolean imageSized,
+            boolean formControls) {
+        return !formControls && (explicitScanHint || (armed && imageSized));
+    }
+
+    private static boolean isStandaloneQrCandidate(MainActivity a, View content) {
+        if (findFirstContentImageView(content, 0) == null) return false;
+        return mayCompactQr(looksLikeQrDialog(content), NetdiskQrBubble.isArmedOrShowing(),
+                containsQrImageView(a, content), containsQrCompetingControls(content, 0));
+    }
+
+    private static boolean containsQrCompetingControls(View v, int depth) {
+        if (v == null || v.getVisibility() != View.VISIBLE) return false;
+        if (depth > 18) return true; // Unknown content is never safe to prune.
+        if (v instanceof EditText || v instanceof ListView || v instanceof Spinner
+                || v instanceof CompoundButton || v instanceof SeekBar) return true;
+        // Named dismissal controls may be replaced by the QR panel's Back behavior.
+        if (v instanceof TextView && (v instanceof Button || v.isClickable())) {
+            String label = textOf((TextView) v);
+            if (!isCancelLabel(label) && !"关闭".equals(label) && !"返回".equals(label)) return true;
+        } else if (v.isClickable() && !(v instanceof ViewGroup)) {
+            return true;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) v;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (containsQrCompetingControls(group.getChildAt(i), depth + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    static boolean preserveSourcePopup(String decorClass, int width, int height) {
+        return decorClass != null && decorClass.contains("PopupWindow$")
+                && width != ViewGroup.LayoutParams.MATCH_PARENT
+                && height != ViewGroup.LayoutParams.MATCH_PARENT;
+    }
+
+    private static boolean shouldPreserveBoundedPopup(ViewGroup decor) {
+        ViewGroup.LayoutParams lp = decor.getLayoutParams();
+        return lp != null && preserveSourcePopup(decor.getClass().getName(), lp.width, lp.height);
     }
 
     private static void collectTexts(View v, StringBuilder sb, int depth) {
@@ -814,17 +858,19 @@ final class PluginDialogStyler {
 
     private static boolean isAppOwnedWindow(View decor) {
         Object tag = decor.getTag();
-        if (isAppOwnedTagValue(tag)) {
+        if (Boolean.TRUE.equals(decor.getTag(R.id.marco_owned_tv_window))
+                || isAppOwnedTagValue(tag)) {
             return true;
         }
         return containsAppOwnedMarker(decor, 0);
     }
 
-    private static boolean isAppOwnedTagValue(Object tag) {
+    static boolean isAppOwnedTagValue(Object tag) {
         return "app-dialog".equals(tag)
                 || "source-picker".equals(tag)
                 || "detail-all-source-search-dialog".equals(tag)
                 || "tv-live-channel-drawer".equals(tag)
+                || TvAnchoredChoice.TAG_OWNED_POPUP.equals(tag)
                 || "player-bubble".equals(tag)
                 || "player-button-tooltip".equals(tag)
                 || "mobile-drawer".equals(tag)
@@ -928,8 +974,7 @@ final class PluginDialogStyler {
             int winW = a.windowWidth() > 0 ? a.windowWidth() : dm.widthPixels;
             int winH = a.windowHeight() > 0 ? a.windowHeight() : dm.heightPixels;
             final boolean tv = a.isTvDevice();
-            final boolean isQrDialog =
-                    containsQrImageView(a, content) || looksLikeQrDialog(content);
+            final boolean isQrDialog = isStandaloneQrCandidate(a, content);
             final int maxDialogWidth =
                     isQrDialog
                             ? (tv
@@ -999,9 +1044,8 @@ final class PluginDialogStyler {
                                                 lastPassUptimeMs = now;
                                                 if (!COMPACTED_QR_DECORS.contains(decor)) {
                                                     refreshSpiderButtonStates(a, content);
-                                                    recheckAsyncQrImages(a, content, winH);
-                                                    if (containsQrImageView(a, content)
-                                                            || looksLikeQrDialog(content)) {
+                                                    if (isStandaloneQrCandidate(a, content)) {
+                                                        recheckAsyncQrImages(a, content, winH);
                                                         if (NetdiskQrBubble
                                                                 .tryCapturePluginQrWindow(
                                                                         a, decor, content)) {
@@ -1205,7 +1249,8 @@ final class PluginDialogStyler {
 
     private static void compactStandaloneQrDialogToSquare(
             final MainActivity a, final ViewGroup decor, final ViewGroup content) {
-        if (a == null || decor == null || content == null) return;
+        if (a == null || decor == null || content == null
+                || !isStandaloneQrCandidate(a, content)) return;
         ImageView qrIv = findFirstContentImageView(content, 0);
         if (qrIv == null) return;
         COMPACTED_QR_DECORS.add(decor);
@@ -1472,7 +1517,7 @@ final class PluginDialogStyler {
                         a.dp(200),
                         maxDialogWidth - cardRoot.getPaddingLeft() - cardRoot.getPaddingRight());
         styleSubtree(a, cardRoot, cardRoot, maxInnerW, winH, 0);
-        styleAlertButtonBar(a, cardRoot);
+        styleAlertButtonBar(a, cardRoot, maxInnerW);
         cardRoot.requestLayout();
     }
 
@@ -3068,7 +3113,13 @@ final class PluginDialogStyler {
         applyIosActionCapsuleStyle(a, btn, false);
     }
 
-    private static void styleAlertButtonBar(MainActivity a, ViewGroup cardRoot) {
+    static int compactAlertActionWidth(int available, int count, int gap, int measuredSlot) {
+        if (count <= 0 || available <= 0) return 0;
+        long need = (long) count * measuredSlot + (long) (count - 1) * gap;
+        return need <= available ? Math.max(1, measuredSlot) : 0;
+    }
+
+    private static void styleAlertButtonBar(MainActivity a, ViewGroup cardRoot, int innerWidth) {
         int[] ids = {android.R.id.button3, android.R.id.button2, android.R.id.button1};
         List<Button> visibleBtns = new ArrayList<>();
         ViewGroup bar = null;
@@ -3109,10 +3160,29 @@ final class PluginDialogStyler {
             }
         }
         boolean multi = visibleBtns.size() >= 2;
+        int gap = a.dp(8);
+        boolean tv = a.isTvDevice();
+        int slotWidth = 0;
+        boolean tvLinearBar = tv && bar instanceof LinearLayout;
+        if (tvLinearBar) {
+            int measured = a.dp(96);
+            for (Button button : visibleBtns) {
+                button.setTextSize(13f);
+                button.setTypeface(null, Typeface.BOLD);
+                measured = Math.max(measured,
+                        (int) Math.ceil(button.getPaint().measureText(textOf(button))) + a.dp(26));
+            }
+            // Do not let one long translated label make every button span the panel.
+            slotWidth = compactAlertActionWidth(
+                    innerWidth, visibleBtns.size(), gap, Math.min(measured, a.dp(180)));
+            LinearLayout linear = (LinearLayout) bar;
+            linear.setOrientation(slotWidth > 0 && measured <= a.dp(180) ?
+                    LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+            linear.setGravity(Gravity.CENTER);
+        }
         boolean verticalBar =
                 bar instanceof LinearLayout
                         && ((LinearLayout) bar).getOrientation() == LinearLayout.VERTICAL;
-        int gap = a.dp(8);
         for (int i = 0; i < visibleBtns.size(); i++) {
             Button b = visibleBtns.get(i);
             int id = b.getId();
@@ -3129,8 +3199,9 @@ final class PluginDialogStyler {
                             0xffffffff);
             b.setAllCaps(false);
             b.setIncludeFontPadding(false);
-            b.setSingleLine(true);
-            b.setEllipsize(TextUtils.TruncateAt.END);
+            b.setSingleLine(!tv);
+            b.setEllipsize(tv ? null : TextUtils.TruncateAt.END);
+            if (tv) b.setMaxLines(Integer.MAX_VALUE);
             b.setTypeface(null, Typeface.BOLD);
             b.setTextSize(13f);
             b.setTextColor(primary ? Color.WHITE : 0xe6f5f5f7);
@@ -3148,7 +3219,16 @@ final class PluginDialogStyler {
             ViewGroup.LayoutParams lp = b.getLayoutParams();
             if (lp instanceof LinearLayout.LayoutParams) {
                 LinearLayout.LayoutParams blp = (LinearLayout.LayoutParams) lp;
-                if (verticalBar) {
+                if (tvLinearBar) {
+                    blp.width = verticalBar
+                            ? Math.max(1, Math.min(innerWidth, a.dp(256)))
+                            : slotWidth;
+                    blp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                    blp.weight = 0f;
+                    blp.gravity = Gravity.CENTER;
+                    applyHorizontalMargins(blp, !verticalBar && i > 0 ? gap : 0,
+                            verticalBar && i > 0 ? gap : a.dp(2), 0, 0);
+                } else if (verticalBar) {
                     blp.width = ViewGroup.LayoutParams.MATCH_PARENT;
                     blp.weight = 0f;
                     applyHorizontalMargins(blp, 0, i == 0 ? a.dp(2) : gap, 0, 0);

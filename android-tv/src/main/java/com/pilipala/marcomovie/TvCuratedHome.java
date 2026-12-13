@@ -1,12 +1,13 @@
 package com.pilipala.marcomovie;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -17,8 +18,6 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import org.json.JSONArray;
-import org.json.JSONObject;
 
 /**
  * Source-independent curated TV Home recommendations (recent hot dramas & movies).
@@ -699,8 +698,8 @@ final class TvCuratedHome {
     }
 
     /**
-     * Detects Douban's {@code card_subtitle} metadata strings (e.g. "2025 / 中国大陆 / 古装 权谋 / 演员")
-     * so they are never shown a second time as synopsis below the metadata badges.
+     * Detects Douban's {@code card_subtitle} metadata strings (e.g. "2025 / 中国大陆 / 古装 权谋 / 演员") so
+     * they are never shown a second time as synopsis below the metadata badges.
      */
     static boolean looksLikeMetadataSubtitle(String text) {
         if (text == null) return false;
@@ -794,6 +793,13 @@ final class TvCuratedHome {
             String ba = va.backdrop == null ? "" : va.backdrop;
             String bb = vb.backdrop == null ? "" : vb.backdrop;
             if (!ta.equals(tb) || !pa.equals(pb) || !ba.equals(bb)) return false;
+            // A changed description or genre can invalidate an already visible green-mode card.
+            if (!java.util.Objects.equals(va.tag, vb.tag)
+                    || TvHomeRecommendationPolicy.assess(va.title, va.genre, va.description)
+                            != TvHomeRecommendationPolicy.assess(
+                                    vb.title, vb.genre, vb.description)) {
+                return false;
+            }
         }
         return true;
     }
@@ -1291,7 +1297,8 @@ final class TvCuratedHome {
         java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
         headers.put(
                 "User-Agent",
-                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
+                    + " (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1");
         headers.put("Accept", "application/json, */*");
         headers.put("Accept-Language", "zh-CN,zh;q=0.9");
         if (urlStr != null && urlStr.contains("douban.com")) {

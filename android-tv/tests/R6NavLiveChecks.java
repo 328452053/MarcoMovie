@@ -428,6 +428,110 @@ public final class R6NavLiveChecks {
         return false;
     }
 
+    /** The desktop Android API jar cannot draw. Only this visibility read is needed for cancellation. */
+    private static final class HiddenBanner extends android.widget.FrameLayout {
+        HiddenBanner() {
+            super(null);
+        }
+
+        @Override
+        public int getVisibility() {
+            return android.view.View.GONE;
+        }
+    }
+
+    private static void testLiveHudRemote() throws Exception {
+        check(
+                TvLiveHudPolicy.programmeCardWidth(960, 36, 416) == 416
+                        && TvLiveHudPolicy.programmeCardWidth(1280, 36, 416) == 416,
+                "live programme card stays a compact 416dp on ordinary and wide TV viewports");
+        int inset = TvLiveHudPolicy.programmeCardInset(320, 36);
+        check(
+                TvLiveHudPolicy.programmeCardWidth(320, inset, 416) + 2 * inset <= 320
+                        && TvLiveHudPolicy.programmeCardWidth(1, 0, 416) == 1,
+                "short window keeps safe margins without an upper bound overflow");
+        String osd = readSrc("TvLiveOsd.java");
+        String card = readSrc("TvLiveEpgCard.java");
+        check(
+                osd.contains("live-banner-programme-card")
+                        && osd.contains("contents.setFocusable(false)")
+                        && !osd.contains("buildHudBadgeLabels(")
+                        && card.contains("vm.browseMeta()")
+                        && !card.contains("LIVE_STREAM_METRICS"),
+                "TV live overlays keep programme text in a non-interactive compact card without badges");
+        check(
+                TvLiveHudPolicy.state(true, true, true, true) == TvLiveHudPolicy.State.PREVIEW,
+                "a held channel preview cannot claim LIVE or report the old route's error");
+        check(
+                TvLiveHudPolicy.state(false, true, false, true) == TvLiveHudPolicy.State.ERROR,
+                "an error takes priority over stale buffering");
+        check(
+                TvLiveHudPolicy.state(false, false, true, true) == TvLiveHudPolicy.State.CONNECTING
+                        && TvLiveHudPolicy.state(false, false, false, true)
+                                == TvLiveHudPolicy.State.BUFFERING
+                        && TvLiveHudPolicy.state(false, false, false, false)
+                                == TvLiveHudPolicy.State.LIVE,
+                "startup, rebuffer and recovery have distinct HUD states");
+        check(
+                TvLiveHudPolicy.display("https://example.invalid/live?token=x", "线路 1")
+                                .equals("线路 1")
+                        && TvLiveHudPolicy.display("  综合高清  ", "").equals("综合高清"),
+                "HUD does not display raw stream addresses in place of labels");
+        check(
+                TvLiveHudPolicy.logoAddress(" //example.invalid/logo.png ")
+                                .equals("https://example.invalid/logo.png")
+                        && TvLiveHudPolicy.logoAddress("file:///private/logo.png").isEmpty()
+                        && TvLiveHudPolicy.logoAddress(
+                                        "https://example.invalid/logo\nHeader: value")
+                                .isEmpty(),
+                "network logos support scheme-relative addresses but reject local files and line breaks");
+
+        MainActivity a = alloc(MainActivity.class);
+        a.formFactor = TvLayoutPolicy.FORM_TV;
+        a.current = new MainActivity.Screen(() -> {});
+        a.current.player = true;
+        a.liveSession = new LiveSession(new LiveCatalog.Source(), sampleCatalog());
+        a.liveSession.index = 0;
+        a.playbackControls = alloc(PlaybackControls.class);
+        Cms.Site site = new Cms.Site();
+        site.key = "live";
+        setField(a.playbackControls, "site", site);
+        setField(a, "ui", new android.os.Handler());
+        setField(a, "liveStepInput", new TvLiveInputPolicy.Step());
+        a.liveOsd = alloc(TvLiveOsd.class);
+        setField(a.liveOsd, "a", a);
+        setField(a.liveOsd, "session", a.liveSession);
+        setField(a.liveOsd, "previewBack", -1L);
+        setField(a.liveOsd, "banner", alloc(HiddenBanner.class));
+        setField(a.liveOsd, "previewing", true);
+        a.liveSession.queueStep(1);
+        a.liveStepInput.press(KeyEvent.KEYCODE_CHANNEL_UP, false, 0L);
+        Method schedule =
+                LiveController.class.getDeclaredMethod(
+                        "scheduleLiveStep", MainActivity.class, LiveSession.class, long.class);
+        schedule.setAccessible(true);
+        schedule.invoke(null, a, a.liveSession, 1500L);
+        Runnable superseded = a.pendingLiveStep;
+        schedule.invoke(null, a, a.liveSession, 400L);
+        Runnable current = a.pendingLiveStep;
+        superseded.run();
+        check(
+                a.pendingLiveStep == current && a.liveSession.peekQueuedTarget() == 1,
+                "superseded step cannot take the replacement callback's channel");
+        check(
+                a.liveKey(makeKeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK))
+                        && a.pendingLiveStep == null
+                        && a.liveSession.peekQueuedTarget() < 0,
+                "MainActivity.liveKey BACK down cancels a pending TV preview immediately");
+        current.run();
+        check(
+                a.liveKey(makeKeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK))
+                        && a.current.player
+                        && a.liveSession.index == 0
+                        && a.playbackSessionId == 0,
+                "BACK release and a stale timeout cannot exit or restart playback");
+    }
+
     private static void testLiveControllerTerminalErrorAndDrawerDispatch() throws Exception {
         LiveCatalog.Source src = new LiveCatalog.Source();
         src.name = "默认源";
@@ -646,7 +750,8 @@ public final class R6NavLiveChecks {
         String liveProgressSrc = readSrc("TvLiveProgressView.java");
         String liveVmSrc = readSrc("ChannelVm.java");
         int focusListenerStart = drawerSrc.indexOf("private void onGroupFocused(int index)");
-        int focusListenerEnd = drawerSrc.indexOf("private void enterGroup(int index)", focusListenerStart);
+        int focusListenerEnd =
+                drawerSrc.indexOf("private void enterGroup(int index)", focusListenerStart);
         String focusListenerBody =
                 focusListenerStart >= 0 && focusListenerEnd > focusListenerStart
                         ? drawerSrc.substring(focusListenerStart, focusListenerEnd)
@@ -664,14 +769,16 @@ public final class R6NavLiveChecks {
                         && drawerSrc.contains("FLAG_LAYOUT_IN_SCREEN")
                         && !drawerSrc.contains("setSystemUiVisibility")
                         && drawerSrc.contains("new TvLiveEpgCard(a, TvLiveEpgCard.Mode.DRAWER)")
-                        && liveVmSrc.contains("computeProgress(current.startMs, current.stopMs, nowMs)")
+                        && liveVmSrc.contains(
+                                "computeProgress(current.startMs, current.stopMs, nowMs)")
                         && drawerSrc.contains("key == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1")
                         && drawerSrc.contains("adapter.moveInGroup(group, position, direction)")
                         && liveAdapterSrc.contains("notifyItemMoved(position, target)")
                         && !drawerSrc.contains("a.dp(150) * epgPct")
                         && liveRowSrc.contains("progress.bind(vm.progress, vm.hasProgress)")
                         && liveProgressSrc.contains("fill.setLevel(")
-                        && liveStyleSrc.contains("new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL)")
+                        && liveStyleSrc.contains(
+                                "new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL)")
                         && drawerSrc.contains("syncReorderUi()")
                         && liveScreenSrc.contains("updateHeaderStatus()"),
                 "TvLiveChannelDrawer uses width-independent EPG fill, syncReorderUi, and TvV17LiveScreen syncs header status");
@@ -679,9 +786,11 @@ public final class R6NavLiveChecks {
         check(
                 drawerSrc.contains("panel.setBackground(TvLiveStyle.drawerBackdrop(a))")
                         && liveStyleSrc.contains("DRAWER_CLEAR = 0x000a1222")
-                        && liveStyleSrc.contains("GradientDrawable.Orientation.LEFT_RIGHT, new int[] {SCRIM_DARK, DRAWER_CLEAR}")
+                        && liveStyleSrc.contains(
+                                "GradientDrawable.Orientation.LEFT_RIGHT, new int[] {SCRIM_DARK, DRAWER_CLEAR}")
                         && !drawerSrc.contains("programme.setBackground(")
-                        && liveRowSrc.contains("TvLiveStyle.styleRow(a, content, focused, selectedGroup)")
+                        && liveRowSrc.contains(
+                                "TvLiveStyle.styleRow(a, content, focused, selectedGroup)")
                         && liveStyleSrc.contains("return FOCUS;")
                         && !drawerSrc.contains("auroraFocusRibbon(")
                         && !drawerSrc.contains("TvV17Surface.focusPill("),
@@ -695,17 +804,22 @@ public final class R6NavLiveChecks {
                         && focusListenerBody.contains("renderChannelList(false);")
                         && !focusListenerBody.contains("renderChannelList(true)")
                         && !focusListenerBody.contains("renderChannelList()")
-                        && renderListBody.contains("a.ui.postDelayed(settleGroup, TvLiveStyle.GROUP_SETTLE_MS)")
+                        && renderListBody.contains(
+                                "a.ui.postDelayed(settleGroup, TvLiveStyle.GROUP_SETTLE_MS)")
                         && drawerSrc.contains("settleGroup = () -> bindChannelGroup(false)")
                         && renderListBody.lastIndexOf("if (moveFocus)") >= 0
                         && renderListBody.lastIndexOf("if (moveFocus)")
-                                < renderListBody.indexOf("adapter.focusChannel(target, centerFirst)")
+                                < renderListBody.indexOf(
+                                        "adapter.focusChannel(target, centerFirst)")
                         && renderListBody.contains("boolean centerFirst = opening;")
                         && renderListBody.contains("opening = false;")
                         && renderListBody.contains("adapter.focusChannel(target, centerFirst)")
-                        && liveAdapterSrc.contains("centerOnFirstLayout = center && list.getHeight() == 0")
-                        && liveAdapterSrc.contains("scrollToPositionWithOffset(pendingFocus, centeredOffset(getHeight()))")
-                        && liveAdapterSrc.contains("layout.scrollToPositionWithOffset(position, offset)"),
+                        && liveAdapterSrc.contains(
+                                "centerOnFirstLayout = center && list.getHeight() == 0")
+                        && liveAdapterSrc.contains(
+                                "scrollToPositionWithOffset(pendingFocus, centeredOffset(getHeight()))")
+                        && liveAdapterSrc.contains(
+                                "layout.scrollToPositionWithOffset(position, offset)"),
                 "Drawer group focus uses debounced renderChannelList(false) without moving focus; entry reveals the recycled row");
 
         check(
@@ -1025,6 +1139,7 @@ public final class R6NavLiveChecks {
         testLivePreferencesFavoritesAndOrdering();
         testLiveSessionAndActiveGroupStability();
         testLiveControllerTerminalErrorAndDrawerDispatch();
+        testLiveHudRemote();
         testFavoritesScalingAndLiveDrawer();
         testDefaultGroupChannelsAndOrderServerConcurrency();
         System.out.println("ALL R6 CHECKS PASSED (" + passed + " assertions)");

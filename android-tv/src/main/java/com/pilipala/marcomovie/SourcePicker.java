@@ -1348,6 +1348,11 @@ final class SourcePicker {
         return origin;
     }
 
+    static int visiblePickerHeight(int visibleHeight, int maxMargin) {
+        int height = Math.max(1, visibleHeight);
+        return Math.max(1, height - Math.min(maxMargin, height / 12));
+    }
+
     static int computePickerColumns(int innerWidthPx, float density, float fontScale, boolean tv) {
         float safeD = Math.max(0.5f, density);
         float safeF = Math.max(1.0f, fontScale);
@@ -2332,7 +2337,16 @@ final class SourcePicker {
             LinearLayout.LayoutParams pfLp = new LinearLayout.LayoutParams(-2, a.dp(34));
             pfLp.leftMargin = a.dp(10);
             topBar.addView(prefBtn, pfLp);
-            panel.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+            if (tv && innerWidth < a.dp(400)) {
+                headerSummary.setVisibility(View.GONE);
+                HorizontalScrollView tabs = new HorizontalScrollView(a);
+                tabs.setHorizontalScrollBarEnabled(false);
+                tabs.setFocusable(false);
+                tabs.addView(topBar, new HorizontalScrollView.LayoutParams(-2, -2));
+                panel.addView(tabs, new LinearLayout.LayoutParams(-1, -2));
+            } else {
+                panel.addView(topBar, new LinearLayout.LayoutParams(-1, -2));
+            }
 
             this.tabLinesSpring =
                     FocusMotion.bindCustomSpring(
@@ -2623,7 +2637,9 @@ final class SourcePicker {
             focusPreview.setPadding(a.dp(12), a.dp(3), a.dp(12), a.dp(3));
             focusPreview.setBackground(a.bg(0xff1e2a38, 10));
             LinearLayout.LayoutParams fpLp =
-                    new LinearLayout.LayoutParams(innerWidth, a.dp(tv ? 42 : 38));
+                    new LinearLayout.LayoutParams(
+                            innerWidth, a.dp(tv ? Math.max(42, Math.round(34 * fontScale)) : 38));
+            if (tv && maxDialogH < a.dp(360)) focusPreview.setVisibility(View.GONE);
             fpLp.topMargin = a.dp(6);
             panel.addView(focusPreview, fpLp);
 
@@ -2681,14 +2697,24 @@ final class SourcePicker {
                             Math.max(a.dp(172), maxDialogH - a.dp(tv ? 250 : 228)),
                             listHeightPx + a.dp(tv ? 50 : 44));
             int sitesRvHeightPx = Math.max(a.dp(116), tabStackHeightPx - a.dp(tv ? 46 : 42));
-            linesPane.addView(sitesRv, new LinearLayout.LayoutParams(innerWidth, sitesRvHeightPx));
+            linesPane.addView(
+                    sitesRv,
+                    tv
+                            ? new LinearLayout.LayoutParams(-1, 0, 1f)
+                            : new LinearLayout.LayoutParams(innerWidth, sitesRvHeightPx));
 
             FrameLayout tabStack = new FrameLayout(a);
             tabStack.setClipChildren(true);
             tabStack.setClipToPadding(true);
             tabStack.addView(linesPane, new FrameLayout.LayoutParams(-1, -1));
             tabStack.addView(subsPane, new FrameLayout.LayoutParams(-1, -1));
-            panel.addView(tabStack, new LinearLayout.LayoutParams(innerWidth, tabStackHeightPx));
+            // The fixed window still avoids DPAD relayout; measure only the contents left over
+            // after a taller font or reflowed footer claims its real height.
+            panel.addView(
+                    tabStack,
+                    tv
+                            ? new LinearLayout.LayoutParams(-1, 0, 1f)
+                            : new LinearLayout.LayoutParams(innerWidth, tabStackHeightPx));
 
             a.gap(panel, 8);
             this.btnManageSubs = a.navButton("管理订阅源", "source-library", () -> {});
@@ -2736,6 +2762,24 @@ final class SourcePicker {
             }
             int footCols =
                     computeFooterColumns(innerWidth, maxFootNeed, a.dp(8), footerBtns.size());
+            int tvFooterGap = a.dp(8);
+            int tvFooterW = Math.max(1, (innerWidth - (footCols - 1) * tvFooterGap) / footCols);
+            int tvFooterH = a.dp(44);
+            if (tv)
+                for (Button fb : footerBtns) {
+                    boolean fits =
+                            fb.getPaint().measureText(String.valueOf(fb.getText())) + a.dp(20)
+                                    <= tvFooterW;
+                    fb.setSingleLine(fits);
+                    fb.setEllipsize(null);
+                    if (!fits) fb.setMaxLines(Integer.MAX_VALUE);
+                    fb.setMinHeight(a.dp(44));
+                    fb.setMinimumHeight(a.dp(44));
+                    fb.measure(
+                            View.MeasureSpec.makeMeasureSpec(tvFooterW, View.MeasureSpec.EXACTLY),
+                            View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                    tvFooterH = Math.max(tvFooterH, fb.getMeasuredHeight());
+                }
             LinearLayout footerGrid = a.vertical();
             footerGrid.setClipChildren(false);
             footerGrid.setClipToPadding(false);
@@ -2744,14 +2788,24 @@ final class SourcePicker {
                 Button fb = footerBtns.get(i);
                 if (i % footCols == 0) {
                     fRow = a.row();
+                    if (tv) {
+                        fRow.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.CENTER_VERTICAL);
+                        fRow.setBaselineAligned(false);
+                    }
                     fRow.setClipChildren(false);
                     fRow.setClipToPadding(false);
                     footerGrid.addView(fRow, new LinearLayout.LayoutParams(-1, -2));
                 }
                 int col = i % footCols;
                 boolean lastInRow = (col == footCols - 1) || (i == footerBtns.size() - 1);
-                LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-                flp.setMargins(col == 0 ? 0 : a.dp(4), a.dp(3), lastInRow ? 0 : a.dp(4), a.dp(3));
+                LinearLayout.LayoutParams flp =
+                        tv
+                                ? new LinearLayout.LayoutParams(tvFooterW, tvFooterH)
+                                : new LinearLayout.LayoutParams(0, a.dp(40), 1f);
+                if (tv) flp.setMargins(col == 0 ? 0 : tvFooterGap, a.dp(3), 0, a.dp(3));
+                else
+                    flp.setMargins(
+                            col == 0 ? 0 : a.dp(4), a.dp(3), lastInRow ? 0 : a.dp(4), a.dp(3));
                 fRow.addView(fb, flp);
                 fb.setNextFocusLeftId(col > 0 ? footerBtns.get(i - 1).getId() : fb.getId());
                 fb.setNextFocusRightId(
@@ -2770,7 +2824,7 @@ final class SourcePicker {
             panel.addView(footerGrid, new LinearLayout.LayoutParams(-1, -2));
 
             int footRows = (footerBtns.size() + footCols - 1) / footCols;
-            int footerH = footRows * a.dp(46);
+            int footerH = footRows * (tv ? tvFooterH + a.dp(6) : a.dp(46));
             int fixedOverhead =
                     padTop
                             + padBottom
@@ -3835,11 +3889,11 @@ final class SourcePicker {
                                 : a.windowHeight());
         int marginH = Math.min(a.dp(tv ? 48 : 20), Math.max(0, screenW / 14));
         int panelWidth = Math.min(a.dp(tv ? 800 : 560), Math.max(1, screenW - marginH));
-        int maxDialogH = Math.max(a.dp(220), screenH - Math.min(a.dp(40), screenH / 12));
-        int padH = Math.min(a.dp(tv ? 22 : 16), Math.max(a.dp(10), panelWidth / 16));
-        int padTop = a.dp(tv ? 16 : 14);
-        int padBottom = a.dp(tv ? 14 : 12);
-        int innerWidth = Math.max(a.dp(180), panelWidth - padH * 2);
+        int maxDialogH = visiblePickerHeight(screenH, a.dp(40));
+        int padH = Math.min(a.dp(tv ? 22 : 16), Math.max(0, panelWidth / 16));
+        int padTop = Math.min(a.dp(tv ? 16 : 14), maxDialogH / 12);
+        int padBottom = Math.min(a.dp(tv ? 14 : 12), maxDialogH / 12);
+        int innerWidth = Math.max(1, panelWidth - padH * 2);
         final int columns = computePickerColumns(innerWidth, density, fontScale, tv);
         final int cardGap = a.dp(tv ? 6 : 4);
 

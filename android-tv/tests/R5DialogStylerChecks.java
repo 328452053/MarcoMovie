@@ -118,9 +118,20 @@ public final class R5DialogStylerChecks {
                                                 changes.put((String) fields[0], fields[1]);
                                                 return editor;
                                             }
+                                            if ("remove".equals(operation.getName())) {
+                                                changes.put((String) fields[0], null);
+                                                return editor;
+                                            }
                                             if ("apply".equals(operation.getName())
                                                     || "commit".equals(operation.getName())) {
-                                                values.putAll(changes);
+                                                for (Map.Entry<String, Object> entry :
+                                                        changes.entrySet()) {
+                                                    if (entry.getValue() == null)
+                                                        values.remove(entry.getKey());
+                                                    else
+                                                        values.put(
+                                                                entry.getKey(), entry.getValue());
+                                                }
                                                 return true;
                                             }
                                             throw new AssertionError(operation.getName());
@@ -1443,7 +1454,530 @@ public final class R5DialogStylerChecks {
                 "the first later playback gets a new engine and subsequent lookups reuse it");
     }
 
+    private static void testLiveGuide() throws Exception {
+        MainActivity a = createHost(960, 540, 1f);
+        a.reduced = true;
+        a.prefs = memoryPreferences();
+        a.config = new Cms.Config();
+        a.config.origin = "https://example.invalid/path/config.json";
+        a.configOrigin = "https://old.invalid/fallback.json";
+        a.config.raw =
+                "{\"lives\":[{\"name\":\"频道\",\"url\":\"one.m3u\"},"
+                        + "{\"name\":\"频道\",\"url\":\"two.m3u\"},"
+                        + "{\"name\":\"频道\",\"url\":\"one.m3u\",\"_mmLiveBase\":\"https://second.invalid/list.json\"}]}";
+        List<LiveCatalog.Source> feeds = LiveController.subscriptionFeeds(a);
+        check(
+                feeds.size() == 3
+                        && "https://example.invalid/path/one.m3u".equals(feeds.get(0).url),
+                "TV live sources use the resolved config origin, not a stale activity path");
+        String first = LiveController.liveFeedId(feeds.get(0));
+        check(
+                !first.equals(LiveController.liveFeedId(feeds.get(1)))
+                        && !first.equals(LiveController.liveFeedId(feeds.get(2))),
+                "Same name with distinct relative paths or owners keeps independent feed IDs");
+        a.prefs
+                .edit()
+                .putStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, Collections.singleton("other"))
+                .putString(Prefs.LIVE_FAVORITE_CHANNELS, "[1]")
+                .apply();
+        int[] changes = {0};
+        TvLiveSourceManager.showSubscriptions(a, () -> changes[0]++);
+        AppDialog dialog = a.appDialog;
+        View feed = dialog.getWindow().getDecorView().findViewWithTag("feed-" + first);
+        feed.performClick();
+        dialog.getButton(-2).performClick();
+        check(
+                changes[0] == 0 && LiveController.rawSourcesFor(a).size() == 3,
+                "Cancelling a subscription draft preserves all enabled sources");
+        TvLiveSourceManager.showSubscriptions(a, () -> changes[0]++);
+        dialog = a.appDialog;
+        dialog.getWindow().getDecorView().findViewWithTag("feed-" + first).performClick();
+        dialog.getButton(-1).performClick();
+        List<LiveCatalog.Source> available = LiveController.rawSourcesFor(a);
+        check(
+                changes[0] == 1
+                        && available.size() == 2
+                        && available.get(0).url.endsWith("/two.m3u")
+                        && available.get(1).url.contains("second.invalid")
+                        && a.prefs
+                                .getStringSet(Prefs.TV_DISABLED_LIVE_FEEDS, Collections.emptySet())
+                                .contains("other"),
+                "Subscription switch persists independently of unrelated suppliers and same-name entries");
+        TvLiveSourceManager.showSubscriptions(a, () -> changes[0]++);
+        dialog = a.appDialog;
+        dialog.getWindow().getDecorView().findViewWithTag("feed-" + first).performClick();
+        dialog.getButton(-1).performClick();
+        check(
+                changes[0] == 2 && LiveController.rawSourcesFor(a).size() == 3,
+                "Disabled feed remains in manager and can be restored after reopening");
+        List<LiveQualityPolicy.CustomLiveSource> saved = new ArrayList<>();
+        saved.add(new LiveQualityPolicy.CustomLiveSource("A", "https://example.invalid/a"));
+        saved.add(new LiveQualityPolicy.CustomLiveSource("B", "https://example.invalid/b"));
+        a.prefs
+                .edit()
+                .putString(Prefs.LIVE_SOURCES_JSON, LiveQualityPolicy.encodeCustomSources(saved))
+                .apply();
+        a.prefs.edit().putString(Prefs.LIVE_LAST_SOURCE_URL, saved.get(1).url).apply();
+        Map<String, ?> before = a.prefs.getAll();
+        check(
+                !TvLiveSourceManager.editIfUnchanged(a.prefs, saved, 1, "B", "file:///invalid")
+                        && !TvLiveSourceManager.editIfUnchanged(
+                                a.prefs, saved, 1, "B", saved.get(0).url)
+                        && before.equals(a.prefs.getAll()),
+                "Invalid and duplicate remote edits retain all sources and active selection");
+        com.sun.net.httpserver.HttpServer validation =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        validation.createContext(
+                "/bad.m3u",
+                request -> {
+                    request.sendResponseHeaders(503, -1);
+                    request.close();
+                });
+        validation.createContext(
+                "/ok.m3u",
+                request -> {
+                    byte[] data =
+                            "#EXTM3U\n#EXTINF:-1,Local\nmedia.m3u8\n"
+                                    .getBytes(StandardCharsets.UTF_8);
+                    request.sendResponseHeaders(200, data.length);
+                    request.getResponseBody().write(data);
+                    request.close();
+                });
+        validation.start();
+        try {
+            LiveCatalog.Source probe = new LiveCatalog.Source();
+            String base = "http://127.0.0.1:" + validation.getAddress().getPort();
+            probe.origin = probe.url = base + "/bad.m3u";
+            check(
+                    !TvLiveSourceManager.validateReplacement(probe)
+                            && before.equals(a.prefs.getAll()),
+                    "An HTTP 503 replacement fails the actual network gate without rewriting active source");
+            probe.origin = probe.url = base + "/ok.m3u";
+            check(
+                    TvLiveSourceManager.validateReplacement(probe)
+                            && before.equals(a.prefs.getAll()),
+                    "A valid replacement parses channels without committing before the UI confirmation");
+        } finally {
+            validation.stop(0);
+        }
+        String replacement = "https://example.invalid/replaced";
+        check(
+                TvLiveSourceManager.editIfUnchanged(a.prefs, saved, 1, "新名称", replacement)
+                        && replacement.equals(a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, ""))
+                        && saved.get(0).url.equals(a.prefs.getString(Prefs.LIVE_URL, ""))
+                        && "新名称".equals(TvLiveSourceManager.custom(a.prefs).get(1).name)
+                        && !TvLiveSourceManager.editIfUnchanged(
+                                a.prefs, saved, 1, "旧名称", replacement),
+                "Editing a secondary URL retains index and primary; stale edit cannot overwrite");
+        saved = TvLiveSourceManager.custom(a.prefs);
+        android.content.SharedPreferences localPrefs = memoryPreferences();
+        localPrefs
+                .edit()
+                .putString(Prefs.LIVE_URL, "file:///fixture.m3u")
+                .putString(Prefs.LIVE_NAME, "local")
+                .apply();
+        List<LiveQualityPolicy.CustomLiveSource> local = TvLiveSourceManager.custom(localPrefs);
+        check(
+                !TvLiveSourceManager.editIfUnchanged(localPrefs, local, 0, "新名称", replacement)
+                        && TvLiveSourceManager.editIfUnchanged(
+                                localPrefs, local, 0, "新名称", local.get(0).url)
+                        && local.get(0).url.equals(localPrefs.getString(Prefs.LIVE_URL, ""))
+                        && "新名称".equals(localPrefs.getString(Prefs.LIVE_NAME, "")),
+                "Local file sources support renaming only, never URI replacement");
+        TvV17LiveScreen screen = new TvV17LiveScreen(a);
+        setField(screen, "sources", LiveController.sourcesFor(a));
+        Method pickerMethod = TvV17LiveScreen.class.getDeclaredMethod("chooseSource");
+        pickerMethod.setAccessible(true);
+        pickerMethod.invoke(screen);
+        AppDialog picker = a.appDialog;
+        View pickerView = picker.getWindow().getDecorView();
+        View embedded = pickerView.findViewWithTag("v17-live-feeds");
+        View manual = pickerView.findViewWithTag("v17-live-custom");
+        check(
+                embedded != null && manual != null,
+                "Live screen picker exposes both managers directly");
+        embedded.requestFocus();
+        embedded.performClick();
+        check(
+                a.appDialog != picker
+                        && a.appDialog.getWindow().getDecorView().findViewWithTag("feed-" + first)
+                                != null,
+                "Subscription switcher opens from the live picker");
+        a.appDialog.getButton(-2).performClick();
+        manual.requestFocus();
+        manual.performClick();
+        AppDialog manager = a.appDialog;
+        check(
+                manager != picker
+                        && manager.getWindow().getDecorView().findViewWithTag("live-edit-0")
+                                != null,
+                "Manual source editor action is exposed from the same picker");
+        View remove = manager.getWindow().getDecorView().findViewWithTag("live-remove-0");
+        remove.requestFocus();
+        remove.performClick();
+        AppDialog confirmation = a.appDialog;
+        check(
+                confirmation != manager && confirmation.getButton(-2).hasFocus(),
+                "Destructive action opens confirmation with cancel focused");
+        confirmation.getButton(-2).performClick();
+        check(
+                manager.isShowing() && LiveController.rawSourcesFor(a).size() == 5,
+                "Cancel retains the manager and does not write the source list");
+        manager.dismiss();
+        check(picker.isShowing(), "Cancelling manual management leaves the original picker open");
+        picker.dismiss();
+        check(
+                TvLiveSourceManager.removeIfUnchanged(a.prefs, saved, 0)
+                        && a.prefs.getString(Prefs.LIVE_URL, "").equals(replacement)
+                        && a.prefs.getString(Prefs.LIVE_NAME, "").equals("新名称"),
+                "Removal preserves remaining source identity and the legacy primary entry");
+        check(
+                !TvLiveSourceManager.removeIfUnchanged(a.prefs, saved, 2)
+                        && LiveController.rawSourcesFor(a).size() == 4,
+                "Stale clear-all after a newer edit is rejected");
+        check(
+                TvLiveSourceManager.removeIfUnchanged(a.prefs, saved.subList(1, 2), 1)
+                        && !a.prefs.contains(Prefs.LIVE_URL)
+                        && !a.prefs.contains(Prefs.LIVE_SOURCES_JSON)
+                        && !a.prefs.contains(Prefs.LIVE_NAME)
+                        && LiveController.rawSourcesFor(a).size() == 3
+                        && "[1]".equals(a.prefs.getString(Prefs.LIVE_FAVORITE_CHANNELS, "")),
+                "Clear-all only affects custom sources, not subscriptions and favorites");
+        check(
+                TvLiveGuideLayout.safeName("https://example.invalid/?k=1", "直播源").equals("直播源")
+                        && TvLiveGuideLayout.safeName("operator@example.invalid", "直播源")
+                                .equals("直播源")
+                        && TvLiveGuideLayout.safeName("地方台", "直播源").equals("地方台"),
+                "Source labels reject signed URLs and account-like names");
+        TvLiveGuideLayout.Positions positions = new TvLiveGuideLayout.Positions();
+        positions.remember("地区", "a");
+        positions.remember("新闻", "b");
+        check(
+                "a".equals(positions.in("地区")) && "b".equals(positions.in("新闻")),
+                "Group focus positions remain distinct while browsing");
+        positions.clear();
+        check(positions.in("地区").isEmpty(), "Changing source resets group positions");
+        check(
+                TvLiveGuideLayout.actionColumns(432, 88, 12, 3) == 3
+                        && TvLiveGuideLayout.actionColumns(300, 100, 12, 3) == 1
+                        && TvLiveGuideLayout.actionColumns(212, 100, 12, 2) == 2,
+                "Three buttons fit or stack together; never a 2+1 layout");
+        AppDialog footer =
+                new AppDialog.Builder(a)
+                        .live()
+                        .setTitle("直播源")
+                        .setNegativeButton("取消", null)
+                        .setNeutralButton("刷新当前源", null)
+                        .setPositiveButton("导入与管理", null)
+                        .show();
+        LinearLayout.LayoutParams left =
+                (LinearLayout.LayoutParams) footer.getButton(-2).getLayoutParams();
+        LinearLayout.LayoutParams middle =
+                (LinearLayout.LayoutParams) footer.getButton(-3).getLayoutParams();
+        LinearLayout.LayoutParams right =
+                (LinearLayout.LayoutParams) footer.getButton(-1).getLayoutParams();
+        check(
+                left.width == 108
+                        && middle.width == left.width
+                        && right.width == left.width
+                        && ((LinearLayout) footer.getButton(-2).getParent()).getGravity()
+                                == Gravity.CENTER
+                        && left.height == 44
+                        && middle.height == 44
+                        && right.height == 44
+                        && left.leftMargin == 0
+                        && middle.leftMargin == 12
+                        && right.leftMargin == 12,
+                "Real live dialog footer: cancel, neutral, confirm aligned on one 44dp row");
+        footer.dismiss();
+        Handler.clearPending();
+        LiveCatalog.Catalog fixture =
+                LiveCatalog.parse(
+                        "#EXTM3U\n#EXTINF:-1 group-title=\"News\",A\nhttps://example.invalid/a\n"
+                                + "#EXTINF:-1 group-title=\"Kids\",B\nhttps://example.invalid/b\n",
+                        "",
+                        null);
+        TvLiveChannelActions.showGroupManager(a, fixture, () -> changes[0]++);
+        AppDialog groups = a.appDialog;
+        groups.getWindow().getDecorView().findViewWithTag("live-group-toggle-0").performClick();
+        groups.getWindow().getDecorView().findViewWithTag("live-group-toggle-1").performClick();
+        groups.getButton(-2).performClick();
+        check(
+                LivePreferences.loadBlockedGroups(a).isEmpty(),
+                "Cancel discards multiple hidden group changes");
+        TvLiveChannelActions.showGroupManager(a, fixture, () -> changes[0]++);
+        groups = a.appDialog;
+        groups.getWindow().getDecorView().findViewWithTag("live-group-toggle-0").performClick();
+        groups.getButton(-1).performClick();
+        check(
+                LivePreferences.loadBlockedGroups(a).equals(Collections.singleton("News")),
+                "Save hides only the selected group");
+        TvLiveChannelActions.showGroupManager(a, fixture, () -> changes[0]++);
+        groups = a.appDialog;
+        groups.getButton(-3).performClick();
+        groups.getButton(-1).performClick();
+        check(LivePreferences.loadBlockedGroups(a).isEmpty(), "Restore only commits when saved");
+        LiveSession session = new LiveSession(feeds.get(0), fixture);
+        a.liveSession = session;
+        int[] returns = {0};
+        TvLiveModal modal = new TvLiveModal(a, session, false, false);
+        modal.setBackAction(() -> returns[0]++);
+        modal.present(new TextView(a), 480, 400, null);
+        modal.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK));
+        check(
+                returns[0] == 1 && !modal.isShowing(),
+                "Closing guide with Back resumes the parent exactly once");
+        TvLiveModal replay = new TvLiveModal(a, session, false, false);
+        replay.setBackAction(() -> returns[0]++);
+        replay.present(new TextView(a), 480, 400, null);
+        replay.finish(() -> returns[0] += 10);
+        check(
+                returns[0] == 11 && !replay.isShowing(),
+                "Explicit guide actions do not reopen the parent");
+        Handler.clearPending();
+    }
+
+    private static void checkDialogScaleAndBounds() throws Exception {
+        // App-owned layout policy, driven through actual show() entry points on a stub host.
+        int[][] windows = {{960, 540}, {1280, 720}, {832, 468}, {400, 300}, {320, 200}};
+        for (int[] size : windows) {
+            MainActivity host = createHost(size[0], size[1], 1f);
+            host.getResources().getDisplayMetrics().scaledDensity = size[0] >= 960 ? 1.3f : 1.5f;
+            host.reduced = true;
+            String labels = "还原之前保存的所有直播分组和线路";
+            AppDialog dialog =
+                    new AppDialog.Builder(host)
+                            .setTitle("测试通用弹窗：很长的中文标题和双语屏幕宽度检查")
+                            .setMessage("弹窗动作与文字在窗口安全范围内。")
+                            .setNegativeButton("取消", null)
+                            .setNeutralButton(labels, null)
+                            .setPositiveButton("Keep current source", null)
+                            .show();
+            View decor = dialog.getWindow().getDecorView();
+            View title = decor.findViewWithTag("dialog-title");
+            View body = decor.findViewWithTag("dialog-content");
+            View actions = decor.findViewWithTag("dialog-footer");
+            check(
+                    title.getPaddingLeft() == body.getPaddingLeft()
+                            && body.getPaddingLeft() == actions.getPaddingLeft()
+                            && title.getPaddingRight() == body.getPaddingRight()
+                            && body.getPaddingRight() == actions.getPaddingRight(),
+                    "Actual title, body and footer retain one shared horizontal inset");
+            Button cancel = dialog.getButton(-2);
+            Button neutral = dialog.getButton(-3);
+            Button confirm = dialog.getButton(-1);
+            boolean shared =
+                    cancel.getParent() == neutral.getParent()
+                            && neutral.getParent() == confirm.getParent();
+            boolean stacked =
+                    cancel.getParent() != neutral.getParent()
+                            && neutral.getParent() != confirm.getParent();
+            check(
+                    shared || stacked,
+                    "No asymmetric 2+1 TV action layout at " + size[0] + "x" + size[1]);
+            for (Button button : new Button[] {cancel, neutral, confirm}) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) button.getLayoutParams();
+                check(
+                        lp.width > 0
+                                && lp.width <= 176
+                                && lp.width == confirm.getLayoutParams().width
+                                && lp.height >= 44
+                                && lp.height == confirm.getLayoutParams().height,
+                        "All three actions use equal slots/heights");
+            }
+            check(
+                    shared
+                            ? cancel.getNextFocusRightId() == neutral.getId()
+                                    && neutral.getNextFocusRightId() == confirm.getId()
+                                    && confirm.getNextFocusLeftId() == neutral.getId()
+                            : cancel.getNextFocusDownId() == neutral.getId()
+                                    && neutral.getNextFocusDownId() == confirm.getId()
+                                    && confirm.getNextFocusUpId() == neutral.getId(),
+                    "Directional links match horizontal/vertical footer orientation");
+            dialog.dismiss();
+            host.notice("已完成");
+            AppDialog one = host.appDialog;
+            check(
+                    one.getButton(-1).getLayoutParams().height >= 44
+                            && one.getButton(-1).getLayoutParams().width == 108
+                            && one.getButton(-1).hasFocus()
+                            && one.getWindow().getAttributes().width <= 304
+                            && one.getWindow().getAttributes().width <= size[0],
+                    "Single short action stays centered and compact with focus at " + size[0]);
+            one.dismiss();
+        }
+        check(
+                SourcePicker.visiblePickerHeight(200, 80) == 184
+                        && SourcePicker.visiblePickerHeight(720, 40) == 680,
+                "Subscription picker window budget cannot force a 220dp minimum into a shorter screen");
+
+        MainActivity host = createHost(960, 540, 1f);
+        host.reduced = true;
+        host.getResources().getDisplayMetrics().scaledDensity = 1.5f;
+        EditText field = new EditText(host);
+        View input = TvQrInputHelper.wrap(host, field, "自定义直播源地址");
+        AppDialog form =
+                new AppDialog.Builder(host)
+                        .live()
+                        .setTitle("编辑直播源")
+                        .setView(input)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("保存", null)
+                        .show();
+        View decor = form.getWindow().getDecorView();
+        Button cancel = form.getButton(-2);
+        Button save = form.getButton(-1);
+        check(
+                decor.findViewWithTag("dialog-outer-viewport") != null
+                        && maxTvScrollViewNesting(decor, 0) == 1
+                        && cancel.getParent() == save.getParent()
+                        && cancel.getLayoutParams().height == save.getLayoutParams().height,
+                "TV QR form (1.5x host fixture) keeps editable body and equal buttons in one IME-scroll surface");
+        check(
+                decor.findViewWithTag(TvQrInputHelper.TAG_QR_BUTTON) != null
+                        && decor.findFocus() == field,
+                "Text field still gets initial focus with the paired QR action present");
+        assertImeResize(form);
+        form.dismiss();
+
+        for (int[] frame :
+                new int[][] {{0, 0, 960, 540}, {48, 36, 832, 468}, {124, 76, 320, 137}}) {
+            int x = frame[0] + frame[2] - 12;
+            int y = frame[1] + frame[3] - 18;
+            TvQrInputHelper.BubblePlacement popup =
+                    TvQrInputHelper.computePopupPlacementInFrame(
+                            x, y, 40, 40, 249, 330, frame[0], frame[1], frame[2], frame[3], 14, 4,
+                            24, true);
+            check(
+                    popup.x >= frame[0]
+                            && popup.x + popup.resolvedWidth <= frame[0] + frame[2]
+                            && popup.y >= frame[1]
+                            && popup.y + popup.resolvedHeight <= frame[1] + frame[3]
+                            && popup.needsScroll == (frame[3] == 137),
+                    "QR popup stays in the offset usable viewport; short IME frame scrolls");
+        }
+        Handler.clearPending();
+    }
+
+    private static void checkCompactTvPrompts() throws Exception {
+        MainActivity a = createHost(960, 540, 1f);
+        a.reduced = true;
+        int[] selected = {-1};
+        AppDialog actions =
+                new AppDialog.Builder(a)
+                        .live()
+                        .setTitle("直播设置")
+                        .setItems(
+                                new String[] {"节目单", "字幕", "画面比例"},
+                                (d, which) -> selected[0] = which)
+                        .setNegativeButton("返回", null)
+                        .show();
+        int actionWidth = actions.getWindow().getAttributes().width;
+        check(
+                actionWidth >= 320
+                        && actionWidth < 448
+                        && actions.getButton(-2).getLayoutParams().width == 108,
+                "Short live item menu compacts its box without making the Back button full width");
+        View first = actions.getWindow().getDecorView().findViewWithTag("dialog-option:0");
+        check(first != null && first.hasFocus(), "Compact menu retains first item focus");
+        View second = actions.getWindow().getDecorView().findViewWithTag("dialog-option:1");
+        LinearLayout.LayoutParams firstOption = (LinearLayout.LayoutParams) first.getLayoutParams();
+        check(
+                firstOption.width == 144
+                        && second.getLayoutParams().width == firstOption.width
+                        && firstOption.gravity == Gravity.CENTER_HORIZONTAL,
+                "Two-character live settings rows do not span the compact popup");
+        second.performClick();
+        check(
+                !actions.isShowing() && selected[0] == 1,
+                "Compact menu preserves choice callback index");
+
+        AppDialog confirm =
+                new AppDialog.Builder(a)
+                        .setTitle("清除记录？")
+                        .setMessage("收藏不会被删除。")
+                        .setDefaultFocusButton(android.content.DialogInterface.BUTTON_NEGATIVE)
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("清除", (d, which) -> selected[0] = 9)
+                        .show();
+        Button left = confirm.getButton(-2);
+        Button right = confirm.getButton(-1);
+        check(
+                left.hasFocus()
+                        && left.getParent() == right.getParent()
+                        && left.getLayoutParams().width == 108
+                        && right.getLayoutParams().width == 108
+                        && left.getNextFocusRightId() == right.getId()
+                        && confirm.getWindow().getAttributes().width <= 320,
+                "Destructive confirmation has a compact equal pair, with Cancel first and focused");
+        confirm.cancel();
+        check(
+                !confirm.isShowing() && selected[0] == 1,
+                "Back/cancel never invokes the destructive positive callback");
+
+        AppDialog wide =
+                new AppDialog.Builder(a)
+                        .setTitle("配置")
+                        .setView(new EditText(a))
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("保存", null)
+                        .show();
+        check(
+                wide.getWindow().getAttributes().width == 660
+                        && wide.getButton(-1).getLayoutParams().width <= 176
+                        && wide.getWindow().getDecorView().findViewWithTag("dialog-outer-viewport")
+                                != null,
+                "Text/QR forms retain work area and one scroll owner while actions stay compact");
+        wide.dismiss();
+
+        String[] many = {"1", "2", "3", "4", "5", "6", "7", "8", "9"};
+        AppDialog largeMenu = new AppDialog.Builder(a).setTitle("剧集").setItems(many, null).show();
+        check(
+                largeMenu.getWindow().getAttributes().width == 520,
+                "Long scrolling menus retain their established window width");
+        largeMenu.dismiss();
+        Handler.clearPending();
+    }
+
+    private static void assertImeResize(AppDialog form) {
+        check(
+                (form.getWindow().getAttributes().softInputMode
+                                & android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                        != 0,
+                "Input dialog window requests IME resize");
+    }
+
     public static void main(String[] args) throws Exception {
+        check(PluginDialogStyler.compactAlertActionWidth(600, 3, 8, 108) == 108,
+                "Three short source action buttons retain compact equal widths");
+        check(PluginDialogStyler.compactAlertActionWidth(320, 3, 8, 108) == 0,
+                "A narrow three-action source dialog stacks all buttons");
+
+        check(PluginDialogStyler.preserveSourcePopup(
+                        "android.widget.PopupWindow$PopupDecorView", 260, 190),
+                "Compact subscription menu keeps its geometry and anchor");
+        check(PluginDialogStyler.preserveSourcePopup(
+                        "android.widget.PopupWindow$PopupDecorView", -2, -2),
+                "Wrap-content subscription popup keeps its native bounds");
+        check(!PluginDialogStyler.preserveSourcePopup(
+                        "android.widget.PopupWindow$PopupDecorView", -1, -1)
+                        && !PluginDialogStyler.preserveSourcePopup("DecorView", 260, 190),
+                "Full window and standard dialog still get TV adaptation");
+        check(!PluginDialogStyler.mayCompactQr(false, false, true, false)
+                        && !PluginDialogStyler.mayCompactQr(true, true, true, true),
+                "Decorative images and mixed QR forms are not compacted");
+        check(PluginDialogStyler.mayCompactQr(true, false, true, false)
+                        && PluginDialogStyler.mayCompactQr(false, true, true, false),
+                "Explicit standalone scans and armed image-only logins still work");
+
+        check(
+                PluginDialogStyler.isAppOwnedTagValue(TvAnchoredChoice.TAG_OWNED_POPUP),
+                "Anchored choice popup is app-owned and never receives plugin restyling");
+        check(
+                !PluginDialogStyler.isAppOwnedTagValue("plugin-popup"),
+                "Unowned plugin popups are still eligible for restyling");
+
         checkAccountEngineReload();
         checkQrAccountOwnership();
         Path root = Paths.get(args.length > 0 ? args[0] : ".").toAbsolutePath().normalize();
@@ -1456,6 +1990,9 @@ public final class R5DialogStylerChecks {
         testAppDialogSubtreeAndR53Runtime(a);
         testSourceInvariants(root);
         testChallengerRemediationRegressions(a);
+        testLiveGuide();
+        checkDialogScaleAndBounds();
+        checkCompactTvPrompts();
         System.out.println("ALL PASS (" + checks + " R5 dialog & styler checks)");
     }
 }

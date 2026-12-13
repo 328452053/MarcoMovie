@@ -162,6 +162,8 @@ final class PlayerBubble {
         if (showHeading && title != null && !title.isEmpty()) {
             TextView heading = a.text(title, modernTv ? 14 : 18, MainActivity.WHITE);
             heading.setTag("player-bubble-title");
+            heading.setMaxLines(2);
+            heading.setEllipsize(android.text.TextUtils.TruncateAt.END);
             if (modernTv) {
                 heading.setTextSize(android.util.TypedValue.COMPLEX_UNIT_PX, u * 13.5f);
                 heading.setPadding(
@@ -206,8 +208,8 @@ final class PlayerBubble {
 
         ScrollView scroll = new TvScrollView(a);
         scroll.setVerticalScrollBarEnabled(false);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
+        scroll.setClipChildren(true);
+        scroll.setClipToPadding(true);
         LinearLayout items = a.vertical();
         items.setClipChildren(false);
         items.setClipToPadding(false);
@@ -272,7 +274,8 @@ final class PlayerBubble {
                         + (modernTv ? PlayerChrome.vp(a, 6) : a.dp(6));
         panel.addView(
                 viewport,
-                new LinearLayout.LayoutParams(-1, Math.min(desiredListHeight, maxHeight)));
+                new LinearLayout.LayoutParams(
+                        -1, modernTv ? 0 : Math.min(desiredListHeight, maxHeight)));
         if (!safeMessage.isEmpty()) {
             TextView description = a.text(safeMessage, 13, 0xffdddddf);
             if (modernTv) {
@@ -423,15 +426,16 @@ final class PlayerBubble {
         }
         shell.addView(panel);
         int baseTvWidth = (hasLongLabel || headerCount > 0) ? 318 : 236;
-        int maxBubbleW = Math.max(a.dp(200), a.root.getWidth() - a.dp(32));
-        int width = Math.min(modernTv ? PlayerChrome.vp(a, baseTvWidth) : a.dp(320), maxBubbleW);
+        int rootWidth = a.root.getWidth() > 0 ? a.root.getWidth() : a.windowWidth();
+        int rootHeight = a.root.getHeight() > 0 ? a.root.getHeight() : a.windowHeight();
+        int safe = a.dp(modernTv ? 32 : 16);
+        int width =
+                TvPlayerWindowBounds.extent(
+                        rootWidth, modernTv ? PlayerChrome.vp(a, baseTvWidth) : a.dp(320), safe);
         int anchorWidth = anchor != null ? anchor.getWidth() : 0;
         int x =
-                Math.max(
-                        a.dp(16),
-                        Math.min(
-                                a.root.getWidth() - width - a.dp(16),
-                                origin[0] + anchorWidth / 2 - width / 2));
+                TvPlayerWindowBounds.position(
+                        rootWidth, width, origin[0] + anchorWidth / 2 - width / 2, safe);
         float tip = origin[0] + anchorWidth / 2f - x;
         if (!modernTv) {
             View arrow =
@@ -477,14 +481,32 @@ final class PlayerBubble {
                 window.setWindowAnimations(0);
                 TvGlassTier.frostWindow(a, window);
             }
+            int widthSpec = View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY);
+            int verticalGap = a.dp(modernTv ? 10 : 8);
+            int heightBudget =
+                    TvPlayerWindowBounds.maxHeightAboveAnchor(
+                            rootHeight, anchorTop, verticalGap, safe, PlayerChrome.vp(a, 184));
+            if (modernTv) {
+                // Measure actual title/status/hint heights at the final width, then give the
+                // scroll viewport the remaining space (rather than clipping its last row).
+                shell.measure(
+                        widthSpec,
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                int chrome = shell.getMeasuredHeight();
+                int bodyBudget = Math.max(1, Math.min(maxHeight, heightBudget - chrome));
+                viewport.getLayoutParams().height =
+                        Math.min(Math.max(1, desiredListHeight), bodyBudget);
+            }
             shell.measure(
-                    View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
-                    View.MeasureSpec.makeMeasureSpec(a.root.getHeight(), View.MeasureSpec.AT_MOST));
+                    widthSpec,
+                    View.MeasureSpec.makeMeasureSpec(heightBudget, View.MeasureSpec.AT_MOST));
             int measuredH = Math.max(1, shell.getMeasuredHeight());
             window.setLayout(width, measuredH);
             WindowManager.LayoutParams attrs = window.getAttributes();
             attrs.x = x;
-            attrs.y = Math.max(a.dp(16), anchorTop - measuredH - a.dp(modernTv ? 10 : 8));
+            attrs.y =
+                    TvPlayerWindowBounds.position(
+                            rootHeight, measuredH, anchorTop - measuredH - verticalGap, safe);
             if (a.isTvDevice()) {
                 // Use window flags directly instead of setSystemUiVisibility on the Dialog decor
                 // view so opening the bubble never triggers a full system-bar insets relayout on
@@ -501,7 +523,16 @@ final class PlayerBubble {
                 targetInitialFocusView != null ? targetInitialFocusView : firstFocusableView;
         dialog.show();
         if (a.isTvDevice() && focusTarget != null) {
-            focusTarget.requestFocus();
+            TvDialogFocusCoordinator.ensureDialogInitialFocus(dialog, focusTarget);
+            focusTarget.post(
+                    () -> {
+                        if (dialog.isShowing() && focusTarget.hasFocus()) {
+                            android.graphics.Rect rect =
+                                    new android.graphics.Rect(
+                                            0, 0, focusTarget.getWidth(), focusTarget.getHeight());
+                            focusTarget.requestRectangleOnScreen(rect, true);
+                        }
+                    });
         }
         if (!a.reduced && !a.isTvDevice()) {
             shell.post(

@@ -1297,23 +1297,31 @@ public final class TvUxOptimizationChecks {
                 "CrashReportStore.sanitize redacts URLs, cookies, bearer tokens, and storage"
                         + " paths");
 
-        String trace = "\"main\" prio=5 tid=1 Native\n"
-                + "  at android.media.MediaPlayer._release(Native method)\n"
-                + "  at com.pilipala.marcomovie.SystemPlayer.release(SystemPlayer.java:24)\n"
-                + "\"worker\" tid=2\n  at org.example.Worker.run(Worker.java:1)\n";
-        String frames = CrashReportStore.mainThreadFrames(new java.io.ByteArrayInputStream(
-                trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String trace =
+                "\"main\" prio=5 tid=1 Native\n"
+                        + "  at android.media.MediaPlayer._release(Native method)\n"
+                        + "  at com.pilipala.marcomovie.SystemPlayer.release(SystemPlayer.java:24)\n"
+                        + "\"worker\" tid=2\n  at org.example.Worker.run(Worker.java:1)\n";
+        String frames =
+                CrashReportStore.mainThreadFrames(
+                        new java.io.ByteArrayInputStream(
+                                trace.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
         String reason = "reason_6_sig_0";
         String generic = CrashReportStore.computeFingerprint(CrashReportStore.KIND_ANR, reason, "");
-        String media = CrashReportStore.computeFingerprint(CrashReportStore.KIND_ANR, reason, frames);
-        check(frames.contains("SystemPlayer.release") && !frames.contains("Worker.run")
-                        && !frames.contains("SystemPlayer.java") && !generic.equals(media),
+        String media =
+                CrashReportStore.computeFingerprint(CrashReportStore.KIND_ANR, reason, frames);
+        check(
+                frames.contains("SystemPlayer.release")
+                        && !frames.contains("Worker.run")
+                        && !frames.contains("SystemPlayer.java")
+                        && !generic.equals(media),
                 "ANR fingerprint distinguishes known main-thread frames from generic exit data");
 
-        byte[] state = CrashReportStore.encodeExitState(
-                CrashReportStore.ExitPhase.PLAYER_PREPARED, 0, 1);
-        check("PLAYER_PREPARED / Requested engine: Exo / Requested decoder: Hardware"
-                        .equals(CrashReportStore.describeExitState(state))
+        byte[] state =
+                CrashReportStore.encodeExitState(CrashReportStore.ExitPhase.PLAYER_PREPARED, 0, 1);
+        check(
+                "PLAYER_PREPARED / Requested engine: Exo / Requested decoder: Hardware"
+                                .equals(CrashReportStore.describeExitState(state))
                         && CrashReportStore.describeExitState(null).isEmpty()
                         && CrashReportStore.describeExitState(new byte[] {1, 2, 3}).isEmpty(),
                 "Native exit diagnostics keep only validated playback state");
@@ -3534,10 +3542,11 @@ public final class TvUxOptimizationChecks {
                 "TV DetailScreen uses EqualHeightEpisodeRow and flush outer margins in Episode"
                         + " Grid");
         check(
-                dialogSrc.contains("titleView.setPadding(a.dp(6), 0, a.dp(6), 0)")
-                        && dialogSrc.contains("footer.setPadding(a.dp(6), 0, a.dp(6), 0)")
+                dialogSrc.contains("titleView.setPadding(side, 0, side, 0)")
+                        && dialogSrc.contains("content.setPadding(side, a.dp(4), side, a.dp(4))")
+                        && dialogSrc.contains("footer.setPadding(side, 0, side, 0)")
                         && dialogSrc.contains(
-                                "footerInnerWidth = Math.max(1, innerWidth - a.dp(12))"),
+                                "footerInnerWidth = Math.max(1, innerWidth - 2 * side)"),
                 "TV AppDialog aligns dialog title and footer horizontally with content inner"
                         + " column");
         check(

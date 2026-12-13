@@ -1,13 +1,25 @@
 package com.pilipala.marcomovie;
 
+import com.google.zxing.BinaryBitmap;
+import com.google.zxing.DecodeHintType;
+import com.google.zxing.RGBLuminanceSource;
+import com.google.zxing.common.HybridBinarizer;
+import com.google.zxing.qrcode.QRCodeReader;
+
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.File;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 
+import javax.imageio.ImageIO;
+
 /**
- * Pure-JVM acceptance checks for {@link TvOfficialNotice}:
- * - Shows once on fresh install AND once again after every versionCode upgrade
- * - Never touches Prefs.KEYS (46 backup keys)
- * - Verifies exact official website, group, and donation URLs & required anti-scam / voluntary copy.
+ * Pure-JVM acceptance checks for {@link TvOfficialNotice}: - Shows once on fresh install AND once
+ * again after every versionCode upgrade - Never touches Prefs.KEYS (46 backup keys) - Verifies
+ * exact official website, group, and donation URLs & required anti-scam / voluntary copy.
  */
 public final class TvOfficialNoticeChecks {
     private static int checks;
@@ -45,7 +57,45 @@ public final class TvOfficialNoticeChecks {
         }
     }
 
-    public static void main(String[] args) {
+    private static String decode(BufferedImage im) throws Exception {
+        int width = im.getWidth();
+        int height = im.getHeight();
+        return new QRCodeReader()
+                .decode(
+                        new BinaryBitmap(
+                                new HybridBinarizer(
+                                        new RGBLuminanceSource(
+                                                width,
+                                                height,
+                                                im.getRGB(0, 0, width, height, null, 0, width)))),
+                        Collections.singletonMap(DecodeHintType.TRY_HARDER, Boolean.TRUE))
+                .getText();
+    }
+
+    private static void checkDirectPaymentQr(String name) throws Exception {
+        BufferedImage official = ImageIO.read(new File("docs/images/donate-" + name + ".jpg"));
+        BufferedImage bundled =
+                ImageIO.read(
+                        new File(
+                                "android-tv/src/main/res/drawable-nodpi/official_donate_"
+                                        + name
+                                        + ".png"));
+        String expected = decode(official);
+        check(
+                expected.equals(decode(bundled)),
+                name + " bundled QR matches the official payment QR");
+        for (int side : new int[] {88, 112, 136, 152, 180, 216}) {
+            BufferedImage shown = new BufferedImage(side, side, BufferedImage.TYPE_INT_RGB);
+            Graphics2D graphics = shown.createGraphics();
+            graphics.setRenderingHint(
+                    RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            graphics.drawImage(bundled, 0, 0, side, side, null);
+            graphics.dispose();
+            check(expected.equals(decode(shown)), name + " QR decodes unchanged at " + side + "px");
+        }
+    }
+
+    public static void main(String[] args) throws Exception {
         MemoryStore store = new MemoryStore();
 
         // 1. Fresh install on versionCode 100 shows once
@@ -94,13 +144,61 @@ public final class TvOfficialNoticeChecks {
                         && TvOfficialNotice.SECURITY_REMINDER.contains(
                                 TvOfficialNotice.OFFICIAL_SITE_DISPLAY)
                         && TvOfficialNotice.SECURITY_REMINDER.contains("退款"),
-                "anti-scam notice highlights free software, refund warning, and sole official channel");
+                "anti-scam notice highlights free software, refund warning, and sole official"
+                        + " channel");
         check(
-                TvOfficialNotice.NOTICE_DONATE_BODY.contains("免费")
-                        && TvOfficialNotice.NOTICE_DONATE_BODY.contains("不捐赠")
-                        && TvOfficialNotice.DONATE_SECTION_BODY.contains("自愿")
-                        && TvOfficialNotice.DONATE_SECTION_BODY.contains("不捐赠"),
-                "donation copy stays warm, voluntary, and explicitly guarantees zero feature lock");
+                TvOfficialNotice.DONATE_SECTION_PROMISE.contains("完全自愿")
+                        && TvOfficialNotice.DONATE_SECTION_PROMISE.contains("不影响任何功能"),
+                "donation remains voluntary and does not gate features");
+        check(
+                TvOfficialNotice.DONATE_RECIPIENT_NOTICE.contains("xx阳")
+                        && TvOfficialNotice.DONATE_RECIPIENT_NOTICE.contains("核对"),
+                "donation prompts viewers to confirm the supplied recipient name");
+        check(
+                TvOfficialNotice.OFFICIAL_DOWNLOAD_NOTICE.contains("官方渠道下载")
+                        && TvOfficialNotice.OFFICIAL_DOWNLOAD_NOTICE.contains("谨防上当受骗"),
+                "official download and scam warning are visible in the shared donation block");
+        check(
+                TvOfficialNotice.DONATE_SECTION_BODY.startsWith("从深夜逐帧排查大屏播放体验")
+                        && TvOfficialNotice.DONATE_SECTION_BODY.contains("捐赠全凭自愿")
+                        && TvOfficialNotice.NOTICE_DONATE_BODY.contains("感谢相遇"),
+                "restore original full donation explanations on pages and post-update notice");
+        String sourceRoot = "android-tv/src/main/java/com/pilipala/marcomovie/";
+        String settings =
+                java.nio.file.Files.readString(
+                        java.nio.file.Path.of(sourceRoot + "SettingsScreen.java"));
+        String update =
+                java.nio.file.Files.readString(
+                        java.nio.file.Path.of(sourceRoot + "UpdateScreen.java"));
+        String notice =
+                java.nio.file.Files.readString(
+                        java.nio.file.Path.of(sourceRoot + "TvOfficialNotice.java"));
+        check(
+                settings.contains("() -> TvOfficialNotice.openDonatePage(a)")
+                        && update.contains("() -> TvOfficialNotice.openDonatePage(a)"),
+                "settings and update center both open the same independent sponsorship page");
+        check(
+                notice.contains("new MainActivity.Screen(() -> showDonatePage(a)), true")
+                        && notice.contains("page.setTag(\"tv-donate-page\")")
+                        && notice.contains("a::onBackPressed"),
+                "sponsorship uses the normal screen back stack and its own content root");
+        check(
+                !settings.contains("buildInlineDonateCard")
+                        && !update.contains("TvUpdateColumns")
+                        && !settings.contains("TvUpdateColumns")
+                        && !update.contains("buildInlineDonateCard"),
+                "no nested inline sponsor panel on either update entry");
+        check(
+                notice.contains("\"tv-first-launch-donate-qr\"")
+                        && notice.contains("\"tv-donate-page-body\", \"tv-donate-qr\""),
+                "inline QRs remain in the first post-update notice and in the independent page");
+        check(update.contains("titleRow.addView(sponsorEntry, sponsorSize)")
+                        && !update.contains("updateColumn.addView(sponsorEntry")
+                        && update.contains("sponsorEntry.setNextFocusDownId(primaryBtn.getId())")
+                        && update.contains("primaryBtn.setNextFocusUpId(sponsorEntry.getId())"),
+                "update sponsor action lives in the header and has a two-way remote focus link");
+        checkDirectPaymentQr("wechat");
+        checkDirectPaymentQr("alipay");
 
         // 7. Backup key isolation: neither notice key is inside SettingsScreen.KEYS
         for (String k : SettingsScreen.KEYS) {

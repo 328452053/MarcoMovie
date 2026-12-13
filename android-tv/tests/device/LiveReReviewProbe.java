@@ -60,71 +60,108 @@ public final class LiveReReviewProbe extends Instrumentation {
         Bundle results = new Bundle();
         Context context = getTargetContext();
         SharedPreferences fixturePrefs = context.getSharedPreferences("codex_live_review_probe", 0);
-        SharedPreferences orderPrefs = context.getSharedPreferences(LivePreferences.ORDER_PREF_FILE, 0);
+        SharedPreferences orderPrefs =
+                context.getSharedPreferences(LivePreferences.ORDER_PREF_FILE, 0);
         String originalOrders = orderPrefs.getString(LivePreferences.KEY_GROUP_ORDERS_JSON, null);
         try (ServerSocket server = new ServerSocket(0, 20, InetAddress.getByName("127.0.0.1"))) {
-            context.startActivity(new Intent(context, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            context.startActivity(
+                    new Intent(context, MainActivity.class)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             check(launched.await(20, TimeUnit.SECONDS), "Activity launched");
-            waitFor(() -> activity.layoutReady && activity.hasWindowFocus(), 20_000, "Activity ready");
+            waitFor(
+                    () -> activity.layoutReady && activity.hasWindowFocus(),
+                    20_000,
+                    "Activity ready");
             String base = "http://127.0.0.1:" + server.getLocalPort();
             startFixture(server, catalogue(base), media());
-            fixturePrefs.edit().clear().putString(Prefs.LIVE_URL, base + "/guide.m3u")
-                    .putString(Prefs.LIVE_NAME, "频道页测试源").putBoolean(Prefs.LIVE_MERGE_SOURCES, false)
-                    .putBoolean(Prefs.LIVE_HIGH_QUALITY, false).commit();
+            fixturePrefs
+                    .edit()
+                    .clear()
+                    .putString(Prefs.LIVE_URL, base + "/guide.m3u")
+                    .putString(Prefs.LIVE_NAME, "频道页测试源")
+                    .putBoolean(Prefs.LIVE_MERGE_SOURCES, false)
+                    .putBoolean(Prefs.LIVE_HIGH_QUALITY, false)
+                    .commit();
             MainActivity a = activity;
             SharedPreferences originalPrefs = a.prefs;
             Cms.Config originalConfig = a.config;
             boolean originalPrivateMode = a.privateMode;
             try {
-                runOnMainSync(() -> {
-                    if (a.startupIntro != null) a.startupIntro.cancel();
-                    a.config = new Cms.Config();
-                    a.prefs = fixturePrefs;
-                    a.privateMode = true;
-                    if (!coldOnly) LivePreferences.setGroupCustomOrderKeys(a, FIRST_GROUP, Collections.emptyList());
-                    a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                });
-                waitFor(() -> {
-                    View entry = a.getWindow().getDecorView().findViewWithTag("nav-live");
-                    return a.current != null && a.current.home && entry != null && entry.requestFocus();
-                }, 6000, "Focus the HomeDock live entry");
+                runOnMainSync(
+                        () -> {
+                            if (a.startupIntro != null) a.startupIntro.cancel();
+                            a.config = new Cms.Config();
+                            a.prefs = fixturePrefs;
+                            a.privateMode = true;
+                            if (!coldOnly)
+                                LivePreferences.setGroupCustomOrderKeys(
+                                        a, FIRST_GROUP, Collections.emptyList());
+                            a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        });
+                waitFor(
+                        () -> {
+                            View entry = a.getWindow().getDecorView().findViewWithTag("nav-live");
+                            return a.current != null
+                                    && a.current.home
+                                    && entry != null
+                                    && entry.requestFocus();
+                        },
+                        6000,
+                        "Focus the HomeDock live entry");
                 long begin = SystemClock.elapsedRealtime();
                 key(KeyEvent.KEYCODE_DPAD_CENTER);
                 waitFor(() -> focusedRow(guideRows()) == 0, 10_000, "First channel row focused");
                 results.putLong("first_channel_focus_ms", SystemClock.elapsedRealtime() - begin);
-                check(ui(() -> a.liveSession.epgLoading), "First channel focused before XMLTV completed");
+                check(
+                        ui(() -> a.liveSession.epgLoading),
+                        "First channel focused before XMLTV completed");
                 if (!coldOnly) {
                     headerFade(results);
                     retryFocus(results);
                     reorderFocus(results);
+                    playerRemote(results);
                     drawerNumber(results);
                 }
             } finally {
-                runOnMainSync(() -> {
-                    TvLiveChannelDrawer.dismissIfShowing();
-                    a.releasePlayer();
-                    a.prefs = originalPrefs;
-                    a.config = originalConfig;
-                    a.privateMode = originalPrivateMode;
-                    a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-                });
+                runOnMainSync(
+                        () -> {
+                            TvLiveChannelDrawer.dismissIfShowing();
+                            a.releasePlayer();
+                            a.prefs = originalPrefs;
+                            a.config = originalConfig;
+                            a.privateMode = originalPrivateMode;
+                            a.getWindow()
+                                    .clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                        });
             }
             results.putString("summary", "PASS live fix re-review");
         } catch (Exception | AssertionError failure) {
             results.putString("error", android.util.Log.getStackTraceString(failure));
         } finally {
-            if (!coldOnly) orderPrefs.edit().putString(LivePreferences.KEY_GROUP_ORDERS_JSON, originalOrders).commit();
+            if (!coldOnly)
+                orderPrefs
+                        .edit()
+                        .putString(LivePreferences.KEY_GROUP_ORDERS_JSON, originalOrders)
+                        .commit();
             fixturePrefs.edit().clear().commit();
         }
         writeResults(context, results);
-        finish(results.containsKey("error") ? Activity.RESULT_CANCELED : Activity.RESULT_OK, results);
+        finish(
+                results.containsKey("error") ? Activity.RESULT_CANCELED : Activity.RESULT_OK,
+                results);
     }
 
     private void headerFade(Bundle results) throws Exception {
         key(KeyEvent.KEYCODE_1);
-        waitFor(() -> headerEnd().getAlpha() == 0f, 800, "P3 digits fade out the guide header actions");
+        waitFor(
+                () -> headerEnd().getAlpha() == 0f,
+                800,
+                "P3 digits fade out the guide header actions");
         key(KeyEvent.KEYCODE_BACK);
-        waitFor(() -> headerEnd().getAlpha() == 1f, 800, "P3 cancel restores the guide header actions");
+        waitFor(
+                () -> headerEnd().getAlpha() == 1f,
+                800,
+                "P3 cancel restores the guide header actions");
         results.putBoolean("p3_header_fade", true);
     }
 
@@ -134,50 +171,268 @@ public final class LiveReReviewProbe extends Instrumentation {
 
     private void retryFocus(Bundle results) throws Exception {
         key(KeyEvent.KEYCODE_GUIDE);
-        waitFor(() -> {
-            View retry = dialogView("live-epg-retry");
-            return retry != null && retry.hasFocus();
-        }, 9000, "F1 the empty failed guide focuses Retry");
-        runOnMainSync(() -> check(dialogView("live-epg-day-offset-0").requestFocus(), "Focus today's tab"));
+        waitFor(
+                () -> {
+                    View retry = dialogView("live-epg-retry");
+                    return retry != null && retry.hasFocus();
+                },
+                9000,
+                "F1 the empty failed guide focuses Retry");
+        runOnMainSync(
+                () ->
+                        check(
+                                dialogView("live-epg-day-offset-0").requestFocus(),
+                                "Focus today's tab"));
         key(KeyEvent.KEYCODE_DPAD_DOWN);
-        waitFor(() -> dialogView("live-epg-retry").hasFocus(), 3000, "F1 date tab DOWN reaches Retry");
+        waitFor(
+                () -> dialogView("live-epg-retry").hasFocus(),
+                3000,
+                "F1 date tab DOWN reaches Retry");
         results.putBoolean("f1_retry_focused", true);
         key(KeyEvent.KEYCODE_BACK);
-        waitFor(() -> activity.hasWindowFocus() && focusedRow(guideRows()) == 0,
-                3000, "Focus returns to the guide");
+        waitFor(
+                () -> activity.hasWindowFocus() && focusedRow(guideRows()) == 0,
+                3000,
+                "Focus returns to the guide");
     }
 
     private void reorderFocus(Bundle results) throws Exception {
         long down = SystemClock.uptimeMillis();
         sendKeySync(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, 0));
-        sendKeySync(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU, 0));
-        waitFor(() -> findText(dialogView(null), "调整频道顺序") != null, 4000, "Open channel action menu");
-        waitFor(() -> findText(dialogView(null), "调整频道顺序").requestFocus(), 3000, "Focus reorder action");
+        sendKeySync(
+                new KeyEvent(
+                        down,
+                        SystemClock.uptimeMillis(),
+                        KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_MENU,
+                        0));
+        waitFor(
+                () -> findText(dialogView(null), "调整频道顺序") != null,
+                4000,
+                "Open channel action menu");
+        waitFor(
+                () -> findText(dialogView(null), "调整频道顺序").requestFocus(),
+                3000,
+                "Focus reorder action");
         key(KeyEvent.KEYCODE_DPAD_CENTER);
-        waitFor(() -> dialogView(null) == null && focusedRow(guideRows()) == 0, 4000, "Enter channel reorder");
+        waitFor(
+                () -> dialogView(null) == null && focusedRow(guideRows()) == 0,
+                4000,
+                "Enter channel reorder");
         key(KeyEvent.KEYCODE_DPAD_LEFT);
         check(ui(() -> focusedRow(guideRows()) == 0), "F3 reorder retains row on LEFT");
         key(KeyEvent.KEYCODE_DPAD_RIGHT);
         check(ui(() -> focusedRow(guideRows()) == 0), "F3 reorder retains row on RIGHT");
         results.putBoolean("f3_reorder_left_right", true);
         key(KeyEvent.KEYCODE_DPAD_DOWN);
-        waitFor(() -> {
-            RecyclerView rows = guideRows();
-            TvLiveChannelAdapter adapter = (TvLiveChannelAdapter) rows.getAdapter();
-            return focusedRow(rows) == 1 && "测试频道 1".equals(adapter.rowAt(1).name)
-                    && hasRowNumber(rows, 0, "001") && hasRowNumber(rows, 1, "002");
-        }, 4000, "P3 moving a channel immediately refreshes both visible numbers");
+        waitFor(
+                () -> {
+                    RecyclerView rows = guideRows();
+                    TvLiveChannelAdapter adapter = (TvLiveChannelAdapter) rows.getAdapter();
+                    return focusedRow(rows) == 1
+                            && "测试频道 1".equals(adapter.rowAt(1).name)
+                            && hasRowNumber(rows, 0, "001")
+                            && hasRowNumber(rows, 1, "002");
+                },
+                4000,
+                "P3 moving a channel immediately refreshes both visible numbers");
         results.putBoolean("p3_both_row_numbers_updated", true);
         key(KeyEvent.KEYCODE_BACK);
         waitFor(() -> focusedRow(guideRows()) == 1, 4000, "Finish channel reorder");
         key(KeyEvent.KEYCODE_DPAD_CENTER);
-        waitFor(() -> activity.current.player && activity.prepared, 15_000, "Play the focused live channel");
+        waitFor(
+                () -> activity.current.player && activity.prepared,
+                15_000,
+                "Play the focused live channel");
+    }
+
+    private void playerRemote(Bundle results) throws Exception {
+        MainActivity a = activity;
+        waitFor(
+                () -> a.liveOsd != null && a.hasWindowFocus() && !a.controlsVisible,
+                10000,
+                "HUD installed and ready for remote navigation");
+        int index = a.liveSession.index;
+        int playback = a.playbackSessionId;
+
+        verifyCompactProgrammeCard(results);
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor(() -> focusedRow(drawerRows()) >= 0, 6000, "OK opens player channel drawer");
+        int target = focusedRowOnMain() == 0 ? 1 : 0;
+        key(target == 0 ? KeyEvent.KEYCODE_DPAD_UP : KeyEvent.KEYCODE_DPAD_DOWN);
+        waitFor(() -> focusedRow(drawerRows()) == target, 3000, "Browse a different channel");
+        key(KeyEvent.KEYCODE_DPAD_RIGHT);
+        waitFor(
+                () -> hasDialogFocus("drawer-action-guide"),
+                2000,
+                "RIGHT lands on programme guide");
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor(
+                () -> fullyVisibleWithinDialog("live-epg-day-offset-0"),
+                4000,
+                "Today is fully visible when the programme opens for the inspected channel");
+        key(KeyEvent.KEYCODE_DPAD_RIGHT);
+        waitFor(
+                () ->
+                        hasDialogFocus("live-epg-day-offset-1")
+                                && fullyVisibleWithinDialog("live-epg-day-offset-1"),
+                2000,
+                "Tomorrow is fully visible when focused");
+        key(KeyEvent.KEYCODE_BACK);
+        waitFor(
+                () -> hasDialogFocus("drawer-action-guide"),
+                4000,
+                "BACK restores programme action");
+        key(KeyEvent.KEYCODE_DPAD_LEFT);
+        waitFor(
+                () -> focusedRow(drawerRows()) == target,
+                3000,
+                "LEFT restores previously inspected row");
+        key(KeyEvent.KEYCODE_BACK);
+        waitFor(
+                () -> a.hasWindowFocus() && !TvLiveChannelDrawer.isShowing(),
+                3000,
+                "Return to playback");
+        check(
+                ui(() -> a.liveSession.index == index && a.playbackSessionId == playback),
+                "Browsing other channels and their guide did not restart playback");
+        results.putBoolean("hud_browse_no_tune", true);
+
+        key(KeyEvent.KEYCODE_DPAD_RIGHT);
+        waitFor(() -> dialogView("live-quick-panel") != null, 3000, "RIGHT opens playback tools");
+        if (!ui(() -> hasDialogFocus("live-quick-epg"))) key(KeyEvent.KEYCODE_DPAD_DOWN);
+        waitFor(
+                () -> hasDialogFocus("live-quick-epg"),
+                2000,
+                "Programme entry follows the single route");
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        waitFor(
+                () -> dialogView("live-epg-dialog") != null,
+                4000,
+                "Programme opens from playback tools");
+        key(KeyEvent.KEYCODE_BACK);
+        waitFor(
+                () -> hasDialogFocus("live-quick-epg"),
+                4000,
+                "Programme cancel restores exact tools row");
+        key(KeyEvent.KEYCODE_BACK);
+        waitFor(() -> a.hasWindowFocus() && !a.playbackControls.dialogOpen, 3000, "Tools closed");
+        results.putBoolean("hud_tools_restore", true);
+        results.putBoolean("hud_focused_dates_fully_visible", true);
+
+        key(KeyEvent.KEYCODE_CHANNEL_UP);
+        key(KeyEvent.KEYCODE_BACK);
+        SystemClock.sleep(TvLiveInputPolicy.STEP_SETTLE_MS + 100);
+        check(
+                ui(
+                        () ->
+                                a.current.player
+                                        && a.liveSession.index == index
+                                        && a.pendingLiveStep == null
+                                        && a.playbackSessionId == playback),
+                "BACK cancels a queued step without exiting or starting a stream");
+        results.putBoolean("hud_cancel_preview", true);
+
+        key(index == 0 ? KeyEvent.KEYCODE_2 : KeyEvent.KEYCODE_1);
+        long down = SystemClock.uptimeMillis();
+        sendKeySync(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK, 0));
+        SystemClock.sleep(1600);
+        sendKeySync(
+                new KeyEvent(
+                        down,
+                        SystemClock.uptimeMillis(),
+                        KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_BACK,
+                        0));
+        check(
+                ui(
+                        () ->
+                                a.current.player
+                                        && a.liveSession.index == index
+                                        && a.playbackSessionId == playback),
+                "Holding BACK through numeric timeout does not tune or exit");
+        results.putBoolean("hud_cancel_held_number", true);
+    }
+
+    private void verifyCompactProgrammeCard(Bundle results) throws Exception {
+        MainActivity a = activity;
+        key(KeyEvent.KEYCODE_INFO);
+        waitFor(
+                () -> {
+                    View card = a.root.findViewWithTag("live-banner-programme-card");
+                    return card != null && card.isShown() && card.getWidth() > 0;
+                },
+                3000,
+                "INFO opens the compact channel programme card");
+        check(
+                ui(
+                        () -> {
+                            View card = a.root.findViewWithTag("live-banner-programme-card");
+                            View name = card.findViewWithTag("live-banner-name");
+                            View programme = card.findViewWithTag("live-banner-programme");
+                            java.util.ArrayList<View> focusables = new java.util.ArrayList<>();
+                            card.addFocusables(focusables, View.FOCUS_FORWARD);
+                            android.graphics.Rect rect = new android.graphics.Rect();
+                            return card.getGlobalVisibleRect(rect)
+                                    && rect.width() == card.getWidth()
+                                    && card.getWidth() <= a.dp(416)
+                                    && card.getWidth() < a.windowWidth()
+                                    && name.isShown()
+                                    && programme.isShown()
+                                    && focusables.isEmpty();
+                        }),
+                "Compact programme footprint stays entirely visible and does not take DPAD focus");
+        runOnMainSync(() -> a.liveOsd.prepared(Collections.singletonList("1080I"), 1920, 1080));
+        check(
+                ui(
+                        () -> {
+                            TextView line = a.root.findViewWithTag("live-banner-line");
+                            String label = line == null ? "" : line.getText().toString();
+                            return !label.contains("1080") && !label.contains("隔行");
+                        }),
+                "An interlaced source never adds a technical label to the compact card");
+        key(KeyEvent.KEYCODE_BACK);
+        waitFor(
+                () -> a.current.player && !a.liveOsd.bannerVisible(),
+                3000,
+                "BACK hides the card without exiting playback");
+        results.putBoolean("compact_live_programme_card", true);
+    }
+
+    private boolean fullyVisibleWithinDialog(String tag) {
+        View item = dialogView(tag);
+        View decor = dialogView(null);
+        if (item == null || decor == null || !item.hasFocus() || item.getWidth() == 0) return false;
+        android.graphics.Rect itemRect = new android.graphics.Rect();
+        android.graphics.Rect dialogRect = new android.graphics.Rect();
+        return item.getGlobalVisibleRect(itemRect)
+                && decor.getGlobalVisibleRect(dialogRect)
+                && itemRect.width() == item.getWidth()
+                && itemRect.height() == item.getHeight()
+                && dialogRect.contains(itemRect);
+    }
+
+    private RecyclerView drawerRows() {
+        return (RecyclerView) dialogView("drawer-channel-list");
+    }
+
+    private int focusedRowOnMain() {
+        int[] position = {-1};
+        runOnMainSync(() -> position[0] = focusedRow(drawerRows()));
+        return position[0];
+    }
+
+    private boolean hasDialogFocus(String tag) {
+        View row = dialogView(tag);
+        return row != null && row.hasFocus();
     }
 
     private void drawerNumber(Bundle results) throws Exception {
         runOnMainSync(() -> TvLiveChannelDrawer.show(activity));
-        waitFor(() -> focusedRow((RecyclerView) dialogView("drawer-channel-list")) >= 0,
-                6000, "Drawer channel focused");
+        waitFor(
+                () -> focusedRow((RecyclerView) dialogView("drawer-channel-list")) >= 0,
+                6000,
+                "Drawer channel focused");
         int index = activity.liveSession.index;
         long playback = activity.playbackSessionId;
         int digit = index == 0 ? KeyEvent.KEYCODE_2 : KeyEvent.KEYCODE_1;
@@ -186,32 +441,69 @@ public final class LiveReReviewProbe extends Instrumentation {
         long down = SystemClock.uptimeMillis();
         sendKeySync(new KeyEvent(down, down, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MENU, 0));
         SystemClock.sleep(500);
-        sendKeySync(new KeyEvent(down, SystemClock.uptimeMillis(), KeyEvent.ACTION_DOWN,
-                KeyEvent.KEYCODE_MENU, 1, 0, -1, 0, KeyEvent.FLAG_LONG_PRESS));
+        sendKeySync(
+                new KeyEvent(
+                        down,
+                        SystemClock.uptimeMillis(),
+                        KeyEvent.ACTION_DOWN,
+                        KeyEvent.KEYCODE_MENU,
+                        1,
+                        0,
+                        -1,
+                        0,
+                        KeyEvent.FLAG_LONG_PRESS));
         SystemClock.sleep(1150);
         long up = SystemClock.uptimeMillis();
-        sendKeySync(new KeyEvent(down, up, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MENU,
-                0, 0, -1, 0, KeyEvent.FLAG_CANCELED | KeyEvent.FLAG_CANCELED_LONG_PRESS));
-        check(ui(() -> TvLiveChannelDrawer.isShowing() && !dialogView("live-number").isShown()
-                && activity.liveSession.index == index && activity.playbackSessionId == playback),
+        sendKeySync(
+                new KeyEvent(
+                        down,
+                        up,
+                        KeyEvent.ACTION_UP,
+                        KeyEvent.KEYCODE_MENU,
+                        0,
+                        0,
+                        -1,
+                        0,
+                        KeyEvent.FLAG_CANCELED | KeyEvent.FLAG_CANCELED_LONG_PRESS));
+        check(
+                ui(
+                        () ->
+                                TvLiveChannelDrawer.isShowing()
+                                        && !dialogView("live-number").isShown()
+                                        && activity.liveSession.index == index
+                                        && activity.playbackSessionId == playback),
                 "F4 holding MENU past the numeric timeout cancels the pending tune");
         results.putBoolean("f4_drawer_long_menu_no_tune", true);
         key(digit);
         check(ui(() -> dialogView("live-number").isShown()), "F4 drawer receives a new number");
-        runOnMainSync(() -> TvLiveEpgDialog.show(activity, activity.liveSession,
-                activity.liveSession.channels.get(index), true));
-        waitFor(() -> dialogView("live-epg-dialog") != null, 4000, "F4 open programme modal above drawer");
+        runOnMainSync(
+                () ->
+                        TvLiveEpgDialog.show(
+                                activity,
+                                activity.liveSession,
+                                activity.liveSession.channels.get(index),
+                                true));
+        waitFor(
+                () -> dialogView("live-epg-dialog") != null,
+                4000,
+                "F4 open programme modal above drawer");
         SystemClock.sleep(1600);
         key(KeyEvent.KEYCODE_BACK);
         waitFor(() -> dialogView("drawer-channel-list") != null, 3000, "F4 return to drawer");
-        check(ui(() -> !dialogView("live-number").isShown()
-                && activity.liveSession.index == index && activity.playbackSessionId == playback),
+        check(
+                ui(
+                        () ->
+                                !dialogView("live-number").isShown()
+                                        && activity.liveSession.index == index
+                                        && activity.playbackSessionId == playback),
                 "F4 programme modal cancels the number in the drawer's own window");
         results.putBoolean("f4_drawer_modal_no_tune", true);
     }
 
     private RecyclerView guideRows() {
-        return activity.root == null ? null : activity.root.findViewWithTag("v17-live-channel-list");
+        return activity.root == null
+                ? null
+                : activity.root.findViewWithTag("v17-live-channel-list");
     }
 
     private View dialogView(String tag) {
@@ -223,8 +515,9 @@ public final class LiveReReviewProbe extends Instrumentation {
 
     private static View findText(View view, String text) {
         if (view instanceof TextView && text.contentEquals(((TextView) view).getText())) {
-            for (View focus = view; focus != null; focus = focus.getParent() instanceof View
-                    ? (View) focus.getParent() : null) {
+            for (View focus = view;
+                    focus != null;
+                    focus = focus.getParent() instanceof View ? (View) focus.getParent() : null) {
                 if (focus.isFocusable()) return focus;
             }
         }
@@ -279,69 +572,106 @@ public final class LiveReReviewProbe extends Instrumentation {
         try (InputStream in = getContext().getAssets().open("guide.mp4");
                 ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             byte[] buffer = new byte[8192];
-            for (int count; (count = in.read(buffer)) >= 0;) out.write(buffer, 0, count);
+            for (int count; (count = in.read(buffer)) >= 0; ) out.write(buffer, 0, count);
             return out.toByteArray();
         }
     }
 
     private static byte[] catalogue(String base) {
-        StringBuilder text = new StringBuilder("#EXTM3U x-tvg-url=\"").append(base).append("/epg.xml\"\n");
+        StringBuilder text =
+                new StringBuilder("#EXTM3U x-tvg-url=\"").append(base).append("/epg.xml\"\n");
         for (int n = 1; n <= 2026; n++) {
             String group = n <= 2 ? FIRST_GROUP : n <= 2002 ? "千台频道" : "测试分组 " + ((n - 2003) / 2);
-            text.append("#EXTINF:-1 tvg-id=\"probe-").append(n).append("\" group-title=\"").append(group)
-                    .append("\",测试频道 ").append(n).append('\n').append(base)
-                    .append("/live.mp4?channel=").append(n).append('\n');
+            text.append("#EXTINF:-1 tvg-id=\"probe-")
+                    .append(n)
+                    .append("\" group-title=\"")
+                    .append(group)
+                    .append("\",测试频道 ")
+                    .append(n)
+                    .append('\n')
+                    .append(base)
+                    .append("/live.mp4?channel=")
+                    .append(n)
+                    .append('\n');
         }
         return text.toString().getBytes(StandardCharsets.UTF_8);
     }
 
     private static void startFixture(ServerSocket server, byte[] playlist, byte[] media) {
-        Thread accept = new Thread(() -> {
-            while (!server.isClosed()) {
-                try {
-                    Socket client = server.accept();
-                    Thread request = new Thread(() -> respond(client, playlist, media), "live-probe-http");
-                    request.setDaemon(true);
-                    request.start();
-                } catch (IOException closed) {
-                    return;
-                }
-            }
-        }, "live-probe-server");
+        Thread accept =
+                new Thread(
+                        () -> {
+                            while (!server.isClosed()) {
+                                try {
+                                    Socket client = server.accept();
+                                    Thread request =
+                                            new Thread(
+                                                    () -> respond(client, playlist, media),
+                                                    "live-probe-http");
+                                    request.setDaemon(true);
+                                    request.start();
+                                } catch (IOException closed) {
+                                    return;
+                                }
+                            }
+                        },
+                        "live-probe-server");
         accept.setDaemon(true);
         accept.start();
     }
 
     private static void respond(Socket client, byte[] playlist, byte[] media) {
-        try (Socket socket = client; BufferedReader in = new BufferedReader(
-                new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII))) {
+        try (Socket socket = client;
+                BufferedReader in =
+                        new BufferedReader(
+                                new InputStreamReader(
+                                        socket.getInputStream(), StandardCharsets.US_ASCII))) {
             socket.setSoTimeout(2000);
             String request = in.readLine();
             if (request == null) return;
             OutputStream out = socket.getOutputStream();
             if (request.contains("/epg.xml")) {
                 SystemClock.sleep(3500);
-                out.write("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-                        .getBytes(StandardCharsets.US_ASCII));
+                out.write(
+                        "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                .getBytes(StandardCharsets.US_ASCII));
                 return;
             }
             boolean isPlaylist = request.contains("/guide.m3u");
             byte[] bytes = isPlaylist ? playlist : media;
             boolean partial = false;
             int start = 0;
-            for (String line; (line = in.readLine()) != null && !line.isEmpty();) {
+            for (String line; (line = in.readLine()) != null && !line.isEmpty(); ) {
                 String header = line.toLowerCase(Locale.ROOT);
                 if (header.startsWith("range: bytes=")) {
-                    start = Math.min(bytes.length - 1, Integer.parseInt(header.substring(13).split("-")[0]));
+                    start =
+                            Math.min(
+                                    bytes.length - 1,
+                                    Integer.parseInt(header.substring(13).split("-")[0]));
                     partial = true;
                 }
             }
             String status = partial ? "HTTP/1.1 206 Partial Content" : "HTTP/1.1 200 OK";
-            String range = partial ? "Content-Range: bytes " + start + "-" + (bytes.length - 1)
-                    + "/" + bytes.length + "\r\n" : "";
-            out.write((status + "\r\n" + range + "Content-Type: "
-                    + (isPlaylist ? "audio/x-mpegurl; charset=UTF-8" : "video/mp4") + "\r\nContent-Length: "
-                    + (bytes.length - start) + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+            String range =
+                    partial
+                            ? "Content-Range: bytes "
+                                    + start
+                                    + "-"
+                                    + (bytes.length - 1)
+                                    + "/"
+                                    + bytes.length
+                                    + "\r\n"
+                            : "";
+            out.write(
+                    (status
+                                    + "\r\n"
+                                    + range
+                                    + "Content-Type: "
+                                    + (isPlaylist ? "audio/x-mpegurl; charset=UTF-8" : "video/mp4")
+                                    + "\r\nContent-Length: "
+                                    + (bytes.length - start)
+                                    + "\r\nConnection: close\r\n\r\n")
+                            .getBytes(StandardCharsets.US_ASCII));
             if (!request.startsWith("HEAD ")) out.write(bytes, start, bytes.length - start);
         } catch (IOException ignored) {
             // The player can close a range request while switching or leaving playback.
@@ -352,7 +682,9 @@ public final class LiveReReviewProbe extends Instrumentation {
         File file = new File(context.getExternalFilesDir(null), "codex-live-rereview-result.txt");
         try (FileOutputStream out = new FileOutputStream(file)) {
             for (String key : new TreeSet<>(results.keySet())) {
-                out.write((key + "=" + String.valueOf(results.get(key)) + "\n").getBytes(StandardCharsets.UTF_8));
+                out.write(
+                        (key + "=" + String.valueOf(results.get(key)) + "\n")
+                                .getBytes(StandardCharsets.UTF_8));
             }
         } catch (IOException failure) {
             android.util.Log.w("LiveReReviewProbe", "Could not save probe results", failure);

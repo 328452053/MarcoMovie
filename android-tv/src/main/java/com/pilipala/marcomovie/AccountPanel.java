@@ -2557,7 +2557,7 @@ final class AccountPanel {
                         !loggedIn,
                         false,
                         () -> dispatchDriveLoginAction(a, configSite, drive));
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, a.dp(34), 1f);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(0, -1, 1f);
         leftLp.rightMargin = a.dp(8);
         actionRow.addView(scanBtn, leftLp);
 
@@ -2569,7 +2569,7 @@ final class AccountPanel {
                         false,
                         false,
                         () -> runSafeAccountAction(a, "pushCkShow"));
-        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, a.dp(34), 1f);
+        LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(0, -1, 1f);
         actionRow.addView(tokenBtn, rightLp);
 
         tile.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
@@ -2611,8 +2611,10 @@ final class AccountPanel {
 
         TextView tv = a.text(label, compact ? 11.5f : 12.5f, fg);
         tv.setTypeface(null, Typeface.BOLD);
-        tv.setSingleLine(true);
-        tv.setEllipsize(TextUtils.TruncateAt.END);
+        // Keep compact banner controls on one line; drive tiles expose the complete action.
+        tv.setSingleLine(compact);
+        if (compact) tv.setEllipsize(TextUtils.TruncateAt.END);
+        else btn.setMinimumHeight(a.dp(34));
         btn.addView(tv);
 
         bindPressScale(btn);

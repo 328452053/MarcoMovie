@@ -147,14 +147,8 @@ final class TvQrInputHelper {
             boolean preferSide) {
         int realW = Math.max(1, screenW);
         int realH = Math.max(1, screenH);
-        int effMarginX =
-                realW > marginPx * 2
-                        ? Math.max(0, marginPx)
-                        : Math.max(0, Math.min(marginPx, realW / 16));
-        int effMarginY =
-                realH > marginPx * 2
-                        ? Math.max(0, marginPx)
-                        : Math.max(0, Math.min(marginPx, realH / 16));
+        int effMarginX = effectiveMargin(realW, marginPx);
+        int effMarginY = effectiveMargin(realH, marginPx);
         int maxW = Math.max(1, realW - effMarginX * 2);
         int maxH = Math.max(1, realH - effMarginY * 2);
         int effW = Math.max(1, Math.min(Math.max(1, bubbleW), maxW));
@@ -196,6 +190,50 @@ final class TvQrInputHelper {
         int guardX = Math.min(cornerGuardPx, Math.max(0, effW / 2));
         int offsetX = clamp(anchorCx - x, guardX, Math.max(guardX, effW - guardX));
         return new BubblePlacement(x, y, edge, offsetX, effW, effH, needsScroll);
+    }
+
+    private static int effectiveMargin(int extent, int desired) {
+        int margin = Math.max(0, desired);
+        return extent > 2 * margin ? margin : Math.min(margin, extent / 16);
+    }
+
+    static BubblePlacement computePopupPlacementInFrame(
+            int anchorLeft,
+            int anchorTop,
+            int anchorW,
+            int anchorH,
+            int bubbleW,
+            int bubbleH,
+            int frameLeft,
+            int frameTop,
+            int frameW,
+            int frameH,
+            int marginPx,
+            int gapPx,
+            int cornerGuardPx,
+            boolean preferSide) {
+        BubblePlacement local =
+                computeBubblePlacement(
+                        anchorLeft - frameLeft,
+                        anchorTop - frameTop,
+                        anchorW,
+                        anchorH,
+                        bubbleW,
+                        bubbleH,
+                        frameW,
+                        frameH,
+                        marginPx,
+                        gapPx,
+                        cornerGuardPx,
+                        preferSide);
+        return new BubblePlacement(
+                local.x + frameLeft,
+                local.y + frameTop,
+                local.pointerEdge,
+                local.pointerOffsetPx,
+                local.resolvedWidth,
+                local.resolvedHeight,
+                local.needsScroll);
     }
 
     private static int clamp(int value, int min, int max) {
@@ -733,9 +771,9 @@ final class TvQrInputHelper {
         int anchorW = anchor.getWidth() > 0 ? anchor.getWidth() : a.dp(40);
         int anchorH = anchor.getHeight() > 0 ? anchor.getHeight() : a.dp(40);
         android.graphics.Rect visibleRect = new android.graphics.Rect();
-        if (a.getWindow() != null && a.getWindow().getDecorView() != null) {
-            a.getWindow().getDecorView().getWindowVisibleDisplayFrame(visibleRect);
-        }
+        // The anchor may be inside a dialog above the current IME or inside a
+        // non-zero-origin window on a secondary display.
+        anchor.getWindowVisibleDisplayFrame(visibleRect);
         int screenW =
                 visibleRect.width() > 0
                         ? Math.min(a.windowWidth(), visibleRect.width())
@@ -748,60 +786,33 @@ final class TvQrInputHelper {
                                 a.windowHeight(),
                                 a.getResources().getDisplayMetrics().heightPixels);
         int marginPx = a.dp(14);
-        int availW = Math.max(a.dp(150), screenW - marginPx * 2);
-        int availH = Math.max(a.dp(140), screenH - marginPx * 2);
-        int qrPx =
-                Math.min(
-                        a.dp(146),
-                        Math.max(a.dp(104), Math.min(availW - a.dp(42), availH - a.dp(110))));
-        int qrBoxPx = qrPx + a.dp(14);
-        int bubbleContentW = Math.min(a.dp(224), Math.max(qrBoxPx + a.dp(24), availW - a.dp(12)));
-        int arrowDepth = a.dp(9);
-        int padH = a.dp(14);
-        int padV = a.dp(12);
-        int estBubbleH = qrBoxPx + a.dp(98) + arrowDepth;
-        int estBubbleW = bubbleContentW + (preferSide ? arrowDepth : 0);
-
-        BubblePlacement placement =
-                computeBubblePlacement(
-                        loc[0],
-                        loc[1],
-                        anchorW,
-                        anchorH,
-                        estBubbleW,
-                        estBubbleH,
-                        screenW,
-                        screenH,
-                        marginPx,
-                        a.dp(4),
-                        a.dp(24),
-                        preferSide);
-
-        BubbleCardView card =
-                new BubbleCardView(
-                        a, placement.pointerEdge, placement.pointerOffsetPx, arrowDepth, a.dp(16));
+        int frameLeft = visibleRect.width() > 0 ? visibleRect.left : 0;
+        int frameTop = visibleRect.height() > 0 ? visibleRect.top : 0;
+        int availW = Math.max(1, screenW - 2 * effectiveMargin(screenW, marginPx));
+        int availH = Math.max(1, screenH - 2 * effectiveMargin(screenH, marginPx));
+        int arrowDepth = Math.min(a.dp(9), availW / 14);
+        int padH = Math.min(a.dp(14), availW / 10);
+        int padV = Math.min(a.dp(12), availH / 12);
+        int bubbleContentW = Math.min(a.dp(240), Math.max(1, availW - arrowDepth));
+        int qrPad = Math.min(a.dp(7), bubbleContentW / 12);
+        int qrPx = Math.max(1, Math.min(a.dp(146), bubbleContentW - 2 * padH - 2 * qrPad));
+        int qrBoxPx = qrPx + 2 * qrPad;
+        BubbleCardView card = new BubbleCardView(a, EDGE_TOP, 0, arrowDepth, a.dp(16));
         card.setTag(TAG_QR_BUBBLE);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setGravity(Gravity.CENTER_HORIZONTAL);
-        card.setPadding(
-                padH + (placement.pointerEdge == EDGE_LEFT ? arrowDepth : 0),
-                padV + (placement.pointerEdge == EDGE_TOP ? arrowDepth : 0),
-                padH,
-                padV + (placement.pointerEdge == EDGE_BOTTOM ? arrowDepth : 0));
 
         TextView titleView = a.text(title, 13f, MainActivity.WHITE);
         titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
-        titleView.setSingleLine(true);
-        titleView.setEllipsize(TextUtils.TruncateAt.END);
         titleView.setGravity(Gravity.CENTER);
-        titleView.setMaxWidth(bubbleContentW - padH * 2);
+        titleView.setMaxWidth(Math.max(1, bubbleContentW - padH * 2));
         card.addView(titleView, new LinearLayout.LayoutParams(-2, -2));
 
         ImageView qrImg = new ImageView(a);
         qrImg.setTag("tv-qr-bubble-image");
         qrImg.setContentDescription(title);
         qrImg.setImageBitmap(renderQrBitmap(url, qrPx));
-        qrImg.setPadding(a.dp(7), a.dp(7), a.dp(7), a.dp(7));
+        qrImg.setPadding(qrPad, qrPad, qrPad, qrPad);
         qrImg.setBackground(a.bg(Color.WHITE, 12));
         LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(qrBoxPx, qrBoxPx);
         qrLp.topMargin = a.dp(9);
@@ -809,9 +820,7 @@ final class TvQrInputHelper {
 
         TextView statusView = a.text(hintText, 11.2f, 0xffa8b8cc);
         statusView.setGravity(Gravity.CENTER);
-        statusView.setSingleLine(true);
-        statusView.setEllipsize(TextUtils.TruncateAt.END);
-        statusView.setMaxWidth(bubbleContentW - padH * 2);
+        statusView.setMaxWidth(Math.max(1, bubbleContentW - padH * 2));
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(-2, -2);
         stLp.topMargin = a.dp(8);
         card.addView(statusView, stLp);
@@ -819,29 +828,30 @@ final class TvQrInputHelper {
 
         TextView addrView = a.text(url, 10f, 0xff70b4ff);
         addrView.setGravity(Gravity.CENTER);
-        addrView.setSingleLine(true);
-        addrView.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        addrView.setMaxWidth(bubbleContentW - padH * 2);
+        addrView.setSingleLine(false);
+        addrView.setMaxWidth(Math.max(1, bubbleContentW - padH * 2));
         LinearLayout.LayoutParams adLp = new LinearLayout.LayoutParams(-2, -2);
         adLp.topMargin = a.dp(3);
         card.addView(addrView, adLp);
 
-        int popupW =
-                Math.min(
-                        availW,
-                        bubbleContentW + (placement.pointerEdge == EDGE_LEFT ? arrowDepth : 0));
+        // Reserve the narrowest text width and tallest arrow before deciding if we
+        // need a real vertical scroll surface; non-linear text scaling can add lines.
+        int popupW = Math.min(availW, bubbleContentW + arrowDepth);
+        card.setPadding(padH + arrowDepth, padV + arrowDepth, padH, padV);
         card.measure(
                 View.MeasureSpec.makeMeasureSpec(popupW, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
-        int actualH = Math.max(qrBoxPx + a.dp(72), card.getMeasuredHeight());
+        int actualH = Math.max(qrBoxPx, card.getMeasuredHeight());
         BubblePlacement finalPlacement =
-                computeBubblePlacement(
+                computePopupPlacementInFrame(
                         loc[0],
                         loc[1],
                         anchorW,
                         anchorH,
                         popupW,
                         actualH,
+                        frameLeft,
+                        frameTop,
                         screenW,
                         screenH,
                         marginPx,
@@ -868,7 +878,7 @@ final class TvQrInputHelper {
             closeBtn.setTextSize(12.5f);
             closeBtn.setMinHeight(a.dp(34));
             closeBtn.setMinimumHeight(a.dp(34));
-            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, a.dp(34));
+            LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
             cLp.topMargin = a.dp(8);
             card.addView(closeBtn, cLp);
             TvScrollView sc = new TvScrollView(a);
@@ -927,7 +937,13 @@ final class TvQrInputHelper {
             card.setScaleX(0.92f);
             card.setScaleY(0.92f);
         }
-        popup.showAtLocation(anchor, Gravity.NO_GRAVITY, finalPlacement.x, finalPlacement.y);
+        boolean absolute = android.os.Build.VERSION.SDK_INT >= 29;
+        if (absolute) popup.setIsLaidOutInScreen(true);
+        popup.showAtLocation(
+                anchor,
+                Gravity.TOP | Gravity.LEFT,
+                finalPlacement.x - (absolute ? 0 : frameLeft),
+                finalPlacement.y - (absolute ? 0 : frameTop));
         card.requestFocus();
         if (!a.reduced) {
             card.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(140L).start();
@@ -937,13 +953,15 @@ final class TvQrInputHelper {
     static Bitmap renderQrBitmap(String content, int sizePx) throws Exception {
         int px = Math.max(96, sizePx);
         BitMatrix matrix = new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, px, px);
-        int[] pixels = new int[px * px];
-        for (int y = 0; y < px; y++) {
-            for (int x = 0; x < px; x++) {
-                pixels[y * px + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
+        int width = matrix.getWidth();
+        int height = matrix.getHeight();
+        int[] pixels = new int[width * height];
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) {
+                pixels[y * width + x] = matrix.get(x, y) ? Color.BLACK : Color.WHITE;
             }
         }
-        return Bitmap.createBitmap(pixels, px, px, Bitmap.Config.ARGB_8888);
+        return Bitmap.createBitmap(pixels, width, height, Bitmap.Config.ARGB_8888);
     }
 
     /** Custom speech-bubble card with integrated triangular pointer tail extending from anchor. */

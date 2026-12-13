@@ -41,6 +41,7 @@ final class TvLiveChannelDrawer {
     private final Runnable bindInspector = this::bindPendingInspector;
     private final Runnable prepareNext;
     private Dialog dialog;
+    private FrameLayout frame;
     private LinearLayout panel;
     private TextView headerStatus;
     private TextView hints;
@@ -48,6 +49,8 @@ final class TvLiveChannelDrawer {
     private TvLiveChannelAdapter adapter;
     private TvLiveEpgCard epg;
     private TvLiveNumberInput numberInput;
+    private TvLivePill guide;
+    private boolean restoreGuide;
     private TvLivePill favorite;
     private TvLivePill lines;
     private PreparedRows preparedRows;
@@ -120,18 +123,25 @@ final class TvLiveChannelDrawer {
         TvLiveChannelDrawer active = activeDrawerRef == null ? null : activeDrawerRef.get();
         if (active != null && active.dialog != null && active.dialog.isShowing()) {
             active.afterClose = null;
-            active.panel.animate().cancel();
+            active.frame.animate().cancel();
             active.dialog.dismiss();
         }
     }
 
     static void show(MainActivity a) {
         if (a == null || a.isFinishing() || a.liveSession == null) return;
+        show(a, "", "");
+    }
+
+    private static void show(MainActivity a, String group, String channelKey) {
         dismissIfShowing();
         TvLiveChannelDrawer drawer = a.preparedLiveDrawer;
         a.preparedLiveDrawer = null;
         if (drawer == null || drawer.session != a.liveSession) drawer = new TvLiveChannelDrawer(a);
         activeDrawerRef = new WeakReference<>(drawer);
+        drawer.activeGroupName = group;
+        drawer.pendingFocusKey = channelKey;
+        drawer.restoreGuide = !channelKey.isEmpty();
         drawer.open();
     }
 
@@ -165,7 +175,8 @@ final class TvLiveChannelDrawer {
     }
 
     private void buildWindow() {
-        drawerWidth = Math.min(a.dp(620), Math.round(a.windowWidth() * .64f));
+        drawerWidth = Math.min(a.windowWidth(), Math.max(a.dp(600),
+                Math.min(a.dp(704), Math.round(a.windowWidth() * .72f))));
         dialog = new Dialog(a) {
             @Override
             public boolean dispatchKeyEvent(KeyEvent event) {
@@ -190,30 +201,30 @@ final class TvLiveChannelDrawer {
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setCanceledOnTouchOutside(false);
 
-        FrameLayout frame = new FrameLayout(a);
+        frame = new FrameLayout(a);
         frame.setClipChildren(false);
         frame.setClipToPadding(false);
         panel = a.vertical();
         panel.setTag("tv-live-channel-drawer");
-        panel.setPadding(a.dp(16), a.dp(16), a.dp(16), a.dp(12));
+        panel.setPadding(a.dp(32), a.dp(24), a.dp(24), a.dp(20));
         panel.setClipChildren(false);
         panel.setClipToPadding(false);
         frame.addView(panel, new FrameLayout.LayoutParams(-1, -1));
         buildHeader();
         buildColumns(drawerWidth);
-        hints = a.text("", TvLiveStyle.T_CAP, TvLiveStyle.TEXT);
+        hints = a.text("", TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
         hints.setGravity(Gravity.CENTER_VERTICAL);
         hints.setSingleLine();
         hints.setEllipsize(TextUtils.TruncateAt.END);
         TvLiveStyle.videoShadow(a, hints);
-        panel.addView(hints, new LinearLayout.LayoutParams(-1, a.dp(28)));
+        panel.addView(hints, new LinearLayout.LayoutParams(-1, a.dp(36)));
         numberInput = new TvLiveNumberInput(a, this::tuneNumber);
         frame.addView(numberInput, numberInput.overlayParams());
         dialog.setContentView(frame);
 
         Window w = dialog.getWindow();
         if (w != null) {
-            w.setBackgroundDrawable(new ColorDrawable(TvLiveStyle.ROW));
+            w.setBackgroundDrawable(new ColorDrawable(android.graphics.Color.TRANSPARENT));
             w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
             w.setGravity(Gravity.TOP | Gravity.START);
             w.setWindowAnimations(0);
@@ -235,8 +246,11 @@ final class TvLiveChannelDrawer {
         }
         refreshSession();
         LiveCatalog.Group group = playingGroup(groups);
-        if (group != null) activeGroupName = group.name;
+        if (group != null && !restoreGuide) activeGroupName = group.name;
         if (dialog == null) buildWindow();
+        // Keep the inspector legible even against white video. The scrim and
+        // its backing travel together; the uncovered video stays undimmed.
+        frame.setBackgroundColor(0xe00b0d11);
         panel.setBackground(TvLiveStyle.drawerBackdrop(a));
         windowReadyAt = SystemClock.elapsedRealtime();
         TvDialogFocusCoordinator.Token focusToken =
@@ -258,7 +272,8 @@ final class TvLiveChannelDrawer {
             Runnable continuation = afterClose;
             afterClose = null;
             TvDialogFocusCoordinator.onDismiss(a, dialog, focusToken, continuation != null);
-            if (continuation != null && a.liveSession == session && !a.isFinishing()) {
+            if (continuation != null && a.liveSession == session && !a.isFinishing()
+                    && !a.isDestroyed() && LiveController.isTvLivePlayback(a) && !isShowing()) {
                 continuation.run();
             }
             a.ui.post(prepareNext);
@@ -267,15 +282,15 @@ final class TvLiveChannelDrawer {
         boolean reduced = FocusMotion.isReducedMotion(a);
         if (!reduced) {
             slideCurve = MotionTokens.createStandardInterpolator();
-            panel.setTranslationX(-drawerWidth);
-            panel.setAlpha(0f);
+            frame.setTranslationX(-drawerWidth);
+            frame.setAlpha(0f);
         }
         rowsStartedAt = SystemClock.elapsedRealtime();
         applyGroups(true);
         dialog.show();
         shownAt = SystemClock.elapsedRealtime();
         if (!reduced) {
-            panel.animate().translationX(0f).alpha(1f)
+            frame.animate().translationX(0f).alpha(1f)
                     .setDuration(TvLiveStyle.DRAWER_ENTER_MS).setInterpolator(slideCurve).start();
         }
         if (session.epgGuide == null) {
@@ -292,12 +307,12 @@ final class TvLiveChannelDrawer {
         if (closing || dialog == null || !dialog.isShowing()) return;
         closing = true;
         afterClose = next;
-        panel.animate().cancel();
+        frame.animate().cancel();
         if (FocusMotion.isReducedMotion(a)) {
             dialog.dismiss();
             return;
         }
-        panel.animate().translationX(-panel.getWidth()).alpha(0f)
+        frame.animate().translationX(-frame.getWidth()).alpha(0f)
                 .setDuration(TvLiveStyle.DRAWER_EXIT_MS)
                 .setInterpolator(MotionTokens.createAccelerateInterpolator())
                 .withEndAction(dialog::dismiss).start();
@@ -310,13 +325,19 @@ final class TvLiveChannelDrawer {
         if (session.source != null && LiveQualityPolicy.MERGED_SOURCE_URL.equals(session.source.url)) {
             source = "智能聚合";
         }
-        TextView title = a.text("频道列表 · " + source, TvLiveStyle.T_H2, TvLiveStyle.TEXT);
+        TextView title = a.text("频道列表", TvLiveStyle.T_H1, TvLiveStyle.TEXT);
         title.setTypeface(null, Typeface.BOLD);
         title.setSingleLine();
         title.setEllipsize(TextUtils.TruncateAt.END);
         TvLiveStyle.videoShadow(a, title);
-        row.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-        headerStatus = a.text("", TvLiveStyle.T_CAP, TvLiveStyle.TEXT);
+        row.addView(title, new LinearLayout.LayoutParams(-2, -2));
+        TextView subtitle = a.text(TvLiveHudPolicy.display(source, ""), TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
+        subtitle.setSingleLine(true);
+        subtitle.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams subtitleParams = new LinearLayout.LayoutParams(0, -2, 1f);
+        subtitleParams.setMargins(a.dp(12), 0, a.dp(12), 0);
+        row.addView(subtitle, subtitleParams);
+        headerStatus = a.text("", TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
         TvLiveStyle.videoShadow(a, headerStatus);
         row.addView(headerStatus, new LinearLayout.LayoutParams(-2, -2));
         TextView clock = TvPageSurface.clock(a);
@@ -325,9 +346,9 @@ final class TvLiveChannelDrawer {
         clock.setTypeface(Typeface.MONOSPACE);
         TvLiveStyle.videoShadow(a, clock);
         LinearLayout.LayoutParams clockParams = new LinearLayout.LayoutParams(-2, -2);
-        clockParams.leftMargin = a.dp(8);
+        clockParams.leftMargin = a.dp(16);
         row.addView(clock, clockParams);
-        panel.addView(row, new LinearLayout.LayoutParams(-1, a.dp(40)));
+        panel.addView(row, new LinearLayout.LayoutParams(-1, a.dp(48)));
     }
 
     private void buildColumns(int drawerWidth) {
@@ -359,7 +380,7 @@ final class TvLiveChannelDrawer {
             }
         });
         rail.setTag("drawer-group-rail");
-        columns.addView(rail, new LinearLayout.LayoutParams(Math.min(a.dp(148), drawerWidth / 4), -1));
+        columns.addView(rail, new LinearLayout.LayoutParams(Math.min(a.dp(136), drawerWidth / 5), -1));
         columns.addView(separator(), separatorParams());
 
         adapter = new TvLiveChannelAdapter(a, true, new TvLiveChannelAdapter.Listener() {
@@ -367,6 +388,13 @@ final class TvLiveChannelDrawer {
             public void onFocus(ChannelVm row, int position) {
                 if (boundGroup != activeGroup()) return;
                 menuRelease.reset();
+                if (restoreGuide && inspected != null && inspected.channel == row.channel) {
+                    restoreGuide = false;
+                    guide.post(() -> {
+                        if (active() && inspected != null && inspected.channel == row.channel
+                                && adapter.hasListFocus() && pendingInspector == row) guide.requestFocus();
+                    });
+                }
                 pendingInspector = row;
                 a.ui.removeCallbacks(bindInspector);
                 a.ui.postDelayed(bindInspector, TvLiveStyle.INSPECTOR_SETTLE_MS);
@@ -413,7 +441,7 @@ final class TvLiveChannelDrawer {
         columns.addView(list, new LinearLayout.LayoutParams(0, -1, 1f));
         columns.addView(separator(), separatorParams());
         columns.addView(buildProgrammeColumn(),
-                new LinearLayout.LayoutParams(Math.min(a.dp(196), drawerWidth / 3), -1));
+                new LinearLayout.LayoutParams(Math.min(a.dp(208), Math.max(a.dp(176), drawerWidth / 3)), -1));
 
         panel.addView(columns, new LinearLayout.LayoutParams(-1, 0, 1f));
     }
@@ -444,24 +472,41 @@ final class TvLiveChannelDrawer {
         epg = new TvLiveEpgCard(a, TvLiveEpgCard.Mode.DRAWER);
         epgScroll.addView(epg, new ScrollView.LayoutParams(-1, -2));
         programme.addView(epgScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
+        guide = new TvLivePill(a, "节目单", TvLiveGlyphs.Icon.HISTORY, "drawer-action-guide",
+                this::openGuide);
+        LinearLayout.LayoutParams guideParams = new LinearLayout.LayoutParams(-1, a.dp(TvLiveStyle.PILL_HEIGHT));
+        guideParams.setMargins(0, a.dp(8), 0, a.dp(8));
+        programme.addView(guide, guideParams);
         LinearLayout actions = a.row();
         actions.setGravity(Gravity.CENTER_VERTICAL);
         programme.addView(actions, new LinearLayout.LayoutParams(-1, a.dp(TvLiveStyle.PILL_HEIGHT)));
-        favorite = new TvLivePill(a, "", TvLiveGlyphs.Icon.STAR_OUTLINE, "drawer-action-fav",
+        favorite = new TvLivePill(a, "收藏", TvLiveGlyphs.Icon.STAR_OUTLINE, "drawer-action-fav",
                 () -> { if (inspected != null) toggleFavorite(inspected); });
         lines = new TvLivePill(a, "线路", TvLiveGlyphs.Icon.SIGNAL, "drawer-action-stream",
                 this::chooseLines);
-        TvLiveStyle.videoShadow(a, lines.label);
-        actions.addView(favorite, new LinearLayout.LayoutParams(-2, -1));
+        favorite.setPadding(a.dp(8), 0, a.dp(8), 0);
+        lines.setPadding(a.dp(8), 0, a.dp(8), 0);
+        actions.addView(favorite, new LinearLayout.LayoutParams(0, -1, 1f));
         LinearLayout.LayoutParams lineParams = new LinearLayout.LayoutParams(0, -1, 1f);
-        lineParams.leftMargin = a.dp(4);
+        lineParams.leftMargin = a.dp(12);
         actions.addView(lines, lineParams);
-        favorite.setOnKeyListener((view, key, event) -> {
+        guide.setNextFocusUpId(guide.getId());
+        guide.setNextFocusRightId(guide.getId());
+        guide.setNextFocusDownId(favorite.getId());
+        favorite.setNextFocusUpId(guide.getId());
+        favorite.setNextFocusDownId(favorite.getId());
+        lines.setNextFocusUpId(guide.getId());
+        lines.setNextFocusDownId(lines.getId());
+        lines.setNextFocusLeftId(favorite.getId());
+        lines.setNextFocusRightId(lines.getId());
+        View.OnKeyListener returnToList = (view, key, event) -> {
             if (key != KeyEvent.KEYCODE_DPAD_LEFT || event.getAction() != KeyEvent.ACTION_DOWN) return false;
             int pos = inspected == null ? 0 : adapter.indexForKey(inspected.channelOrderKey);
             adapter.focusChannel(Math.max(0, pos), false);
             return true;
-        });
+        };
+        guide.setOnKeyListener(returnToList);
+        favorite.setOnKeyListener(returnToList);
         bindInspector(null);
         return programme;
     }
@@ -522,7 +567,7 @@ final class TvLiveChannelDrawer {
     private void syncReorderUi() {
         headerStatus.setText("共 " + session.channels.size() + " 台");
         hints.setText(reorderMode ? "上下键 移动频道    OK 或返回 完成排台"
-                : "OK 播放    左键 分组    右键 节目    菜单 更多    收藏键 收藏");
+                : "OK  播放     ←  分组     →  节目单     菜单  更多");
     }
 
     private void onGroupFocused(int index) {
@@ -579,6 +624,7 @@ final class TvLiveChannelDrawer {
             target = Math.max(0, target);
             bindInspector(adapter.rowAt(target));
             if (moveFocus) {
+                if (restoreGuide && adapter.indexForKey(key) < 0) restoreGuide = false;
                 if (adapter.getItemCount() > 0) adapter.focusChannel(target, centerFirst);
                 else {
                     rail.focusActive();
@@ -602,11 +648,17 @@ final class TvLiveChannelDrawer {
         inspected = row;
         epg.bind(row);
         boolean isFavorite = row != null && row.favorite;
+        guide.setAvailable(row != null);
         favorite.setAvailable(row != null);
+        favorite.label.setText(isFavorite ? "已收藏" : "收藏");
         favorite.setIcon(isFavorite ? TvLiveGlyphs.Icon.STAR : TvLiveGlyphs.Icon.STAR_OUTLINE);
         favorite.setContentDescription(isFavorite ? "取消收藏" : "收藏频道");
-        lines.setAvailable(row != null && row.channel == currentPlayingChannel()
-                && LiveController.liveQualityChoices(a.playbackControls).length() > 1);
+        boolean canChange = row != null && row.channel == currentPlayingChannel()
+                && LiveController.liveQualityChoices(a.playbackControls).length() > 1;
+        if (!canChange && lines.hasFocus() && row != null) favorite.requestFocus();
+        lines.setAvailable(canChange);
+        lines.setVisibility(canChange ? View.VISIBLE : View.GONE);
+        favorite.setNextFocusRightId(canChange ? lines.getId() : favorite.getId());
     }
 
     private boolean channelKey(View view, ChannelVm row, int position, int key, KeyEvent event) {
@@ -638,7 +690,7 @@ final class TvLiveChannelDrawer {
             a.ui.removeCallbacks(bindInspector);
             pendingInspector = null;
             bindInspector(row);
-            favorite.requestFocus();
+            guide.requestFocus();
             return true;
         }
         if ((position == 0 && key == KeyEvent.KEYCODE_DPAD_UP)
@@ -700,10 +752,27 @@ final class TvLiveChannelDrawer {
         refreshKeeping(row.channelOrderKey);
     }
 
+    private void openGuide() {
+        if (!active() || inspected == null || boundGroup != activeGroup()) return;
+        LiveCatalog.Channel channel = inspected.channel;
+        String key = inspected.channelOrderKey;
+        String group = activeGroupName;
+        close(() -> {
+            if (!session.channels.contains(channel)) return;
+            TvLiveEpgDialog.show(a, session, channel, true, () -> {
+                if (a.liveSession == session && LiveController.isTvLivePlayback(a)
+                        && !isShowing() && !a.playbackControls.dialogOpen) show(a, group, key);
+            });
+        });
+    }
+
     private void chooseLines() {
         if (inspected != null && inspected.channel == currentPlayingChannel()
                 && LiveController.liveQualityChoices(a.playbackControls).length() > 1) {
-            close(() -> LiveController.chooseLiveStream(a));
+            LiveCatalog.Channel selected = inspected.channel;
+            close(() -> {
+                if (currentPlayingChannel() == selected) TvLiveQuickPanel.show(a);
+            });
         }
     }
 
@@ -714,8 +783,12 @@ final class TvLiveChannelDrawer {
 
     private void tune(int index) {
         if (!active() || index < 0 || index >= session.channels.size()) return;
+        LiveCatalog.Channel channel = session.channels.get(index);
         close(() -> {
-            if (session.index != index) LiveController.tuneLive(a, index, LiveController.AUTO_QUALITY);
+            int target = session.channels.indexOf(channel);
+            if (target < 0) return;
+            if (session.index != target) LiveController.tuneLive(a, target, LiveController.AUTO_QUALITY);
+            else if (a.liveOsd.terminalShowing()) LiveController.retryLiveChannel(a);
         });
     }
 
@@ -729,7 +802,7 @@ final class TvLiveChannelDrawer {
             final TextView monoView,
             final String logoUrl) {
         if (logoView == null) return;
-        String cleanUrl = logoUrl == null ? "" : logoUrl.trim();
+        String cleanUrl = TvLiveHudPolicy.logoAddress(logoUrl);
         logoView.setImageDrawable(null);
         logoView.setVisibility(View.GONE);
         if (monoView != null) monoView.setVisibility(View.VISIBLE);

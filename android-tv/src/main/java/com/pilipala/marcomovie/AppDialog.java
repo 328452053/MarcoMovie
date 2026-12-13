@@ -36,7 +36,8 @@ final class AppDialog extends TvRemoteDialog {
     }
 
     private boolean useLiquidGlassButtons() {
-        return a.isTvDevice()
+        return !spec.live
+                && a.isTvDevice()
                 && (a.prefs == null || !a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false));
     }
 
@@ -66,6 +67,20 @@ final class AppDialog extends TvRemoteDialog {
     }
 
     void style(Button button) {
+        if (spec.live) {
+            UiCompat.setDefaultFocusHighlightEnabled(button, false);
+            button.setMinWidth(0);
+            button.setMinimumWidth(0);
+            button.setMinimumHeight(a.dp(TvLiveStyle.PILL_HEIGHT));
+            button.setGravity(Gravity.CENTER);
+            button.setPadding(a.dp(12), 0, a.dp(12), 0);
+            FocusMotion.prepare(a, button);
+            TvLiveStyle.styleControl(a, button, button.isFocused(), TvLiveStyle.ROW_SELECTED);
+            button.setOnFocusChangeListener(
+                    (v, focused) ->
+                            TvLiveStyle.styleControl(a, v, focused, TvLiveStyle.ROW_SELECTED));
+            return;
+        }
         if (useLiquidGlassButtons()) {
             UiCompat.setDefaultFocusHighlightEnabled(button, false);
             applyLiquidButtonState(button, button.isFocused());
@@ -241,16 +256,86 @@ final class AppDialog extends TvRemoteDialog {
         return 1;
     }
 
+    /**
+     * Measure labels at their real font scale. This size is a preferred TV envelope only:
+     * viewport bounds always take precedence, and a short prompt must not shrink a custom view.
+     */
+    private static int preferredShortTvWidth(
+            MainActivity a,
+            int original,
+            TextView title,
+            TextView message,
+            int widestChoice,
+            int choiceCount,
+            int actions,
+            int slot,
+            int gap,
+            int horizontalInsets) {
+        if (choiceCount > 8 || (choiceCount == 0 && actions == 0)) return original;
+        int titleNeed = widestLine(title);
+        int messageNeed = widestLine(message);
+        if (titleNeed > a.dp(392) || messageNeed > a.dp(680) || widestChoice > a.dp(392)) {
+            return original;
+        }
+        int rows =
+                (int)
+                        Math.min(
+                                a.dp(396),
+                                (long) actions * slot + (long) Math.max(0, actions - 1) * gap);
+        int copy = Math.max(Math.min(messageNeed, a.dp(336)), Math.max(titleNeed, widestChoice));
+        int preferred =
+                Math.max(
+                        a.dp(choiceCount == 0 ? 304 : 320),
+                        Math.max(copy, rows) + horizontalInsets);
+        return Math.min(original, Math.min(a.dp(448), preferred));
+    }
+
+    private static int widestLine(TextView text) {
+        if (text == null) return 0;
+        String value = text.getText().toString();
+        if (value.length() > 180) return Integer.MAX_VALUE;
+        int max = 0;
+        for (String line : value.split("\n")) {
+            max = Math.max(max, (int) Math.ceil(text.getPaint().measureText(line)));
+        }
+        return max;
+    }
+
+    private static boolean hasTextInput(View view) {
+        if (view instanceof EditText) return true;
+        if (view instanceof ViewGroup) {
+            ViewGroup group = (ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (hasTextInput(group.getChildAt(i))) return true;
+            }
+        }
+        return false;
+    }
+
+    /** One scrolling surface for short or keyboard-resized forms; never nest vertical scrolls. */
+    private static boolean useOuterScroll(
+            boolean tv,
+            boolean ownBodyScroll,
+            boolean hasTextInput,
+            int bodyBudget,
+            int minimumBody) {
+        return !ownBodyScroll && ((tv && hasTextInput) || bodyBudget < minimumBody);
+    }
+
     @Override
     public void show() {
+        final boolean tv = a.isTvDevice();
+        final boolean keyboardForm = tv && hasTextInput(spec.view);
         LinearLayout panel = a.vertical();
         panel.setTag("app-dialog");
         panel.setMinimumWidth(0);
-        int padH = a.dp(a.isTvDevice() ? 22 : 20);
-        int padTop = a.dp(a.isTvDevice() ? 20 : 20);
-        int padBottom = a.dp(16);
+        int padH = a.dp(spec.live ? 24 : a.isTvDevice() ? 22 : 20);
+        int padTop = a.dp(spec.live ? 24 : 20);
+        int padBottom = a.dp(spec.live ? 24 : 16);
         panel.setPadding(padH, padTop, padH, padBottom);
-        if (a.isTvDevice()) {
+        if (spec.live) {
+            panel.setBackground(TvLiveStyle.panel(a, TvLiveStyle.PANEL_RADIUS));
+        } else if (a.isTvDevice()) {
             int glassTier = TvGlassTier.currentTier(a);
             panel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(24), glassTier));
             if (glassTier == TvGlassTier.TIER_CINEMA
@@ -266,18 +351,21 @@ final class AppDialog extends TvRemoteDialog {
         } else {
             a.glass(panel, 28);
         }
+        int side = spec.live ? 0 : a.dp(6);
         TextView titleView = null;
         if (spec.title != null) {
             titleView = a.text(spec.title, a.isTvDevice() ? 22 : 20, MainActivity.WHITE);
+            titleView.setTag("dialog-title");
             titleView.setTypeface(null, Typeface.BOLD);
-            titleView.setPadding(a.dp(6), 0, a.dp(6), 0);
+            titleView.setPadding(side, 0, side, 0);
             panel.addView(titleView);
             a.gap(panel, 12);
         }
         LinearLayout content = a.vertical();
+        content.setTag("dialog-content");
         content.setClipChildren(false);
         content.setClipToPadding(false);
-        content.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4));
+        content.setPadding(side, a.dp(4), side, a.dp(4));
         TextView messageView = null;
         if (spec.message != null) {
             messageView = a.text(spec.message, 15, 0xffd0d0d5);
@@ -295,6 +383,11 @@ final class AppDialog extends TvRemoteDialog {
             content.addView(spec.view);
         }
         View selected = null;
+        int widestChoice = 0;
+        List<Button> simpleChoices =
+                tv && spec.view == null && spec.labels != null && spec.labels.length <= 8
+                        ? new ArrayList<>()
+                        : null;
         if (spec.labels != null)
             for (int i = 0; i < spec.labels.length; i++) {
                 final int index = i;
@@ -308,12 +401,22 @@ final class AppDialog extends TvRemoteDialog {
                                     if (spec.pick != null) spec.pick.onClick(this, index);
                                 });
                 item.setTextSize(15);
-                item.setSingleLine(!spec.wrapChoices);
-                item.setEllipsize(spec.wrapChoices ? null : android.text.TextUtils.TruncateAt.END);
-                if (spec.wrapChoices) item.setMaxLines(Integer.MAX_VALUE);
+                if (simpleChoices != null) {
+                    simpleChoices.add(item);
+                    int need = widestLine(item);
+                    widestChoice =
+                            need == Integer.MAX_VALUE
+                                    ? Integer.MAX_VALUE
+                                    : Math.max(widestChoice, need + a.dp(40));
+                }
+                boolean wraps = tv || spec.wrapChoices;
+                item.setSingleLine(!wraps);
+                item.setEllipsize(wraps ? null : android.text.TextUtils.TruncateAt.END);
+                if (wraps) item.setMaxLines(Integer.MAX_VALUE);
+                if (tv) item.setMinimumHeight(a.dp(44));
                 LinearLayout.LayoutParams lp =
-                        new LinearLayout.LayoutParams(-1, spec.wrapChoices ? -2 : a.dp(46));
-                lp.bottomMargin = a.dp(6);
+                        new LinearLayout.LayoutParams(-1, wraps ? -2 : a.dp(46));
+                lp.bottomMargin = a.dp(spec.live ? 8 : 6);
                 content.addView(item, lp);
                 if (checked || selected == null) selected = item;
             }
@@ -335,19 +438,9 @@ final class AppDialog extends TvRemoteDialog {
                 spec.maxWidthDp > 0
                         ? a.dp(spec.maxWidthDp)
                         : a.dp(spec.wide ? 840 : (spec.view == null ? 520 : 660));
-        DialogWindowBounds bounds =
-                computeDialogWindowBounds(
-                        visibleW, visibleH, maxWidthPx, marginH, defaultOuterMarginY, padH);
-        int width = bounds.width;
-        int innerWidth = bounds.innerWidth;
-        if (bounds.padH != padH) {
-            padH = bounds.padH;
-            panel.setPadding(padH, padTop, padH, padBottom);
-        }
-
         List<Button> orderedActions = new ArrayList<>();
         int maxActionNeedPx = 0;
-        for (int code : new int[] {-3, -2, -1})
+        for (int code : tv ? new int[] {-2, -3, -1} : new int[] {-3, -2, -1})
             if (spec.buttons.containsKey(code)) {
                 String lblText = spec.buttons.get(code);
                 Button button =
@@ -363,7 +456,10 @@ final class AppDialog extends TvRemoteDialog {
                 if (button.getId() == View.NO_ID) button.setId(View.generateViewId());
                 button.setMinWidth(0);
                 button.setMinimumWidth(0);
-                button.setTextSize(spec.buttons.size() >= 3 ? 13.5f : 14f);
+                button.setTextSize(
+                        tv
+                                ? (spec.buttons.size() >= 3 ? 14.5f : 15f)
+                                : (spec.buttons.size() >= 3 ? 13.5f : 14f));
                 button.setPadding(a.dp(12), a.dp(6), a.dp(12), a.dp(6));
                 int measuredNeed =
                         Math.round(button.getPaint().measureText(lblText == null ? "" : lblText))
@@ -372,50 +468,122 @@ final class AppDialog extends TvRemoteDialog {
                 actions.put(code, button);
                 orderedActions.add(button);
             }
-        final int footerInnerWidth = Math.max(1, innerWidth - a.dp(12));
+        int tvGap = a.dp(12);
+        int tvActionSlot = Math.max(a.dp(108), Math.min(a.dp(176), maxActionNeedPx));
+        int originalMaxWidthPx = maxWidthPx;
+        if (tv
+                && !spec.wide
+                && (spec.maxWidthDp <= 0 || spec.live)
+                && spec.view == null
+                && !spec.readingContent) {
+            maxWidthPx =
+                    preferredShortTvWidth(
+                            a,
+                            maxWidthPx,
+                            titleView,
+                            messageView,
+                            widestChoice,
+                            spec.labels == null ? 0 : spec.labels.length,
+                            orderedActions.size(),
+                            tvActionSlot,
+                            tvGap,
+                            2 * (padH + side));
+        }
+        DialogWindowBounds bounds =
+                computeDialogWindowBounds(
+                        visibleW, visibleH, maxWidthPx, marginH, defaultOuterMarginY, padH);
+        int width = bounds.width;
+        int innerWidth = bounds.innerWidth;
+        if (bounds.padH != padH) {
+            padH = bounds.padH;
+            panel.setPadding(padH, padTop, padH, padBottom);
+        }
+
+        if (simpleChoices != null && maxWidthPx < originalMaxWidthPx) {
+            // A short action menu must not turn "字幕" into a wall-to-wall button.
+            // Use the same comfortably focusable width for every measured simple option.
+            int optionWidth =
+                    Math.max(1, Math.min(innerWidth - 2 * side, Math.max(a.dp(144), widestChoice)));
+            for (Button option : simpleChoices) {
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) option.getLayoutParams();
+                lp.width = optionWidth;
+                lp.gravity = Gravity.CENTER_HORIZONTAL;
+                option.setLayoutParams(lp);
+            }
+        }
+        final int footerInnerWidth = Math.max(1, innerWidth - 2 * side);
         final int footerCols =
                 orderedActions.isEmpty()
                         ? 1
-                        : computeFooterColumns(
-                                footerInnerWidth, maxActionNeedPx, a.dp(8), orderedActions.size());
+                        : tv
+                                ? TvLiveGuideLayout.actionColumns(
+                                        footerInnerWidth,
+                                        tvActionSlot,
+                                        tvGap,
+                                        orderedActions.size())
+                                : computeFooterColumns(
+                                        footerInnerWidth,
+                                        maxActionNeedPx,
+                                        a.dp(8),
+                                        orderedActions.size());
         LinearLayout footer = a.vertical();
-        footer.setPadding(a.dp(6), 0, a.dp(6), 0);
+        footer.setTag("dialog-footer");
+        footer.setPadding(side, 0, side, 0);
         footer.setClipChildren(false);
         footer.setClipToPadding(false);
-        boolean wrapFooterLabels = footerCols == 1 && maxActionNeedPx > footerInnerWidth;
+        int tvSlotWidth = Math.max(1, Math.min(tvActionSlot, footerInnerWidth));
+        boolean wrapFooterLabels =
+                tv
+                        ? maxActionNeedPx > tvSlotWidth
+                        : footerCols == 1 && maxActionNeedPx > footerInnerWidth;
+        int tvLabelHeight = a.dp(44);
+        if (tv) {
+            for (Button button : orderedActions) {
+                button.setMinHeight(a.dp(44));
+                button.setMinimumHeight(a.dp(44));
+                button.setSingleLine(!wrapFooterLabels);
+                button.setEllipsize(null);
+                if (wrapFooterLabels) button.setMaxLines(Integer.MAX_VALUE);
+                // TextView measurement uses platform font scaling (including Android's nonlinear
+                // scaling) and script-specific line heights, not a fixed dp guess.
+                button.measure(
+                        View.MeasureSpec.makeMeasureSpec(tvSlotWidth, View.MeasureSpec.EXACTLY),
+                        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+                tvLabelHeight = Math.max(tvLabelHeight, button.getMeasuredHeight());
+            }
+        }
         if (!orderedActions.isEmpty()) {
             LinearLayout fRow = null;
-            final boolean compactRightAligned =
-                    footerCols >= orderedActions.size()
-                            && orderedActions.size() <= 2
-                            && a.isTvDevice()
-                            && maxActionNeedPx * orderedActions.size() + a.dp(16)
-                                    <= footerInnerWidth;
             for (int i = 0; i < orderedActions.size(); i++) {
                 Button button = orderedActions.get(i);
-                button.setSingleLine(!wrapFooterLabels);
-                button.setMaxLines(wrapFooterLabels ? 2 : 1);
-                button.setEllipsize(
-                        wrapFooterLabels ? android.text.TextUtils.TruncateAt.END : null);
+                if (!tv) {
+                    button.setSingleLine(!wrapFooterLabels);
+                    button.setMaxLines(wrapFooterLabels ? 2 : 1);
+                    button.setEllipsize(
+                            wrapFooterLabels ? android.text.TextUtils.TruncateAt.END : null);
+                }
                 int col = i % footerCols;
                 boolean lastInRow = (col == footerCols - 1) || (i == orderedActions.size() - 1);
                 if (col == 0) {
                     fRow = a.row();
                     fRow.setGravity(
-                            footerCols >= orderedActions.size() && orderedActions.size() <= 2
-                                    ? (Gravity.RIGHT | Gravity.CENTER_VERTICAL)
-                                    : Gravity.CENTER_VERTICAL);
+                            tv
+                                    ? Gravity.CENTER
+                                    : footerCols >= orderedActions.size()
+                                                    && orderedActions.size() <= 2
+                                            ? (Gravity.RIGHT | Gravity.CENTER_VERTICAL)
+                                            : Gravity.CENTER_VERTICAL);
                     fRow.setClipChildren(false);
                     fRow.setClipToPadding(false);
                     footer.addView(fRow, new LinearLayout.LayoutParams(-1, -2));
                 }
-                if (compactRightAligned) {
-                    int minBtnW = orderedActions.size() == 1 ? a.dp(120) : a.dp(92);
+                if (tv) {
+                    // Never strand a third action below a pair: all fit or stack.
+                    fRow.setBaselineAligned(false);
                     LinearLayout.LayoutParams lp =
-                            new LinearLayout.LayoutParams(
-                                    Math.max(minBtnW, maxActionNeedPx),
-                                    wrapFooterLabels ? -2 : a.dp(42));
-                    lp.setMargins(col == 0 ? 0 : a.dp(8), a.dp(4), 0, a.dp(4));
+                            new LinearLayout.LayoutParams(tvSlotWidth, tvLabelHeight);
+                    lp.leftMargin = col == 0 ? 0 : tvGap;
+                    lp.topMargin = i >= footerCols ? a.dp(12) : 0;
                     fRow.addView(button, lp);
                 } else {
                     LinearLayout.LayoutParams lp =
@@ -446,12 +614,13 @@ final class AppDialog extends TvRemoteDialog {
                 computeMaxContentHeight(
                         visibleH, chromeHeight, outerMarginY, Math.min(a.dp(96), dialogMaxH / 2));
         boolean needOuterScroll =
-                !spec.disableContentScroll
-                        && maxHeight < Math.min(a.dp(80), Math.max(1, dialogMaxH / 2));
-        final int bodyCapH =
-                needOuterScroll
-                        ? Math.max(1, Math.min(dialogMaxH, Math.max(a.dp(48), dialogMaxH / 2)))
-                        : maxHeight;
+                useOuterScroll(
+                        tv,
+                        spec.disableContentScroll,
+                        keyboardForm,
+                        maxHeight,
+                        Math.min(a.dp(80), Math.max(1, dialogMaxH / 2)));
+        final int bodyCapH = maxHeight;
 
         styleContentSubtree(content);
 
@@ -463,7 +632,9 @@ final class AppDialog extends TvRemoteDialog {
             messageView.setFocusable(true);
             messageView.setFocusableInTouchMode(a.isTvDevice());
         }
-        if (spec.disableContentScroll) {
+        if (needOuterScroll) {
+            panel.addView(content, new LinearLayout.LayoutParams(-1, -2));
+        } else if (spec.disableContentScroll) {
             panel.setClipChildren(false);
             panel.setClipToPadding(false);
             panel.addView(
@@ -517,10 +688,36 @@ final class AppDialog extends TvRemoteDialog {
         }
         for (Button button : actions.values()) style(button);
         if (needOuterScroll) {
-            ScrollView outer = new TvScrollView(a);
+            TvScrollView outer = new TvScrollView(a);
+            outer.setTag("dialog-outer-viewport");
             outer.setVerticalScrollBarEnabled(false);
-            outer.addView(panel, new ScrollView.LayoutParams(width, -2));
-            setContentView(outer, new ViewGroup.LayoutParams(width, dialogMaxH));
+            if (contentScrollable
+                    && spec.labels == null
+                    && (spec.view == null || spec.readingContent)) {
+                outer.readingMode = true;
+                if (spec.readingContent && !orderedActions.isEmpty())
+                    outer.readingFooter = orderedActions.get(0);
+            }
+            outer.addView(panel, new ScrollView.LayoutParams(-1, -2));
+            // Constrain the scroll window without demanding a fixed height after the IME opens.
+            FrameLayout viewport =
+                    new FrameLayout(a) {
+                        @Override
+                        protected void onMeasure(int widthSpec, int heightSpec) {
+                            int mode = View.MeasureSpec.getMode(heightSpec);
+                            int available = View.MeasureSpec.getSize(heightSpec);
+                            int capped =
+                                    mode == View.MeasureSpec.UNSPECIFIED
+                                            ? dialogMaxH
+                                            : Math.min(available, dialogMaxH);
+                            super.onMeasure(
+                                    widthSpec,
+                                    View.MeasureSpec.makeMeasureSpec(
+                                            capped, View.MeasureSpec.AT_MOST));
+                        }
+                    };
+            viewport.addView(outer, new FrameLayout.LayoutParams(-1, -2));
+            setContentView(viewport);
         } else {
             setContentView(panel);
         }
@@ -534,16 +731,20 @@ final class AppDialog extends TvRemoteDialog {
         Window w = getWindow();
         w.setBackgroundDrawableResource(android.R.color.transparent);
         w.getDecorView().setMinimumWidth(0);
-        w.setLayout(width, needOuterScroll ? dialogMaxH : -2);
+        w.setLayout(width, -2);
         w.setGravity(Gravity.CENTER);
-        TvGlassTier.frostWindow(a, w);
+        if (!spec.live) TvGlassTier.frostWindow(a, w);
         w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
         WindowManager.LayoutParams attrs = w.getAttributes();
         attrs.dimAmount = a.isTvDevice() ? .5f : .62f;
         w.setAttributes(attrs);
         if (a.isTvDevice()) {
             w.getDecorView().setSystemUiVisibility(5894);
-            w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+            w.setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
+                            | (keyboardForm
+                                    ? WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                                    : 0));
             ArrayList<View> focusableContent = new ArrayList<>();
             content.addFocusables(focusableContent, View.FOCUS_FORWARD);
             boolean hasFocusableContent = !focusableContent.isEmpty();
@@ -607,7 +808,12 @@ final class AppDialog extends TvRemoteDialog {
                     WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
                             | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN);
         }
-        if (!a.reduced) {
+        if (spec.live) {
+            if (!FocusMotion.isReducedMotion(a)) {
+                panel.setAlpha(0f);
+                panel.animate().alpha(1f).setDuration(TvLiveStyle.DRAWER_ENTER_MS).start();
+            }
+        } else if (!a.reduced) {
             panel.setAlpha(0.02f);
             panel.setScaleX(a.isTvDevice() ? .975f : .96f);
             panel.setScaleY(a.isTvDevice() ? .975f : .96f);
@@ -639,6 +845,7 @@ final class AppDialog extends TvRemoteDialog {
 
     static final class Builder {
         final MainActivity a;
+        boolean live;
         boolean wrapChoices;
         boolean wide;
         int maxWidthDp;
@@ -658,6 +865,14 @@ final class AppDialog extends TvRemoteDialog {
             a = activity;
         }
 
+        Builder live() {
+            if (a.isTvDevice()) {
+                live = true;
+                maxWidthDp = 480;
+            }
+            return this;
+        }
+
         Builder setTitle(String value) {
             title = value;
             return this;
@@ -674,7 +889,7 @@ final class AppDialog extends TvRemoteDialog {
             return this;
         }
 
-        Builder setReadingView(TextView value) {
+        Builder setReadingView(View value) {
             view = value;
             readingContent = true;
             return this;

@@ -2379,7 +2379,7 @@ final class SourceController {
 
     static void showUdpxyDialog(MainActivity a) {
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
+        if (!a.isTvDevice()) panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
                         "填写路由器或 NAS 上的 udpxy / rtp2httpd 单播代理根地址后，列表中 rtp:// 与 udp:// 运营商高清组播源将自动转为"
@@ -2404,7 +2404,7 @@ final class SourceController {
         panel.addView(
                 TvQrInputHelper.wrap(a, input, "组播网关地址"), new LinearLayout.LayoutParams(-1, -2));
         AppDialog.Builder builder =
-                new AppDialog.Builder(a)
+                new AppDialog.Builder(a).live()
                         .setTitle("组播转单播网关 (udpxy)")
                         .setView(panel)
                         .setNegativeButton("取消", null)
@@ -2422,11 +2422,11 @@ final class SourceController {
                                         a.toast(
                                                 norm.isEmpty()
                                                         ? "已关闭 udpxy 组播重写"
-                                                        : "已保存组播网关：" + norm);
+                                                        : "已保存组播网关");
                                         if (!a.isTvDevice()) MobileShell.show(a);
                                         else a.refresh();
                                     } catch (Exception ex) {
-                                        a.toast(a.message(ex));
+                                        a.toast(a.isTvDevice() ? "地址无效，请检查后重试" : a.message(ex));
                                     }
                                 });
         if (!current.isEmpty()) {
@@ -2445,7 +2445,7 @@ final class SourceController {
 
     static void showEpgDialog(MainActivity a) {
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
+        if (!a.isTvDevice()) panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
                         "填写自定义 XMLTV 节目单地址（支持 .xml 与 .xml.gz，留空则自动读取 M3U 头部声明的 x-tvg-url）：",
@@ -2469,7 +2469,7 @@ final class SourceController {
         panel.addView(
                 TvQrInputHelper.wrap(a, input, "EPG 节目单地址"), new LinearLayout.LayoutParams(-1, -2));
         AppDialog.Builder builder =
-                new AppDialog.Builder(a)
+                new AppDialog.Builder(a).live()
                         .setTitle("自定义 XMLTV 节目单 (EPG)")
                         .setView(panel)
                         .setNegativeButton("取消", null)
@@ -2494,7 +2494,7 @@ final class SourceController {
                                             LiveController.clearCatalogCache();
                                             a.toast("已保存 EPG 节目单地址");
                                         } catch (Exception ex) {
-                                            a.toast(a.message(ex));
+                                            a.toast(a.isTvDevice() ? "地址无效，请检查后重试" : a.message(ex));
                                             return;
                                         }
                                     }
@@ -2534,7 +2534,7 @@ final class SourceController {
 
     static void showLiveImportDialog(MainActivity a) {
         LinearLayout panel = a.vertical();
-        panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
+        if (!a.isTvDevice()) panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
 
         java.util.List<LiveQualityPolicy.CustomLiveSource> savedList =
                 LiveQualityPolicy.parseCustomSources(
@@ -2557,7 +2557,7 @@ final class SourceController {
                     new StringBuilder("已添加自定义源（").append(savedList.size()).append("）：");
             for (int i = 0; i < Math.min(3, savedList.size()); i++) {
                 if (i > 0) summary.append(" · ");
-                summary.append(savedList.get(i).name);
+                summary.append(TvLiveGuideLayout.safeName(savedList.get(i).name, "自定义源 " + (i + 1)));
             }
             if (savedList.size() > 3) summary.append(" …");
             panel.addView(a.text(summary.toString(), 12, 0xff60a5fa));
@@ -2623,7 +2623,7 @@ final class SourceController {
         panel.addView(
                 liveDialogAction(
                         a,
-                        "📂 选择本地直播源文件 (TXT / M3U / JSON)",
+                        "选择本地直播源文件",
                         false,
                         () -> {
                             if (holder[0] != null) holder[0].dismiss();
@@ -2636,7 +2636,7 @@ final class SourceController {
         panel.addView(
                 liveDialogAction(
                         a,
-                        udpxyCur.isEmpty() ? "🌐 配置路由器 udpxy 组播转单播网关" : "🌐 udpxy 网关：" + udpxyCur,
+                        udpxyCur.isEmpty() ? "配置组播网关" : "组播网关 · 已配置",
                         false,
                         () -> {
                             if (holder[0] != null) holder[0].dismiss();
@@ -2646,77 +2646,18 @@ final class SourceController {
         a.gap(panel, 8);
 
         if (a.config != null) {
-            try {
-                List<LiveCatalog.Source> embedded =
-                        LiveCatalog.sources(a.config.raw, a.configOrigin);
-                if (!embedded.isEmpty())
-                    panel.addView(
-                            liveDialogAction(
-                                    a,
-                                    "管理订阅自带直播源",
-                                    false,
-                                    () -> {
-                                        LinearLayout feedList = a.vertical();
-                                        for (LiveCatalog.Source feed : embedded) {
-                                            String id = LiveController.liveFeedId(feed);
-                                            android.widget.Button choice =
-                                                    a.navButton("", "feed-" + id, () -> {});
-                                            Runnable label =
-                                                    () ->
-                                                            choice.setText(
-                                                                    (a.prefs
-                                                                                            .getStringSet(
-                                                                                                    Prefs
-                                                                                                            .TV_DISABLED_LIVE_FEEDS,
-                                                                                                    java
-                                                                                                            .util
-                                                                                                            .Collections
-                                                                                                            .emptySet())
-                                                                                            .contains(
-                                                                                                    id)
-                                                                                    ? "已停用 · "
-                                                                                    : "已启用 · ")
-                                                                            + feed.owner
-                                                                            + " · "
-                                                                            + feed.name);
-                                            label.run();
-                                            choice.setOnClickListener(
-                                                    v -> {
-                                                        java.util.Set<String> disabled =
-                                                                new java.util.HashSet<>(
-                                                                        a.prefs.getStringSet(
-                                                                                Prefs
-                                                                                        .TV_DISABLED_LIVE_FEEDS,
-                                                                                java.util
-                                                                                        .Collections
-                                                                                        .emptySet()));
-                                                        if (!disabled.remove(id)) disabled.add(id);
-                                                        a.prefs
-                                                                .edit()
-                                                                .putStringSet(
-                                                                        Prefs
-                                                                                .TV_DISABLED_LIVE_FEEDS,
-                                                                        disabled)
-                                                                .apply();
-                                                        LiveController.invalidateFeedCache();
-                                                        label.run();
-                                                    });
-                                            feedList.addView(choice);
-                                        }
-                                        new AppDialog.Builder(a)
-                                                .setTitle("订阅自带直播源")
-                                                .setView(feedList)
-                                                .setPositiveButton("完成", null)
-                                                .show();
-                                    }));
-            } catch (Exception ignored) {
-            }
+            panel.addView(liveDialogAction(a, "订阅自带直播源 · 启用或停用", false, () ->
+                    TvLiveSourceManager.showSubscriptions(a, () -> {
+                        if (holder[0] != null) holder[0].dismiss();
+                        a.refresh();
+                    })), new LinearLayout.LayoutParams(-1, -2));
+            a.gap(panel, 8);
         }
         String epgCur = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
         panel.addView(
                 liveDialogAction(
                         a,
-                        epgCur.isEmpty() ? "📅 配置自定义 XMLTV 节目单 (EPG)" : "📅 自定义 EPG：已配置",
+                        epgCur.isEmpty() ? "配置 XMLTV 节目单" : "节目单 · 已配置",
                         false,
                         () -> {
                             if (holder[0] != null) holder[0].dismiss();
@@ -2725,7 +2666,7 @@ final class SourceController {
                 new LinearLayout.LayoutParams(-1, -2));
 
         AppDialog.Builder builder =
-                new AppDialog.Builder(a)
+                new AppDialog.Builder(a).live()
                         .setTitle("导入或管理直播源")
                         .setView(panel)
                         .setNegativeButton("取消", null)
@@ -2741,7 +2682,7 @@ final class SourceController {
                                 });
         if (!savedList.isEmpty()) {
             builder.setNeutralButton(
-                    "管理/移除 (" + savedList.size() + ")",
+                    "管理 (" + savedList.size() + ")",
                     (d, w) -> showManageCustomLiveSourcesDialog(a, savedList));
         }
         holder[0] = builder.create();
@@ -2750,12 +2691,16 @@ final class SourceController {
 
     private static void showManageCustomLiveSourcesDialog(
             MainActivity a, java.util.List<LiveQualityPolicy.CustomLiveSource> savedList) {
+        if (a.isTvDevice()) {
+            TvLiveSourceManager.show(a, savedList);
+            return;
+        }
         String[] labels = new String[savedList.size() + 1];
         for (int i = 0; i < savedList.size(); i++) {
             labels[i] = "移除 · " + savedList.get(i).name;
         }
         labels[savedList.size()] = "清空全部自定义直播源";
-        new AppDialog.Builder(a)
+        new AppDialog.Builder(a).live()
                 .setTitle("管理已添加的直播源")
                 .setItems(
                         labels,
@@ -2974,7 +2919,7 @@ final class SourceController {
                                     else a.refresh();
                                 });
                     } catch (Exception e) {
-                        a.ui.post(() -> a.toast("直播源导入失败：" + a.message(e)));
+                        a.ui.post(() -> a.toast(a.isTvDevice() ? "直播源导入失败，请检查地址或文件格式" : "直播源导入失败：" + a.message(e)));
                     }
                 });
     }

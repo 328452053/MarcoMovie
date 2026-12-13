@@ -1613,10 +1613,11 @@ final class HomeDock {
      * borderless translucent highlight on the active slot when unfocused and a soft-glow
      * white-jade capsule when focused—without touching {@link GlassSelection}.
      */
-    private static final class DockLens {
+    static final class DockLens {
         final MainActivity a;
         final ViewGroup owner;
         final float cornerDp;
+        final boolean animateFocus;
         final MotionSpring left, top, right, bottom;
         final RectF drawing = new RectF();
         final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -1625,6 +1626,11 @@ final class HomeDock {
         boolean positioned;
 
         DockLens(MainActivity activity, ViewGroup parent, float cornerDp) {
+            this(activity, parent, cornerDp, true);
+        }
+
+        DockLens(MainActivity activity, ViewGroup parent, float cornerDp, boolean animateFocus) {
+            this.animateFocus = animateFocus;
             this.a = activity;
             this.owner = parent;
             this.cornerDp = cornerDp;
@@ -1668,7 +1674,7 @@ final class HomeDock {
             float t = target.getTop() + inset;
             float r = target.getRight() - inset;
             float b = target.getBottom() - inset;
-            if (!positioned || a.reduced || !owner.isAttachedToWindow()) {
+            if (!positioned || !animateFocus || a.reduced || !owner.isAttachedToWindow()) {
                 stop();
                 left.snap(l);
                 top.snap(t);

@@ -1,6 +1,10 @@
 // Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 package com.pilipala.marcomovie;
 
+import android.view.KeyEvent;
+import com.pilipala.marcomovie.TvSetupGuide.WelcomeKeys;
+import com.pilipala.marcomovie.TvSetupGuide.WelcomeKeys.Decision;
+
 import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -16,6 +20,62 @@ public final class OnboardingStateChecks {
             throw new AssertionError("FAILED: " + message);
         }
         passed++;
+    }
+
+    private static void verifyWelcomeRemoteKeys() {
+        int remote = 7;
+        long click = 1_100L;
+        int[] appKeys = {
+            KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER,
+            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_MENU,
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.KEYCODE_7
+        };
+        for (int key : appKeys) {
+            WelcomeKeys gate = new WelcomeKeys();
+            check(gate.dispatch(true, key, KeyEvent.ACTION_UP, 0, remote, click - 1)
+                          == Decision.CONSUME,
+                    "A stray release does not start the guide: " + key);
+            check(gate.dispatch(true, key, KeyEvent.ACTION_DOWN, 1, remote, click - 1)
+                          == Decision.CONSUME,
+                    "A key already held coming into the app does not start the guide: " + key);
+            check(gate.dispatch(true, key, KeyEvent.ACTION_DOWN, 0, remote, click)
+                          == Decision.OPEN_GUIDE,
+                    "Fresh app-delivered key starts at page one: " + key);
+            check(gate.dispatch(false, key, KeyEvent.ACTION_DOWN, 1, remote, click)
+                          == Decision.CONSUME,
+                    "Held welcome key does not pause, page, back out or skip: " + key);
+            check(gate.dispatch(false, key, KeyEvent.ACTION_UP, 0, remote, click)
+                          == Decision.CONSUME,
+                    "Welcome-key release does not reach guide or quick exit: " + key);
+            check(gate.dispatch(false, key, KeyEvent.ACTION_DOWN, 0, remote, click + 1)
+                          == Decision.PASS,
+                    "Fresh press works normally in guide: " + key);
+        }
+        int[] osKeys = {
+            KeyEvent.KEYCODE_HOME, KeyEvent.KEYCODE_POWER, KeyEvent.KEYCODE_TV_POWER,
+            KeyEvent.KEYCODE_VOLUME_DOWN, KeyEvent.KEYCODE_VOLUME_UP,
+            KeyEvent.KEYCODE_VOLUME_MUTE, KeyEvent.KEYCODE_WAKEUP, KeyEvent.KEYCODE_MUTE,
+            KeyEvent.KEYCODE_ASSIST, KeyEvent.KEYCODE_VOICE_ASSIST, KeyEvent.KEYCODE_APP_SWITCH,
+            KeyEvent.KEYCODE_TV_INPUT, KeyEvent.KEYCODE_TV_INPUT_HDMI_1
+        };
+        WelcomeKeys gate = new WelcomeKeys();
+        for (int key : osKeys) {
+            check(gate.dispatch(true, key, KeyEvent.ACTION_DOWN, 0, remote, click) == Decision.PASS,
+                    "System controls pass, including during welcome: " + key);
+            check(gate.dispatch(true, key, KeyEvent.ACTION_UP, 0, remote, click) == Decision.PASS,
+                    "Release of a system control passes: " + key);
+        }
+        check(gate.dispatch(true, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_DOWN, 0,
+                            remote, click) == Decision.OPEN_GUIDE, "OK opens the first slide");
+        check(gate.dispatch(false, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_UP, 0,
+                            remote + 1, click) == Decision.PASS, "Another remote is not swallowed");
+        check(gate.dispatch(false, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_DOWN, 0,
+                            remote, click + 1) == Decision.PASS, "A new press has a different downTime");
+        check(gate.dispatch(false, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_UP, 0,
+                            remote, click) == Decision.CONSUME, "Original release remains isolated");
+        check(gate.dispatch(false, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.ACTION_UP, 0,
+                            remote, click) == Decision.PASS, "Released press no longer armed");
     }
 
     public static void main(String[] args) throws Exception {
@@ -48,6 +108,129 @@ public final class OnboardingStateChecks {
                 store.getInt(OnboardingScreen.KEY_ONBOARDING_DONE_VERSION, 0)
                         == OnboardingScreen.CURRENT_VERSION,
                 "Stored onboarding_done_version == 1");
+
+        OnboardingScreen.MemoryStore tvStore = new OnboardingScreen.MemoryStore();
+        OnboardingScreen.Controller tv =
+                new OnboardingScreen.Controller(tvStore, OnboardingScreen.TV_SETUP_STEP_COUNT);
+        check(
+                OnboardingScreen.TV_SETUP_STEP_COUNT == 5,
+                "TV guide has five read-only walkthrough pages");
+        check(tv.isFirstAct() && !tv.isLastAct(), "TV starts with subscription import");
+        TvSetupGuide.Page[] sequence = {
+            TvSetupGuide.Page.SUBSCRIPTION,
+            TvSetupGuide.Page.EMBY,
+            TvSetupGuide.Page.LIVE,
+            TvSetupGuide.Page.NETDISK,
+            TvSetupGuide.Page.WEBDAV
+        };
+        for (int i = 0; i < sequence.length; i++) {
+            TvSetupGuide.Page page = TvSetupGuide.page(i);
+            check(page == sequence[i], "Carousel route identity " + i);
+            check(
+                    page.title(true).length() > 0 && page.title(false).length() > 0,
+                    "Bilingual title " + i);
+            check(page.stepCount() == 3, "Each guide has three short instructions " + i);
+            for (int j = 0; j < page.stepCount(); j++) {
+                check(
+                        page.stepText(true, j).length() > 0 && page.stepText(false, j).length() > 0,
+                        "Bilingual walkthrough step " + j);
+                check(!page.stepText(true, j).contains("://"), "No live payload " + j);
+            }
+            check(
+                    page.summary(true).length() > 0 && page.summary(false).length() > 0,
+                    "Bilingual explanation " + i);
+            check(
+                    !page.summary(true).contains("://"),
+                    "No sample URLs or automatic endpoints " + i);
+            if (i < sequence.length - 1) check(tv.nextAct(), "Step forward " + i);
+        }
+        check(tv.isLastAct() && !tv.nextAct(), "Legacy linear act progression ends at WebDAV");
+        check(!tv.handleBack() && tv.getCurrentAct() == 3, "Back returns to previous TV chapter");
+        check(TvSetupGuide.nextManual(0, -1) == 4, "Left wraps from subscriptions to WebDAV");
+        check(TvSetupGuide.nextManual(4, 1) == 0, "Right wraps back to subscriptions");
+        check(TvSetupGuide.nextManual(2, 0) == 2, "No direction leaves the active page");
+        verifyWelcomeRemoteKeys();
+        check(
+                TvSetupGuide.IDLE_ADVANCE_MS * TvSetupGuide.COUNT == 9_200L,
+                "One complete guide loop is 9.2 seconds");
+        check(TvSetupGuide.demoStep(-1L, 3) == 0, "Demo never indexes below its first step");
+        check(TvSetupGuide.demoStep(449L, 3) == 0, "First illustrated focus");
+        check(TvSetupGuide.demoStep(450L, 3) == 1, "Second illustrated focus");
+        check(TvSetupGuide.demoStep(900L, 3) == 2, "Third illustrated focus");
+        check(TvSetupGuide.demoStep(1350L, 3) == 2, "Demo rests on final focus");
+        check(!TvSetupGuide.canAdvance(-1, false, false, false, true), "Welcome is separate");
+        check(TvSetupGuide.nextManual(4, 1) == 0, "Auto and manual wrap to subscription only");
+        for (int i = 0; i < 5; i++) {
+            check(
+                    TvSetupGuide.canAdvance(i, false, false, false, true),
+                    "Idle playback includes the last-to-first edge");
+            check(
+                    !TvSetupGuide.canAdvance(i, true, false, false, true),
+                    "Remote interaction permanently pauses this session");
+            check(
+                    !TvSetupGuide.canAdvance(i, false, true, false, true),
+                    "Reduce Motion also disables the carousel timer");
+            check(
+                    !TvSetupGuide.canAdvance(i, false, false, true, true),
+                    "Accessibility users browse manually");
+            check(
+                    !TvSetupGuide.canAdvance(i, false, false, false, false),
+                    "No timer while hidden or unfocused");
+            OnboardingScreen.MemoryStore each = new OnboardingScreen.MemoryStore();
+            OnboardingScreen.Controller direct =
+                    new OnboardingScreen.Controller(each, OnboardingScreen.TV_SETUP_STEP_COUNT);
+            direct.goToAct(i);
+            direct.complete(true);
+            check(
+                    direct.isFinished()
+                            && direct.isSkipped()
+                            && !OnboardingScreen.Controller.shouldShowOnLaunch(each),
+                    "Every chapter can skip once and persist");
+        }
+        tv.goToAct(0);
+        check(tv.handleBack() && tv.isSkipped(), "TV Back from first chapter dismisses");
+        check(!OnboardingScreen.Controller.shouldShowOnLaunch(tvStore), "TV skip persists");
+        OnboardingScreen.Controller.resetForReplay(tvStore);
+        check(
+                OnboardingScreen.Controller.shouldShowOnLaunch(tvStore),
+                "TV explicit replay still works");
+        tv = new OnboardingScreen.Controller(tvStore, OnboardingScreen.TV_SETUP_STEP_COUNT);
+        tv.complete(false);
+        check(tv.isFinished() && !tv.isSkipped(), "TV explicit completion persists");
+        check(
+                !OnboardingScreen.Controller.shouldShowOnLaunch(tvStore),
+                "Legacy done version remains valid; no surprise upgrade onboarding");
+
+        OnboardingScreen.MemoryStore freshStore = new OnboardingScreen.MemoryStore();
+        OnboardingScreen.Controller firstTv =
+                new OnboardingScreen.Controller(freshStore, OnboardingScreen.TV_SETUP_STEP_COUNT);
+        check(OnboardingScreen.Controller.isFreshInstallation(42L, 42L), "Fresh package evidence");
+        check(!OnboardingScreen.Controller.isFreshInstallation(42L, 56L), "Existing app update");
+        check(
+                !OnboardingScreen.Controller.isFreshInstallation(0L, 0L),
+                "Missing data never triggers welcome");
+        check(firstTv.needsTvWelcome(true, false), "Fresh and unpainted shows welcome");
+        check(
+                firstTv.needsTvWelcome(true, false),
+                "Checking before first draw does not consume welcome");
+        check(!firstTv.needsTvWelcome(true, true), "Manual replay starts at guide without welcome");
+        check(
+                !firstTv.needsTvWelcome(false, false),
+                "Upgrades won't get welcome even without the new flag");
+        firstTv.markTvWelcomePainted();
+        check(!firstTv.needsTvWelcome(true, false), "Rendering once consumes only welcome");
+        check(
+                OnboardingScreen.Controller.shouldShowOnLaunch(freshStore),
+                "Welcome paint does not complete the guide");
+        OnboardingScreen.Controller.resetForReplay(freshStore);
+        check(!firstTv.needsTvWelcome(true, false), "Replay reset never alters painted marker");
+        OnboardingScreen.MemoryStore doneBeforeWelcome = new OnboardingScreen.MemoryStore();
+        OnboardingScreen.Controller.markCompleted(doneBeforeWelcome);
+        check(
+                !new OnboardingScreen.Controller(
+                                doneBeforeWelcome, OnboardingScreen.TV_SETUP_STEP_COUNT)
+                        .needsTvWelcome(true, false),
+                "Legacy completed version skips new welcome");
 
         // 3. Personalization constraints & Act 4 HUD demo cycle
         ctrl.goToAct(4);

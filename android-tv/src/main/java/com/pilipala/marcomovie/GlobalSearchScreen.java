@@ -27,8 +27,7 @@ import org.json.*;
 import java.util.*;
 
 /**
- * Dedicated global search page with the two-column TV layout and a local
- * remote-control keyboard.
+ * Dedicated global search page with the two-column TV layout and a local remote-control keyboard.
  */
 public final class GlobalSearchScreen implements AutoCloseable {
     // Apple TV dark static palette (zero runtime blur, sculpted glass hairlines for 3m viewing)
@@ -66,6 +65,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     long lastInputClickMs;
+    private int imeShowGeneration;
     boolean resultPrivateMode;
     TvSearchContext pageContext;
     boolean contextDiscarded;
@@ -1044,7 +1044,14 @@ public final class GlobalSearchScreen implements AutoCloseable {
         hintPillBg.setCornerRadius(a.dp(11));
         tvTopHint.setBackground(hintPillBg);
         topBar.addView(tvTopHint, new LinearLayout.LayoutParams(-2, -2));
-        int topBarH = a.dp(compactHeader ? 30 : 32);
+        // Derive the header height from the actual Android font metrics, including nonlinear
+        // system text scaling. Compact mode trims the gaps, not the title's glyphs.
+        topBar.measure(
+                View.MeasureSpec.makeMeasureSpec(
+                        Math.max(1, a.windowWidth() - a.dp(2 * outerHPadDp)),
+                        View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED));
+        int topBarH = Math.max(a.dp(compactHeader ? 30 : 32), topBar.getMeasuredHeight());
         int topBarGap = a.dp(compactHeader ? 4 : 6);
         LinearLayout.LayoutParams topBarLp = new LinearLayout.LayoutParams(-1, topBarH);
         topBarLp.bottomMargin = topBarGap;
@@ -1860,15 +1867,30 @@ public final class GlobalSearchScreen implements AutoCloseable {
         EditText field =
                 new EditText(a, null, 0) {
                     @Override
+                    public boolean onCheckIsTextEditor() {
+                        // Some TV firmware opens the IME whenever focus lands on an editor,
+                        // even with showSoftInputOnFocus disabled. Focus is for the D-pad first.
+                        return imeActive
+                                && input == this
+                                && current()
+                                && super.onCheckIsTextEditor();
+                    }
+
+                    @Override
                     public android.view.inputmethod.InputConnection onCreateInputConnection(
                             android.view.inputmethod.EditorInfo info) {
+                        if (!imeActive || input != this || !current()) return null;
                         android.view.inputmethod.InputConnection base =
                                 super.onCreateInputConnection(info);
                         if (base == null) return null;
                         final EditText owner = this;
+                        final int connectionGeneration = imeShowGeneration;
                         return new android.view.inputmethod.InputConnectionWrapper(base, false) {
                             private boolean edit(ImeEdit change) {
-                                if (!current() || !imeActive || input != owner) return false;
+                                if (!current()
+                                        || !imeActive
+                                        || input != owner
+                                        || connectionGeneration != imeShowGeneration) return false;
                                 imeConnectionDepth++;
                                 try {
                                     return change.run();
@@ -2013,7 +2035,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         field.setOnFocusChangeListener(
                 (v, f) -> {
-                    if (f) lastLeftFocusTag = "primary";
+                    if (f) {
+                        lastLeftFocusTag = "primary";
+                    } else {
+                        // A press on a previous focus epoch must not pair with the next press.
+                        lastInputClickMs = 0L;
+                        if (pendingInputClick != null) {
+                            a.ui.removeCallbacks(pendingInputClick);
+                            pendingInputClick = null;
+                        }
+                    }
                     if (!f && imeActive) {
                         finishSystemIme(false);
                         field.setCursorVisible(false);
@@ -3355,8 +3386,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     void openSystemIme() {
-        if (!current() || input == null || keyboard == null) return;
+        if (!current() || input == null || keyboard == null || imeActive) return;
+        final EditText target = input;
+        if (!target.hasWindowFocus() || (!target.hasFocus() && !target.requestFocus())) return;
         imeActive = true;
+        final int generation = ++imeShowGeneration;
         imeDraft.open(keyboard);
         syncingInput = true;
         String currentText = imeDraft.text == null ? "" : imeDraft.text;
@@ -3380,27 +3414,40 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
         }
         syncingInput = false;
-        input.setShowSoftInputOnFocus(true);
-        input.setCursorVisible(true);
-        input.requestFocus();
-        try {
-            a.getWindow()
-                    .setSoftInputMode(
-                            WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE
-                                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
-        } catch (Exception ignored) {
-        }
+        target.setCursorVisible(true);
         android.view.inputmethod.InputMethodManager imm =
                 (android.view.inputmethod.InputMethodManager)
                         a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
-        if (imm != null) {
-            if (!imm.showSoftInput(
-                    input, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)) {
-                imm.showSoftInput(input, android.view.inputmethod.InputMethodManager.SHOW_FORCED);
-            }
+        if (imm == null) {
+            fallBackToSearchKeyboard();
+            return;
         }
-        if (composition != null) composition.setText("已调出电视输入法 · 可直接输入中文或拼音");
+        // Refresh Android's cached editor connection only after explicit activation.
+        // Never make the window's default state visible or force the keyboard globally.
+        imm.restartInput(target);
+        if (!imm.showSoftInput(target, 0)) {
+            a.ui.postDelayed(
+                    () -> {
+                        if (!current()
+                                || !imeActive
+                                || generation != imeShowGeneration
+                                || input != target
+                                || !target.hasFocus()
+                                || !target.hasWindowFocus()) return;
+                        if (!imm.showSoftInput(target, 0)) fallBackToSearchKeyboard();
+                    },
+                    120);
+        }
+        if (composition != null) composition.setText("电视输入法 · 可直接输入中文或拼音");
         syncTvPinyinBarVisibility();
+    }
+
+    private void fallBackToSearchKeyboard() {
+        finishSystemIme(false);
+        hideSystemIme();
+        View first = a.root.findViewWithTag("search-key:a");
+        if (first != null) first.requestFocus();
+        a.toast("系统输入法未打开，可用页面键盘输入");
     }
 
     void suspendForIme() {
@@ -3455,12 +3502,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     void hideSystemIme() {
+        ++imeShowGeneration; // Invalidate a retry from a previous activation or page.
         if (input == null) return;
+        input.setCursorVisible(false);
         try {
             android.view.inputmethod.InputMethodManager imm =
                     (android.view.inputmethod.InputMethodManager)
                             a.getSystemService(android.content.Context.INPUT_METHOD_SERVICE);
-            if (imm != null) imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(input.getWindowToken(), 0);
+                if (input.hasFocus()) imm.restartInput(input);
+            }
         } catch (Exception ignored) {
         }
     }

@@ -12,33 +12,33 @@ import android.widget.TextView;
 
 /** Shared TV live guide, drawer, and playback tokens. */
 final class TvLiveStyle {
-    static final int BG = TvV17Theme.BACKGROUND;
-    static final int RAIL = 0x66161c26;
+    static final int BG = 0xff0b0d11;
+    static final int RAIL = 0x99171a20;
     static final int ROW = 0x00000000;
-    static final int ROW_SELECTED = 0x1affffff;
-    static final int PANEL = TvV17Theme.SURFACE;
-    static final int PANEL_OPAQUE = 0xff161c26;
+    static final int ROW_SELECTED = 0xff2a3037;
+    static final int PANEL = 0xff171a20;
+    static final int PANEL_OPAQUE = 0xff171a20;
     static final int SCRIM_CLEAR = 0x000d0f14;
     static final int SCRIM_DARK = 0xf20d0f14;
     static final int DRAWER_CLEAR = 0x000a1222;
     static final int PANEL_HAIRLINE = 0x14ffffff;
     static final int VIDEO_SHADOW = 0xaa000000;
-    static final int TEXT = TvV17Theme.TEXT;
-    static final int MUTED = TvV17Theme.MUTED;
-    static final int FAINT = 0x8ca9b2be;
-    static final int FOCUS = TvV17Theme.FOCUS;
-    static final int FOCUS_TEXT = TvV17Theme.FOCUS_TEXT;
-    static final int LIVE = 0xffff4d5e;
-    static final int PLAYING = 0xff34d399;
+    static final int TEXT = 0xfffafbfc;
+    static final int MUTED = 0xffaab1bb;
+    static final int FAINT = 0xff9fa8b5;
+    static final int FOCUS = 0xfffafbfc;
+    static final int FOCUS_TEXT = 0xff111419;
+    static final int LIVE = 0xff67e6bb;
+    static final int PLAYING = LIVE;
     static final int FAV = 0xfff5c451;
     static final int CATCHUP = 0xff7dd3fc;
     static final int PROGRESS_TRACK = 0x33ffffff;
-    static final int PROGRESS_FILL = 0xe6f5f5f7;
+    static final int PROGRESS_FILL = LIVE;
     static final int FOCUS_PROGRESS_TRACK = 0x330d0f14;
     static final int FOCUS_PROGRESS_FILL = FOCUS_TEXT;
 
     static final float T_DISPLAY = 44f;
-    static final int PILL_HEIGHT = 40;
+    static final int PILL_HEIGHT = 44;
     static final int PILL_PADDING = 12;
     static final float T_TITLE = 26f;
     static final float T_H1 = 22f;
@@ -48,15 +48,15 @@ final class TvLiveStyle {
     static final float T_CAP = 11.5f;
 
     static final int GRID = 8;
-    static final int PAGE_X = 48;
+    static final int PAGE_X = 36;
     static final int PAGE_TOP = 32;
-    static final int ROW_RADIUS = 12;
-    static final int PANEL_RADIUS = 20;
+    static final int ROW_RADIUS = 15;
+    static final int PANEL_RADIUS = 24;
     static final int BANNER_RADIUS = 24;
     static final int BADGE_RADIUS = 6;
-    static final int ROW_HEIGHT = 64;
+    static final int ROW_HEIGHT = 56;
     static final int COMPACT_ROW_HEIGHT = 56;
-    static final int GROUP_HEIGHT = 44;
+    static final int GROUP_HEIGHT = 48;
     static final int GLYPH_SMALL = 16;
     static final int GLYPH_LARGE = 20;
     static final long GROUP_SETTLE_MS = 150;
@@ -73,7 +73,7 @@ final class TvLiveStyle {
     private TvLiveStyle() {}
 
     static void applyBackdrop(MainActivity a, View root) {
-        TvPageSurface.applyBackdrop(a, root, Prefs.BG_MODE_GRADIENT);
+        root.setBackgroundColor(BG);
     }
 
     static GradientDrawable drawerBackdrop(MainActivity a) {
@@ -123,7 +123,7 @@ final class TvLiveStyle {
     static void styleControl(MainActivity a, View view, boolean focused, int idle) {
         FocusMotion.style(
                 a, view, focused, idle, focusFill(), ROW_RADIUS,
-                TEXT, FOCUS_TEXT, false, MotionTokens.TV_FOCUS_PILL_SCALE);
+                TEXT, FOCUS_TEXT, false, 1f);
     }
 
     static ColorStateList rowTextColors(int idleColor) {
