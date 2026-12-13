@@ -1991,9 +1991,19 @@ class DeploymentChecks(unittest.TestCase):
         # Both standard iOS and compat iOS14 workflow jobs must pass
         # --expected-version and --expected-build to patch_ios_ipa.py.
         wf = (repo_root / '.github' / 'workflows' / 'build-multiplatform.yml').read_text(encoding='utf-8')
-        self.assertGreaterEqual(wf.count('patch_ios_ipa.py'), 2)
-        self.assertGreaterEqual(wf.count('--expected-version'), 2)
-        self.assertGreaterEqual(wf.count('--expected-build'), 2)
+        jobs = re.split(r'(?m)^  (?=[\w-]+:\s*$)', wf)
+        standard = next(job for job in jobs if job.startswith('build-ios:\n'))
+        compat = next(job for job in jobs if job.startswith('build-ios14:\n'))
+        self.assertRegex(standard, r'(?m)^    uses: \./\.github/workflows/build-ios-ipa\.yml\s*$')
+        reusable = (repo_root / '.github' / 'workflows' / 'build-ios-ipa.yml').read_text(encoding='utf-8')
+        for target, job in [('14.0', compat), ('15.0', reusable)]:
+            with self.subTest(min_ios=target):
+                commands = re.sub(r'\\\n\s*', ' ', job).splitlines()
+                patch = next(line.strip() for line in commands
+                             if line.strip().startswith('python3 ios/patch_ios_ipa.py '))
+                self.assertIn(f'--min-ios {target} ', patch)
+                self.assertIn('--expected-version "$VERSION"', patch)
+                self.assertIn('--expected-build "$BUILD_NUM"', patch)
 
         # Native AVPlayer legible subtitle delegate + Liquid Glass safe-area popover checks.
         av_swift = (flutter_dir / 'ios_native' / 'MarcoAvPlayerEngine.swift').read_text(encoding='utf-8')
