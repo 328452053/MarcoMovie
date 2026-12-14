@@ -137,10 +137,14 @@ final class MobileScrapeDialog {
     private void prompt() {
         String title = EpisodeNameCleaner.cleanSearchTitle(video.title);
         EditText input = field(previous == null ? title : previous.optString("title", title));
+        boolean hasTmdb = TmdbService.isConfigured(a);
         AppDialog.Builder b =
                 new AppDialog.Builder(a)
                         .setTitle("作品刮削")
-                        .setMessage("仅将片名发送到豆瓣和 Bangumi。自动匹配要求片名、年份、类型和季数一致且只有一个结果。")
+                        .setMessage(
+                                hasTmdb
+                                        ? "仅将片名发送到 TMDB、豆瓣和 Bangumi。自动匹配要求片名、年份、类型和季数一致且只有一个结果。"
+                                        : "仅将片名发送到豆瓣和 Bangumi。自动匹配要求片名、年份、类型和季数一致且只有一个结果。")
                         .setView(input)
                         .setPositiveButton(
                                 "手动选片", (d, w) -> search(input.getText().toString().trim(), false))
@@ -169,6 +173,13 @@ final class MobileScrapeDialog {
                     List<JSONObject> found = new ArrayList<>();
                     boolean complete = false;
                     try {
+                        boolean tmdbEnabled = TmdbService.isConfigured(a);
+                        JSONObject tmdbJson = null;
+                        if (tmdbEnabled) {
+                            tmdbJson = TmdbService.searchMultiSync(a, query);
+                            parseTmdb(a, tmdbJson, found);
+                        }
+                        if (ticket != a.generation || a.privateMode) return;
                         String q = URLEncoder.encode(query, "UTF-8");
                         JSONObject douban =
                                 fetch(
@@ -185,11 +196,16 @@ final class MobileScrapeDialog {
                                                 + "?responseGroup=large&max_results=8",
                                         false);
                         parseBangumi(bangumi, found);
-                        complete =
+                        boolean doubanBangumiOk =
                                 doubanItems(douban) != null
                                         && bangumi != null
                                         && (bangumi.optJSONArray("list") != null
                                                 || bangumi.optInt("results", -1) == 0);
+                        boolean tmdbOk =
+                                tmdbEnabled
+                                        && tmdbJson != null
+                                        && tmdbJson.optJSONArray("results") != null;
+                        complete = doubanBangumiOk || tmdbOk;
                     } catch (Exception ignored) {
                     }
                     final boolean all = complete;
@@ -233,7 +249,9 @@ final class MobileScrapeDialog {
     }
 
     static String label(JSONObject c) {
-        String source = "douban".equals(c.optString("provider")) ? "豆瓣" : "Bangumi";
+        String provider = c.optString("provider");
+        String source =
+                "tmdb".equals(provider) ? "TMDB" : ("douban".equals(provider) ? "豆瓣" : "Bangumi");
         String kind =
                 "movie".equals(c.optString("kind"))
                         ? "电影"
@@ -266,6 +284,40 @@ final class MobileScrapeDialog {
         if (json == null) return null;
         JSONObject subjects = json.optJSONObject("subjects");
         return subjects == null ? json.optJSONArray("items") : subjects.optJSONArray("items");
+    }
+
+    static void parseTmdb(MainActivity a, JSONObject json, List<JSONObject> out) throws Exception {
+        JSONArray items = json == null ? null : json.optJSONArray("results");
+        if (items == null) return;
+        for (int i = 0; i < Math.min(items.length(), 10); i++) {
+            JSONObject row = items.optJSONObject(i);
+            if (row == null) continue;
+            String mediaType = row.optString("media_type", "");
+            if (!"tv".equals(mediaType) && !"movie".equals(mediaType)) continue;
+            boolean tv = "tv".equals(mediaType);
+            String title = row.optString(tv ? "name" : "title", "").trim();
+            if (title.isEmpty())
+                title = row.optString(tv ? "original_name" : "original_title", "").trim();
+            String date = row.optString(tv ? "first_air_date" : "release_date", "");
+            String year = date.length() >= 4 ? date.substring(0, 4) : "";
+            String posterPath = row.optString("poster_path", "");
+            String poster =
+                    a != null
+                            ? TmdbService.imageUrl(a, posterPath, "w500")
+                            : (posterPath.isEmpty()
+                                    ? ""
+                                    : TmdbService.DEFAULT_IMAGE_BASE + "/w500" + posterPath);
+            add(
+                    out,
+                    "tmdb",
+                    String.valueOf(row.optInt("id", 0)),
+                    mediaType,
+                    title,
+                    year,
+                    poster,
+                    row.optString("overview", ""),
+                    0);
+        }
     }
 
     static void parseDouban(JSONObject json, List<JSONObject> out) throws Exception {
@@ -362,7 +414,64 @@ final class MobileScrapeDialog {
                 () -> {
                     try {
                         String id = c.optString("id");
-                        if ("douban".equals(c.optString("provider"))) {
+                        String provider = c.optString("provider");
+                        if ("tmdb".equals(provider)) {
+                            int tmdbId = Integer.parseInt(id);
+                            boolean isTv = !"movie".equals(c.optString("kind"));
+                            String lang = a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN");
+                            JSONObject detail = TmdbService.fetchDetailSync(a, tmdbId, isTv, lang);
+                            if (detail != null) {
+                                String overview = detail.optString("overview", "").trim();
+                                if (overview.isEmpty() && !"en-US".equalsIgnoreCase(lang)) {
+                                    JSONObject enDetail =
+                                            TmdbService.fetchDetailSync(a, tmdbId, isTv, "en-US");
+                                    if (enDetail != null) {
+                                        overview = enDetail.optString("overview", "").trim();
+                                    }
+                                }
+                                if (!overview.isEmpty()) c.put("synopsis", overview);
+                                String posterUrl =
+                                        TmdbService.imageUrl(
+                                                a, detail.optString("poster_path", ""), "w500");
+                                if (!posterUrl.isEmpty()) c.put("poster", posterUrl);
+                                String backdropUrl =
+                                        TmdbService.imageUrl(
+                                                a, detail.optString("backdrop_path", ""), "w780");
+                                if (!backdropUrl.isEmpty()) c.put("backdrop", backdropUrl);
+                                if (isTv) {
+                                    int count = detail.optInt("number_of_episodes", 0);
+                                    if (count > 0) c.put("count", count);
+                                }
+                            }
+                            if (isTv) {
+                                SeasonParser.SeasonMeta sMeta =
+                                        SeasonParser.parseSeasonMeta(
+                                                video != null && video.title != null
+                                                        ? video.title
+                                                        : c.optString("title"));
+                                int targetSeason = Math.max(1, sMeta.seasonNumber);
+                                c.put("season", targetSeason);
+                                java.util.Map<Integer, TmdbService.EpisodeStill> epMap =
+                                        TmdbService.fetchSeasonEpisodesSync(
+                                                a, tmdbId, targetSeason, lang);
+                                JSONObject titles = new JSONObject();
+                                JSONObject stills = new JSONObject();
+                                for (java.util.Map.Entry<Integer, TmdbService.EpisodeStill> entry :
+                                        epMap.entrySet()) {
+                                    TmdbService.EpisodeStill ep = entry.getValue();
+                                    if (ep == null) continue;
+                                    String k = String.valueOf(entry.getKey());
+                                    if (ep.name != null && !ep.name.trim().isEmpty()) {
+                                        titles.put(k, ep.name.trim());
+                                    }
+                                    if (ep.stillUrl != null && !ep.stillUrl.trim().isEmpty()) {
+                                        stills.put(k, ep.stillUrl.trim());
+                                    }
+                                }
+                                if (titles.length() > 0) c.put("episodes", titles);
+                                if (stills.length() > 0) c.put("episodeStills", stills);
+                            }
+                        } else if ("douban".equals(provider)) {
                             JSONObject detail =
                                     fetch(
                                             "https://m.douban.com/rexxar/api/v2/"
@@ -399,7 +508,10 @@ final class MobileScrapeDialog {
                                                     false));
                             if (titles.length() > 0) c.put("episodes", titles);
                         }
-                        if (!c.optString("poster").startsWith("https://")) c.remove("poster");
+                        String posterVal = c.optString("poster");
+                        if (!posterVal.startsWith("https://") && !posterVal.startsWith("http://")) {
+                            c.remove("poster");
+                        }
                     } catch (Exception ignored) {
                         a.ui.post(
                                 () -> {

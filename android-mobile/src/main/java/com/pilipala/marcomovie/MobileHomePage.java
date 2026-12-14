@@ -74,6 +74,9 @@ final class MobileHomePage {
         final View curatedWrap;
         final Runnable onHeroHeightUpdated;
         MobilePostureLayout.Spec spec;
+        MobilePostureLayout.HeroLayoutMode lastHomeMode;
+        int lastHeroW;
+        int lastHeroH;
         HeroPagerView pager;
         MobileArtisticTitleView[] slideTitles;
         MobileImmersiveBackdropView[] slideBackdrops;
@@ -269,6 +272,39 @@ final class MobileHomePage {
         return Math.max(minW, fallbackW);
     }
 
+    /**
+     * Pure-JVM hysteresis check for hero-to-content status-bar/header polarity switching. Keeps a
+     * deadband between {@code 38%} and {@code 46%} of hero height so small scroll jitter around the
+     * threshold never flips polarity repeatedly.
+     */
+    static boolean computeHeroHeaderOverState(
+            int scrollY, int heroHeightPx, Boolean previousOverHero) {
+        int safeH = Math.max(1, heroHeightPx);
+        if (previousOverHero == null) {
+            return scrollY < Math.round(safeH * 0.44f);
+        }
+        if (previousOverHero) {
+            return scrollY < Math.round(safeH * 0.46f);
+        }
+        return scrollY < Math.round(safeH * 0.38f);
+    }
+
+    /**
+     * Pure-JVM guard preventing transient DecorView/WindowInsets callbacks from tearing down and
+     * rebuilding the home Hero billboard mid-scroll when layout mode and dimensions did not change.
+     */
+    static boolean shouldRebuildHeroForPosture(
+            MobilePostureLayout.HeroLayoutMode prevMode,
+            int prevHeroW,
+            int prevHeroH,
+            MobilePostureLayout.HeroLayoutMode nextMode,
+            int nextHeroW,
+            int nextHeroH) {
+        if (prevMode != nextMode) return true;
+        if (prevHeroW <= 0 || prevHeroH <= 0) return true;
+        return Math.abs(prevHeroW - nextHeroW) > 2 || Math.abs(prevHeroH - nextHeroH) > 2;
+    }
+
     static void relayoutForCurrentPosture(MainActivity a) {
         if (a == null || a.isFinishing()) return;
         ActiveHeroSession sess = sActiveHeroSession.get();
@@ -280,7 +316,6 @@ final class MobileHomePage {
                 || sess.featuredList.isEmpty()) {
             return;
         }
-        captureHeroStateForRelayout();
         MobilePostureLayout.Spec spec = computeHomePostureSpec(sess.shell);
         int heroH = resolveHeroBillboardHeightPx(a, spec);
         int holderW = sess.heroHolder.getWidth();
@@ -289,6 +324,13 @@ final class MobileHomePage {
                 stageW > 0
                         ? stageW
                         : (holderW > 0 ? holderW : Math.max(a.dp(240), a.windowWidth()));
+        MobilePostureLayout.HeroLayoutMode nextMode = spec != null ? spec.homeMode : null;
+        if (!shouldRebuildHeroForPosture(
+                sess.lastHomeMode, sess.lastHeroW, sess.lastHeroH, nextMode, heroW, heroH)) {
+            sess.spec = spec;
+            return;
+        }
+        captureHeroStateForRelayout();
         ImageLoader.detachImageViews(sess.heroHolder);
         sess.heroHolder.removeAllViews();
         buildImmersiveHeroBillboard(
@@ -1169,7 +1211,10 @@ final class MobileHomePage {
                                 Math.abs(headerTy) >= headerTravel ? View.INVISIBLE : View.VISIBLE);
                         shell.setStatusBarVeilAlpha(1f);
                     }
-                    boolean overHero = hasHero && scrollY < Math.round(curHeroH * 0.44f);
+                    boolean overHero =
+                            hasHero
+                                    && computeHeroHeaderOverState(
+                                            scrollY, curHeroH, lastOverHeroState[0]);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) {
                         return;
                     }
@@ -1177,12 +1222,12 @@ final class MobileHomePage {
                     floatingTopBar.setBackground(null);
                     brandHeader.applyLightInk(overHero || p.isDark);
                     if (overHero) {
-                        a.applyMobileSystemBars(false, true);
+                        a.updateMobileStatusBarIconPolarity(true);
                         depotPill.applyPolarity(a, true, p);
                         srcPill.applyPolarity(a, true, p);
                         configPill.applyPolarity(a, true, p);
                     } else {
-                        a.applyMobileSystemBars(false, false);
+                        a.updateMobileStatusBarIconPolarity(false);
                         depotPill.applyPolarity(a, false, p);
                         srcPill.applyPolarity(a, false, p);
                         configPill.applyPolarity(a, false, p);
@@ -2711,6 +2756,9 @@ final class MobileHomePage {
                         curatedWrap,
                         onHeroHeightUpdated);
         session.spec = spec;
+        session.lastHomeMode = spec != null ? spec.homeMode : null;
+        session.lastHeroW = effectiveHeroW;
+        session.lastHeroH = effectiveHeroH;
         session.slideTitles = slideTitles;
         session.slideBackdrops = slideBackdrops;
         session.slidePlayViews = slidePlayViews;
@@ -3921,7 +3969,10 @@ final class MobileHomePage {
                         floatingTopBar.setVisibility(
                                 Math.abs(headerTy) >= headerTravel ? View.INVISIBLE : View.VISIBLE);
                         shell.setStatusBarVeilAlpha(1f);
-                        a.applyMobileSystemBars(false, false);
+                        if (lastOverHeroState[0] == null || lastOverHeroState[0]) {
+                            lastOverHeroState[0] = false;
+                            a.updateMobileStatusBarIconPolarity(false);
+                        }
                         return;
                     }
                     floatingTopBar.setVisibility(View.VISIBLE);
@@ -3933,14 +3984,15 @@ final class MobileHomePage {
                                             (scrollY - curHeroH * 0.25f)
                                                     / Math.max(1f, curHeroH * 0.24f)));
                     shell.setStatusBarVeilAlpha(veilAlpha);
-                    boolean overHero = scrollY < Math.round(curHeroH * 0.44f);
+                    boolean overHero =
+                            computeHeroHeaderOverState(scrollY, curHeroH, lastOverHeroState[0]);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) return;
                     lastOverHeroState[0] = overHero;
                     brandHeader.applyLightInk(overHero || p.isDark);
                     depotPill.applyPolarity(a, overHero, p);
                     importPill.applyPolarity(a, overHero, p);
                     configPill.applyPolarity(a, overHero, p);
-                    a.applyMobileSystemBars(false, overHero);
+                    a.updateMobileStatusBarIconPolarity(overHero);
                 };
         syncPolarity.run();
         shell.bindReturnToTop(page, sv, syncPolarity);

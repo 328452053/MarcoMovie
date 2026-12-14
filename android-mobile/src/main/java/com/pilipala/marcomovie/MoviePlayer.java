@@ -556,6 +556,7 @@ public class MoviePlayer {
                                     firstFrameMs =
                                             android.os.SystemClock.elapsedRealtime()
                                                     - prepareStarted;
+                                    notifyCurrentVideoSizeIfValid();
                                 }
                             });
                     exo.addListener(
@@ -584,6 +585,7 @@ public class MoviePlayer {
                                             && !readySent
                                             && !unsupportedVideo) {
                                         readySent = true;
+                                        notifyCurrentVideoSizeIfValid();
                                         if (preparedListener != null)
                                             preparedListener.onPrepared(MoviePlayer.this);
                                     } else if (state == Player.STATE_ENDED
@@ -921,8 +923,24 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     sizeListener = listener;
+                    notifyCurrentVideoSizeIfValid();
                     return null;
                 });
+    }
+
+    private void notifyCurrentVideoSizeIfValid() {
+        if (released || exo == null || sizeListener == null) return;
+        VideoSize size = exo.getVideoSize();
+        if (size == null) return;
+        int[] dims =
+                VideoAspectPolicy.effectiveDisplaySize(
+                        size.width,
+                        size.height,
+                        size.pixelWidthHeightRatio,
+                        size.unappliedRotationDegrees);
+        if (dims[0] > 0 && dims[1] > 0) {
+            sizeListener.onVideoSizeChanged(MoviePlayer.this, dims[0], dims[1]);
+        }
     }
 
     public void setOnErrorListener(OnErrorListener listener) {

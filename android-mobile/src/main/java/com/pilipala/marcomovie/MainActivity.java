@@ -1093,16 +1093,63 @@ public final class MainActivity extends Activity {
     }
 
     boolean lastMobileForceLightStatusIcons;
+    boolean mobileSystemBarsInitialized;
     boolean suppressTransitionContentView;
 
     void applyMobileSystemBars(boolean fullscreenPlayer) {
         applyMobileSystemBars(fullscreenPlayer, false);
     }
 
+    /**
+     * Lightweight scroll-safe status bar icon polarity update. Unlike {@link
+     * #applyMobileSystemBars(boolean, boolean)}, this never replaces the window background, never
+     * calls {@code setDecorFitsSystemWindows} or {@code controller.show(systemBars())}, and never
+     * triggers a DecorView relayout / WindowInsets storm during vertical scroll.
+     */
+    void updateMobileStatusBarIconPolarity(boolean forceLightStatusIcons) {
+        if (isTvDevice()) return;
+        if (mobileSystemBarsInitialized
+                && lastMobileForceLightStatusIcons == forceLightStatusIcons) {
+            return;
+        }
+        lastMobileForceLightStatusIcons = forceLightStatusIcons;
+        try {
+            Window w = getWindow();
+            if (w == null) return;
+            MobileTheme.Palette p = mobilePalette();
+            boolean darkStatusIcons = !p.isDark && !forceLightStatusIcons;
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController controller = w.getInsetsController();
+                if (controller != null) {
+                    int flag =
+                            darkStatusIcons
+                                    ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    : 0;
+                    controller.setSystemBarsAppearance(
+                            flag, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                }
+            } else if (Build.VERSION.SDK_INT >= 23) {
+                View decor = w.getDecorView();
+                int cur = decor.getSystemUiVisibility();
+                int next =
+                        darkStatusIcons
+                                ? (cur | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                                : (cur & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                if (next != cur) {
+                    decor.setSystemUiVisibility(next);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     void applyMobileSystemBars(boolean fullscreenPlayer, boolean forceLightStatusIcons) {
         if (isTvDevice()) return;
         if (!fullscreenPlayer) {
             lastMobileForceLightStatusIcons = forceLightStatusIcons;
+            mobileSystemBarsInitialized = true;
+        } else {
+            mobileSystemBarsInitialized = false;
         }
         try {
             Window w = getWindow();

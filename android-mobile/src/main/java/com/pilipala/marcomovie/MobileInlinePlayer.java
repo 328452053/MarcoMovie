@@ -172,6 +172,31 @@ final class MobileInlinePlayer {
                             seekBar.setProgress(pos);
                             updateInlineTimeLabels(pos, dur);
                         }
+                        int pw = player.getVideoWidth();
+                        int ph = player.getVideoHeight();
+                        ViewGroup.LayoutParams svLp =
+                                surfaceView != null ? surfaceView.getLayoutParams() : null;
+                        boolean sizeChanged =
+                                pw > 0
+                                        && ph > 0
+                                        && (pw != inlineVideoWidth || ph != inlineVideoHeight);
+                        boolean boundsDrifted =
+                                surfaceView != null
+                                        && svLp != null
+                                        && svLp.width > 0
+                                        && svLp.height > 0
+                                        && surfaceView.getWidth() > 0
+                                        && surfaceView.getHeight() > 0
+                                        && (Math.abs(surfaceView.getWidth() - svLp.width) > 2
+                                                || Math.abs(surfaceView.getHeight() - svLp.height)
+                                                        > 2);
+                        if (sizeChanged || boundsDrifted) {
+                            if (pw > 0 && ph > 0) {
+                                inlineVideoWidth = pw;
+                                inlineVideoHeight = ph;
+                            }
+                            applyInlineAspect();
+                        }
                         boolean autoNext = a.prefs.getBoolean(Prefs.AUTO_NEXT, true);
                         IntroSkipEvaluator.Decision decision =
                                 skipEvaluator.evaluate(pos, dur, hasNextEpisode(), autoNext);
@@ -597,10 +622,11 @@ final class MobileInlinePlayer {
                             surfaceHeight = output.getHeight();
                         }
                         if (player != null) {
-                            player.setSurface(value);
                             if (surfaceWidth > 0 && surfaceHeight > 0) {
                                 player.setSurfaceSize(surfaceWidth, surfaceHeight);
                             }
+                            player.setSurface(value);
+                            applyInlineAspect();
                         } else if (resolvedEpisode != null) {
                             startResolvedStream();
                         }
@@ -666,6 +692,39 @@ final class MobileInlinePlayer {
         applyInlineAspect();
     }
 
+    /**
+     * Pure-JVM aspect plan for the inline mini-player that preserves the previous bounded aspect
+     * box across episode switches until the new episode's decoder reports real dimensions,
+     * preventing portrait short dramas from flashing or getting stuck stretched to full 16:9 width
+     * when {@code onPrepared} runs ahead of {@code onVideoSizeChanged}.
+     */
+    static VideoAspectPolicy.LayoutPlan resolveInlineAspectPlan(
+            int stageW,
+            int stageH,
+            int videoW,
+            int videoH,
+            int rawMode,
+            boolean isMpv,
+            boolean usesSurfaceView,
+            int currentViewW,
+            int currentViewH) {
+        int mode = VideoAspectPolicy.clampMode(rawMode);
+        if (!isMpv
+                && mode == VideoAspectPolicy.MODE_FIT
+                && (videoW <= 0 || videoH <= 0)
+                && stageW > 0
+                && stageH > 0
+                && currentViewW > 0
+                && currentViewH > 0
+                && currentViewW <= stageW
+                && currentViewH <= stageH) {
+            return new VideoAspectPolicy.LayoutPlan(
+                    currentViewW, currentViewH, false, 1f, 1f, VideoAspectPolicy.MODE_FIT);
+        }
+        return VideoAspectPolicy.compute(
+                stageW, stageH, videoW, videoH, mode, isMpv, usesSurfaceView);
+    }
+
     private void applyInlineAspect() {
         if (closed || surfaceView == null || videoArea == null) return;
         int stageW = videoArea.getWidth();
@@ -690,21 +749,57 @@ final class MobileInlinePlayer {
             }
             return;
         }
+        ViewGroup.LayoutParams curLp = surfaceView.getLayoutParams();
+        int curW =
+                curLp != null && curLp.width > 0
+                        ? curLp.width
+                        : (surfaceView.getWidth() > 0 ? surfaceView.getWidth() : 0);
+        int curH =
+                curLp != null && curLp.height > 0
+                        ? curLp.height
+                        : (surfaceView.getHeight() > 0 ? surfaceView.getHeight() : 0);
         VideoAspectPolicy.LayoutPlan plan =
-                VideoAspectPolicy.compute(
-                        stageW, stageH, vw, vh, mode, isMpv, surfaceView.usesSurfaceView());
+                resolveInlineAspectPlan(
+                        stageW,
+                        stageH,
+                        vw,
+                        vh,
+                        mode,
+                        isMpv,
+                        surfaceView.usesSurfaceView(),
+                        curW,
+                        curH);
         if (plan == null) return;
         if (player != null) {
             player.setAspectMode(plan.playerAspectMode);
+            if (isMpv) {
+                surfaceWidth = plan.viewWidth;
+                surfaceHeight = plan.viewHeight;
+                player.setSurfaceSize(plan.viewWidth, plan.viewHeight);
+            }
         }
         surfaceView.setCropScale(plan.textureScaleX, plan.textureScaleY);
-        ViewGroup.LayoutParams curLp = surfaceView.getLayoutParams();
-        if (!(curLp instanceof FrameLayout.LayoutParams)
-                || curLp.width != plan.viewWidth
-                || curLp.height != plan.viewHeight
-                || ((FrameLayout.LayoutParams) curLp).gravity != Gravity.CENTER) {
+        boolean lpMismatch =
+                !(curLp instanceof FrameLayout.LayoutParams)
+                        || curLp.width != plan.viewWidth
+                        || curLp.height != plan.viewHeight
+                        || ((FrameLayout.LayoutParams) curLp).gravity != Gravity.CENTER;
+        boolean measuredMismatch =
+                surfaceView.getWidth() > 0
+                        && surfaceView.getHeight() > 0
+                        && (surfaceView.getWidth() != plan.viewWidth
+                                || surfaceView.getHeight() != plan.viewHeight);
+        if (lpMismatch || measuredMismatch) {
             surfaceView.setLayoutParams(
                     new FrameLayout.LayoutParams(plan.viewWidth, plan.viewHeight, Gravity.CENTER));
+            if (videoArea.isInLayout() || surfaceView.isInLayout()) {
+                videoArea.post(
+                        () -> {
+                            if (closed || surfaceView == null || videoArea == null) return;
+                            surfaceView.requestLayout();
+                            videoArea.requestLayout();
+                        });
+            }
         }
     }
 
@@ -1066,6 +1161,7 @@ final class MobileInlinePlayer {
         }
         container.setLayoutParams(slotLp);
         videoArea.setLayoutParams(vLp);
+        videoArea.post(this::applyInlineAspect);
     }
 
     private void castActiveEpisode() {
@@ -1371,10 +1467,20 @@ final class MobileInlinePlayer {
                 replaceSurfaceOutput(new VideoOutput(a, true));
             }
             if (renderSurface != null && renderSurface.isValid()) {
-                livePlayer.setSurface(renderSurface);
-                if (surfaceWidth > 0 && surfaceHeight > 0) {
-                    livePlayer.setSurfaceSize(surfaceWidth, surfaceHeight);
+                int liveW =
+                        surfaceView != null && surfaceView.getWidth() > 0
+                                ? surfaceView.getWidth()
+                                : surfaceWidth;
+                int liveH =
+                        surfaceView != null && surfaceView.getHeight() > 0
+                                ? surfaceView.getHeight()
+                                : surfaceHeight;
+                if (liveW > 0 && liveH > 0) {
+                    surfaceWidth = liveW;
+                    surfaceHeight = liveH;
+                    livePlayer.setSurfaceSize(liveW, liveH);
                 }
+                livePlayer.setSurface(renderSurface);
             }
         }
         applyInlineAspect();
@@ -1590,11 +1696,22 @@ final class MobileInlinePlayer {
                                         replaceSurfaceOutput(new VideoOutput(a, true));
                                     }
                                     if (renderSurface != null && renderSurface.isValid()) {
-                                        mp.setSurface(renderSurface);
-                                        if (surfaceWidth > 0 && surfaceHeight > 0) {
-                                            mp.setSurfaceSize(surfaceWidth, surfaceHeight);
+                                        int liveW =
+                                                surfaceView != null && surfaceView.getWidth() > 0
+                                                        ? surfaceView.getWidth()
+                                                        : surfaceWidth;
+                                        int liveH =
+                                                surfaceView != null && surfaceView.getHeight() > 0
+                                                        ? surfaceView.getHeight()
+                                                        : surfaceHeight;
+                                        if (liveW > 0 && liveH > 0) {
+                                            surfaceWidth = liveW;
+                                            surfaceHeight = liveH;
+                                            mp.setSurfaceSize(liveW, liveH);
                                         }
+                                        mp.setSurface(renderSurface);
                                     }
+                                    applyInlineAspect();
                                     mp.setOnPreparedListener(
                                             p -> {
                                                 if (closed

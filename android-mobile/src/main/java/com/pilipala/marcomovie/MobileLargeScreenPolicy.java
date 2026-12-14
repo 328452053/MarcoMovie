@@ -22,8 +22,8 @@ final class MobileLargeScreenPolicy {
     }
 
     static int searchSidebarDp(float stageDp, boolean preferred) {
-        if (!preferred || stageDp < 360) return 0;
-        return stageDp >= 840 ? 156 : stageDp >= 600 ? 124 : 96;
+        if (!preferred || stageDp < 280) return 0;
+        return stageDp >= 840 ? 156 : stageDp >= 600 ? 124 : stageDp >= 340 ? 96 : 84;
     }
 
     static int homeExtraColumns(float paneDp) {

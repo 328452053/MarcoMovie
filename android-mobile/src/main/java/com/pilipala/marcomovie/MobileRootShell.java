@@ -870,19 +870,25 @@ final class MobileRootShell {
         toTop.setContentDescription("回到顶部");
         toTop.setGravity(Gravity.CENTER);
         toTop.setBackground(MobileTheme.cardBg(a, 999));
-        toTop.setVisibility(View.GONE);
+        toTop.setVisibility(View.INVISIBLE);
+        toTop.setClickable(false);
         FrameLayout.LayoutParams params =
                 new FrameLayout.LayoutParams(a.dp(86), a.dp(44), Gravity.BOTTOM | Gravity.RIGHT);
         params.rightMargin = a.dp(12);
         params.bottomMargin = a.navigationBarHeight() + a.dp(74);
         host.addView(toTop, params);
         toTop.setOnClickListener(v -> scroll.smoothScrollTo(0, 0));
+        final int showThresholdPx = a.dp(100);
         bindScrollBehavior(
                 scroll,
                 () -> {
                     if (onScrollExtra != null) onScrollExtra.run();
-                    toTop.setVisibility(
-                            scroll.getScrollY() >= a.dp(100) ? View.VISIBLE : View.GONE);
+                    boolean show = scroll.getScrollY() >= showThresholdPx;
+                    int nextVis = show ? View.VISIBLE : View.INVISIBLE;
+                    if (toTop.getVisibility() != nextVis) {
+                        toTop.setVisibility(nextVis);
+                        toTop.setClickable(show);
+                    }
                 });
     }
 

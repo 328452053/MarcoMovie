@@ -1,0 +1,536 @@
+package com.pilipala.marcomovie;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+/**
+ * Pure-JVM regression suite for the 5 Android Mobile fixes:
+ *
+ * <ol>
+ *   <li>MPV cached playback freeze (~20 min): SDR initial vo=gpu, local cache=no &amp; TS lavf
+ *       fflags, VideoFreezeWatchdog 2-stage recovery, and MediaDiskCache active-entry protection.
+ *   <li>Home vertical scroll flicker/jitter: lightweight status bar polarity update, hero polarity
+ *       hysteresis, posture relayout no-op guard, and non-relayout return-to-top visibility.
+ *   <li>Series detail &amp; per-episode still scraping: CMS tag/episode parsing, season-aware smart
+ *       TMDB matching, TMDB manual scrape candidates, episode number resolution, and still refresh.
+ *   <li>Inline mini-player portrait short-drama aspect retention across episode switches.
+ *   <li>Search page left source sidebar activation on standard Android phone widths.
+ * </ol>
+ */
+public final class MobileBugfixWave2Checks {
+    private static int passed;
+
+    private static void check(boolean ok, String label) {
+        if (!ok) throw new AssertionError("FAILED: " + label);
+        passed++;
+        System.out.println("PASS: " + label);
+    }
+
+    private static String readUtf8(File file) throws Exception {
+        return new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8);
+    }
+
+    private static void writeBytes(File f, int size) throws Exception {
+        byte[] data = new byte[size];
+        try (FileOutputStream out = new FileOutputStream(f)) {
+            out.write(data);
+        }
+    }
+
+    private static void deleteTree(File f) {
+        if (f == null || !f.exists()) return;
+        if (f.isDirectory()) {
+            File[] list = f.listFiles();
+            if (list != null) {
+                for (File child : list) deleteTree(child);
+            }
+        }
+        f.delete();
+    }
+
+    public static void main(String[] args) throws Exception {
+        File repoRoot = args != null && args.length > 0 ? new File(args[0]) : new File(".");
+        File srcRoot = new File(repoRoot, "android-mobile/src/main/java/com/pilipala/marcomovie");
+
+        checkBug1MpvAndDiskCache(srcRoot);
+        checkBug2HomeFlicker(srcRoot);
+        checkBug3SeriesAndEpisodeScrape(srcRoot);
+        checkBug4InlinePortraitAspect(srcRoot);
+        checkBug5SearchSidebar();
+
+        System.out.println("ALL PASS (" + passed + " mobile bugfix wave-2 checks)");
+    }
+
+    private static void checkBug1MpvAndDiskCache(File srcRoot) throws Exception {
+        // 1A: SDR starts on vo=gpu even when HDR tone-mapping pref is enabled
+        check(
+                "gpu".equals(MpvPlayer.selectInitialVo(true, false, false)),
+                "Bug1: SDR starts on vo=gpu even with HDR tone-mapping preference enabled");
+        check(
+                "gpu-next".equals(MpvPlayer.selectInitialVo(true, false, true)),
+                "Bug1: preflight HDR/Dolby Vision selects vo=gpu-next up front");
+        check(
+                "gpu-next".equals(MpvPlayer.selectInitialVo(false, true, false)),
+                "Bug1: Anime4K shader selects vo=gpu-next up front");
+        check(
+                "gpu-next".equals(MpvPlayer.selectVo(true, false))
+                        && "gpu".equals(MpvPlayer.selectVo(false, false)),
+                "Bug1: legacy selectVo contract remains intact");
+
+        // 1B: Local cached media disables stream cache & passes TS/HLS lavf fflags
+        check(
+                MpvPlayer.isLocalMediaUri("file:///storage/emulated/0/Android/data/cache/ep1.m3u8")
+                        && MpvPlayer.isLocalMediaUri("/data/user/0/cache/video.ts")
+                        && MpvPlayer.shouldDisableMpvStreamCache("file:///cache/ep1.mp4")
+                        && !MpvPlayer.shouldDisableMpvStreamCache("https://cdn.example/ep1.mp4"),
+                "Bug1: local cached media detection disables MPV network stream cache");
+        check(
+                "fflags=+genpts+igndts+discardcorrupt"
+                        .equals(
+                                MpvPlayer.resolveLavfDemuxerOptions(
+                                        "file:///storage/emulated/0/offline/ep1/index.m3u8")),
+                "Bug1: local cached HLS sets genpts+igndts+discardcorrupt");
+        check(
+                "fflags=+genpts+igndts+discardcorrupt"
+                        .equals(MpvPlayer.resolveLavfDemuxerOptions("/cache/offline/ep1.ts")),
+                "Bug1: local cached MPEG-TS sets genpts+igndts+discardcorrupt");
+        check(
+                "skip_estimate_duration_from_pts=1"
+                                .equals(
+                                        MpvPlayer.resolveLavfDemuxerOptions(
+                                                "http://127.0.0.1:6677/proxy/movie.iso"))
+                        && ""
+                                .equals(
+                                        MpvPlayer.resolveLavfDemuxerOptions(
+                                                "https://cdn.example/ep1.mkv")),
+                "Bug1: ISO and remote MKV lavf options preserved");
+
+        // 1C: VideoFreezeWatchdog 2-stage detection & recovery
+        MpvPlayer.VideoFreezeWatchdog wd = new MpvPlayer.VideoFreezeWatchdog();
+        check(
+                wd.evaluate(1000L, true, true, false, 1200.0, 24.0, true, 0L, true, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog baseline healthy tick returns NONE");
+        check(
+                wd.evaluate(3000L, true, true, false, 1202.0, 24.0, true, 0L, true, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog normal 24fps playback returns NONE");
+        // Audio advances while video fps drops to 0.0 for >= 5s on vo=gpu-next
+        check(
+                wd.evaluate(5000L, true, true, false, 1204.0, 0.0, true, 12L, true, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog starts stall window at t=5s");
+        check(
+                wd.evaluate(8000L, true, true, false, 1207.0, 0.0, true, 25L, true, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog waits for 5s continuous stall before firing");
+        check(
+                wd.evaluate(10500L, true, true, false, 1209.5, 0.0, true, 40L, true, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_FALLBACK_VO_GPU,
+                "Bug1: watchdog Stage 1 downgrades vo=gpu-next to vo=gpu");
+        // Cooldown window ignores immediate tick
+        check(
+                wd.evaluate(13000L, true, true, false, 1212.0, 0.0, true, 55L, false, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog respects post-recovery cooldown");
+        // Still frozen after cooldown -> Stage 2 escalates error for Media3 takeover
+        check(
+                wd.evaluate(17000L, true, true, false, 1216.0, 0.0, true, 70L, false, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog starts Stage 2 window after cooldown");
+        check(
+                wd.evaluate(22500L, true, true, false, 1221.5, 0.0, true, 100L, false, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_ESCALATE_ERROR,
+                "Bug1: watchdog Stage 2 escalates to Media3 fallback if still frozen");
+
+        // Paused or buffering (no time-pos advance) never triggers false positive
+        MpvPlayer.VideoFreezeWatchdog wdPause = new MpvPlayer.VideoFreezeWatchdog();
+        wdPause.evaluate(1000L, true, true, false, 100.0, 0.0, true, 0L, false, false);
+        check(
+                wdPause.evaluate(9000L, true, true, false, 100.0, 0.0, true, 0L, false, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_NONE,
+                "Bug1: watchdog never false-triggers while buffering with stationary time-pos");
+
+        // On vo=gpu directly, Stage 1 recycles VO
+        MpvPlayer.VideoFreezeWatchdog wdGpu = new MpvPlayer.VideoFreezeWatchdog();
+        wdGpu.evaluate(1000L, true, true, false, 500.0, 24.0, true, 0L, false, false);
+        wdGpu.evaluate(3000L, true, true, false, 502.0, 0.0, true, 10L, false, false);
+        check(
+                wdGpu.evaluate(8500L, true, true, false, 507.5, 0.0, true, 45L, false, false)
+                        == MpvPlayer.VideoFreezeWatchdog.ACTION_RECYCLE_VO,
+                "Bug1: watchdog Stage 1 recycles vo when already on vo=gpu");
+
+        // 1D: MediaDiskCache protects active session meta.json and prunes oldest blocks first
+        File tempRoot = Files.createTempDirectory("marco-diskcache-active-").toFile();
+        try {
+            MediaDiskCache cache = new MediaDiskCache(tempRoot, 5000L);
+            String proxyUrl =
+                    cache.register(
+                            "https://cdn.example/active-video.mp4",
+                            Collections.<String, String>emptyMap());
+            String sid = proxyUrl.substring(proxyUrl.indexOf("/kcache/") + 8);
+            int q = sid.indexOf('?');
+            if (q >= 0) sid = sid.substring(0, q);
+            MediaDiskCache.Session activeSession = cache.getSession(sid);
+            check(activeSession != null, "Bug1: registered MediaDiskCache session retrievable");
+
+            File staleDir = new File(tempRoot, "stale_old_entry");
+            staleDir.mkdirs();
+            File staleMeta = new File(staleDir, "meta.json");
+            writeBytes(staleMeta, 128);
+            writeBytes(new File(staleDir, "b_0.bin"), 4000);
+            staleMeta.setLastModified(1000L);
+
+            File activeDir = new File(tempRoot, activeSession.cacheKey);
+            activeDir.mkdirs();
+            File activeMeta = new File(activeDir, "meta.json");
+            writeBytes(activeMeta, 128);
+            File b0 = new File(activeDir, "b_0.bin");
+            File b1 = new File(activeDir, "b_1.bin");
+            File b2 = new File(activeDir, "b_2.bin");
+            File b3 = new File(activeDir, "b_3.bin");
+            writeBytes(b0, 2000);
+            writeBytes(b1, 2000);
+            writeBytes(b2, 2000);
+            writeBytes(b3, 2000);
+
+            cache.trimIfNeeded();
+            check(!staleDir.exists(), "Bug1: trimIfNeeded evicts inactive stale cache directory");
+            check(
+                    activeDir.isDirectory() && activeMeta.isFile(),
+                    "Bug1: trimIfNeeded preserves active playback directory and meta.json");
+            check(
+                    !b0.exists() && !b1.exists() && b2.isFile() && b3.isFile(),
+                    "Bug1: trimIfNeeded prunes oldest blocks first while keeping newest active blocks");
+            check(
+                    cache.totalCachedBytes() <= 5000L,
+                    "Bug1: trimIfNeeded still honors maxBytes cap after active block pruning");
+        } finally {
+            deleteTree(tempRoot);
+        }
+
+        String mpvSrc = readUtf8(new File(srcRoot, "MpvPlayer.java"));
+        check(
+                mpvSrc.contains("MPVLib.setOptionString(\"framedrop\", \"vo\")")
+                        && mpvSrc.contains("selectInitialVo(hdrToneMappingActive, anime4kActive")
+                        && mpvSrc.contains("MPVLib.observeProperty(\"estimated-vf-fps\"")
+                        && mpvSrc.contains("MPVLib.observeProperty(\"vo-delayed-frame-count\"")
+                        && mpvSrc.contains("MPV_VIDEO_FREEZE_DETECTED"),
+                "Bug1: MpvPlayer source wires framedrop, selectInitialVo, and freeze watchdog");
+    }
+
+    private static void checkBug2HomeFlicker(File srcRoot) throws Exception {
+        // Hysteresis around 0.38..0.46 of heroHeight (1000px -> 380..460px deadband)
+        check(
+                MobileHomePage.computeHeroHeaderOverState(400, 1000, null)
+                        && !MobileHomePage.computeHeroHeaderOverState(450, 1000, null),
+                "Bug2: initial hero header polarity splits cleanly at 44%");
+        check(
+                MobileHomePage.computeHeroHeaderOverState(450, 1000, Boolean.TRUE)
+                        && !MobileHomePage.computeHeroHeaderOverState(460, 1000, Boolean.TRUE),
+                "Bug2: scrolling down stays overHero across 44%..45.9% hysteresis band");
+        check(
+                !MobileHomePage.computeHeroHeaderOverState(400, 1000, Boolean.FALSE)
+                        && MobileHomePage.computeHeroHeaderOverState(379, 1000, Boolean.FALSE),
+                "Bug2: scrolling up waits until <38% before flipping back to overHero");
+
+        // Posture relayout guard skips redundant hero teardown when dimensions did not change
+        check(
+                !MobileHomePage.shouldRebuildHeroForPosture(
+                        MobilePostureLayout.HeroLayoutMode.PORTRAIT_CENTERED,
+                        1080,
+                        1320,
+                        MobilePostureLayout.HeroLayoutMode.PORTRAIT_CENTERED,
+                        1080,
+                        1321),
+                "Bug2: posture relayout skips hero teardown when mode and size are unchanged");
+        check(
+                MobileHomePage.shouldRebuildHeroForPosture(
+                                MobilePostureLayout.HeroLayoutMode.PORTRAIT_CENTERED,
+                                1080,
+                                1320,
+                                MobilePostureLayout.HeroLayoutMode.BOOK_LEFT_ART_RIGHT_DECK,
+                                1080,
+                                1320)
+                        && MobileHomePage.shouldRebuildHeroForPosture(
+                                MobilePostureLayout.HeroLayoutMode.PORTRAIT_CENTERED,
+                                1080,
+                                1320,
+                                MobilePostureLayout.HeroLayoutMode.PORTRAIT_CENTERED,
+                                1080,
+                                1500),
+                "Bug2: posture relayout still rebuilds hero on real mode or dimension change");
+
+        String homeSrc = readUtf8(new File(srcRoot, "MobileHomePage.java"));
+        String mainSrc = readUtf8(new File(srcRoot, "MainActivity.java"));
+        String shellSrc = readUtf8(new File(srcRoot, "MobileRootShell.java"));
+        check(
+                !homeSrc.contains("a.applyMobileSystemBars(")
+                        && homeSrc.contains("a.updateMobileStatusBarIconPolarity("),
+                "Bug2: MobileHomePage scroll listeners use lightweight updateMobileStatusBarIconPolarity");
+        check(
+                mainSrc.contains(
+                        "void updateMobileStatusBarIconPolarity(boolean forceLightStatusIcons)"),
+                "Bug2: MainActivity exposes lightweight status bar icon polarity updater");
+        check(
+                shellSrc.contains("toTop.setVisibility(View.INVISIBLE);")
+                        && shellSrc.contains("int nextVis = show ? View.VISIBLE : View.INVISIBLE;"),
+                "Bug2: MobileRootShell return-to-top button uses INVISIBLE to avoid mid-fling relayout");
+    }
+
+    private static void checkBug3SeriesAndEpisodeScrape(File srcRoot) throws Exception {
+        // 3A: CMS Chinese category tags
+        check(
+                "tv".equals(TmdbService.classifyCmsTagKind("国产剧"))
+                        && "tv".equals(TmdbService.classifyCmsTagKind("美剧"))
+                        && "tv".equals(TmdbService.classifyCmsTagKind("韩剧"))
+                        && "tv".equals(TmdbService.classifyCmsTagKind("国产动漫"))
+                        && "tv".equals(TmdbService.classifyCmsTagKind("大陆综艺"))
+                        && "tv".equals(TmdbService.classifyCmsTagKind("爽文短剧"))
+                        && "movie".equals(TmdbService.classifyCmsTagKind("科幻片"))
+                        && "movie".equals(TmdbService.classifyCmsTagKind("动作片"))
+                        && "".equals(TmdbService.classifyCmsTagKind("")),
+                "Bug3: CMS regional/genre tags classify accurately into tv/movie");
+
+        // 3B: Strict query recognizes real CMS Chinese tags & EP01/EP02 lines while rejecting
+        // 1080p/4K
+        Cms.Video cnDrama = new Cms.Video();
+        cnDrama.title = "庆余年 第二季 [4K]";
+        cnDrama.tag = "国产剧";
+        cnDrama.year = "2024";
+        cnDrama.remarks = "全36集";
+        Cms.Line dramaLine = new Cms.Line();
+        Cms.Episode ep1 = new Cms.Episode();
+        ep1.name = "EP01";
+        Cms.Episode ep2 = new Cms.Episode();
+        ep2.name = "EP02";
+        dramaLine.episodes.add(ep1);
+        dramaLine.episodes.add(ep2);
+        cnDrama.lines.add(dramaLine);
+
+        TmdbService.SmartDetailQuery smart = TmdbService.buildSmartDetailQuery(cnDrama);
+        check(
+                smart != null
+                        && "庆余年".equals(smart.title)
+                        && "tv".equals(smart.preferredType)
+                        && smart.season == 2
+                        && "2024".equals(smart.year),
+                "Bug3: buildSmartDetailQuery strips [4K], extracts base title and Season 2");
+
+        // Season 2 CMS year (2024) matches TMDB Season 1 first_air_date (2019-11-26)
+        JSONObject qynTmdb =
+                new JSONObject()
+                        .put("id", 95594)
+                        .put("name", "庆余年")
+                        .put("original_name", "庆余年")
+                        .put("first_air_date", "2019-11-26")
+                        .put("vote_count", 180)
+                        .put("backdrop_path", "/qyn_bg.jpg");
+        JSONObject unrelated =
+                new JSONObject()
+                        .put("id", 99999)
+                        .put("name", "完全不相关剧集")
+                        .put("first_air_date", "2024-05-01")
+                        .put("vote_count", 500);
+        JSONObject picked =
+                TmdbService.pickSmartDetailHit(
+                        smart, new JSONArray().put(unrelated).put(qynTmdb), "tv");
+        check(
+                picked == qynTmdb,
+                "Bug3: smart matcher accepts Season 2 CMS year against TMDB Season 1 first_air_date");
+
+        // Rejects unrelated low-confidence hits
+        JSONObject garbage =
+                TmdbService.pickSmartDetailHit(smart, new JSONArray().put(unrelated), "tv");
+        check(garbage == null, "Bug3: smart matcher rejects unrelated candidates");
+
+        // 3C: Episode number parsing for reversed/offset/named episodes
+        Cms.Episode reversedEp = new Cms.Episode();
+        reversedEp.name = "第36集";
+        Cms.Episode s02e05 = new Cms.Episode();
+        s02e05.name = "S02E05 决战";
+        Cms.Episode previewEp = new Cms.Episode();
+        previewEp.name = "第5集 预告";
+        Cms.Episode bareEp = new Cms.Episode();
+        bareEp.name = "04";
+        Cms.Episode movieEp = new Cms.Episode();
+        movieEp.name = "HD正片";
+        check(
+                MobileDetailScreen.resolveEpisodeNumberForStill(reversedEp, 0, 0) == 36
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(s02e05, 0, 1) == 6
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(bareEp, 9, 0) == 4
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(previewEp, 4, 0) == -1
+                        && MobileDetailScreen.resolveEpisodeNumberForStill(movieEp, 0, 0) == 1,
+                "Bug3: resolveEpisodeNumberForStill maps reversed, SxxExx+offset, bare, and skips previews");
+
+        Map<Integer, TmdbService.EpisodeStill> epMap = new HashMap<>();
+        epMap.put(
+                36,
+                new TmdbService.EpisodeStill(
+                        36, "大结局", "剧情", "https://image.tmdb.org/t/p/w300/ep36.jpg", "", 45));
+        JSONObject boundWork =
+                new JSONObject()
+                        .put(
+                                "episodeStills",
+                                new JSONObject()
+                                        .put("4", "https://image.tmdb.org/t/p/w300/ep4.jpg"));
+        check(
+                "https://image.tmdb.org/t/p/w300/ep36.jpg"
+                                .equals(
+                                        MobileDetailScreen.resolveEpisodeStillUrl(
+                                                36, epMap, boundWork))
+                        && "https://image.tmdb.org/t/p/w300/ep4.jpg"
+                                .equals(
+                                        MobileDetailScreen.resolveEpisodeStillUrl(
+                                                4, epMap, boundWork))
+                        && MobileDetailScreen.resolveEpisodeStillUrl(-1, epMap, boundWork)
+                                .isEmpty(),
+                "Bug3: resolveEpisodeStillUrl uses live TMDB map and boundWork episodeStills fallback");
+
+        // 3D: MobileScrapeDialog parses TMDB candidates cleanly
+        List<JSONObject> tmdbCandidates = new ArrayList<>();
+        MobileScrapeDialog.parseTmdb(
+                null,
+                new JSONObject()
+                        .put(
+                                "results",
+                                new JSONArray()
+                                        .put(
+                                                new JSONObject()
+                                                        .put("id", 95594)
+                                                        .put("media_type", "tv")
+                                                        .put("name", "庆余年")
+                                                        .put("first_air_date", "2019-11-26")
+                                                        .put("poster_path", "/p.jpg")
+                                                        .put("overview", "范闲的故事"))
+                                        .put(
+                                                new JSONObject()
+                                                        .put("id", 11)
+                                                        .put("media_type", "person")
+                                                        .put("name", "张若昀"))),
+                tmdbCandidates);
+        check(
+                tmdbCandidates.size() == 1
+                        && "tmdb".equals(tmdbCandidates.get(0).optString("provider"))
+                        && "tv".equals(tmdbCandidates.get(0).optString("kind"))
+                        && "2019".equals(tmdbCandidates.get(0).optString("year"))
+                        && MobileScrapeDialog.label(tmdbCandidates.get(0)).contains("TMDB"),
+                "Bug3: MobileScrapeDialog parses TMDB candidates and formats TMDB source label");
+
+        String detailSrc = readUtf8(new File(srcRoot, "MobileDetailScreen.java"));
+        check(
+                detailSrc.contains("refreshEpisodeTmdbStills(")
+                        && detailSrc.contains("TmdbService.enrichDetailByBindingAsync(")
+                        && detailSrc.contains("refreshSynopsisFromTmdb[0].run()"),
+                "Bug3: MobileDetailScreen refreshes episode stills and synopsis when TMDB returns");
+    }
+
+    private static void checkBug4InlinePortraitAspect(File srcRoot) throws Exception {
+        // Episode 1 portrait short drama (720x1280) inside 1080x607 half-screen inline stage
+        VideoAspectPolicy.LayoutPlan ep1 =
+                MobileInlinePlayer.resolveInlineAspectPlan(
+                        1080, 607, 720, 1280, VideoAspectPolicy.MODE_FIT, false, true, 1080, 607);
+        check(
+                ep1 != null && ep1.viewWidth == 341 && ep1.viewHeight == 607,
+                "Bug4: portrait short drama Episode 1 fits cleanly at 341x607 inside 1080x607 stage");
+
+        // Episode switch transient: inlineVideoWidth/Height reset to 0 before onVideoSizeChanged
+        VideoAspectPolicy.LayoutPlan switching =
+                MobileInlinePlayer.resolveInlineAspectPlan(
+                        1080,
+                        607,
+                        0,
+                        0,
+                        VideoAspectPolicy.MODE_FIT,
+                        false,
+                        true,
+                        ep1.viewWidth,
+                        ep1.viewHeight);
+        check(
+                switching != null && switching.viewWidth == 341 && switching.viewHeight == 607,
+                "Bug4: switching episodes preserves 341x607 instead of stretching to 1080x607");
+
+        // Once Episode 2 reports its real portrait dimensions -> exact 341x607
+        VideoAspectPolicy.LayoutPlan ep2Portrait =
+                MobileInlinePlayer.resolveInlineAspectPlan(
+                        1080, 607, 720, 1280, VideoAspectPolicy.MODE_FIT, false, true, 341, 607);
+        check(
+                ep2Portrait != null
+                        && ep2Portrait.viewWidth == 341
+                        && ep2Portrait.viewHeight == 607,
+                "Bug4: Episode 2 portrait dimensions lock exact 341x607 aspect");
+
+        // Switching to a landscape episode (1280x720) snaps cleanly back to full 16:9 width
+        VideoAspectPolicy.LayoutPlan ep2Landscape =
+                MobileInlinePlayer.resolveInlineAspectPlan(
+                        1080, 607, 1280, 720, VideoAspectPolicy.MODE_FIT, false, true, 341, 607);
+        check(
+                ep2Landscape != null
+                        && Math.abs(ep2Landscape.viewWidth - 1080) <= 1
+                        && ep2Landscape.viewHeight == 607,
+                "Bug4: switching from portrait to landscape snaps cleanly to 16:9 stage width");
+
+        // Explicit stretch mode still fills stage
+        VideoAspectPolicy.LayoutPlan stretched =
+                MobileInlinePlayer.resolveInlineAspectPlan(
+                        1080,
+                        607,
+                        0,
+                        0,
+                        VideoAspectPolicy.MODE_FILL_STRETCH,
+                        false,
+                        true,
+                        341,
+                        607);
+        check(
+                stretched != null && stretched.viewWidth == 1080 && stretched.viewHeight == 607,
+                "Bug4: MODE_FILL_STRETCH still expands intentionally");
+
+        String inlineSrc = readUtf8(new File(srcRoot, "MobileInlinePlayer.java"));
+        String movieSrc = readUtf8(new File(srcRoot, "MoviePlayer.java"));
+        check(
+                inlineSrc.contains("videoArea.isInLayout() || surfaceView.isInLayout()")
+                        && inlineSrc.contains("videoArea.post(this::applyInlineAspect);")
+                        && inlineSrc.contains("mp.setSurfaceSize(liveW, liveH);")
+                        && inlineSrc.indexOf("mp.setSurfaceSize(liveW, liveH);")
+                                < inlineSrc.indexOf("mp.setSurface(renderSurface);"),
+                "Bug4: MobileInlinePlayer sets surfaceSize before setSurface and guards layout churn");
+        check(
+                movieSrc.contains("private void notifyCurrentVideoSizeIfValid()")
+                        && movieSrc.contains("notifyCurrentVideoSizeIfValid();"),
+                "Bug4: MoviePlayer replays valid video size on listener bind, STATE_READY, and first frame");
+    }
+
+    private static void checkBug5SearchSidebar() {
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(328, true) == 84,
+                "Bug5: 360dp phone (stageDp=328) activates 84dp left search sidebar");
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(352, true) == 96
+                        && MobileLargeScreenPolicy.searchSidebarDp(360, true) == 96,
+                "Bug5: 384dp-392dp phones activate 96dp left search sidebar");
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(640, true) == 124
+                        && MobileLargeScreenPolicy.searchSidebarDp(900, true) == 156,
+                "Bug5: foldable and tablet widths keep 124dp/156dp left sidebar");
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(360, false) == 0
+                        && MobileLargeScreenPolicy.searchSidebarDp(900, false) == 0,
+                "Bug5: disabling search sidebar preference hides left rail on all widths");
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(260, true) == 0,
+                "Bug5: extreme narrow multi-window sliver (<280dp) falls back to top filter bar");
+        check(
+                MobileLargeScreenPolicy.searchColumns(328 - 84 - 4, 1f) == 2,
+                "Bug5: 360dp phone with 84dp sidebar still renders 2 poster columns cleanly");
+    }
+}

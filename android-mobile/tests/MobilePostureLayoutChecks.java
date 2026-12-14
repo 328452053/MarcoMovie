@@ -325,13 +325,15 @@ public final class MobilePostureLayoutChecks {
                         && MobileLargeScreenPolicy.splitDetailContent(1000, 1.6f),
                 "Tablet detail only splits when the effective reading lanes fit text");
         check(
-                MobileLargeScreenPolicy.searchSidebarDp(355, true) == 0
+                MobileLargeScreenPolicy.searchSidebarDp(260, true) == 0
+                        && MobileLargeScreenPolicy.searchSidebarDp(328, true) == 84
+                        && MobileLargeScreenPolicy.searchSidebarDp(355, true) == 96
                         && MobileLargeScreenPolicy.searchSidebarDp(880, true) == 156
                         && MobileLargeScreenPolicy.searchSidebarDp(1024, false) == 0
                         && MobileLargeScreenPolicy.searchColumns(200, 1f) == 1
                         && MobileLargeScreenPolicy.searchColumns(1040, 1f) == 7
                         && MobileLargeScreenPolicy.searchColumns(850, 1.6f) == 5,
-                "Search uses measured columns and never forces a sidebar on narrow windows");
+                "Search uses measured columns, honors sidebar on standard phones, and hides on tiny slivers");
         check(
                 MobileLargeScreenPolicy.reflowResultRow(12, 5, 12) == 2
                         && MobileLargeScreenPolicy.reflowResultRow(97, 5, 3) == 2
