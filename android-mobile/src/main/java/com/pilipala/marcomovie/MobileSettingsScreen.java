@@ -2563,9 +2563,7 @@ final class MobileSettingsScreen {
                         TINT_ROSE,
                         "捐赠支持",
                         "请作者喝咖啡",
-                        () ->
-                                MobileAuthorNotice.openOfficialUrl(
-                                        a, MobileAuthorNotice.OFFICIAL_DONATE_URL, "官网捐赠区")),
+                        () -> MobileAuthorNotice.showDonationSheet(a)),
                 new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(r2, new LinearLayout.LayoutParams(-1, -2));
         return card;

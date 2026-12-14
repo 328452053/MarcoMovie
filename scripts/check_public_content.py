@@ -260,14 +260,14 @@ for p in files:
         if hashlib.sha256(p.read_bytes()).hexdigest() != '8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009':
             issues.append(f'{relative}: unreviewed film artwork')
         continue
-    if relative.as_posix() in {
+    expected_qr_map = {
         'docs/images/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
         'docs/images/donate-wechat.jpg': 'bdd17706be7c0925cec3a93c3a5484a82a4a2cf2c1231ab23204b89254d0c045',
-    }:
-        expected_qr = {
-            'docs/images/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
-            'docs/images/donate-wechat.jpg': 'bdd17706be7c0925cec3a93c3a5484a82a4a2cf2c1231ab23204b89254d0c045',
-        }[relative.as_posix()]
+        'android-mobile/src/main/assets/donate/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
+        'android-mobile/src/main/assets/donate/donate-wechat.jpg': 'bdd17706be7c0925cec3a93c3a5484a82a4a2cf2c1231ab23204b89254d0c045',
+    }
+    if relative.as_posix() in expected_qr_map:
+        expected_qr = expected_qr_map[relative.as_posix()]
         if hashlib.sha256(p.read_bytes()).hexdigest() != expected_qr:
             issues.append(f'{relative}: unreviewed image asset')
         continue

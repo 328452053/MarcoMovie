@@ -232,9 +232,14 @@ public final class MediaDiskCache {
 
     private void acquireActiveKey(String cacheKey) {
         if (cacheKey == null || cacheKey.isEmpty()) return;
-        activeServingKeys
-                .computeIfAbsent(cacheKey, k -> new java.util.concurrent.atomic.AtomicInteger(0))
-                .incrementAndGet();
+        java.util.concurrent.atomic.AtomicInteger existing = activeServingKeys.get(cacheKey);
+        if (existing == null) {
+            java.util.concurrent.atomic.AtomicInteger created =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
+            existing = activeServingKeys.putIfAbsent(cacheKey, created);
+            if (existing == null) existing = created;
+        }
+        existing.incrementAndGet();
     }
 
     private void releaseActiveKey(String cacheKey) {
