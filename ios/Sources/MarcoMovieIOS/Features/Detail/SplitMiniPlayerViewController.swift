@@ -4848,6 +4848,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
+                && !site.isConfigCenterSite
                 && !site.isDoubanSearchUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
                 && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)
@@ -6044,6 +6045,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
+                && !site.isConfigCenterSite
                 && !site.isDoubanSearchUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
                 && (store.isPrivacySpaceUnlocked || !site.isEffectivelyPrivate)

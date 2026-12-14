@@ -1787,6 +1787,7 @@ public final class SearchViewController: UIViewController,
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
+                && !site.isConfigCenterSite
                 && !CuratedDiscoveryService.isCuratedSite(site)
         }
         let pinnedKeys = Set(store.storage.pickerSiteOrder())

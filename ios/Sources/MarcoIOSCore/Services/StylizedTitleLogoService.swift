@@ -2612,6 +2612,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         public let akaTitles: [String]
         public let year: String
         public let area: String
+        public let mediaCategory: String
         public let genres: String
         public let directors: String
         public let actors: String
@@ -2626,6 +2627,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             akaTitles: [String] = [],
             year: String = "",
             area: String = "",
+            mediaCategory: String = "",
             genres: String = "",
             directors: String = "",
             actors: String = "",
@@ -2639,6 +2641,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             self.akaTitles = akaTitles
             self.year = year
             self.area = area
+            self.mediaCategory = mediaCategory
             self.genres = genres
             self.directors = directors
             self.actors = actors
@@ -2739,7 +2742,8 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
     /// Parses a Douban Rexxar `/api/v2/movie|tv/{id}` JSON payload into `DoubanFastMetadataResult`
     /// extracting canonical title, `original_title`, `aka` aliases, `year`, `countries` (`area`),
-    /// genres, cast/crew, rating, intro, and upgraded HD poster URL.
+    /// `mediaCategory` (`电影`/`剧集`/`动漫`/`综艺`/`纪录片`), genres, cast/crew, rating, intro,
+    /// and upgraded HD poster URL.
     public static func parseDoubanRexxarDetail(
         _ data: Data,
         subjectId: String,
@@ -2768,11 +2772,32 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             .filter { !$0.isEmpty }
             .prefix(2)
             .joined(separator: " / ")
-        let genres = ((dict["genres"] as? [String]) ?? [])
+        let genreList = ((dict["genres"] as? [String]) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-            .prefix(2)
-            .joined(separator: " / ")
+        let genres = genreList.prefix(3).joined(separator: " / ")
+
+        let rawType = ((dict["type"] as? String) ?? (dict["subtype"] as? String) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let isTvFlag = (dict["is_tv"] as? Bool) ?? false
+        let episodesCount = (dict["episodes_count"] as? NSNumber)?.intValue ?? 0
+        let mediaCategory: String = {
+            if genreList.contains(where: { $0.contains("动画") || $0.contains("动漫") }) {
+                return "动漫"
+            }
+            if genreList.contains(where: { $0.contains("真人秀") || $0.contains("脱口秀") || $0.contains("综艺") }) {
+                return "综艺"
+            }
+            if genreList.contains(where: { $0.contains("纪录片") }) {
+                return "纪录片"
+            }
+            if rawType == "tv" || isTvFlag || episodesCount > 1 {
+                return "剧集"
+            }
+            return "电影"
+        }()
+
         let directors = ((dict["directors"] as? [[String: Any]]) ?? [])
             .compactMap { ($0["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
@@ -2801,6 +2826,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             akaTitles: akaTitles,
             year: yearStr,
             area: countries,
+            mediaCategory: mediaCategory,
             genres: genres,
             directors: directors,
             actors: actors,
@@ -2808,6 +2834,439 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             rating: (scoreVal ?? 0) > 0 ? scoreVal : nil,
             hdPosterUrl: hdPoster
         )
+    }
+
+    // MARK: - Zero-VPN Bing Tri-Rating Bridge (Rotten Tomatoes + TMDB / Douban Fallback)
+
+    public struct TriRatingFallbackResult: Equatable, Hashable, Sendable {
+        public let rtScore: Int?
+        public let tmdbScore: Double?
+        public let doubanScore: Double?
+
+        public init(rtScore: Int? = nil, tmdbScore: Double? = nil, doubanScore: Double? = nil) {
+            self.rtScore = rtScore
+            self.tmdbScore = tmdbScore
+            self.doubanScore = doubanScore
+        }
+    }
+
+    private static let bingRatingLock = NSLock()
+    private static var bingRatingCache: [String: (result: TriRatingFallbackResult, storedAt: Date)] = [:]
+    private static let bingRatingTtlSeconds: TimeInterval = 3600
+
+    public static func clearBingRatingCache() {
+        bingRatingLock.lock()
+        bingRatingCache.removeAll()
+        bingRatingLock.unlock()
+    }
+
+    private static func stripHtmlSnippetForRating(_ html: String) -> String {
+        let noTags = html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        return noTags
+            .replacingOccurrences(of: "&nbsp;", with: " ")
+            .replacingOccurrences(of: "&amp;", with: "&")
+            .replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func snippetMatchesTitleAndYear(
+        _ plain: String,
+        rawTitle: String,
+        englishTitle: String,
+        targetYear: Int?
+    ) -> Bool {
+        let lowerPlain = plain.lowercased()
+        let compactPlain = CuratedDiscoveryService.normalizeMatchKey(plain)
+        let cleanTitle = CanonicalTitleCleaner.clean(rawTitle).trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanTitle.isEmpty ? rawTitle.trimmingCharacters(in: .whitespacesAndNewlines) : cleanTitle
+        let compactTitle = CuratedDiscoveryService.normalizeMatchKey(effectiveTitle)
+
+        var titleMatched = false
+        if !effectiveTitle.isEmpty && lowerPlain.contains(effectiveTitle.lowercased()) {
+            titleMatched = true
+        } else if compactTitle.count >= 2 && compactPlain.contains(compactTitle) {
+            titleMatched = true
+        }
+        if !titleMatched, !englishTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let cleanEn = englishTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+            let compactEn = CuratedDiscoveryService.normalizeMatchKey(cleanEn)
+            if lowerPlain.contains(cleanEn.lowercased()) || (compactEn.count >= 3 && compactPlain.contains(compactEn)) {
+                titleMatched = true
+            }
+        }
+        guard titleMatched else { return false }
+
+        if let ty = targetYear, (1900...2099).contains(ty),
+           let yrRegex = try? NSRegularExpression(pattern: #"\b((?:19|20)\d{2})\b"#)
+        {
+            let range = NSRange(plain.startIndex..., in: plain)
+            let matches = yrRegex.matches(in: plain, range: range)
+            var anyNear = false
+            var anyFar = false
+            var count = 0
+            for m in matches {
+                guard let r = Range(m.range(at: 1), in: plain), let y = Int(plain[r]) else { continue }
+                count += 1
+                let diff = abs(y - ty)
+                if diff <= 2 { anyNear = true }
+                if diff >= 4 { anyFar = true }
+            }
+            if count > 0 && !anyNear && anyFar {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func bingAlgoBlocks(from html: String) -> [String] {
+        guard !html.isEmpty,
+              let regex = try? NSRegularExpression(
+                  pattern: #"<li\s+class="b_algo"[\s\S]*?</li>"#,
+                  options: [.caseInsensitive]
+              )
+        else {
+            return []
+        }
+        let range = NSRange(html.startIndex..., in: html)
+        return regex.matches(in: html, range: range).compactMap { m in
+            Range(m.range, in: html).map { String(html[$0]) }
+        }
+    }
+
+    /// Extracts Rotten Tomatoes Tomatometer freshness percentage (1...100) from Bing search HTML
+    /// with strict title & year verification so unrelated titles are never matched.
+    public static func extractRtPercentFromBingHtml(
+        _ html: String,
+        rawTitle: String,
+        englishTitle: String = "",
+        targetYear: Int? = nil
+    ) -> Int? {
+        guard let rtRegex = try? NSRegularExpression(
+            pattern: #"(?:烂番茄(?:新鲜度|指数|好评率|评分|口碑)?[^0-9%\n，。；！？]{0,8}|Rotten\s*Tomatoes[^0-9%\n]{0,28}|Tomatometer[^0-9%\n]{0,22})\s*(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:的)?(?:烂番茄|新鲜度|Tomatometer|on\s+Rotten\s+Tomatoes)"#,
+            options: [.caseInsensitive]
+        ), let directPctRegex = try? NSRegularExpression(pattern: #"\b(\d{1,3})%"#) else {
+            return nil
+        }
+
+        for block in bingAlgoBlocks(from: html) {
+            let plain = stripHtmlSnippetForRating(block)
+            guard snippetMatchesTitleAndYear(plain, rawTitle: rawTitle, englishTitle: englishTitle, targetYear: targetYear) else {
+                continue
+            }
+            let range = NSRange(plain.startIndex..., in: plain)
+            if let m = rtRegex.firstMatch(in: plain, range: range) {
+                let rawNum: String? = {
+                    if m.range(at: 1).location != NSNotFound, let r = Range(m.range(at: 1), in: plain) {
+                        return String(plain[r])
+                    }
+                    if m.range(at: 2).location != NSNotFound, let r = Range(m.range(at: 2), in: plain) {
+                        return String(plain[r])
+                    }
+                    return nil
+                }()
+                if let str = rawNum, let pct = Int(str), (1...100).contains(pct) {
+                    return pct
+                }
+            }
+            if block.lowercased().contains("rottentomatoes.com"),
+               let dm = directPctRegex.firstMatch(in: plain, range: range),
+               let r = Range(dm.range(at: 1), in: plain),
+               let pct = Int(plain[r]),
+               (1...100).contains(pct)
+            {
+                return pct
+            }
+        }
+        return nil
+    }
+
+    /// Extracts TMDB rating (1.0...10.0) from Bing search HTML (supports both `8.4/10` and `84%` User Score on TMDB pages).
+    public static func extractTmdbScoreFromBingHtml(
+        _ html: String,
+        rawTitle: String,
+        englishTitle: String = "",
+        targetYear: Int? = nil
+    ) -> Double? {
+        guard let tmdbDecimalRegex = try? NSRegularExpression(
+            pattern: #"(?:TMDB|The\s*Movie\s*Database)(?:评分|得分|指数)?[^0-9\n]{0,16}([1-9]\.\d|10\.0)(?:\s*/\s*10)?"#,
+            options: [.caseInsensitive]
+        ), let tmdbPctRegex = try? NSRegularExpression(
+            pattern: #"(?:User\s*Score|用户评分|TMDB[^0-9%\n]{0,18})\s*[:：]?\s*(\d{2,3})\s*%"#,
+            options: [.caseInsensitive]
+        ) else {
+            return nil
+        }
+
+        for block in bingAlgoBlocks(from: html) {
+            let plain = stripHtmlSnippetForRating(block)
+            guard snippetMatchesTitleAndYear(plain, rawTitle: rawTitle, englishTitle: englishTitle, targetYear: targetYear) else {
+                continue
+            }
+            let range = NSRange(plain.startIndex..., in: plain)
+            if let m = tmdbDecimalRegex.firstMatch(in: plain, range: range),
+               let r = Range(m.range(at: 1), in: plain),
+               let val = Double(plain[r]),
+               val >= 1.0 && val <= 10.0
+            {
+                return round(val * 10.0) / 10.0
+            }
+            if block.lowercased().contains("themoviedb.org"),
+               let pm = tmdbPctRegex.firstMatch(in: plain, range: range),
+               let r = Range(pm.range(at: 1), in: plain),
+               let pct = Int(plain[r]),
+               (10...100).contains(pct)
+            {
+                return round((Double(pct) / 10.0) * 10.0) / 10.0
+            }
+        }
+        return nil
+    }
+
+    /// Extracts Douban score (2.0...9.9) from Bing search HTML as a zero-VPN fallback when Rexxar is rate-limited.
+    public static func extractDoubanScoreFromBingHtml(
+        _ html: String,
+        rawTitle: String,
+        englishTitle: String = "",
+        targetYear: Int? = nil
+    ) -> Double? {
+        guard let dbRegex = try? NSRegularExpression(
+            pattern: #"(?:豆瓣(?:评分)?|Douban[^0-9\n]{0,16})\s*[:：为是]?\s*([2-9]\.\d)\s*分?"#,
+            options: [.caseInsensitive]
+        ) else {
+            return nil
+        }
+        for block in bingAlgoBlocks(from: html) {
+            let plain = stripHtmlSnippetForRating(block)
+            guard snippetMatchesTitleAndYear(plain, rawTitle: rawTitle, englishTitle: englishTitle, targetYear: targetYear) else {
+                continue
+            }
+            let range = NSRange(plain.startIndex..., in: plain)
+            if let m = dbRegex.firstMatch(in: plain, range: range),
+               let r = Range(m.range(at: 1), in: plain),
+               let val = Double(plain[r]),
+               val >= 2.0 && val <= 9.9
+            {
+                return val
+            }
+        }
+        return nil
+    }
+
+    private static func fetchBingHtmlForRating(
+        query: String,
+        session: URLSession,
+        timeoutSeconds: TimeInterval
+    ) async -> String {
+        guard !Task.isCancelled,
+              let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
+              !encoded.isEmpty,
+              let url = URL(string: "https://cn.bing.com/search?q=\(encoded)&setlang=zh-hans")
+        else { return "" }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeoutSeconds)
+        req.httpMethod = "GET"
+        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("zh-CN,zh;q=0.9,en;q=0.8", forHTTPHeaderField: "Accept-Language")
+        guard let (data, resp) = try? await session.marcoData(for: req),
+              let http = resp as? HTTPURLResponse,
+              (200...299).contains(http.statusCode),
+              let html = String(data: data, encoding: .utf8)
+        else {
+            return ""
+        }
+        return html
+    }
+
+    /// Zero-VPN async resolver querying `cn.bing.com` for Rotten Tomatoes freshness % and optional
+    /// TMDB / Douban fallback scores when primary APIs did not provide them.
+    public static func resolveRottenTomatoesAndFallbackScores(
+        title: String,
+        originalTitle: String = "",
+        year: String = "",
+        needRt: Bool = true,
+        needTmdb: Bool = false,
+        needDouban: Bool = false,
+        session: URLSession? = nil,
+        timeoutSeconds: TimeInterval = 2.6
+    ) async -> TriRatingFallbackResult {
+        guard needRt || needTmdb || needDouban else { return TriRatingFallbackResult() }
+        let cleanTitle = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanTitle.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleanTitle
+        guard !effectiveTitle.isEmpty else { return TriRatingFallbackResult() }
+
+        let extractedYear = extractFourDigitYear(year)
+        let yearInt = Int(extractedYear)
+        let cleanOrig = originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        // Instant 0ms lookup for known Rotten Tomatoes titles in curated seed/cache
+        let knownRt = needRt ? CuratedDiscoveryService.lookupKnownRtScore(forTitle: effectiveTitle) : nil
+        let stillNeedRt = needRt && (knownRt == nil)
+
+        let cacheKey = "\(CuratedDiscoveryService.normalizeMatchKey(effectiveTitle))|\(extractedYear)"
+        if session == nil && !cacheKey.isEmpty {
+            bingRatingLock.lock()
+            let cached = bingRatingCache[cacheKey]
+            bingRatingLock.unlock()
+            if let cached = cached, Date().timeIntervalSince(cached.storedAt) < bingRatingTtlSeconds {
+                let mergedRt = knownRt ?? cached.result.rtScore
+                let mergedTmdb = cached.result.tmdbScore
+                let mergedDouban = cached.result.doubanScore
+                let hasMissingRequested = (stillNeedRt && mergedRt == nil)
+                    || (needTmdb && mergedTmdb == nil)
+                    || (needDouban && mergedDouban == nil)
+                if !hasMissingRequested {
+                    return TriRatingFallbackResult(rtScore: mergedRt, tmdbScore: mergedTmdb, doubanScore: mergedDouban)
+                }
+            }
+        }
+
+        if !stillNeedRt && !needTmdb && !needDouban {
+            return TriRatingFallbackResult(rtScore: knownRt)
+        }
+
+        let targetSession = session ?? sharedApiSession
+        let safeTimeout = max(1.0, min(timeoutSeconds, 5.0))
+        let yearSuffix = extractedYear.isEmpty ? "" : " \(extractedYear)"
+
+        let (fetchedRt, fetchedTmdb, fetchedDouban) = await withTaskGroup(
+            of: (Int?, Double?, Double?).self
+        ) { group -> (Int?, Double?, Double?) in
+            if stillNeedRt {
+                group.addTask {
+                    let queryBase = !cleanOrig.isEmpty ? cleanOrig : effectiveTitle
+                    let query = !cleanOrig.isEmpty
+                        ? "\(queryBase)\(yearSuffix) rotten tomatoes"
+                        : "\(queryBase)\(yearSuffix) 烂番茄"
+                    let html = await Self.fetchBingHtmlForRating(
+                        query: query,
+                        session: targetSession,
+                        timeoutSeconds: safeTimeout
+                    )
+                    var rt = extractRtPercentFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    if rt == nil && !cleanOrig.isEmpty {
+                        let zhHtml = await Self.fetchBingHtmlForRating(
+                            query: "\(effectiveTitle)\(yearSuffix) 烂番茄",
+                            session: targetSession,
+                            timeoutSeconds: safeTimeout
+                        )
+                        rt = extractRtPercentFromBingHtml(
+                            zhHtml,
+                            rawTitle: effectiveTitle,
+                            englishTitle: cleanOrig,
+                            targetYear: yearInt
+                        )
+                    }
+                    let bonusTmdb = extractTmdbScoreFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    let bonusDouban = extractDoubanScoreFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    return (rt, bonusTmdb, bonusDouban)
+                }
+            }
+            if needTmdb {
+                group.addTask {
+                    let queryBase = !cleanOrig.isEmpty ? cleanOrig : effectiveTitle
+                    let html = await Self.fetchBingHtmlForRating(
+                        query: "\(queryBase)\(yearSuffix) TMDB",
+                        session: targetSession,
+                        timeoutSeconds: safeTimeout
+                    )
+                    let tmdb = extractTmdbScoreFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    let bonusRt = extractRtPercentFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    let bonusDouban = extractDoubanScoreFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    return (bonusRt, tmdb, bonusDouban)
+                }
+            }
+            if needDouban {
+                group.addTask {
+                    let html = await Self.fetchBingHtmlForRating(
+                        query: "\(effectiveTitle)\(yearSuffix) 豆瓣评分",
+                        session: targetSession,
+                        timeoutSeconds: safeTimeout
+                    )
+                    let db = extractDoubanScoreFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    let bonusRt = extractRtPercentFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    let bonusTmdb = extractTmdbScoreFromBingHtml(
+                        html,
+                        rawTitle: effectiveTitle,
+                        englishTitle: cleanOrig,
+                        targetYear: yearInt
+                    )
+                    return (bonusRt, bonusTmdb, db)
+                }
+            }
+
+            var rtOut: Int? = knownRt
+            var tmdbOut: Double?
+            var dbOut: Double?
+            for await (r, t, d) in group {
+                if rtOut == nil, let r = r { rtOut = r }
+                if tmdbOut == nil, let t = t { tmdbOut = t }
+                if dbOut == nil, let d = d { dbOut = d }
+            }
+            return (rtOut, tmdbOut, dbOut)
+        }
+
+        let result = TriRatingFallbackResult(
+            rtScore: fetchedRt ?? knownRt,
+            tmdbScore: fetchedTmdb,
+            doubanScore: fetchedDouban
+        )
+        if session == nil && !cacheKey.isEmpty {
+            bingRatingLock.lock()
+            if bingRatingCache.count > 512 {
+                bingRatingCache.removeAll()
+            }
+            let prev = bingRatingCache[cacheKey]?.result
+            let merged = TriRatingFallbackResult(
+                rtScore: result.rtScore ?? prev?.rtScore,
+                tmdbScore: result.tmdbScore ?? prev?.tmdbScore,
+                doubanScore: result.doubanScore ?? prev?.doubanScore
+            )
+            bingRatingCache[cacheKey] = (result: merged, storedAt: Date())
+            bingRatingLock.unlock()
+            return merged
+        }
+        return result
     }
 
     /// Evaluates match strength of a Douban subject against `targetTitle` using official title,

@@ -1194,17 +1194,11 @@ public enum NetdiskCredentialSyncBridge {
     }
 
     private static func isConfigCenterSite(_ site: CmsSite) -> Bool {
+        if CspBridge.isConfigCenterSite(site) {
+            return true
+        }
         let combined = "\(site.api) \(site.key) \(site.name)".lowercased()
-        let patterns = [
-            "csp_config",
-            "configcenter",
-            "config_center",
-            "wexconfig",
-            "配置中心",
-            "网盘配置",
-            "token",
-        ]
-        return patterns.contains(where: { combined.contains($0) })
+        return combined.contains("token")
     }
 
     private static func decodeJsonObjectFromExt(_ rawExt: String) -> [String: Any]? {
@@ -2014,5 +2008,690 @@ public enum NetdiskCredentialSyncBridge {
 
         let range = NSRange(combined.startIndex..., in: combined)
         return shortTokenBoundaryRegex.firstMatch(in: combined, range: range) != nil
+    }
+}
+
+// MARK: - Per-Source Config Center Inspection & Cookie Sync Audit
+
+public enum SourceConfigCenterKind: String, Equatable, Sendable {
+    case catpaw
+    case python
+    case javascript
+    case wex
+    case csp
+    case generic
+
+    public var badgeTitle: String {
+        switch self {
+        case .catpaw: return "CatPaw"
+        case .python: return "Python"
+        case .javascript: return "JS"
+        case .wex: return "WEX / OK"
+        case .csp: return "CSP"
+        case .generic: return "源配置"
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .catpaw: return "CatPaw 源配置中心"
+        case .python: return "Python 源配置中心"
+        case .javascript: return "JS 脚本配置中心"
+        case .wex: return "WEX / OK 配置中心"
+        case .csp: return "内置 CSP 配置中心"
+        case .generic: return "订阅源配置中心"
+        }
+    }
+}
+
+public enum SourceDriveSyncChannel: String, Equatable, Sendable {
+    case sandboxAndExt
+    case sandboxFile
+    case extInjected
+    case extEmbedded
+    case virtualLocalConfig
+    case pendingSync
+    case notLoggedIn
+
+    public var shortLabel: String {
+        switch self {
+        case .sandboxAndExt: return "已同步"
+        case .sandboxFile: return "沙盒已同步"
+        case .extInjected: return "已注入"
+        case .extEmbedded: return "源自带"
+        case .virtualLocalConfig: return "已接管"
+        case .pendingSync: return "待同步"
+        case .notLoggedIn: return "未登录"
+        }
+    }
+
+    public var detailLabel: String {
+        switch self {
+        case .sandboxAndExt: return "沙盒配置 + ext 实时注入"
+        case .sandboxFile: return "已写入运行时沙盒配置"
+        case .extInjected: return "已注入此源 ext 参数"
+        case .extEmbedded: return "此源 ext 自带有效凭证"
+        case .virtualLocalConfig: return "本地虚拟配置 9978 实时桥接"
+        case .pendingSync: return "全局已登录，待同步到此源"
+        case .notLoggedIn: return "尚未登录此网盘"
+        }
+    }
+}
+
+public struct SourceDriveCookieSyncEntry: Equatable, Sendable {
+    public let provider: NetdiskProvider
+    public let isLoggedInGlobally: Bool
+    public let isSyncedToSource: Bool
+    public let channel: SourceDriveSyncChannel
+    public let maskedPreview: String
+    public let sourceTargetHint: String
+
+    public init(
+        provider: NetdiskProvider,
+        isLoggedInGlobally: Bool,
+        isSyncedToSource: Bool,
+        channel: SourceDriveSyncChannel,
+        maskedPreview: String,
+        sourceTargetHint: String
+    ) {
+        self.provider = provider
+        self.isLoggedInGlobally = isLoggedInGlobally
+        self.isSyncedToSource = isSyncedToSource
+        self.channel = channel
+        self.maskedPreview = maskedPreview
+        self.sourceTargetHint = sourceTargetHint
+    }
+}
+
+public struct SourceConfigCenterStatus: Equatable, Sendable {
+    public let site: CmsSite
+    public let kind: SourceConfigCenterKind
+    public let subscriptionName: String
+    public let syncMechanismSummary: String
+    public let driveEntries: [SourceDriveCookieSyncEntry]
+    public let loggedInDriveCount: Int
+    public let syncedDriveCount: Int
+    public let pendingDriveCount: Int
+    public let embeddedOnlyDriveCount: Int
+    public let verifiedSandboxFiles: [String]
+    public let maskedExtPreview: String
+    public let hasVirtualLocalConfigRef: Bool
+    public let supportsLiveConfigItems: Bool
+
+    public init(
+        site: CmsSite,
+        kind: SourceConfigCenterKind,
+        subscriptionName: String,
+        syncMechanismSummary: String,
+        driveEntries: [SourceDriveCookieSyncEntry],
+        loggedInDriveCount: Int,
+        syncedDriveCount: Int,
+        pendingDriveCount: Int,
+        embeddedOnlyDriveCount: Int,
+        verifiedSandboxFiles: [String],
+        maskedExtPreview: String,
+        hasVirtualLocalConfigRef: Bool,
+        supportsLiveConfigItems: Bool
+    ) {
+        self.site = site
+        self.kind = kind
+        self.subscriptionName = subscriptionName
+        self.syncMechanismSummary = syncMechanismSummary
+        self.driveEntries = driveEntries
+        self.loggedInDriveCount = loggedInDriveCount
+        self.syncedDriveCount = syncedDriveCount
+        self.pendingDriveCount = pendingDriveCount
+        self.embeddedOnlyDriveCount = embeddedOnlyDriveCount
+        self.verifiedSandboxFiles = verifiedSandboxFiles
+        self.maskedExtPreview = maskedExtPreview
+        self.hasVirtualLocalConfigRef = hasVirtualLocalConfigRef
+        self.supportsLiveConfigItems = supportsLiveConfigItems
+    }
+}
+
+extension NetdiskCredentialSyncBridge {
+    /// Returns all detected source-bundled Config Center sites in stable order.
+    public static func detectConfigCenterSites(in sites: [CmsSite]) -> [CmsSite] {
+        var seen = Set<String>()
+        var result: [CmsSite] = []
+        for site in sites where CspBridge.isConfigCenterSite(site) {
+            if seen.insert(site.key).inserted {
+                result.append(site)
+            }
+        }
+        return result
+    }
+
+    /// Maps a source Config Center item's title/id/description to one of the 11 netdisk providers when applicable.
+    public static func detectDriveProvider(
+        forConfigItemTitle title: String,
+        id: String = "",
+        description: String = ""
+    ) -> NetdiskProvider? {
+        let lowerId = id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerId.hasPrefix("netdisk_qr:") {
+            let key = String(lowerId.dropFirst("netdisk_qr:".count))
+            if let provider = NetdiskProvider.fromKey(key) {
+                return provider
+            }
+        }
+        let combined = "\(title) \(id) \(description)".lowercased()
+        if combined.contains("夸克") || combined.contains("夸父") || combined.contains("quark") {
+            return .quark
+        }
+        if combined.contains("优汐") || combined.contains("uc网盘") || combined.contains("uc云盘")
+            || combined.contains("uc cookie") || combined.contains("uc_cookie") || combined.contains("uccookie")
+            || combined.contains("uc token") || combined.contains("uc_token") || combined.contains("我的uc")
+        {
+            return .uc
+        }
+        if combined.contains("阿里") || combined.contains("阿狸") || combined.contains("alipan")
+            || combined.contains("aliyundrive") || combined.contains("ali_token")
+        {
+            return .ali
+        }
+        if combined.contains("百度") || combined.contains("嘟嘟") || combined.contains("baidu") || combined.contains("bduss") {
+            return .baidu
+        }
+        if combined.contains("115") {
+            return .drive115
+        }
+        if combined.contains("迅雷") || combined.contains("xunlei") || combined.contains("thunder") {
+            return .xunlei
+        }
+        if combined.contains("光鸭") || combined.contains("guangya") {
+            return .guangya
+        }
+        if combined.contains("天翼") || combined.contains("189") || combined.contains("tianyi") || combined.contains("cloud189") {
+            return .tianyi
+        }
+        if combined.contains("移动") || combined.contains("139") || combined.contains("彩云")
+            || combined.contains("yidong") || combined.contains("caiyun") || combined.contains("mcloud")
+        {
+            return .yidong
+        }
+        if combined.contains("123") || combined.contains("pan123") {
+            return .pan123
+        }
+        if combined.contains("pikpak") {
+            return .pikpak
+        }
+        return nil
+    }
+
+    /// Produces a safe, non-sensitive masked preview of a netdisk Cookie / Token string.
+    public static func maskCredentialValue(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "未配置" }
+        let compact = trimmed
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "\r", with: " ")
+        if compact.count <= 8 {
+            return "\(compact.prefix(2))••••"
+        }
+        let head = compact.prefix(4)
+        let tail = compact.suffix(4)
+        return "\(head)••••\(tail)（\(compact.count) 字符）"
+    }
+
+    public static func classifyConfigCenterKind(for site: CmsSite) -> SourceConfigCenterKind {
+        if site.isCatPaw { return .catpaw }
+        if site.isPythonSource { return .python }
+        if site.hasQuickJsAdapter { return .javascript }
+        let combined = "\(site.api) \(site.key) \(site.name)".lowercased()
+        if combined.contains("wex") || combined.contains("okconfig") || combined.contains("pg") || combined.contains("fty") {
+            return .wex
+        }
+        if site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("csp_") {
+            return .csp
+        }
+        return .generic
+    }
+
+    /// Audits a single source-bundled Config Center site, inspecting its `ext` injection, virtual config
+    /// references, and actual on-disk CatPaw / Python sandbox files to show truthful per-drive sync status.
+    public static func inspectSourceConfigCenter(
+        _ site: CmsSite,
+        subscriptions: [SubscriptionEntry] = [],
+        storage: IOSStorageManager = .shared,
+        catpawRootOverride: URL? = nil,
+        pythonStateDirOverride: URL? = nil
+    ) -> SourceConfigCenterStatus {
+        let kind = classifyConfigCenterKind(for: site)
+        let isPrivate = site.isEffectivelyPrivate
+        let globalCreds = activeCredentialMap(isPrivate: isPrivate, storage: storage)
+
+        let subscriptionName: String = {
+            if !site.subscriptionId.isEmpty,
+               let sub = subscriptions.first(where: { $0.id == site.subscriptionId })
+            {
+                let name = sub.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty { return name }
+            }
+            let grp = site.group.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !grp.isEmpty { return grp }
+            return isPrivate ? "隐私订阅" : "默认订阅"
+        }()
+
+        let rawExtSource = (site.rawExtension?.isEmpty == false ? site.rawExtension! : site.ext)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let injectedSite = injectNetdiskCredentials(into: site, storage: storage)
+        let effectiveExt = injectedSite.ext.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let originalEmbedded = extractCredentialsByDrive(fromExtText: rawExtSource, originalExt: rawExtSource)
+        let injectedByDrive = extractCredentialsByDrive(fromExtText: effectiveExt, originalExt: rawExtSource)
+
+        let hasVirtualRef = containsVirtualOrRemoteNetdiskConfigRef(rawExtSource)
+            || containsVirtualOrRemoteNetdiskConfigRef(site.ext)
+
+        // Inspect actual on-disk sandbox files when operating in the active privacy space
+        var sandboxDrives: [String: String] = [:]
+        var sandboxFilesByDrive: [String: String] = [:]
+        var verifiedFiles: [String] = []
+        let canReadRuntimeSandbox = (isPrivate == storage.isPrivateSpaceActive)
+
+        if canReadRuntimeSandbox {
+            switch kind {
+            case .catpaw:
+                let root = catpawRootOverride ?? CatpawSourceHost.defaultRootDirectory()
+                let audit = inspectSandboxDirectories(forCatpawRoot: root)
+                sandboxDrives = audit.drives
+                sandboxFilesByDrive = audit.fileByDrive
+                verifiedFiles = audit.verifiedFiles
+            case .python:
+                if let pyDir = pythonStateDirOverride ?? PythonSourceHost.sandboxStateDirectory() {
+                    let audit = inspectSandboxDirectories(baseDirectories: [pyDir, pyDir.appendingPathComponent("TVBox", isDirectory: true)])
+                    sandboxDrives = audit.drives
+                    sandboxFilesByDrive = audit.fileByDrive
+                    verifiedFiles = audit.verifiedFiles
+                }
+            case .wex, .csp, .javascript, .generic:
+                var candidateDirs: [URL] = []
+                let catRoot = catpawRootOverride ?? CatpawSourceHost.defaultRootDirectory()
+                candidateDirs.append(catRoot)
+                candidateDirs.append(catRoot.appendingPathComponent("TVBox", isDirectory: true))
+                if let pyDir = pythonStateDirOverride ?? PythonSourceHost.sandboxStateDirectory() {
+                    candidateDirs.append(pyDir)
+                    candidateDirs.append(pyDir.appendingPathComponent("TVBox", isDirectory: true))
+                }
+                let audit = inspectSandboxDirectories(baseDirectories: candidateDirs)
+                sandboxDrives = audit.drives
+                sandboxFilesByDrive = audit.fileByDrive
+                verifiedFiles = audit.verifiedFiles
+            }
+        }
+
+        let usesLiveVirtualBridge: Bool = {
+            if hasVirtualRef { return true }
+            switch kind {
+            case .javascript, .csp:
+                return true
+            case .wex:
+                return CspBridge.isMyDriveSite(site)
+            case .catpaw, .python, .generic:
+                return false
+            }
+        }()
+
+        var entries: [SourceDriveCookieSyncEntry] = []
+        entries.reserveCapacity(NetdiskProvider.defaultOrder.count)
+        var loggedInCount = 0
+        var syncedCount = 0
+        var pendingCount = 0
+        var embeddedOnlyCount = 0
+
+        for provider in NetdiskProvider.defaultOrder {
+            let key = provider.rawValue
+            let globalVal = globalCreds[key] ?? ""
+            let isLoggedIn = !globalVal.isEmpty
+            if isLoggedIn { loggedInCount += 1 }
+
+            let sandboxVal = sandboxDrives[key] ?? ""
+            let injectedVal = injectedByDrive[key] ?? ""
+            let embeddedVal = originalEmbedded[key] ?? ""
+            let sandboxFile = sandboxFilesByDrive[key] ?? "wexfnwconfig.json"
+
+            let isSynced: Bool
+            let channel: SourceDriveSyncChannel
+            let previewSource: String
+            let targetHint: String
+
+            if isLoggedIn {
+                if !sandboxVal.isEmpty && !injectedVal.isEmpty {
+                    isSynced = true
+                    channel = .sandboxAndExt
+                    previewSource = sandboxVal
+                    targetHint = "\(sandboxFile) + ext"
+                } else if !sandboxVal.isEmpty {
+                    isSynced = true
+                    channel = .sandboxFile
+                    previewSource = sandboxVal
+                    targetHint = sandboxFile
+                } else if !injectedVal.isEmpty {
+                    isSynced = true
+                    channel = .extInjected
+                    previewSource = injectedVal
+                    targetHint = "ext 参数自动注入"
+                } else if usesLiveVirtualBridge {
+                    isSynced = true
+                    channel = .virtualLocalConfig
+                    previewSource = globalVal
+                    targetHint = kind == .javascript ? "QuickJS 9978 虚拟配置桥接" : "本地 9978 / 内置配置桥接"
+                } else {
+                    isSynced = false
+                    channel = .pendingSync
+                    previewSource = globalVal
+                    targetHint = kind == .catpaw
+                        ? "待写入 CatPaw 沙盒 (wexfnwconfig.json)"
+                        : (kind == .python ? "待写入 Python 沙盒 (tokenm.json)" : "点击「立即同步」写入本地配置")
+                }
+                if isSynced {
+                    syncedCount += 1
+                } else {
+                    pendingCount += 1
+                }
+            } else if !embeddedVal.isEmpty {
+                isSynced = true
+                channel = .extEmbedded
+                previewSource = embeddedVal
+                targetHint = "源 ext 自带"
+                embeddedOnlyCount += 1
+            } else {
+                isSynced = false
+                channel = .notLoggedIn
+                previewSource = ""
+                targetHint = "点击前往登录授权"
+            }
+
+            entries.append(
+                SourceDriveCookieSyncEntry(
+                    provider: provider,
+                    isLoggedInGlobally: isLoggedIn,
+                    isSyncedToSource: isSynced,
+                    channel: channel,
+                    maskedPreview: maskCredentialValue(previewSource),
+                    sourceTargetHint: targetHint
+                )
+            )
+        }
+
+        let syncMechanismSummary: String = {
+            switch kind {
+            case .catpaw:
+                return "CatPaw 沙盒文件（wexfnwconfig.json / tokenm.json / 单盘 .txt）+ ext 注入"
+            case .python:
+                return "CPython 沙盒文件（tokenm.json / config_center.json / 单盘 .txt）+ ext 注入"
+            case .javascript:
+                return "QuickJS 虚拟本地配置（127.0.0.1:9978 / clan://）+ ext 实时注入"
+            case .wex:
+                return "WEX / OK 本地虚拟配置桥接 + 沙盒配置文件 + ext 实时注入"
+            case .csp:
+                return "内置网盘配置桥接 + 本地 9978 虚拟配置 + ext 实时注入"
+            case .generic:
+                return "ext 实时注入 + 本地 9978 虚拟配置文件桥接"
+            }
+        }()
+
+        let maskedExtPreview = buildMaskedExtPreview(effectiveExt)
+        let supportsLiveItems = site.supported || CspBridge.isMyDriveSite(site) || site.isCatPaw || site.isPythonSource || site.hasQuickJsAdapter
+
+        return SourceConfigCenterStatus(
+            site: site,
+            kind: kind,
+            subscriptionName: subscriptionName,
+            syncMechanismSummary: syncMechanismSummary,
+            driveEntries: entries,
+            loggedInDriveCount: loggedInCount,
+            syncedDriveCount: syncedCount,
+            pendingDriveCount: pendingCount,
+            embeddedOnlyDriveCount: embeddedOnlyCount,
+            verifiedSandboxFiles: verifiedFiles,
+            maskedExtPreview: maskedExtPreview,
+            hasVirtualLocalConfigRef: hasVirtualRef,
+            supportsLiveConfigItems: supportsLiveItems
+        )
+    }
+
+    public static func inspectAllSourceConfigCenters(
+        in sites: [CmsSite],
+        subscriptions: [SubscriptionEntry] = [],
+        storage: IOSStorageManager = .shared,
+        catpawRootOverride: URL? = nil,
+        pythonStateDirOverride: URL? = nil
+    ) -> [SourceConfigCenterStatus] {
+        detectConfigCenterSites(in: sites).map { site in
+            inspectSourceConfigCenter(
+                site,
+                subscriptions: subscriptions,
+                storage: storage,
+                catpawRootOverride: catpawRootOverride,
+                pythonStateDirOverride: pythonStateDirOverride
+            )
+        }
+    }
+
+    // MARK: - Private Per-Source Audit Helpers
+
+    private static func containsVirtualOrRemoteNetdiskConfigRef(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if isVirtualLocalConfigUrl(trimmed) || isRemoteNetdiskConfigUrl(trimmed) {
+            return true
+        }
+        let lower = trimmed.lowercased()
+        if lower.contains("127.0.0.1:9978")
+            || lower.contains("localhost:9978")
+            || lower.contains("clan://localhost")
+            || lower.contains("wexfnwconfig.json")
+            || lower.contains("tokenm.json")
+            || lower.contains("tokentemplate.json")
+            || lower.contains("config_center.json")
+        {
+            return true
+        }
+        return false
+    }
+
+    private static func extractCredentialsByDrive(
+        fromExtText text: String,
+        originalExt: String
+    ) -> [String: String] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [:] }
+
+        var explicitCandidates: [String: String] = [:]
+        var genericCandidates: [String: String] = [:]
+
+        if let obj = decodeJsonObjectFromExt(trimmed) {
+            collectCredentialsFromJsonObject(
+                obj,
+                depth: 0,
+                explicitCandidates: &explicitCandidates,
+                genericCandidates: &genericCandidates
+            )
+        }
+
+        // Also handle pipe-delimited or single-URL ext values that resolved directly to a raw drive credential
+        if explicitCandidates.isEmpty && genericCandidates.isEmpty {
+            let origParts = originalExt.split(separator: "|", omittingEmptySubsequences: false).map {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let newParts = trimmed.split(separator: "|", omittingEmptySubsequences: false).map {
+                String($0).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if origParts.count == newParts.count {
+                for (origSeg, newSeg) in zip(origParts, newParts) {
+                    if let targetDrive = singleDriveTarget(forVirtualUrl: origSeg),
+                       !newSeg.isEmpty,
+                       !isVirtualLocalConfigUrl(newSeg),
+                       NetdiskSessionValidator.isUsable(driveKey: targetDrive, credential: newSeg)
+                    {
+                        explicitCandidates[targetDrive] = newSeg
+                    }
+                }
+            }
+        }
+
+        var merged = genericCandidates
+        for (k, v) in explicitCandidates {
+            merged[k] = v
+        }
+        return merged
+    }
+
+    private static func inspectSandboxDirectories(
+        forCatpawRoot root: URL
+    ) -> (drives: [String: String], fileByDrive: [String: String], verifiedFiles: [String]) {
+        let fm = FileManager.default
+        var dirs: [URL] = [root, root.appendingPathComponent("TVBox", isDirectory: true)]
+        if let children = try? fm.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: [.isDirectoryKey],
+            options: [.skipsHiddenFiles]
+        ) {
+            for child in children {
+                let isDir = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                guard isDir, child.lastPathComponent != "TVBox" else { continue }
+                let stateDir = child.appendingPathComponent("state", isDirectory: true)
+                var stateIsDir: ObjCBool = false
+                if fm.fileExists(atPath: stateDir.path, isDirectory: &stateIsDir), stateIsDir.boolValue {
+                    dirs.append(stateDir)
+                }
+            }
+        }
+        return inspectSandboxDirectories(baseDirectories: dirs)
+    }
+
+    private static func inspectSandboxDirectories(
+        baseDirectories: [URL]
+    ) -> (drives: [String: String], fileByDrive: [String: String], verifiedFiles: [String]) {
+        let fm = FileManager.default
+        var drives: [String: String] = [:]
+        var fileByDrive: [String: String] = [:]
+        var verifiedFileSet = Set<String>()
+        var verifiedFiles: [String] = []
+
+        func markVerified(_ name: String) {
+            if verifiedFileSet.insert(name).inserted {
+                verifiedFiles.append(name)
+            }
+        }
+
+        let orderedJsonFiles = [
+            "wexfnwconfig.json",
+            "tokenm.json",
+            "config_center.json",
+            "token.json",
+            "tokentemplate.json",
+        ]
+        for dir in baseDirectories {
+            for fileName in orderedJsonFiles {
+                let url = dir.appendingPathComponent(fileName)
+                guard fm.fileExists(atPath: url.path),
+                      let data = try? Data(contentsOf: url),
+                      let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                else {
+                    continue
+                }
+                markVerified(fileName)
+                var explicit: [String: String] = [:]
+                var generic: [String: String] = [:]
+                collectCredentialsFromJsonObject(obj, depth: 0, explicitCandidates: &explicit, genericCandidates: &generic)
+                for (drive, val) in generic where drives[drive] == nil {
+                    drives[drive] = val
+                    fileByDrive[drive] = fileName
+                }
+                for (drive, val) in explicit where drives[drive] == nil {
+                    drives[drive] = val
+                    fileByDrive[drive] = fileName
+                }
+            }
+
+            let orderedTxtFiles: [(String, String)] = [
+                ("quark_cookie.txt", "quark"),
+                ("uc_cookie.txt", "uc"),
+                ("uc_token.txt", "uc"),
+                ("ali_token.txt", "ali"),
+                ("token.txt", "ali"),
+                ("baidu_cookie.txt", "baidu"),
+                ("115_cookie.txt", "115"),
+                ("xunlei_cookie.txt", "xunlei"),
+                ("guangya_cookie.txt", "guangya"),
+                ("tianyi_cookie.txt", "tianyi"),
+                ("189_cookie.txt", "tianyi"),
+                ("yidong_cookie.txt", "yidong"),
+                ("139_cookie.txt", "yidong"),
+                ("pan123_cookie.txt", "pan123"),
+                ("123_cookie.txt", "pan123"),
+                ("pikpak_token.txt", "pikpak"),
+            ]
+            for (fileName, driveKey) in orderedTxtFiles {
+                let url = dir.appendingPathComponent(fileName)
+                guard fm.fileExists(atPath: url.path),
+                      let rawText = try? String(contentsOf: url, encoding: .utf8)
+                else {
+                    continue
+                }
+                let clean = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !clean.isEmpty else { continue }
+                markVerified(fileName)
+                if drives[driveKey] == nil {
+                    drives[driveKey] = clean
+                    fileByDrive[driveKey] = fileName
+                }
+            }
+        }
+
+        return (drives, fileByDrive, verifiedFiles)
+    }
+
+    private static func buildMaskedExtPreview(_ rawExt: String) -> String {
+        let trimmed = rawExt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "（此源未声明 ext 扩展参数，运行时将从本地沙盒或虚拟配置读取网盘凭证）" }
+        if let obj = decodeJsonObjectFromExt(trimmed) {
+            let maskedObj = maskSecretsInJsonObject(obj, depth: 0)
+            if let data = try? JSONSerialization.data(withJSONObject: maskedObj, options: [.prettyPrinted, .sortedKeys]),
+               let pretty = String(data: data, encoding: .utf8)
+            {
+                if pretty.count > 1200 {
+                    return String(pretty.prefix(1200)) + "\n…（已截断）"
+                }
+                return pretty
+            }
+        }
+        if trimmed.count > 260 {
+            return maskCredentialValue(trimmed)
+        }
+        return trimmed
+    }
+
+    private static func maskSecretsInJsonObject(_ dict: [String: Any], depth: Int) -> [String: Any] {
+        guard depth <= 5 else { return dict }
+        var out: [String: Any] = [:]
+        for (k, v) in dict {
+            let lk = k.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if let nested = v as? [String: Any] {
+                out[k] = maskSecretsInJsonObject(nested, depth: depth + 1)
+            } else if let str = v as? String {
+                let isSecretKey = explicitJsonKeyToDrive[lk] != nil
+                    || genericJsonKeyToDrive[lk] != nil
+                    || lk.contains("cookie")
+                    || lk.contains("token")
+                    || lk.contains("bduss")
+                    || lk.contains("authorization")
+                    || lk.contains("secret")
+                if isSecretKey && !str.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !isVirtualLocalConfigUrl(str)
+                    && !isRemoteOrRelativeJsonUrl(str)
+                {
+                    out[k] = maskCredentialValue(str)
+                } else {
+                    out[k] = str
+                }
+            } else {
+                out[k] = v
+            }
+        }
+        return out
     }
 }

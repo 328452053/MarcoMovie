@@ -1512,6 +1512,10 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         CspBridge.isPickerHiddenUtilitySite(self)
     }
 
+    public var isConfigCenterSite: Bool {
+        CspBridge.isConfigCenterSite(self)
+    }
+
     public var isDoubanSearchUtilitySite: Bool {
         CspBridge.isDoubanSearchUtilitySite(self)
     }
@@ -2036,7 +2040,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
     public var description: String
     public var tag: String
     public var doubanScore: Double?
+    public var tmdbScore: Double?
     public var rtScore: Int?
+    public var mediaCategory: String
     public var lines: [CmsLine]
     public var sourceWarnings: [String]
     public var backdropUrl: String
@@ -2044,8 +2050,8 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case id, title, poster, remarks, year, area, actor, director
-        case description, tag, doubanScore, rtScore, lines, sourceWarnings
-        case backdropUrl, logoUrl
+        case description, tag, doubanScore, tmdbScore, rtScore, mediaCategory
+        case lines, sourceWarnings, backdropUrl, logoUrl
     }
 
     public init(
@@ -2060,7 +2066,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         description: String = "",
         tag: String = "",
         doubanScore: Double? = nil,
+        tmdbScore: Double? = nil,
         rtScore: Int? = nil,
+        mediaCategory: String = "",
         lines: [CmsLine] = [],
         sourceWarnings: [String] = [],
         backdropUrl: String = "",
@@ -2077,7 +2085,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.description = description
         self.tag = tag
         self.doubanScore = doubanScore
+        self.tmdbScore = tmdbScore
         self.rtScore = rtScore
+        self.mediaCategory = mediaCategory
         self.lines = lines
         self.sourceWarnings = sourceWarnings
         self.backdropUrl = backdropUrl
@@ -2097,7 +2107,9 @@ public struct CmsVideo: Codable, Hashable, Identifiable, Sendable {
         self.description = try c.decodeIfPresent(String.self, forKey: .description) ?? ""
         self.tag = try c.decodeIfPresent(String.self, forKey: .tag) ?? ""
         self.doubanScore = try c.decodeIfPresent(Double.self, forKey: .doubanScore)
+        self.tmdbScore = try c.decodeIfPresent(Double.self, forKey: .tmdbScore)
         self.rtScore = try c.decodeIfPresent(Int.self, forKey: .rtScore)
+        self.mediaCategory = try c.decodeIfPresent(String.self, forKey: .mediaCategory) ?? ""
         self.lines = try c.decodeIfPresent([CmsLine].self, forKey: .lines) ?? []
         self.sourceWarnings = try c.decodeIfPresent([String].self, forKey: .sourceWarnings) ?? []
         self.backdropUrl = try c.decodeIfPresent(String.self, forKey: .backdropUrl) ?? ""

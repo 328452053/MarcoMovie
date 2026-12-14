@@ -57,9 +57,11 @@ public enum SimulatorDemoFixtures {
         actor: "林致远 / 苏念 / 陈墨 / 陆景行",
         director: "沈知微",
         description: "在深空引力波信号被首次破译的三十年后，远航舰队穿越柯伊伯带边缘，在未知星域中寻找人类文明的第二座灯塔。全片采用宽银幕影院级调色与杜比全景声制作。",
-        tag: "科幻 / 冒险 / 剧集",
+        tag: "科幻 / 冒险 / 悬疑",
         doubanScore: 9.1,
+        tmdbScore: 8.7,
         rtScore: 95,
+        mediaCategory: "剧集",
         lines: [
             CmsLine(
                 id: "demo_line_4k",
@@ -102,6 +104,9 @@ public enum SimulatorDemoFixtures {
             description: "台风登陆前的维多利亚港夜色中，一卷遗失二十年的胶片将两位素未谋面的电影修复师带入尘封往事。",
             tag: "悬疑 / 剧情",
             doubanScore: 8.8,
+            tmdbScore: 8.2,
+            rtScore: 91,
+            mediaCategory: "电影",
             lines: [
                 CmsLine(name: "4K 原画", episodes: [CmsEpisode(name: "正片 4K", url: "demo://midnight-harbor/main.m3u8")]),
             ]
@@ -116,8 +121,11 @@ public enum SimulatorDemoFixtures {
             actor: "艾琳·索伦森 / 卢卡斯",
             director: "安德斯·林德",
             description: "极夜降临的冰川观测站里，气象学家记录下史无前例的大气潮汐与极光交响。",
-            tag: "科幻 / 剧集",
+            tag: "科幻 / 剧情",
             doubanScore: 8.6,
+            tmdbScore: 8.4,
+            rtScore: 89,
+            mediaCategory: "剧集",
             lines: [
                 CmsLine(
                     name: "蓝光高清",
@@ -135,8 +143,11 @@ public enum SimulatorDemoFixtures {
             actor: "佐佐木晴 / 高桥悠",
             director: "森田光",
             description: "京都古巷中的独立动画工作室，用四年手绘时光记录四季交替与青春告别。",
-            tag: "动画 / 治愈",
+            tag: "治愈 / 青春",
             doubanScore: 9.0,
+            tmdbScore: 8.5,
+            rtScore: 96,
+            mediaCategory: "动漫",
             lines: [
                 CmsLine(name: "原画线路", episodes: [CmsEpisode(name: "剧场版", url: "demo://silent-atelier/movie.m3u8")]),
             ]
@@ -151,8 +162,11 @@ public enum SimulatorDemoFixtures {
             actor: "自然纪录片",
             director: "戴维·克拉克",
             description: "深入马里亚纳海沟热液喷口与南极冰架之下，以微光摄影捕捉地球最后的未知疆域。",
-            tag: "纪录片 / 自然",
+            tag: "自然 / 探索",
             doubanScore: 9.4,
+            tmdbScore: 8.9,
+            rtScore: 98,
+            mediaCategory: "纪录片",
             lines: [
                 CmsLine(
                     name: "4K 纪录片",
@@ -170,8 +184,11 @@ public enum SimulatorDemoFixtures {
             actor: "克莱尔 / 朱利安",
             director: "马修·杜邦",
             description: "横贯欧亚大陆的冬季观光列车上，一封没有署名的信件串联起七节车厢里的秘密。",
-            tag: "悬疑 / 电影",
+            tag: "悬疑 / 犯罪",
             doubanScore: 8.4,
+            tmdbScore: 7.9,
+            rtScore: 88,
+            mediaCategory: "电影",
             lines: [
                 CmsLine(name: "蓝光直连", episodes: [CmsEpisode(name: "正片", url: "demo://amber-express/main.m3u8")]),
             ]

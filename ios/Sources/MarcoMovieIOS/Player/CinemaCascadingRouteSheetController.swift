@@ -836,6 +836,7 @@ public final class CinemaCascadingRouteSheetController: UIViewController, UIScro
                 && site.searchable
                 && !site.isBannerNoticeSite
                 && !site.isPickerHiddenUtilitySite
+                && !site.isConfigCenterSite
                 && !site.isDoubanSearchUtilitySite
                 && !CuratedDiscoveryService.isCuratedSite(site)
                 && (site.isEffectivelyPrivate == store.isPrivacySpaceUnlocked)
