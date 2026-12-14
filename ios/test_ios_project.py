@@ -4902,9 +4902,105 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("nil", header_title_body, "SitePickerViewController.titleForHeaderInSection must return nil to prevent duplicate headers")
         self.assertNotIn("sections[section].title", header_title_body, "SitePickerViewController.titleForHeaderInSection must not return sections[section].title")
 
+    def test_v30_home_hero_tri_rating_nameplates_and_taxonomy_guardrails(self) -> None:
+        """Regression guardrails for Home Hero Douban/TMDB/Rotten Tomatoes branded nameplates and country/category/genre taxonomy."""
+        models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
+        for token in (
+            "public var tmdbScore: Double?",
+            "public var mediaCategory: String",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        badges_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "MediaBadges.swift").read_text(encoding="utf-8")
+        for token in (
+            "case scoreTmdb",
+            "public static func extractTmdbScore(",
+            "public struct HeroEditorialMetadata:",
+            "public enum HeroEditorialMetadataResolver",
+            "public static func isPureRatingRemarks(",
+        ):
+            self.assertIn(token, badges_src, f"MediaBadges.swift missing {token}")
+
+        tmdb_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "TmdbNetworkCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public struct TmdbFastMetadataResult:",
+            "public static func parseTmdbFastMetadata(",
+            "public func fetchTmdbFastMetadata(",
+            "public static func tmdbMediaCategory(",
+            "public static func tmdbCountryName(",
+        ):
+            self.assertIn(token, tmdb_src, f"TmdbNetworkCoordinator.swift missing {token}")
+
+        logo_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "StylizedTitleLogoService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public struct TriRatingFallbackResult:",
+            "public static func extractRtPercentFromBingHtml(",
+            "public static func extractTmdbScoreFromBingHtml(",
+            "public static func extractDoubanScoreFromBingHtml(",
+            "public static func resolveRottenTomatoesAndFallbackScores(",
+        ):
+            self.assertIn(token, logo_src, f"StylizedTitleLogoService.swift missing {token}")
+
+        badge_row_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MediaBadgeRowView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "badge.style == .scoreTmdb",
+            'id: "score_tmdb"',
+        ):
+            self.assertIn(token, badge_row_src, f"MediaBadgeRowView.swift missing {token}")
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private final class HeroRatingNameplateView: UIView",
+            "private final class HeroTaxonomyPillView: UIView",
+            "private final class HeroWrappingPillRowView: UIView",
+            "marco.home.hero.ratings",
+            "marco.home.hero.rating.douban",
+            "marco.home.hero.rating.tmdb",
+            "marco.home.hero.rating.rt",
+            "marco.home.hero.taxonomy",
+            "marco.home.hero.taxonomy.category",
+            "marco.home.hero.taxonomy.area",
+            "marco.home.hero.taxonomy.genre",
+            "HeroEditorialMetadataResolver.resolve(",
+            "TmdbNetworkCoordinator.shared.fetchTmdbFastMetadata(",
+            "StylizedTitleLogoService.resolveRottenTomatoesAndFallbackScores(",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
+
+        sim_src = (
+            IOS_DIR / "Tests" / "MarcoMovieIOSSimulatorTests" / "IOSSimulatorVerificationTests.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.home.hero.rating.douban",
+            "marco.home.hero.rating.tmdb",
+            "marco.home.hero.rating.rt",
+            "marco.home.hero.taxonomy.category",
+            "marco.home.hero.taxonomy.area",
+            "marco.home.hero.taxonomy.genre",
+        ):
+            self.assertIn(token, sim_src, f"IOSSimulatorVerificationTests.swift missing {token}")
+
+        core_test_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "PadAdaptationLineSelectionAndUpdateTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "testHeroTriRatingAndTaxonomyResolutionAndBingExtraction",
+            core_test_src,
+            "PadAdaptationLineSelectionAndUpdateTests.swift missing Hero tri-rating unit test",
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

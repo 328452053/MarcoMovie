@@ -723,5 +723,161 @@ final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {
         XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "移动139彩云"), .yidong)
         XCTAssertNil(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "线路优先级排序"))
     }
+
+    func testHeroTriRatingAndTaxonomyResolutionAndBingExtraction() throws {
+        // 1. TMDB /3/search/multi fast metadata parsing -> score, area, mediaCategory, genres
+        let tmdbTvJson = """
+        {
+          "results": [
+            {
+              "id": 108545,
+              "media_type": "tv",
+              "name": "三体",
+              "original_name": "3 Body Problem",
+              "first_air_date": "2024-03-21",
+              "vote_average": 7.54,
+              "vote_count": 1420,
+              "origin_country": ["US", "GB"],
+              "original_language": "en",
+              "genre_ids": [10765, 9648, 18],
+              "overview": "跨越时空的科幻悬疑史诗"
+            }
+          ]
+        }
+        """
+        let tmdbMeta = try XCTUnwrap(
+            TmdbNetworkCoordinator.parseTmdbFastMetadata(
+                from: Data(tmdbTvJson.utf8),
+                title: "三体",
+                year: "2024"
+            )
+        )
+        XCTAssertEqual(tmdbMeta.tmdbId, 108545)
+        XCTAssertEqual(tmdbMeta.tmdbScore, 7.5)
+        XCTAssertEqual(tmdbMeta.year, "2024")
+        XCTAssertEqual(tmdbMeta.area, "美国 / 英国")
+        XCTAssertEqual(tmdbMeta.mediaCategory, "剧集")
+        XCTAssertEqual(tmdbMeta.genres, "科幻奇幻 / 悬疑 / 剧情")
+        XCTAssertEqual(tmdbMeta.originalTitle, "3 Body Problem")
+
+        // 2. TMDB anime category classification (genre_id 16 -> 动漫)
+        XCTAssertEqual(TmdbNetworkCoordinator.tmdbMediaCategory(mediaType: "tv", genreIds: [16, 10759]), "动漫")
+        XCTAssertEqual(TmdbNetworkCoordinator.tmdbMediaCategory(mediaType: "tv", genreIds: [10764]), "综艺")
+        XCTAssertEqual(TmdbNetworkCoordinator.tmdbMediaCategory(mediaType: "movie", genreIds: [99]), "纪录片")
+        XCTAssertEqual(TmdbNetworkCoordinator.tmdbMediaCategory(mediaType: "movie", genreIds: [878, 12]), "电影")
+
+        // 3. HeroEditorialMetadataResolver merges Douban + TMDB + RT + category/country/genres cleanly
+        let bareVideo = CmsVideo(
+            id: "vid_hero_1",
+            title: "三体",
+            remarks: "豆瓣 8.7",
+            year: "",
+            area: "",
+            tag: "美剧"
+        )
+        let doubanMeta = StylizedTitleLogoService.DoubanFastMetadataResult(
+            subjectId: "35073914",
+            canonicalTitle: "三体",
+            originalTitle: "3 Body Problem",
+            year: "2024",
+            area: "美国 / 英国",
+            mediaCategory: "剧集",
+            genres: "科幻 / 悬疑 / 剧情",
+            directors: "曾国祥",
+            actors: "约翰·布莱德利",
+            intro: "纳米科学家遭遇物理学危机",
+            rating: 8.7,
+            hdPosterUrl: ""
+        )
+        let resolved = HeroEditorialMetadataResolver.resolve(
+            video: bareVideo,
+            doubanMeta: doubanMeta,
+            tmdbMeta: tmdbMeta,
+            rtScoreOverride: 79
+        )
+        XCTAssertEqual(resolved.doubanScore, 8.7)
+        XCTAssertEqual(resolved.tmdbScore, 7.5)
+        XCTAssertEqual(resolved.rtScore, 79)
+        XCTAssertEqual(resolved.year, "2024")
+        XCTAssertEqual(resolved.countryArea, "美国 / 英国")
+        XCTAssertEqual(resolved.mediaCategory, "剧集")
+        XCTAssertEqual(resolved.genres, ["科幻", "悬疑", "剧情"])
+        XCTAssertTrue(resolved.hasAnyRating)
+        XCTAssertTrue(HeroEditorialMetadataResolver.isPureRatingRemarks("豆瓣 8.7"))
+        XCTAssertTrue(HeroEditorialMetadataResolver.isPureRatingRemarks("TMDB 8.2 · 新鲜度 94%"))
+        XCTAssertFalse(HeroEditorialMetadataResolver.isPureRatingRemarks("4K HDR · 更新至第10集"))
+
+        // 4. MediaBadges.extractTmdbScore & CmsVideo backward-compatible Codable decoding
+        XCTAssertEqual(MediaBadges.extractTmdbScore(from: "TMDB评分: 8.4 · 4K HDR"), 8.4)
+        XCTAssertNil(MediaBadges.extractTmdbScore(from: "豆瓣 8.8"))
+
+        let legacyJson = #"{"id":"old_1","title":"旧版影片","doubanScore":8.5,"rtScore":92}"#
+        let decodedLegacy = try JSONDecoder().decode(CmsVideo.self, from: Data(legacyJson.utf8))
+        XCTAssertEqual(decodedLegacy.doubanScore, 8.5)
+        XCTAssertEqual(decodedLegacy.rtScore, 92)
+        XCTAssertNil(decodedLegacy.tmdbScore)
+        XCTAssertEqual(decodedLegacy.mediaCategory, "")
+
+        // 5. Zero-VPN Bing Tri-Rating HTML extractors (title + year verified, unrelated year rejected)
+        let bingRtHtml = """
+        <li class="b_algo">
+          <h2>Dune: Part Two (2024) - Rotten Tomatoes</h2>
+          <cite>rottentomatoes.com/m/dune_part_two</cite>
+          <p>沙丘2 (2024) 烂番茄新鲜度 92% Tomatometer on Rotten Tomatoes.</p>
+        </li>
+        """
+        XCTAssertEqual(
+            StylizedTitleLogoService.extractRtPercentFromBingHtml(
+                bingRtHtml,
+                rawTitle: "沙丘2",
+                englishTitle: "Dune: Part Two",
+                targetYear: 2024
+            ),
+            92
+        )
+        XCTAssertNil(
+            StylizedTitleLogoService.extractRtPercentFromBingHtml(
+                bingRtHtml,
+                rawTitle: "沙丘2",
+                englishTitle: "Dune: Part Two",
+                targetYear: 1984
+            ),
+            "Year mismatch >= 4 years must reject wrong adaptation rating"
+        )
+
+        let bingTmdbHtml = """
+        <li class="b_algo">
+          <h2>沙丘2 (2024) — The Movie Database (TMDB)</h2>
+          <cite>themoviedb.org/movie/693134</cite>
+          <p>Dune: Part Two (2024) User Score: 83%</p>
+        </li>
+        """
+        XCTAssertEqual(
+            StylizedTitleLogoService.extractTmdbScoreFromBingHtml(
+                bingTmdbHtml,
+                rawTitle: "沙丘2",
+                englishTitle: "Dune: Part Two",
+                targetYear: 2024
+            ),
+            8.3
+        )
+
+        let bingDoubanHtml = """
+        <li class="b_algo">
+          <h2>沙丘2 (2024) - 豆瓣电影</h2>
+          <p>沙丘2 豆瓣评分: 8.2分，丹尼斯·维伦纽瓦执导。</p>
+        </li>
+        """
+        XCTAssertEqual(
+            StylizedTitleLogoService.extractDoubanScoreFromBingHtml(
+                bingDoubanHtml,
+                rawTitle: "沙丘2",
+                englishTitle: "Dune: Part Two",
+                targetYear: 2024
+            ),
+            8.2
+        )
+    }
 }
+
 

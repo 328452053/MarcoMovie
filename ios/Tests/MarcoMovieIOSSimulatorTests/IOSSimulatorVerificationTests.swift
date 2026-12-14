@@ -2417,6 +2417,41 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
 
+        // Verify Home Hero Tri-Rating Branded Nameplates (豆瓣 / TMDB / 烂番茄) & Taxonomy Pills (剧集类别 / 国家地区 / 剧集类型)
+        let expectedHeroBadges: [(id: String, expectedToken: String)] = [
+            ("marco.home.hero.rating.douban", "9.1"),
+            ("marco.home.hero.rating.tmdb", "8.7"),
+            ("marco.home.hero.rating.rt", "95%"),
+            ("marco.home.hero.taxonomy.category", "剧集"),
+            ("marco.home.hero.taxonomy.area", "国际合拍"),
+            ("marco.home.hero.taxonomy.genre", "科幻"),
+        ]
+        heroCell.layoutIfNeeded()
+        for entry in expectedHeroBadges {
+            let badgeView = try XCTUnwrap(
+                findView(accessibilityIdentifier: entry.id, in: heroCell),
+                "Home Hero missing expected badge \(entry.id)"
+            )
+            XCTAssertFalse(badgeView.isHidden, "Home Hero badge \(entry.id) must be visible")
+            XCTAssertTrue(
+                badgeView.accessibilityLabel?.contains(entry.expectedToken) == true,
+                "Home Hero badge \(entry.id) accessibilityLabel (\(badgeView.accessibilityLabel ?? "nil")) must contain \(entry.expectedToken)"
+            )
+            let badgeFrameInCell = badgeView.convert(badgeView.bounds, to: heroCell.contentView)
+            XCTAssertGreaterThan(badgeFrameInCell.width, 24.0, "Home Hero badge \(entry.id) width collapsed: \(badgeFrameInCell)")
+            XCTAssertGreaterThan(badgeFrameInCell.height, 16.0, "Home Hero badge \(entry.id) height collapsed: \(badgeFrameInCell)")
+            XCTAssertGreaterThanOrEqual(
+                badgeFrameInCell.minX,
+                -1.0,
+                "Home Hero badge \(entry.id) clips leading edge: \(badgeFrameInCell)"
+            )
+            XCTAssertLessThanOrEqual(
+                badgeFrameInCell.maxX,
+                heroCell.contentView.bounds.width + 1.0,
+                "Home Hero badge \(entry.id) overflows trailing edge (\(badgeFrameInCell) vs width \(heroCell.contentView.bounds.width))"
+            )
+        }
+
         let heroHeight = homeVC.heroHeightForTesting
         if !isPad && !wantLandscape {
             XCTAssertGreaterThanOrEqual(

@@ -18,6 +18,7 @@ public enum MediaBadgeStyle: String, Codable, Hashable, Sendable {
     case premiumCombo
     case editionGold
     case scoreDouban
+    case scoreTmdb
     case scoreRottenTomatoes
 }
 
@@ -267,6 +268,10 @@ public final class MediaBadges: @unchecked Sendable {
     private static let doubanScoreRegex = try! NSRegularExpression(
         pattern: #"豆瓣(?:评分)?\s*[:：★]?\s*([2-9]\.\d|10\.0)(?![0-9])"#,
         options: []
+    )
+    private static let tmdbScoreRegex = try! NSRegularExpression(
+        pattern: #"TMDB(?:评分|指数)?\s*[:：★]?\s*([1-9]\.\d|10\.0)(?![0-9])"#,
+        options: [.caseInsensitive]
     )
     private static let rtScoreRegex = try! NSRegularExpression(
         pattern: #"(?:烂番茄(?:新鲜度|指数|好评率|评分)?|新鲜度|Tomatometer|Rotten\s*Tomatoes)\s*[:：为是达]?\s*(\d{1,3})\s*%|(\d{1,3})\s*%\s*(?:的)?(?:烂番茄|新鲜度)"#,
@@ -709,6 +714,20 @@ public final class MediaBadges: @unchecked Sendable {
               let r = Range(m.range(at: 1), in: trimmed),
               let v = Double(trimmed[r]),
               v >= 2.0 && v <= 10.0
+        else {
+            return nil
+        }
+        return v
+    }
+
+    public static func extractTmdbScore(from text: String) -> Double? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard let m = tmdbScoreRegex.firstMatch(in: trimmed, range: range),
+              let r = Range(m.range(at: 1), in: trimmed),
+              let v = Double(trimmed[r]),
+              v >= 1.0 && v <= 10.0
         else {
             return nil
         }
@@ -1380,3 +1399,337 @@ public final class MediaBadges: @unchecked Sendable {
         return MediaBadges(rules: compiledRules, comboRules: compiledCombos)
     }
 }
+
+// MARK: - Home Hero Tri-Rating & Taxonomy Editorial Resolver
+
+/// Structured rating and taxonomy metadata displayed on Home immersive Hero slides:
+/// Douban / TMDB / Rotten Tomatoes scores + Year + Country/Region + Media Category + Genres.
+public struct HeroEditorialMetadata: Equatable, Hashable, Sendable {
+    public let doubanScore: Double?
+    public let tmdbScore: Double?
+    public let rtScore: Int?
+    public let year: String
+    public let countryArea: String
+    public let mediaCategory: String
+    public let genres: [String]
+
+    public var hasAnyRating: Bool {
+        doubanScore != nil || tmdbScore != nil || rtScore != nil
+    }
+
+    public var formattedGenres: String {
+        genres.joined(separator: " / ")
+    }
+
+    public var formattedSummaryLine: String {
+        var parts: [String] = []
+        if !year.isEmpty { parts.append(year) }
+        if !countryArea.isEmpty { parts.append(countryArea) }
+        if !mediaCategory.isEmpty { parts.append(mediaCategory) }
+        if !genres.isEmpty { parts.append(genres.joined(separator: " · ")) }
+        return parts.joined(separator: " · ")
+    }
+
+    public init(
+        doubanScore: Double? = nil,
+        tmdbScore: Double? = nil,
+        rtScore: Int? = nil,
+        year: String = "",
+        countryArea: String = "",
+        mediaCategory: String = "",
+        genres: [String] = []
+    ) {
+        self.doubanScore = doubanScore
+        self.tmdbScore = tmdbScore
+        self.rtScore = rtScore
+        self.year = year
+        self.countryArea = countryArea
+        self.mediaCategory = mediaCategory
+        self.genres = genres
+    }
+}
+
+public enum HeroEditorialMetadataResolver {
+    private static let categoryKeywords: [(pattern: String, canonical: String)] = [
+        ("短剧", "短剧"),
+        ("微短剧", "短剧"),
+        ("动漫", "动漫"),
+        ("动画", "动漫"),
+        ("番剧", "动漫"),
+        ("国漫", "动漫"),
+        ("日漫", "动漫"),
+        ("动态漫", "动漫"),
+        ("综艺", "综艺"),
+        ("真人秀", "综艺"),
+        ("脱口秀", "综艺"),
+        ("纪录片", "纪录片"),
+        ("记录片", "纪录片"),
+        ("电视剧", "剧集"),
+        ("连续剧", "剧集"),
+        ("剧集", "剧集"),
+        ("国产剧", "剧集"),
+        ("大陆剧", "剧集"),
+        ("内地剧", "剧集"),
+        ("美剧", "剧集"),
+        ("日剧", "剧集"),
+        ("韩剧", "剧集"),
+        ("港剧", "剧集"),
+        ("台剧", "剧集"),
+        ("英剧", "剧集"),
+        ("泰剧", "剧集"),
+        ("欧美剧", "剧集"),
+        ("海外剧", "剧集"),
+        ("电影", "电影"),
+        ("院线", "电影"),
+    ]
+
+    private static let areaCategoryHints: [(token: String, area: String)] = [
+        ("国产剧", "中国大陆"),
+        ("大陆剧", "中国大陆"),
+        ("内地剧", "中国大陆"),
+        ("国漫", "中国大陆"),
+        ("港剧", "中国香港"),
+        ("台剧", "中国台湾"),
+        ("美剧", "美国"),
+        ("英剧", "英国"),
+        ("日剧", "日本"),
+        ("日漫", "日本"),
+        ("韩剧", "韩国"),
+        ("泰剧", "泰国"),
+        ("欧美剧", "欧美"),
+    ]
+
+    private static let redundantCategoryGenreTokens: Set<String> = [
+        "电影", "剧集", "电视剧", "连续剧", "国产剧", "大陆剧", "内地剧",
+        "美剧", "日剧", "韩剧", "港剧", "台剧", "英剧", "泰剧", "欧美剧", "海外剧",
+        "短剧", "微短剧", "院线", "正片", "番剧", "国漫", "日漫", "动漫",
+        "精选", "热门", "推荐", "高清", "4k", "hd", "bd", "1080p", "2160p",
+        "folder", "dir", "directory",
+    ]
+
+    /// True when `remarks` is solely a rating badge string (e.g. `豆瓣 8.8`, `TMDB 8.2`, `新鲜度 92%`)
+    /// so the Hero top remarks pill avoids duplicating dedicated rating nameplates.
+    public static func isPureRatingRemarks(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        let pattern = #"^(?:(?:豆瓣(?:评分)?|TMDB(?:评分)?|IMDb|烂番茄(?:新鲜度)?|新鲜度|评分)\s*[:：★]?\s*\d+(?:\.\d+)?%?(?:\s*[·•|/]\s*)?)+$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else {
+            return false
+        }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        return regex.firstMatch(in: trimmed, range: range) != nil
+    }
+
+    public static func resolve(
+        video: CmsVideo,
+        doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult? = nil,
+        tmdbMeta: TmdbNetworkCoordinator.TmdbFastMetadataResult? = nil,
+        rtScoreOverride: Int? = nil,
+        curatedGenreFallback: String = ""
+    ) -> HeroEditorialMetadata {
+        let combinedMeta = "\(video.remarks) \(video.description)"
+        let cardSub = CuratedDiscoveryService.parseDoubanCardSubtitle(video.description)
+
+        // 1. Tri-Rating Indices (Douban / TMDB / Rotten Tomatoes)
+        let rawDouban = validDouban(video.doubanScore)
+            ?? validDouban(doubanMeta?.rating)
+            ?? MediaBadges.extractDoubanScore(from: combinedMeta)
+        let rawTmdb = validTmdb(video.tmdbScore)
+            ?? validTmdb(tmdbMeta?.tmdbScore)
+            ?? MediaBadges.extractTmdbScore(from: combinedMeta)
+        let rawRt = validRt(rtScoreOverride)
+            ?? validRt(video.rtScore)
+            ?? MediaBadges.extractRtScore(from: combinedMeta)
+            ?? CuratedDiscoveryService.lookupKnownRtScore(forTitle: video.title)
+
+        // 2. Year
+        let year = firstNonEmpty(
+            extractYear(video.year),
+            extractYear(doubanMeta?.year ?? ""),
+            extractYear(tmdbMeta?.year ?? ""),
+            extractYear(cardSub.year)
+        )
+
+        // 3. Country / Region (国家地区)
+        let hintedArea = inferAreaFromTag(video.sanitizedTag)
+        let rawArea = firstNonEmpty(
+            video.area,
+            doubanMeta?.area ?? "",
+            tmdbMeta?.area ?? "",
+            cardSub.area,
+            hintedArea
+        )
+        let countryArea = normalizeAreaTokens(rawArea)
+
+        // 4. Media Category (剧集类别: 电影 / 剧集 / 动漫 / 综艺 / 纪录片 / 短剧)
+        let mediaCategory = resolveMediaCategory(
+            video: video,
+            doubanMeta: doubanMeta,
+            tmdbMeta: tmdbMeta,
+            curatedGenreFallback: curatedGenreFallback,
+            cardSubTag: cardSub.tag
+        )
+
+        // 5. Genres (剧集类型: up to 3 clean genre tokens)
+        let genres = resolveGenres(
+            sources: [
+                doubanMeta?.genres ?? "",
+                tmdbMeta?.genres ?? "",
+                video.sanitizedTag,
+                curatedGenreFallback,
+                cardSub.tag,
+                cardSub.shortGenre,
+            ],
+            mediaCategory: mediaCategory
+        )
+
+        return HeroEditorialMetadata(
+            doubanScore: rawDouban,
+            tmdbScore: rawTmdb,
+            rtScore: rawRt,
+            year: year,
+            countryArea: countryArea,
+            mediaCategory: mediaCategory,
+            genres: genres
+        )
+    }
+
+    private static func validDouban(_ value: Double?) -> Double? {
+        guard let v = value, v.isFinite, v >= 2.0 && v <= 10.0 else { return nil }
+        return round(v * 10.0) / 10.0
+    }
+
+    private static func validTmdb(_ value: Double?) -> Double? {
+        guard let v = value, v.isFinite, v >= 1.0 && v <= 10.0 else { return nil }
+        return round(v * 10.0) / 10.0
+    }
+
+    private static func validRt(_ value: Int?) -> Int? {
+        guard let v = value, (1...100).contains(v) else { return nil }
+        return v
+    }
+
+    private static func firstNonEmpty(_ values: String...) -> String {
+        for v in values {
+            let t = v.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty { return t }
+        }
+        return ""
+    }
+
+    private static func extractYear(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              let regex = try? NSRegularExpression(pattern: #"(?:19|20)\d{2}"#)
+        else { return "" }
+        let range = NSRange(trimmed.startIndex..., in: trimmed)
+        guard let m = regex.firstMatch(in: trimmed, range: range),
+              let r = Range(m.range, in: trimmed)
+        else { return "" }
+        return String(trimmed[r])
+    }
+
+    private static func inferAreaFromTag(_ rawTag: String) -> String {
+        let clean = rawTag.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        for (token, area) in areaCategoryHints where clean.contains(token) {
+            return area
+        }
+        return ""
+    }
+
+    private static func normalizeAreaTokens(_ raw: String) -> String {
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return "" }
+        let seps = CharacterSet(charactersIn: "/,，、·|｜ ")
+        var out: [String] = []
+        for piece in clean.components(separatedBy: seps) {
+            var token = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            if token == "中国" || token == "大陆" || token == "内地" { token = "中国大陆" }
+            else if token == "香港" { token = "中国香港" }
+            else if token == "台湾" { token = "中国台湾" }
+            if !out.contains(token) {
+                out.append(token)
+            }
+            if out.count >= 2 { break }
+        }
+        return out.joined(separator: " / ")
+    }
+
+    private static func resolveMediaCategory(
+        video: CmsVideo,
+        doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult?,
+        tmdbMeta: TmdbNetworkCoordinator.TmdbFastMetadataResult?,
+        curatedGenreFallback: String,
+        cardSubTag: String
+    ) -> String {
+        for explicit in [
+            video.mediaCategory,
+            doubanMeta?.mediaCategory ?? "",
+            tmdbMeta?.mediaCategory ?? "",
+        ] {
+            let trimmed = explicit.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+
+        let tagAndGenre = "\(video.sanitizedTag) \(curatedGenreFallback) \(cardSubTag)"
+        for (pat, canonical) in categoryKeywords where tagAndGenre.contains(pat) {
+            return canonical
+        }
+
+        let remarks = video.sanitizedRemarks
+        let title = video.title
+        if remarks.contains("期") && (remarks.contains("更新") || remarks.contains("第")) {
+            return "综艺"
+        }
+        if remarks.contains("集")
+            || title.contains("第一季")
+            || title.contains("第二季")
+            || title.contains("第三季")
+            || title.range(of: #"第\s*\d+\s*季|Season\s*\d+|S0?\d"#, options: [.regularExpression, .caseInsensitive]) != nil
+        {
+            return "剧集"
+        }
+        if video.lines.contains(where: { $0.episodes.count > 1 }) {
+            return "剧集"
+        }
+        if remarks.contains("正片") || remarks.contains("剧场版") || remarks.contains("电影") {
+            return "电影"
+        }
+        let animeCtx = AnimeContextResolver.resolve(video: video, override: nil)
+        if animeCtx.isAnime {
+            return "动漫"
+        }
+        if video.id.hasPrefix("curated:vr:") { return "综艺" }
+        if video.id.hasPrefix("curated:rt:") || video.id.hasPrefix("curated:top:") { return "电影" }
+        return ""
+    }
+
+    private static func resolveGenres(sources: [String], mediaCategory: String) -> [String] {
+        let seps = CharacterSet(charactersIn: "/,，、·|｜;； ")
+        var out: [String] = []
+        let lowerCat = mediaCategory.lowercased()
+
+        for src in sources {
+            let trimmed = src.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
+            for rawPiece in trimmed.components(separatedBy: seps) {
+                let token = rawPiece.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard token.count >= 2, token.count <= 8 else { continue }
+                let lower = token.lowercased()
+                if redundantCategoryGenreTokens.contains(lower) { continue }
+                if !lowerCat.isEmpty && lower == lowerCat { continue }
+                if token.allSatisfy(\.isNumber) { continue }
+                if token.contains("集") || token.contains("期") || token.contains("更新") || token.contains("完结") { continue }
+                if !out.contains(token) {
+                    out.append(token)
+                }
+                if out.count >= 3 { return out }
+            }
+            if out.count >= 3 { break }
+        }
+        return out
+    }
+}
+
