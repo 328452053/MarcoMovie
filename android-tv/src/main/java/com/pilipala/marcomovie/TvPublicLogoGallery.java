@@ -44,7 +44,9 @@ final class TvPublicLogoGallery {
     }
 
     private static Candidate findCandidate(
-            String title, String year, boolean tv, OkHttpClient client) {
+            String rawTitle, String rawYear, boolean tv, OkHttpClient client) {
+        String title = ImmersivePoster.normalizeTitleForBackdrop(rawTitle);
+        String year = ImmersivePoster.extractYearFallback(rawYear, rawTitle);
         String target = titleKey(title);
         if (target.isEmpty() || target.length() > 200) return Candidate.EMPTY;
         String type = tv ? "tv" : "movie";
@@ -56,6 +58,20 @@ final class TvPublicLogoGallery {
                                     .addQueryParameter("query", title)
                                     .build());
             Match work = matchSearch(search, type, target, year);
+            if (work == null) {
+                int firstSpace = title.indexOf(' ');
+                if (firstSpace >= 2) {
+                    String head = title.substring(0, firstSpace).trim();
+                    if (head.length() >= 2 && TvTmdbArtworkClient.containsCjk(head)) {
+                        Document headSearch =
+                                web.get(
+                                        page("search/" + type, "zh-CN")
+                                                .addQueryParameter("query", head)
+                                                .build());
+                        work = matchSearch(headSearch, type, titleKey(head), year);
+                    }
+                }
+            }
             if (work == null) return Candidate.EMPTY;
             Candidate chinese = chinese(web, type, work.id);
             if (!chinese.url.isEmpty()) return chinese;

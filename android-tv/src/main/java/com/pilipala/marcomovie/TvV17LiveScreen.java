@@ -93,6 +93,7 @@ final class TvV17LiveScreen {
     private LiveSession session;
     private ChannelVm pendingInspector;
     private ChannelVm inspected;
+    private LiveCatalog.Channel diypRequestedChannel;
     private int activeSourceIdx;
     private int activeGroupIdx;
     private int loadSerial;
@@ -485,6 +486,7 @@ final class TvV17LiveScreen {
         deferredGuideRefresh = false;
         a.ui.removeCallbacks(bindInspector);
         pendingInspector = null;
+        diypRequestedChannel = null;
         session = null;
         failure = "";
         loading = true;
@@ -737,6 +739,21 @@ final class TvV17LiveScreen {
         favorite.label.setText(row != null && row.favorite ? "已收藏" : "收藏");
         favorite.setIcon(row != null && row.favorite ? TvLiveGlyphs.Icon.STAR : TvLiveGlyphs.Icon.STAR_OUTLINE);
         programme.label.setText(row != null && row.catchup ? "节目单 / 回看" : "节目单");
+        if (row != null && session != null && row.nowTitle.isEmpty() && diypRequestedChannel != row.channel) {
+            final LiveSession current = session;
+            final LiveCatalog.Channel target = row.channel;
+            diypRequestedChannel = target;
+            LiveController.ensureChannelEpgAsync(
+                    a,
+                    current,
+                    target,
+                    0L,
+                    () -> {
+                        if (active() && session == current && current.epgGuide != null) {
+                            adapter.refreshChannelProgramme(target, current.epgGuide);
+                        }
+                    });
+        }
     }
 
     private ChannelVm currentInspectorTarget() { return pendingInspector != null ? pendingInspector : inspected; }

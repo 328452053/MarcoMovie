@@ -79,17 +79,85 @@ public final class LiveCatalog {
         public final List<Channel> channels = new ArrayList<>();
     }
 
+    private static final String[] EPG_OPTION_KEYS = {
+        "x-tvg-url", "url-tvg", "tvg-url", "epg", "epg-url", "epg_url", "tvg-epg"
+    };
+
     static String declaredEpgUrl(Catalog catalog) {
-        if (catalog == null) return "";
-        for (String key : new String[] {"x-tvg-url", "url-tvg", "tvg-url"}) {
-            String raw = catalog.options.get(key);
-            if (raw == null || raw.trim().isEmpty()) continue;
-            for (String part : raw.split("[,\\s]+")) {
-                String candidate = part.trim();
-                if (Cms.isHttp(candidate)) return candidate;
+        List<String> urls = declaredEpgUrls(catalog);
+        return urls.isEmpty() ? "" : urls.get(0);
+    }
+
+    static List<String> declaredEpgUrls(Catalog catalog) {
+        if (catalog == null || catalog.options.isEmpty()) return Collections.emptyList();
+        LinkedHashSet<String> urls = new LinkedHashSet<>();
+        for (String wantedKey : EPG_OPTION_KEYS) {
+            for (Map.Entry<String, String> entry : catalog.options.entrySet()) {
+                if (entry.getKey() == null
+                        || !entry.getKey().equalsIgnoreCase(wantedKey)
+                        || entry.getValue() == null) continue;
+                collectEpgUrls(entry.getValue(), catalog.origin, urls);
             }
         }
-        return "";
+        return urls.isEmpty() ? Collections.emptyList() : new ArrayList<>(urls);
+    }
+
+    private static void collectEpgUrls(String raw, String origin, Set<String> out) {
+        if (raw == null || raw.trim().isEmpty()) return;
+        for (String part : raw.split("[,\\s]+")) {
+            String candidate = part.trim();
+            if (candidate.isEmpty()) continue;
+            if (!Cms.isHttp(candidate)
+                    && (candidate.startsWith("//")
+                            || candidate.startsWith("./")
+                            || candidate.startsWith("../")
+                            || candidate.startsWith("/"))) {
+                candidate = resolveEpgUrl(origin, candidate);
+            }
+            if (Cms.isHttp(candidate)) out.add(candidate);
+        }
+    }
+
+    private static String resolveEpgUrl(String origin, String raw) {
+        if (raw == null) return "";
+        String value = raw.trim();
+        if (value.isEmpty()) return "";
+        if (value.startsWith("//")) {
+            String scheme =
+                    origin != null && origin.regionMatches(true, 0, "https:", 0, 6)
+                            ? "https:"
+                            : "http:";
+            return scheme + value;
+        }
+        if (Cms.isHttp(value)) return value;
+        if (origin == null || !Cms.isHttp(origin)) return value;
+        String safe = value.replace("{", "__LBRACE__").replace("}", "__RBRACE__");
+        String resolved = resolve(origin, safe);
+        return resolved.replace("__LBRACE__", "{").replace("__RBRACE__", "}");
+    }
+
+    private static Catalog inheritSourceEpg(Catalog catalog, Source source) {
+        if (catalog == null || source == null || source.options.isEmpty()) return catalog;
+        LinkedHashSet<String> sourceEpgs = new LinkedHashSet<>();
+        for (String wantedKey : EPG_OPTION_KEYS) {
+            for (Map.Entry<String, String> entry : source.options.entrySet()) {
+                if (entry.getKey() == null
+                        || !entry.getKey().equalsIgnoreCase(wantedKey)
+                        || entry.getValue() == null) continue;
+                collectEpgUrls(entry.getValue(), source.origin, sourceEpgs);
+            }
+        }
+        if (!sourceEpgs.isEmpty()) {
+            LinkedHashSet<String> merged = new LinkedHashSet<>(declaredEpgUrls(catalog));
+            merged.addAll(sourceEpgs);
+            StringBuilder joined = new StringBuilder();
+            for (String u : merged) {
+                if (joined.length() > 0) joined.append(',');
+                joined.append(u);
+            }
+            catalog.options.put("x-tvg-url", joined.toString());
+        }
+        return catalog;
     }
 
     public static final class Channel {
@@ -172,6 +240,17 @@ public final class LiveCatalog {
         if (value == null || value == JSONObject.NULL) return Collections.emptyList();
         JSONArray list =
                 value instanceof JSONArray ? (JSONArray) value : new JSONArray().put(value);
+        String rootEpg = "";
+        if (root instanceof JSONObject) {
+            JSONObject rootObj = (JSONObject) root;
+            for (String key : EPG_OPTION_KEYS) {
+                String v = rootObj.optString(key, "").trim();
+                if (!v.isEmpty()) {
+                    rootEpg = v;
+                    break;
+                }
+            }
+        }
         List<Source> out = new ArrayList<>();
         for (int i = 0; i < list.length(); i++) {
             Object item = list.opt(i);
@@ -180,6 +259,7 @@ public final class LiveCatalog {
             if (item instanceof String) {
                 s.name = "直播 " + (i + 1);
                 s.url = resolve(origin, (String) item);
+                if (!rootEpg.isEmpty()) s.options.put("epg", rootEpg);
             } else if (item instanceof JSONObject) {
                 JSONObject j = (JSONObject) item;
                 s.name = j.optString("name", "直播 " + (i + 1));
@@ -193,6 +273,12 @@ public final class LiveCatalog {
                 s.options.putAll(attributes(j));
                 s.options.remove("_mmLiveOwner");
                 s.options.remove("_mmLiveBase");
+                if (!rootEpg.isEmpty()
+                        && !s.options.containsKey("epg")
+                        && !s.options.containsKey("x-tvg-url")
+                        && !s.options.containsKey("url-tvg")) {
+                    s.options.put("epg", rootEpg);
+                }
                 copyHeaders(s.headers, j.opt("headers"));
                 copyHeaders(s.headers, j.opt("header"));
                 header(s.headers, "User-Agent", j.optString("ua", ""));
@@ -263,16 +349,20 @@ public final class LiveCatalog {
 
     public static Catalog load(Source source, PluginLoader loader) throws Exception {
         if (source.inline != null)
-            return parse(source.inline.toString(), source.origin, source.headers);
+            return inheritSourceEpg(
+                    parse(source.inline.toString(), source.origin, source.headers), source);
         if (source.plugin != null) {
             if (loader == null) throw new IOException("此直播目录需要来源扩展引擎");
-            return parse(loader.load(source.plugin, source.url), source.origin, source.headers);
+            return inheritSourceEpg(
+                    parse(loader.load(source.plugin, source.url), source.origin, source.headers),
+                    source);
         }
         String sourceUrl = liveDirectoryUrl(source.url, source.origin);
         if (sourceUrl != null && sourceUrl.startsWith("file://")) {
             File localFile = new File(URI.create(sourceUrl));
             try (InputStream in = new FileInputStream(localFile)) {
-                return parse(Cms.read(in, MAX_BYTES), sourceUrl, source.headers);
+                return inheritSourceEpg(
+                        parse(Cms.read(in, MAX_BYTES), sourceUrl, source.headers), source);
             }
         }
         if (!Cms.isHttp(sourceUrl)) throw new IOException("直播列表地址不是 HTTP(S)");
@@ -358,10 +448,12 @@ public final class LiveCatalog {
                     if (m.find()) explicitCharset = m.group(1);
                 }
                 try {
-                    return parse(
-                            decodePayloadBytes(bytes, explicitCharset),
-                            next.toString(),
-                            requestHeaders);
+                    return inheritSourceEpg(
+                            parse(
+                                    decodePayloadBytes(bytes, explicitCharset),
+                                    next.toString(),
+                                    requestHeaders),
+                            source);
                 } catch (java.nio.charset.UnsupportedCharsetException e) {
                     throw new IOException("直播列表字符编码不受支持", e);
                 }
@@ -533,6 +625,14 @@ public final class LiveCatalog {
         header(headers, "User-Agent", j.optString("ua", ""));
         header(headers, "Referer", j.optString("referer", ""));
         header(headers, "Origin", j.optString("origin", ""));
+        if (j.has("lives") || j.has("groups") || j.has("channels")) {
+            for (String epgKey : EPG_OPTION_KEYS) {
+                String val = j.optString(epgKey, "").trim();
+                if (!val.isEmpty() && !out.options.containsKey(epgKey)) {
+                    out.options.put(epgKey, val);
+                }
+            }
+        }
         if (j.has("lives")) {
             parseJson(j.opt("lives"), group, out, headers, depth + 1);
             return;

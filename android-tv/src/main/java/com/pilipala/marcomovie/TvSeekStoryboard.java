@@ -195,63 +195,113 @@ final class TvSeekStoryboard {
     static byte[] download(URI uri, int maxBytes, TvPreviewRangeFile.Budget budget, boolean prefix)
             throws IOException {
         if (!budget.active()) throw new IOException("Preview cancelled");
-        long deadline = System.nanoTime() + (budget.seekHls ? 3_750_000_000L : 3_000_000_000L);
-        HttpURLConnection connection = (HttpURLConnection) uri.toURL().openConnection();
-        try {
-            budget.attach(connection);
-            connection.setInstanceFollowRedirects(false);
-            int timeout = budget.seekHls ? 2000 : 1500;
-            connection.setConnectTimeout(timeout);
-            connection.setReadTimeout(timeout);
-            connection.setUseCaches(false);
-            connection.setRequestProperty("Accept-Encoding", "identity");
-            if (prefix) connection.setRequestProperty("Range", "bytes=0-" + (maxBytes - 1));
-            if (budget.userAgent != null)
-                connection.setRequestProperty("User-Agent", budget.userAgent);
-            int status = connection.getResponseCode();
-            if (status != 200 && !(prefix && status == 206)) throw new HttpFailure(status);
-            int length = connection.getContentLength();
-            if (status == 206) {
-                String range = connection.getHeaderField("Content-Range");
-                Matcher m = PREFIX_RANGE.matcher(range == null ? "" : range);
-                if (!m.matches()) throw new IOException("Invalid preview range");
-                long last = Long.parseLong(m.group(1));
-                long total = Long.parseLong(m.group(2));
-                if (last >= total || last >= maxBytes || (length >= 0 && length != last + 1))
-                    throw new IOException("Invalid preview range");
-                length = (int) last + 1;
-            }
-            String coding = connection.getHeaderField("Content-Encoding");
-            if ((!prefix && length > maxBytes)
-                    || (coding != null && !"identity".equalsIgnoreCase(coding)))
-                throw new IOException("Preview too large");
-            ByteArrayOutputStream bytes =
-                    new ByteArrayOutputStream(Math.min(maxBytes, length > 0 ? length : 8192));
-            byte[] buf = new byte[8192];
-            try (InputStream input = connection.getInputStream()) {
-                int n;
-                while ((!prefix || bytes.size() < maxBytes)
-                        && (n =
-                                        input.read(
-                                                buf,
-                                                0,
-                                                prefix
-                                                        ? Math.min(
-                                                                buf.length, maxBytes - bytes.size())
-                                                        : buf.length))
-                                > 0) {
-                    budget.charge(n);
-                    if (System.nanoTime() > deadline) throw new IOException("Preview deadline");
-                    if (n > maxBytes - bytes.size()) throw new IOException("Preview limit");
-                    bytes.write(buf, 0, n);
+        long deadline =
+                System.nanoTime()
+                        + (budget.playbackMode
+                                ? 6_000_000_000L
+                                : (budget.seekHls ? 3_750_000_000L : 3_000_000_000L));
+        URI currentUri = uri;
+        int hops = 0;
+        while (true) {
+            HttpURLConnection connection = (HttpURLConnection) currentUri.toURL().openConnection();
+            try {
+                budget.attach(connection);
+                connection.setInstanceFollowRedirects(false);
+                int timeout =
+                        budget.playbackMode
+                                ? budget.timeoutMs
+                                : (budget.seekHls ? 2000 : 1500);
+                connection.setConnectTimeout(timeout);
+                connection.setReadTimeout(timeout);
+                connection.setUseCaches(false);
+                connection.setRequestProperty("Accept-Encoding", "identity");
+                if (budget.playbackMode && budget.playbackHeaders != null) {
+                    for (java.util.Map.Entry<String, String> entry :
+                            budget.playbackHeaders.entrySet()) {
+                        String name = entry.getKey();
+                        if ("User-Agent".equalsIgnoreCase(name)
+                                || "Referer".equalsIgnoreCase(name)
+                                || "Origin".equalsIgnoreCase(name)
+                                || "Authorization".equalsIgnoreCase(name)
+                                || "Cookie".equalsIgnoreCase(name)
+                                || "Accept".equalsIgnoreCase(name)
+                                || "X-Emby-Token".equalsIgnoreCase(name)
+                                || "X-MediaBrowser-Token".equalsIgnoreCase(name)) {
+                            connection.setRequestProperty(name, entry.getValue());
+                        }
+                    }
                 }
+                if (prefix) connection.setRequestProperty("Range", "bytes=0-" + (maxBytes - 1));
+                if (budget.userAgent != null)
+                    connection.setRequestProperty("User-Agent", budget.userAgent);
+                int status = connection.getResponseCode();
+                if (budget.followRedirects
+                        && hops < 4
+                        && (status == 301
+                                || status == 302
+                                || status == 303
+                                || status == 307
+                                || status == 308)) {
+                    String location = connection.getHeaderField("Location");
+                    if (location == null || location.trim().isEmpty()) {
+                        throw new HttpFailure(status);
+                    }
+                    URI nextUri = currentUri.resolve(location.trim());
+                    String scheme = nextUri.getScheme();
+                    if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                            || nextUri.getHost() == null
+                            || nextUri.getUserInfo() != null) {
+                        throw new IOException("Unsafe preview redirect");
+                    }
+                    currentUri = nextUri;
+                    hops++;
+                    continue;
+                }
+                if (status != 200 && !(prefix && status == 206)) throw new HttpFailure(status);
+                int length = connection.getContentLength();
+                if (status == 206) {
+                    String range = connection.getHeaderField("Content-Range");
+                    Matcher m = PREFIX_RANGE.matcher(range == null ? "" : range);
+                    if (!m.matches()) throw new IOException("Invalid preview range");
+                    long last = Long.parseLong(m.group(1));
+                    long total = Long.parseLong(m.group(2));
+                    if (last >= total || last >= maxBytes || (length >= 0 && length != last + 1))
+                        throw new IOException("Invalid preview range");
+                    length = (int) last + 1;
+                }
+                String coding = connection.getHeaderField("Content-Encoding");
+                if ((!prefix && length > maxBytes)
+                        || (coding != null && !"identity".equalsIgnoreCase(coding)))
+                    throw new IOException("Preview too large");
+                ByteArrayOutputStream bytes =
+                        new ByteArrayOutputStream(Math.min(maxBytes, length > 0 ? length : 8192));
+                byte[] buf = new byte[8192];
+                try (InputStream input = connection.getInputStream()) {
+                    int n;
+                    while ((!prefix || bytes.size() < maxBytes)
+                            && (n =
+                                            input.read(
+                                                    buf,
+                                                    0,
+                                                    prefix
+                                                            ? Math.min(
+                                                                    buf.length,
+                                                                    maxBytes - bytes.size())
+                                                            : buf.length))
+                                    > 0) {
+                        budget.charge(n);
+                        if (System.nanoTime() > deadline) throw new IOException("Preview deadline");
+                        if (n > maxBytes - bytes.size()) throw new IOException("Preview limit");
+                        bytes.write(buf, 0, n);
+                    }
+                }
+                if (length >= 0 && (prefix ? Math.min(maxBytes, length) : length) != bytes.size())
+                    throw new IOException("Incomplete preview");
+                return bytes.toByteArray();
+            } finally {
+                budget.detach(connection);
+                connection.disconnect();
             }
-            if (length >= 0 && (prefix ? Math.min(maxBytes, length) : length) != bytes.size())
-                throw new IOException("Incomplete preview");
-            return bytes.toByteArray();
-        } finally {
-            budget.detach(connection);
-            connection.disconnect();
         }
     }
 }

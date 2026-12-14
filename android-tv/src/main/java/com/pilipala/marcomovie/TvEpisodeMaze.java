@@ -64,9 +64,10 @@ final class TvEpisodeMaze {
     /** Search includes localized titles even when the returned name is English. Verify the AKA. */
     static String exactAlias(JSONArray rows, String name, String year, Aliases aliases)
             throws Exception {
-        if (rows == null || rows.length() > 3) return "";
+        if (rows == null || rows.length() == 0) return "";
+        int cap = Math.min(5, rows.length());
         String result = "";
-        for (int i = 0; i < rows.length(); i++) {
+        for (int i = 0; i < cap; i++) {
             JSONObject row = rows.optJSONObject(i);
             if (row == null
                     || !year.isEmpty()
@@ -136,7 +137,20 @@ final class TvEpisodeMaze {
 
     static String seasonId(JSONArray rows, int requested, String year) {
         if (rows == null || rows.length() == 0 || requested == 0) return "";
-        if (requested < 0 && rows.length() != 1) return "";
+        if (requested < 0 && rows.length() != 1) {
+            if (year == null || year.isEmpty()) return "";
+            String byYear = "";
+            for (int i = 0; i < rows.length(); ++i) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row == null || row.optInt("number", -1) <= 0) continue;
+                if (!TvEpisodeMetadata.yearOf(TvEpisodeMetadata.text(row, "premiereDate"))
+                        .equals(year)) continue;
+                String id = row.optString("id");
+                if (!byYear.isEmpty() || !id.matches("[1-9][0-9]{0,9}")) return "";
+                byYear = id;
+            }
+            return byYear;
+        }
         String result = "";
         for (int i = 0; i < rows.length(); ++i) {
             JSONObject row = rows.optJSONObject(i);

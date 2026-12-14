@@ -299,12 +299,18 @@ final class PlaybackController {
             return null;
         }
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
-        WatchHistory.Entry aliasCandidate = null;
+        WatchHistory.Entry best = null;
+        String normActiveKey = TvMultiSourceStore.normalizeCrossDeviceRawKey(s.key);
         for (WatchHistory.Entry entry : a.watchHistory()) {
             if (entry == null || !v.id.equals(entry.id)) continue;
             boolean exactSite = s.key.equals(entry.site);
             boolean aliasSite =
-                    !exactSite && TvMultiSourceStore.siteMatchesHistoryKey(a, s, entry.site);
+                    !exactSite
+                            && (TvMultiSourceStore.siteMatchesHistoryKey(a, s, entry.site)
+                                    || (!normActiveKey.isEmpty()
+                                            && normActiveKey.equals(
+                                                    TvMultiSourceStore.normalizeCrossDeviceRawKey(
+                                                            entry.site))));
             if (!exactSite && !aliasSite) continue;
             boolean sameName = ep.name != null && ep.name.equals(entry.episode);
             boolean sameIndex =
@@ -314,12 +320,14 @@ final class PlaybackController {
                             && epIdx >= 0
                             && epIdx == entry.index;
             if (sameName || sameIndex) {
-                if (exactSite) return entry;
-                if (aliasCandidate == null) aliasCandidate = entry;
+                if (best == null
+                        || entry.updated > best.updated
+                        || (entry.updated == best.updated && exactSite)) {
+                    best = entry;
+                }
             }
-            if (exactSite) break;
         }
-        return aliasCandidate;
+        return best;
     }
 
     private static Cms.Site findPushSite(MainActivity a) {
@@ -2215,6 +2223,12 @@ final class PlaybackController {
                                         final Cms.Episode directEp = new Cms.Episode();
                                         directEp.name = ep.name;
                                         directEp.url = embedded;
+                                        if (ep.media != null && ep.media.length() > 0) {
+                                            try {
+                                                directEp.media = new JSONObject(ep.media.toString());
+                                            } catch (Exception ignored) {
+                                            }
+                                        }
                                         MediaOptions.copyRecoveryState(ep, directEp);
                                         directEp.headers.putAll(
                                                 Cms.inheritedHeaders(s.api, embedded, s.headers));
@@ -2339,9 +2353,28 @@ final class PlaybackController {
                 resolveWebPage(a, s, v, e, "");
                 return;
             }
-            if (a.config != null
-                    && (e.url.regionMatches(true, 0, "proxy://", 0, 8)
-                            || e.url.contains("/proxy"))) {
+            boolean needsProxy =
+                    e.url.regionMatches(true, 0, "proxy://", 0, 8)
+                            || e.url.contains("/proxy");
+            if (!needsProxy && e.media != null) {
+                String dmUrl = e.media.optString("danmaku", "");
+                if (dmUrl.regionMatches(true, 0, "proxy://", 0, 8) || dmUrl.contains("/proxy")) {
+                    needsProxy = true;
+                } else {
+                    JSONArray dmList = e.media.optJSONArray("danmakuList");
+                    if (dmList != null) {
+                        for (int i = 0; i < dmList.length(); i++) {
+                            String item = dmList.optString(i, "");
+                            if (item.regionMatches(true, 0, "proxy://", 0, 8)
+                                    || item.contains("/proxy")) {
+                                needsProxy = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (a.config != null && needsProxy) {
                 try {
                     a.ensureProxy(a.config);
                 } catch (Exception ignored) {
@@ -2696,10 +2729,17 @@ final class PlaybackController {
             if (dm != null && !dm.isEmpty()) {
                 ep.media.put("danmaku", LocalProxy.rewrite(dm));
             } else {
-                String recentDm = CspEngine.consumeRecentPluginDanmaku(pageDanmuCtx, 25000L);
+                String recentDm = CspEngine.consumeRecentPluginDanmaku(pageDanmuCtx, 120000L);
                 if (!recentDm.isEmpty()) {
                     ep.media.put("danmaku", LocalProxy.rewrite(recentDm));
                     ep.media.put("_danmakuSource", "plugin");
+                }
+            }
+            JSONArray dmList = ep.media.optJSONArray("danmakuList");
+            if (dmList != null) {
+                for (int i = 0; i < dmList.length(); i++) {
+                    String item = dmList.optString(i, "");
+                    if (!item.isEmpty()) dmList.put(i, LocalProxy.rewrite(item));
                 }
             }
             JSONArray subtitles = ep.media.optJSONArray("subtitles");
@@ -3848,10 +3888,15 @@ final class PlaybackController {
                                                                             preservedResumePos);
                                                                     return true;
                                                                 }
+                                                                boolean stuckTimeout =
+                                                                        what == 1003
+                                                                                || mp.isLastErrorStuckPlayer();
                                                                 if (!"live".equals(s.key)
-                                                                        && what >= 2000
-                                                                        && what < 3000
-                                                                        && currentPos > 0
+                                                                        && ((what >= 2000 && what < 3000)
+                                                                                || stuckTimeout)
+                                                                        && (currentPos > 0
+                                                                                || preservedResumePos
+                                                                                        > 0)
                                                                         && a.activeLine != null
                                                                         && a.activeEpisode
                                                                                 != null) {
@@ -3887,16 +3932,34 @@ final class PlaybackController {
                                                                         } catch (
                                                                                 Exception ignored) {
                                                                         }
-                                                                        a.resumeAt =
-                                                                                preservedResumePos;
+                                                                        int targetResumePos =
+                                                                                stuckTimeout
+                                                                                                && ioRetries
+                                                                                                        >= 1
+                                                                                        ? Math.max(
+                                                                                                0,
+                                                                                                preservedResumePos
+                                                                                                        - 5000)
+                                                                                        : preservedResumePos;
+                                                                        a.resumeAt = targetResumePos;
                                                                         a.toast(
-                                                                                "连接波动，正在刷新播放链接并续播…");
+                                                                                stuckTimeout
+                                                                                        ? "跳转缓冲较慢，正在重新定位续播…"
+                                                                                        : "连接波动，正在刷新播放链接并续播…");
                                                                         a.playStatus.setText(
-                                                                                "连接波动，正在刷新播放链接…");
+                                                                                stuckTimeout
+                                                                                        ? "正在重新定位续播…"
+                                                                                        : "连接波动，正在刷新播放链接…");
                                                                         final Cms.Line retryLine =
                                                                                 a.activeLine;
                                                                         final Cms.Episode retryEp =
                                                                                 a.activeEpisode;
+                                                                        final boolean directReopen =
+                                                                                stuckTimeout
+                                                                                        && ioRetries == 0
+                                                                                        && ep.url != null
+                                                                                        && Cms.isMedia(
+                                                                                                ep.url);
                                                                         a.ui.postDelayed(
                                                                                 () -> {
                                                                                     if (ticket
@@ -3905,12 +3968,21 @@ final class PlaybackController {
                                                                                                     == a.playbackSessionId
                                                                                             && !a
                                                                                                     .isFinishing()) {
-                                                                                        resolveWithinPlayRequest(
-                                                                                                a,
-                                                                                                s,
-                                                                                                v,
-                                                                                                retryLine,
-                                                                                                retryEp);
+                                                                                        if (directReopen) {
+                                                                                            playerPage(
+                                                                                                    a,
+                                                                                                    s,
+                                                                                                    v,
+                                                                                                    ep,
+                                                                                                    playWhenPrepared);
+                                                                                        } else {
+                                                                                            resolveWithinPlayRequest(
+                                                                                                    a,
+                                                                                                    s,
+                                                                                                    v,
+                                                                                                    retryLine,
+                                                                                                    retryEp);
+                                                                                        }
                                                                                     }
                                                                                 },
                                                                                 500L);
@@ -5381,6 +5453,8 @@ final class PlaybackController {
         if (!preserveDanmuScope) {
             DanmuOwnership.GLOBAL.clearActiveScope();
             a.activeDanmuContext = null;
+            a.activeLine = null;
+            a.activeEpisode = null;
         }
         if (a.markerHost != null) a.markerHost.abort();
         a.seekGestureSerial++;

@@ -1,7 +1,6 @@
 package com.pilipala.marcomovie;
 
 import java.io.BufferedInputStream;
-import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -9,10 +8,11 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
 import java.net.URI;
 import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.text.SimpleDateFormat;
@@ -22,43 +22,66 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
+import java.util.logging.Logger;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-import java.util.logging.Logger;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
- * Pure-Java XMLTV EPG loader (supports plain XML and {@code .xml.gz}) and IPTV catchup / timeshift
- * URL builder. Keeps bounded memory by filtering programs to the active replay + upcoming window.
+ * Pure-Java XMLTV ({@code .xml}, {@code .xml.gz}, {@code .zip}) and DIYP/JSON per-channel EPG
+ * loader plus IPTV catchup / timeshift URL builder. Keeps bounded memory by filtering programs to
+ * the active replay + upcoming window.
  */
 public final class LiveEpgService {
     private LiveEpgService() {}
 
-    private static final int MAX_COMPRESSED_BYTES = 8 * 1024 * 1024;
+    private static final int MAX_COMPRESSED_BYTES = 12 * 1024 * 1024;
     private static final int MAX_XML_BYTES = 20 * 1024 * 1024;
-    private static final int MAX_PROGRAMS = 60000;
+    private static final int MAX_PROGRAMS = 200000;
     private static final long CACHE_TTL_MS = 30L * 60L * 1000L;
     private static final int MAX_CACHE_FILES = 4;
     private static final Pattern CACHE_NAME = Pattern.compile("[a-f0-9]{40}\\.gz");
     private static final long PAST_WINDOW_MS = 14L * 24L * 3600L * 1000L;
     private static final long FUTURE_WINDOW_MS = 36L * 3600L * 1000L;
+    private static final long CHANNEL_CACHE_TTL_MS = 20L * 60L * 1000L;
+    private static final long CHANNEL_NEGATIVE_TTL_MS = 5L * 60L * 1000L;
 
     private static final Map<String, CachedGuide> CACHE = new LinkedHashMap<>();
+    private static final Map<String, CachedChannelPrograms> CHANNEL_CACHE =
+            new LinkedHashMap<String, CachedChannelPrograms>(128, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(
+                        Map.Entry<String, CachedChannelPrograms> eldest) {
+                    return size() > 256;
+                }
+            };
     private static final Logger LOGGER = Logger.getLogger(LiveEpgService.class.getName());
 
     private static final Pattern XMLTV_TIME =
             Pattern.compile(
-                    "^(\\d{4})(\\d{2})(\\d{2})(\\d{2})(\\d{2})(\\d{2})?(?:\\s*([+-])(\\d{2})(\\d{2}))?");
+                    "(?i)^(\\d{4})[-/]?(\\d{2})[-/]?(\\d{2})[T\\s]?(\\d{2}):?(\\d{2}):?(\\d{2})?(?:\\s*(Z|UTC|GMT|([+-])(\\d{2}):?(\\d{2})))?");
+    private static final Pattern XML_ENCODING_PATTERN =
+            Pattern.compile("(?i)<\\?xml[^>]*encoding\\s*=\\s*[\"']([A-Za-z0-9._-]+)[\"']");
+    private static final Pattern NUMERIC_ENTITY = Pattern.compile("&#(x?[0-9A-Fa-f]+);");
     private static final Pattern ATTR_PATTERN =
             Pattern.compile("([A-Za-z0-9_:-]+)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)')");
     private static final Pattern CATCHUP_TOKEN = Pattern.compile("\\$\\{\\(([be])\\)([^}]+)\\}");
+    private static final Pattern PER_CHANNEL_TEMPLATE =
+            Pattern.compile("(?i)(?:\\{(?:name|channel|tvg[-_]?name|date|day)\\}|%7b(?:name|channel|tvg[-_]?name|date|day)%7d|/diyp(?:[/?]|$)|[?&]ch=)");
+    private static final Pattern HHMM_PATTERN = Pattern.compile("^(\\d{1,2}):(\\d{2})(?::(\\d{2}))?$");
 
     static final class Request {
         final String url;
@@ -174,48 +197,94 @@ public final class LiveEpgService {
     }
 
     public static final class Guide {
-        private boolean truncated;
+        private volatile boolean truncated;
+        private volatile boolean perChannelOnDemand;
 
         public boolean truncated() {
             return truncated;
         }
 
+        public boolean isPerChannelOnDemand() {
+            return perChannelOnDemand;
+        }
+
+        void markPerChannelOnDemand() {
+            this.perChannelOnDemand = true;
+        }
+
         private final Map<String, List<Program>> byChannelId = new HashMap<>();
         private final Map<String, Set<String>> idByCanonicalName = new HashMap<>();
+        private final Map<String, Set<String>> idByCompactName = new HashMap<>();
 
-        public boolean isEmpty() {
+        public synchronized boolean isEmpty() {
             return byChannelId.isEmpty();
         }
 
-        public int channelCount() {
+        public synchronized int channelCount() {
             return byChannelId.size();
         }
 
         public List<Program> programsFor(String tvgId, String tvgName, String channelName) {
+            return programsFor(tvgId, tvgName, channelName, 0L);
+        }
+
+        public synchronized List<Program> programsFor(
+                String tvgId, String tvgName, String channelName, long nowMs) {
             if (tvgId != null && !tvgId.trim().isEmpty()) {
                 List<Program> direct = byChannelId.get(tvgId.trim().toLowerCase(Locale.ROOT));
-                if (direct != null && !direct.isEmpty()) return direct;
+                if (direct != null && !direct.isEmpty()) return new ArrayList<>(direct);
             }
             for (String candidate : new String[] {tvgName, channelName, tvgId}) {
                 if (candidate == null || candidate.trim().isEmpty()) continue;
                 String canon =
                         LiveQualityPolicy.canonicalChannelName(candidate).toLowerCase(Locale.ROOT);
-                Set<String> ids = idByCanonicalName.get(canon);
-                if (ids != null) {
-                    for (String id : ids) {
-                        List<Program> list = byChannelId.get(id);
-                        if (list != null && !list.isEmpty()) return list;
-                    }
-                }
+                List<Program> best = pickBestList(idByCanonicalName.get(canon), nowMs);
+                if (best != null) return new ArrayList<>(best);
                 List<Program> exact = byChannelId.get(canon);
-                if (exact != null && !exact.isEmpty()) return exact;
+                if (exact != null && !exact.isEmpty()) return new ArrayList<>(exact);
+            }
+            for (String candidate : new String[] {tvgName, channelName, tvgId}) {
+                if (candidate == null || candidate.trim().isEmpty()) continue;
+                String compact = compactMatchKey(candidate);
+                if (compact.isEmpty()) continue;
+                List<Program> best = pickBestList(idByCompactName.get(compact), nowMs);
+                if (best != null) return new ArrayList<>(best);
             }
             return Collections.emptyList();
         }
 
+        private List<Program> pickBestList(Set<String> ids, long nowMs) {
+            if (ids == null || ids.isEmpty()) return null;
+            List<Program> best = null;
+            int bestScore = -1;
+            for (String id : ids) {
+                List<Program> list = byChannelId.get(id);
+                if (list == null || list.isEmpty()) continue;
+                if (ids.size() == 1 || nowMs <= 0L) {
+                    if (best == null || list.size() > best.size()) best = list;
+                    continue;
+                }
+                int score = Math.min(list.size(), 50);
+                for (Program p : list) {
+                    if (p.isLiveAt(nowMs)) {
+                        score += 1000;
+                        break;
+                    }
+                    if (p.startMs > nowMs && p.startMs - nowMs <= 24L * 3600L * 1000L) {
+                        score += 200;
+                    }
+                }
+                if (score > bestScore) {
+                    bestScore = score;
+                    best = list;
+                }
+            }
+            return best;
+        }
+
         public Program currentProgram(
                 String tvgId, String tvgName, String channelName, long nowMs) {
-            List<Program> list = programsFor(tvgId, tvgName, channelName);
+            List<Program> list = programsFor(tvgId, tvgName, channelName, nowMs);
             for (Program p : list) {
                 if (p.isLiveAt(nowMs)) return p;
             }
@@ -225,7 +294,7 @@ public final class LiveEpgService {
         public List<Program> pastPrograms(
                 String tvgId, String tvgName, String channelName, long nowMs, int maxDays) {
             long cutoff = nowMs - Math.max(1, Math.min(14, maxDays)) * 24L * 3600L * 1000L;
-            List<Program> list = programsFor(tvgId, tvgName, channelName);
+            List<Program> list = programsFor(tvgId, tvgName, channelName, nowMs);
             List<Program> out = new ArrayList<>();
             for (Program p : list) {
                 if (p.stopMs > 0 && p.stopMs <= nowMs && p.startMs >= cutoff) {
@@ -238,7 +307,7 @@ public final class LiveEpgService {
 
         public List<Program> upcomingPrograms(
                 String tvgId, String tvgName, String channelName, long nowMs, int limit) {
-            List<Program> list = programsFor(tvgId, tvgName, channelName);
+            List<Program> list = programsFor(tvgId, tvgName, channelName, nowMs);
             List<Program> out = new ArrayList<>();
             for (Program p : list) {
                 if (p.startMs > nowMs) {
@@ -249,31 +318,38 @@ public final class LiveEpgService {
             return out;
         }
 
-        void addAlias(String channelId, String displayName) {
+        synchronized void addAlias(String channelId, String displayName) {
             if (channelId == null || channelId.trim().isEmpty()) return;
             String idKey = channelId.trim().toLowerCase(Locale.ROOT);
             if (displayName != null && !displayName.trim().isEmpty()) {
-                String canon =
-                        LiveQualityPolicy.canonicalChannelName(displayName)
-                                .toLowerCase(Locale.ROOT);
+                indexAliasKey(idKey, displayName);
+            }
+            indexAliasKey(idKey, channelId);
+        }
+
+        private void indexAliasKey(String idKey, String rawName) {
+            String canon =
+                    LiveQualityPolicy.canonicalChannelName(rawName).toLowerCase(Locale.ROOT);
+            if (!canon.isEmpty()) {
                 Set<String> nameIds = idByCanonicalName.get(canon);
                 if (nameIds == null) {
-                    nameIds = new HashSet<>();
+                    nameIds = new LinkedHashSet<>();
                     idByCanonicalName.put(canon, nameIds);
                 }
                 nameIds.add(idKey);
             }
-            String canonId =
-                    LiveQualityPolicy.canonicalChannelName(channelId).toLowerCase(Locale.ROOT);
-            Set<String> canonIds = idByCanonicalName.get(canonId);
-            if (canonIds == null) {
-                canonIds = new HashSet<>();
-                idByCanonicalName.put(canonId, canonIds);
+            String compact = compactMatchKey(rawName);
+            if (!compact.isEmpty()) {
+                Set<String> compactIds = idByCompactName.get(compact);
+                if (compactIds == null) {
+                    compactIds = new LinkedHashSet<>();
+                    idByCompactName.put(compact, compactIds);
+                }
+                compactIds.add(idKey);
             }
-            canonIds.add(idKey);
         }
 
-        void addProgram(String channelId, Program program) {
+        synchronized void addProgram(String channelId, Program program) {
             if (channelId == null || channelId.trim().isEmpty() || program.title.isEmpty()) return;
             String idKey = channelId.trim().toLowerCase(Locale.ROOT);
             List<Program> programs = byChannelId.get(idKey);
@@ -282,19 +358,61 @@ public final class LiveEpgService {
                 byChannelId.put(idKey, programs);
             }
             programs.add(program);
-            String canonId =
-                    LiveQualityPolicy.canonicalChannelName(channelId).toLowerCase(Locale.ROOT);
-            Set<String> canonIds = idByCanonicalName.get(canonId);
-            if (canonIds == null) {
-                canonIds = new HashSet<>();
-                idByCanonicalName.put(canonId, canonIds);
-            }
-            canonIds.add(idKey);
+            indexAliasKey(idKey, channelId);
         }
 
-        void finalizeSort() {
+        synchronized void mergeChannelPrograms(
+                String channelId, List<String> aliases, List<Program> incoming) {
+            if (channelId == null
+                    || channelId.trim().isEmpty()
+                    || incoming == null
+                    || incoming.isEmpty()) {
+                return;
+            }
+            String idKey = channelId.trim().toLowerCase(Locale.ROOT);
+            List<Program> list = byChannelId.get(idKey);
+            if (list == null) {
+                list = new ArrayList<>(incoming.size());
+                byChannelId.put(idKey, list);
+            }
+            Set<String> existingKeys = new HashSet<>(list.size() * 2 + 1);
+            for (Program p : list) {
+                existingKeys.add(p.startMs + "|" + p.title);
+            }
+            for (Program p : incoming) {
+                if (p == null || p.title.isEmpty() || p.startMs <= 0L) continue;
+                if (existingKeys.add(p.startMs + "|" + p.title)) {
+                    list.add(p);
+                }
+            }
+            indexAliasKey(idKey, channelId);
+            if (aliases != null) {
+                for (String alias : aliases) {
+                    if (alias != null && !alias.trim().isEmpty()) {
+                        indexAliasKey(idKey, alias);
+                    }
+                }
+            }
+            sortAndFillStops(list);
+        }
+
+        synchronized void finalizeSort() {
             for (List<Program> list : byChannelId.values()) {
-                Collections.sort(list, (a, b) -> Long.compare(a.startMs, b.startMs));
+                sortAndFillStops(list);
+            }
+        }
+
+        private static void sortAndFillStops(List<Program> list) {
+            if (list == null || list.isEmpty()) return;
+            Collections.sort(list, (a, b) -> Long.compare(a.startMs, b.startMs));
+            for (int i = 0; i < list.size() - 1; i++) {
+                Program cur = list.get(i);
+                Program next = list.get(i + 1);
+                if (cur.stopMs <= 0L
+                        && next.startMs > cur.startMs
+                        && next.startMs - cur.startMs <= 24L * 3600L * 1000L) {
+                    list.set(i, new Program(cur.title, cur.desc, cur.startMs, next.startMs));
+                }
             }
         }
     }
@@ -309,11 +427,129 @@ public final class LiveEpgService {
         }
     }
 
-    public static String firstEpgUrl(LiveCatalog.Catalog catalog, String userEpgUrl) {
-        if (userEpgUrl != null && !userEpgUrl.trim().isEmpty()) {
-            return userEpgUrl.trim();
+    private static final class CachedChannelPrograms {
+        final List<Program> programs;
+        final long fetchedAt;
+
+        CachedChannelPrograms(List<Program> programs, long fetchedAt) {
+            this.programs = programs;
+            this.fetchedAt = fetchedAt;
         }
-        return LiveCatalog.declaredEpgUrl(catalog);
+    }
+
+    static String compactMatchKey(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String canon = LiveQualityPolicy.canonicalChannelName(raw);
+        if (canon == null || canon.isEmpty()) canon = raw.trim();
+        String simplified = normalizeTraditionalChannelChars(canon).toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(simplified.length());
+        for (int i = 0; i < simplified.length(); i++) {
+            char c = simplified.charAt(i);
+            if (c == '+' || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || c >= 0x4e00) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String normalizeTraditionalChannelChars(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '衛': c = '卫'; break;
+                case '視': c = '视'; break;
+                case '臺': c = '台'; break;
+                case '鳳': c = '凤'; break;
+                case '凰': c = '凰'; break;
+                case '綜': c = '综'; break;
+                case '體': c = '体'; break;
+                case '聞': c = '闻'; break;
+                case '電': c = '电'; break;
+                case '紀': c = '纪'; break;
+                case '錄': c = '录'; break;
+                case '頻': c = '频'; break;
+                case '劇': c = '剧'; break;
+                case '國': c = '国'; break;
+                case '華': c = '华'; break;
+                case '東': c = '东'; break;
+                case '廣': c = '广'; break;
+                case '遼': c = '辽'; break;
+                case '寧': c = '宁'; break;
+                case '陝': c = '陕'; break;
+                case '蘇': c = '苏'; break;
+                case '雲': c = '云'; break;
+                case '貴': c = '贵'; break;
+                case '齊': c = '齐'; break;
+                case '魯': c = '鲁'; break;
+                case '樂': c = '乐'; break;
+                case '藝': c = '艺'; break;
+                case '戲': c = '戏'; break;
+                case '經': c = '经'; break;
+                case '財': c = '财'; break;
+                case '訊': c = '讯'; break;
+                case '資': c = '资'; break;
+                case '灣': c = '湾'; break;
+                case '線': c = '线'; break;
+                default: break;
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    public static String firstEpgUrl(LiveCatalog.Catalog catalog, String userEpgUrl) {
+        List<String> urls = candidateEpgUrls(catalog, userEpgUrl);
+        return urls.isEmpty() ? "" : urls.get(0);
+    }
+
+    static List<String> candidateEpgUrls(LiveCatalog.Catalog catalog, String userEpgUrl) {
+        if (userEpgUrl != null && !userEpgUrl.trim().isEmpty()) {
+            LinkedHashSet<String> out = new LinkedHashSet<>();
+            for (String part : userEpgUrl.trim().split("[,\\s]+")) {
+                String candidate = part.trim();
+                if (Cms.isHttp(candidate)) out.add(candidate);
+            }
+            if (!out.isEmpty()) return new ArrayList<>(out);
+            return Collections.singletonList(userEpgUrl.trim());
+        }
+        return LiveCatalog.declaredEpgUrls(catalog);
+    }
+
+    static String joinEpgUrls(List<String> urls) {
+        if (urls == null || urls.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder();
+        for (String u : urls) {
+            if (u == null || u.trim().isEmpty()) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(u.trim());
+        }
+        return sb.toString();
+    }
+
+    static boolean isPerChannelEpgUrl(String url) {
+        return url != null && PER_CHANNEL_TEMPLATE.matcher(url.trim()).find();
+    }
+
+    static String normalizeEpgUrlForStorage(String raw) throws Exception {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        LinkedHashSet<String> normalized = new LinkedHashSet<>();
+        for (String part : raw.trim().split("[,\\s]+")) {
+            String candidate = part.trim();
+            if (candidate.isEmpty()) continue;
+            if (!Cms.isHttp(candidate)) {
+                throw new IOException("EPG 地址须以 http:// 或 https:// 开头");
+            }
+            String safe = candidate.replace("{", "__LBRACE__").replace("}", "__RBRACE__");
+            String norm =
+                    Cms.normalizeHttp(safe)
+                            .replace("__LBRACE__", "{")
+                            .replace("__RBRACE__", "}");
+            normalized.add(norm);
+        }
+        if (normalized.isEmpty()) throw new IOException("EPG 地址无效");
+        return joinEpgUrls(new ArrayList<>(normalized));
     }
 
     public static Guide load(String epgUrl) throws Exception {
@@ -356,25 +592,52 @@ public final class LiveEpgService {
         }
     }
 
-    static Guide refresh(String url, Map<String, String> headers, File cacheDir, long nowMs) throws IOException {
-        if (url == null || !Cms.isHttp(url.trim())) throw new IOException("EPG 节目单地址无效");
-        String normalized;
-        try {
-            normalized = Cms.normalizeHttp(url.trim());
-        } catch (Exception invalid) {
-            throw new IOException("EPG 节目单地址无效", invalid);
+    static Guide refresh(String urlSpec, Map<String, String> headers, File cacheDir, long nowMs)
+            throws IOException {
+        if (urlSpec == null || urlSpec.trim().isEmpty()) throw new IOException("EPG 节目单地址无效");
+        List<String> urls = new ArrayList<>();
+        for (String part : urlSpec.trim().split("[,\\s]+")) {
+            String candidate = part.trim();
+            if (!candidate.isEmpty() && Cms.isHttp(candidate)) urls.add(candidate);
         }
-        byte[] raw = downloadBytes(normalized, headers);
-        Guide guide = parseXmltv(raw, nowMs);
-        if (!guide.isEmpty() || guide.truncated()) writeCache(cacheFile(normalized, cacheDir), raw, nowMs);
-        return guide;
+        if (urls.isEmpty()) throw new IOException("EPG 节目单地址无效");
+        IOException lastError = null;
+        for (String candidate : urls) {
+            if (isPerChannelEpgUrl(candidate)) {
+                Guide onDemand = new Guide();
+                onDemand.markPerChannelOnDemand();
+                return onDemand;
+            }
+            String normalized;
+            try {
+                normalized = Cms.normalizeHttp(candidate);
+            } catch (Exception invalid) {
+                lastError = new IOException("EPG 节目单地址无效", invalid);
+                continue;
+            }
+            try {
+                byte[] raw = downloadBytes(normalized, headers);
+                Guide guide = parseXmltv(raw, nowMs);
+                if (!guide.isEmpty() || guide.truncated()) {
+                    writeCache(cacheFile(urlSpec, cacheDir), raw, nowMs);
+                    return guide;
+                }
+                lastError = new IOException("EPG 节目单为空或格式不受支持");
+            } catch (IOException err) {
+                lastError = err;
+            }
+        }
+        if (lastError != null) throw lastError;
+        throw new IOException("EPG 节目单加载失败");
     }
 
     private static File cacheFile(String url, File cacheDir) {
-        if (cacheDir == null || url == null || !Cms.isHttp(url.trim())) return null;
+        if (cacheDir == null || url == null || url.trim().isEmpty()) return null;
+        String first = url.trim().split("[,\\s]+")[0].trim();
+        if (!Cms.isHttp(first) || isPerChannelEpgUrl(first)) return null;
         try {
             byte[] digest = MessageDigest.getInstance("SHA-1").digest(
-                    Cms.normalizeHttp(url.trim()).getBytes(StandardCharsets.UTF_8));
+                    Cms.normalizeHttp(first).getBytes(StandardCharsets.UTF_8));
             StringBuilder name = new StringBuilder(43);
             for (byte value : digest) {
                 name.append(Character.forDigit((value >>> 4) & 15, 16));
@@ -427,20 +690,25 @@ public final class LiveEpgService {
         for (int i = 0; i < files.length - MAX_CACHE_FILES; i++) files[i].delete();
     }
 
-    private static byte[] downloadBytes(String urlStr, Map<String, String> sourceHeaders) throws IOException {
+    private static byte[] downloadBytes(String urlStr, Map<String, String> sourceHeaders)
+            throws IOException {
+        Cms.ensureApi23RootTrust();
         URL next = new URL(urlStr);
         boolean forceDirect = false;
+        boolean strippedCustomHeaders = false;
         Map<String, String> headers = new LinkedHashMap<>();
         headers.put("User-Agent", Cms.USER_AGENT);
-        for (Map.Entry<String, String> entry : sourceHeaders.entrySet()) {
-            String key = entry.getKey();
-            if ("User-Agent".equalsIgnoreCase(key) || "UA".equalsIgnoreCase(key)) {
-                headers.put("User-Agent", entry.getValue());
-            } else if ("Referer".equalsIgnoreCase(key) || "Referrer".equalsIgnoreCase(key)) {
-                headers.put("Referer", entry.getValue());
+        if (sourceHeaders != null) {
+            for (Map.Entry<String, String> entry : sourceHeaders.entrySet()) {
+                String key = entry.getKey();
+                if ("User-Agent".equalsIgnoreCase(key) || "UA".equalsIgnoreCase(key)) {
+                    headers.put("User-Agent", entry.getValue());
+                } else if ("Referer".equalsIgnoreCase(key) || "Referrer".equalsIgnoreCase(key)) {
+                    headers.put("Referer", entry.getValue());
+                }
             }
         }
-        for (int hop = 0; hop < 5; hop++) {
+        for (int hop = 0; hop < 6; hop++) {
             boolean fallback = !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
             HttpURLConnection conn = ProxyAddress.openHttpConnection(next, forceDirect);
             conn.setConnectTimeout(10000);
@@ -460,6 +728,13 @@ public final class LiveEpgService {
                     hop--;
                     continue;
                 }
+                if (status == 403 && !strippedCustomHeaders && hasForeignSourceHeaders(next, headers)) {
+                    strippedCustomHeaders = true;
+                    headers.clear();
+                    headers.put("User-Agent", Cms.USER_AGENT);
+                    hop--;
+                    continue;
+                }
                 if (status == 301
                         || status == 302
                         || status == 303
@@ -476,10 +751,13 @@ public final class LiveEpgService {
                     throw new IOException("EPG 请求失败（HTTP " + status + "）");
                 }
                 try (BufferedInputStream input = new BufferedInputStream(conn.getInputStream())) {
-                    input.mark(2);
-                    boolean gzip = input.read() == 31 && input.read() == 139;
+                    input.mark(4);
+                    int b0 = input.read();
+                    int b1 = input.read();
                     input.reset();
-                    return readBounded(input, gzip ? MAX_COMPRESSED_BYTES : MAX_XML_BYTES + 1);
+                    boolean compressed = (b0 == 31 && b1 == 139) || (b0 == 'P' && b1 == 'K');
+                    return readBounded(
+                            input, compressed ? MAX_COMPRESSED_BYTES : MAX_XML_BYTES + 1);
                 }
             } catch (IOException error) {
                 if (!fallback || Thread.currentThread().isInterrupted()) throw error;
@@ -491,6 +769,25 @@ public final class LiveEpgService {
             }
         }
         throw new IOException("EPG 重定向次数过多");
+    }
+
+    private static boolean hasForeignSourceHeaders(URL target, Map<String, String> headers) {
+        if (target == null || headers == null) return false;
+        String host = target.getHost() == null ? "" : target.getHost().toLowerCase(Locale.ROOT);
+        if ("127.0.0.1".equals(host) || "localhost".equals(host) || "::1".equals(host)) {
+            return false;
+        }
+        String ref = headers.get("Referer");
+        if (ref != null && !ref.trim().isEmpty()) {
+            try {
+                String refHost = new URL(ref.trim()).getHost();
+                if (refHost == null || !refHost.equalsIgnoreCase(host)) return true;
+            } catch (Exception ignored) {
+                return true;
+            }
+        }
+        String ua = headers.get("User-Agent");
+        return ua != null && !ua.equals(Cms.USER_AGENT);
     }
 
     private static byte[] readBounded(InputStream input, int limit) throws IOException {
@@ -508,25 +805,111 @@ public final class LiveEpgService {
     }
 
     private static boolean isGzip(byte[] bytes) {
-        return bytes.length >= 2 && (bytes[0] & 255) == 31 && (bytes[1] & 255) == 139;
+        return bytes != null && bytes.length >= 2 && (bytes[0] & 255) == 31 && (bytes[1] & 255) == 139;
     }
 
-    /** Parses plain XMLTV or GZIP-compressed {@code .xml.gz} bytes into a {@link Guide}. */
+    private static boolean isZip(byte[] bytes) {
+        return bytes != null
+                && bytes.length >= 4
+                && (bytes[0] & 255) == 'P'
+                && (bytes[1] & 255) == 'K'
+                && (bytes[2] & 255) == 3
+                && (bytes[3] & 255) == 4;
+    }
+
+    /** Parses plain XMLTV, GZIP-compressed {@code .xml.gz} (including double-gzipped), {@code .zip}, or JSON bytes into a {@link Guide}. */
     public static Guide parseXmltv(byte[] rawBytes, long nowMs) throws IOException {
         if (rawBytes == null || rawBytes.length == 0) return new Guide();
-        byte[] xmlBytes;
-        ByteArrayInputStream source = new ByteArrayInputStream(rawBytes);
-        try (InputStream input = isGzip(rawBytes) ? new GZIPInputStream(source) : source) {
-            xmlBytes = readBounded(input, MAX_XML_BYTES + 1);
+        byte[] payload = rawBytes;
+        for (int layer = 0; layer < 2 && isGzip(payload); layer++) {
+            try (InputStream input = new GZIPInputStream(new ByteArrayInputStream(payload))) {
+                payload = readBounded(input, MAX_XML_BYTES + 1);
+            }
         }
-        boolean truncated = xmlBytes.length > MAX_XML_BYTES;
-        String xml = new String(xmlBytes, 0, Math.min(xmlBytes.length, MAX_XML_BYTES), StandardCharsets.UTF_8);
-        Guide guide = parseXmltvString(xml, nowMs);
+        if (isZip(payload)) {
+            byte[] extracted = null;
+            try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(payload))) {
+                ZipEntry entry;
+                while ((entry = zis.getNextEntry()) != null) {
+                    if (entry.isDirectory()) continue;
+                    String entryName = entry.getName() == null ? "" : entry.getName().toLowerCase(Locale.ROOT);
+                    byte[] data = readBounded(zis, MAX_XML_BYTES + 1);
+                    if (entryName.endsWith(".xml") || entryName.endsWith(".json") || extracted == null) {
+                        extracted = data;
+                        if (entryName.endsWith(".xml")) break;
+                    }
+                }
+            }
+            if (extracted != null) payload = extracted;
+        }
+        boolean truncated = payload.length > MAX_XML_BYTES;
+        int usableLen = Math.min(payload.length, MAX_XML_BYTES);
+        String text = decodeXmlBytes(payload, usableLen);
+        String trimmed = text.trim();
+        Guide guide;
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+            guide = parseMultiChannelJson(trimmed, nowMs);
+        } else {
+            guide = parseXmltvString(text, nowMs);
+        }
         guide.truncated = truncated;
         if (truncated) {
             LOGGER.warning("XMLTV programme guide exceeded 20 MiB and was truncated");
         }
         return guide;
+    }
+
+    private static String decodeXmlBytes(byte[] bytes, int length) {
+        if (bytes == null || length <= 0) return "";
+        if (length >= 2) {
+            int b0 = bytes[0] & 0xff;
+            int b1 = bytes[1] & 0xff;
+            if (b0 == 0xff && b1 == 0xfe) {
+                return new String(bytes, 2, length - 2, StandardCharsets.UTF_16LE);
+            }
+            if (b0 == 0xfe && b1 == 0xff) {
+                return new String(bytes, 2, length - 2, StandardCharsets.UTF_16BE);
+            }
+        }
+        int offset = 0;
+        if (length >= 3
+                && (bytes[0] & 0xff) == 0xef
+                && (bytes[1] & 0xff) == 0xbb
+                && (bytes[2] & 0xff) == 0xbf) {
+            offset = 3;
+        }
+        int headLen = Math.min(length - offset, 256);
+        String prolog = new String(bytes, offset, headLen, StandardCharsets.ISO_8859_1);
+        Matcher em = XML_ENCODING_PATTERN.matcher(prolog);
+        if (em.find()) {
+            String declared = em.group(1).trim();
+            if (!"utf-8".equalsIgnoreCase(declared) && !"utf8".equalsIgnoreCase(declared)) {
+                try {
+                    if (Charset.isSupported(declared)) {
+                        return new String(bytes, offset, length - offset, Charset.forName(declared));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        try {
+            return StandardCharsets.UTF_8
+                    .newDecoder()
+                    .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+                    .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+                    .decode(java.nio.ByteBuffer.wrap(bytes, offset, length - offset))
+                    .toString();
+        } catch (Exception notUtf8) {
+            for (String fallback : new String[] {"GB18030", "GBK"}) {
+                try {
+                    if (Charset.isSupported(fallback)) {
+                        return new String(bytes, offset, length - offset, Charset.forName(fallback));
+                    }
+                } catch (Exception ignored) {
+                }
+            }
+            return new String(bytes, offset, length - offset, StandardCharsets.UTF_8);
+        }
     }
 
     public static Guide parseXmltvString(String xml, long nowMs) {
@@ -543,10 +926,16 @@ public final class LiveEpgService {
             if (chStart < 0) break;
             int chTagEnd = xml.indexOf('>', chStart);
             if (chTagEnd < 0) break;
-            int chClose = xml.indexOf("</channel>", chTagEnd);
-            if (chClose < 0) break;
-            String header = xml.substring(chStart, chTagEnd);
+            boolean selfClosing = chTagEnd > chStart && xml.charAt(chTagEnd - 1) == '/';
+            String header = xml.substring(chStart, selfClosing ? chTagEnd - 1 : chTagEnd);
             String id = extractAttr(header, "id");
+            if (selfClosing) {
+                if (!id.isEmpty()) guide.addAlias(id, id);
+                pos = chTagEnd + 1;
+                continue;
+            }
+            int chClose = indexOfCloseTag(xml, "</channel>", chTagEnd);
+            if (chClose < 0) break;
             if (!id.isEmpty()) {
                 guide.addAlias(id, id);
                 String inner = xml.substring(chTagEnd + 1, chClose);
@@ -555,8 +944,13 @@ public final class LiveEpgService {
                     int dnStart = indexOfTag(inner, "<display-name", dnPos);
                     if (dnStart < 0) break;
                     int dnOpenEnd = inner.indexOf('>', dnStart);
-                    int dnClose = inner.indexOf("</display-name>", dnOpenEnd);
-                    if (dnOpenEnd < 0 || dnClose < 0) break;
+                    if (dnOpenEnd < 0) break;
+                    if (dnOpenEnd > dnStart && inner.charAt(dnOpenEnd - 1) == '/') {
+                        dnPos = dnOpenEnd + 1;
+                        continue;
+                    }
+                    int dnClose = indexOfCloseTag(inner, "</display-name>", dnOpenEnd);
+                    if (dnClose < 0) break;
                     String display = unescapeXml(inner.substring(dnOpenEnd + 1, dnClose)).trim();
                     if (!display.isEmpty()) guide.addAlias(id, display);
                     dnPos = dnClose + 15;
@@ -573,7 +967,11 @@ public final class LiveEpgService {
             if (pStart < 0) break;
             int pTagEnd = xml.indexOf('>', pStart);
             if (pTagEnd < 0) break;
-            int pClose = xml.indexOf("</programme>", pTagEnd);
+            if (pTagEnd > pStart && xml.charAt(pTagEnd - 1) == '/') {
+                pos = pTagEnd + 1;
+                continue;
+            }
+            int pClose = indexOfCloseTag(xml, "</programme>", pTagEnd);
             if (pClose < 0) break;
             String header = xml.substring(pStart, pTagEnd);
             String channelId = extractAttr(header, "channel");
@@ -592,6 +990,294 @@ public final class LiveEpgService {
         }
         guide.finalizeSort();
         return guide;
+    }
+
+    /** Parses a DIYP / TVBox JSON EPG payload for a single channel and date. */
+    public static List<Program> parseDiypJson(
+            String jsonText, String fallbackDateYmd, TimeZone tz) {
+        if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
+        TimeZone zone = tz != null ? tz : TimeZone.getDefault();
+        try {
+            String trimmed = jsonText.trim();
+            JSONArray arr = null;
+            String dateYmd = fallbackDateYmd == null ? "" : fallbackDateYmd.trim();
+            if (trimmed.startsWith("[")) {
+                arr = new JSONArray(trimmed);
+            } else if (trimmed.startsWith("{")) {
+                JSONObject root = new JSONObject(trimmed);
+                String jsonDate = root.optString("date", root.optString("day", "")).trim();
+                if (!jsonDate.isEmpty()) dateYmd = jsonDate;
+                for (String key : new String[] {"epg_data", "data", "list", "programs", "epg"}) {
+                    JSONArray cand = root.optJSONArray(key);
+                    if (cand != null) {
+                        arr = cand;
+                        break;
+                    }
+                }
+                if (arr == null) {
+                    JSONObject nested = root.optJSONObject("data");
+                    if (nested != null) {
+                        String nestedDate = nested.optString("date", "").trim();
+                        if (!nestedDate.isEmpty()) dateYmd = nestedDate;
+                        for (String key : new String[] {"epg_data", "list", "programs", "epg"}) {
+                            JSONArray cand = nested.optJSONArray(key);
+                            if (cand != null) {
+                                arr = cand;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if (arr == null || arr.length() == 0) return Collections.emptyList();
+            return parseJsonProgramArray(arr, dateYmd, zone);
+        } catch (Exception ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    private static Guide parseMultiChannelJson(String jsonText, long nowMs) {
+        Guide guide = new Guide();
+        TimeZone zone = TimeZone.getDefault();
+        SimpleDateFormat ymdFmt = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        ymdFmt.setTimeZone(zone);
+        String todayYmd = ymdFmt.format(new Date(nowMs > 0 ? nowMs : System.currentTimeMillis()));
+        try {
+            JSONObject root = new JSONObject(jsonText);
+            String singleCh =
+                    root.optString("channel_name", root.optString("channel", "")).trim();
+            List<Program> singleProgs = parseDiypJson(jsonText, todayYmd, zone);
+            if (!singleProgs.isEmpty() && !singleCh.isEmpty()) {
+                guide.mergeChannelPrograms(singleCh, Collections.singletonList(singleCh), singleProgs);
+                return guide;
+            }
+            Iterator<String> keys = root.keys();
+            while (keys.hasNext()) {
+                String chKey = keys.next();
+                Object val = root.opt(chKey);
+                if (val instanceof JSONArray) {
+                    List<Program> progs = parseJsonProgramArray((JSONArray) val, todayYmd, zone);
+                    if (!progs.isEmpty()) {
+                        guide.mergeChannelPrograms(chKey, Collections.singletonList(chKey), progs);
+                    }
+                } else if (val instanceof JSONObject) {
+                    List<Program> progs = parseDiypJson(val.toString(), todayYmd, zone);
+                    if (!progs.isEmpty()) {
+                        guide.mergeChannelPrograms(chKey, Collections.singletonList(chKey), progs);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return guide;
+    }
+
+    private static List<Program> parseJsonProgramArray(
+            JSONArray arr, String dateYmd, TimeZone zone) {
+        List<Program> out = new ArrayList<>(arr.length());
+        long baseDayMs = parseYmdMidnight(dateYmd, zone);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject item = arr.optJSONObject(i);
+            if (item == null) continue;
+            String title =
+                    item.optString(
+                                    "title",
+                                    item.optString(
+                                            "name",
+                                            item.optString("program", item.optString("t", ""))))
+                            .trim();
+            if (title.isEmpty()) continue;
+            String desc = item.optString("desc", item.optString("description", "")).trim();
+            long startMs = parseJsonTime(item, new String[] {"start", "start_time", "starttime", "startTime", "s"}, baseDayMs, zone);
+            long stopMs = parseJsonTime(item, new String[] {"end", "stop", "end_time", "endtime", "endTime", "e"}, baseDayMs, zone);
+            if (startMs <= 0L) continue;
+            if (stopMs > 0L && stopMs < startMs && (startMs - stopMs) <= 24L * 3600L * 1000L) {
+                stopMs += 24L * 3600L * 1000L;
+            }
+            out.add(new Program(title, desc, startMs, stopMs));
+        }
+        Collections.sort(out, (a, b) -> Long.compare(a.startMs, b.startMs));
+        for (int i = 0; i < out.size() - 1; i++) {
+            Program cur = out.get(i);
+            Program next = out.get(i + 1);
+            if (cur.stopMs <= 0L
+                    && next.startMs > cur.startMs
+                    && next.startMs - cur.startMs <= 24L * 3600L * 1000L) {
+                out.set(i, new Program(cur.title, cur.desc, cur.startMs, next.startMs));
+            }
+        }
+        return out;
+    }
+
+    private static long parseYmdMidnight(String dateYmd, TimeZone zone) {
+        Calendar cal = Calendar.getInstance(zone, Locale.ROOT);
+        if (dateYmd != null) {
+            Matcher m = Pattern.compile("(\\d{4})[-/.]?(\\d{2})[-/.]?(\\d{2})").matcher(dateYmd.trim());
+            if (m.find()) {
+                cal.clear();
+                cal.set(
+                        Integer.parseInt(m.group(1)),
+                        Integer.parseInt(m.group(2)) - 1,
+                        Integer.parseInt(m.group(3)),
+                        0,
+                        0,
+                        0);
+                return cal.getTimeInMillis();
+            }
+        }
+        cal.set(Calendar.HOUR_OF_DAY, 0);
+        cal.set(Calendar.MINUTE, 0);
+        cal.set(Calendar.SECOND, 0);
+        cal.set(Calendar.MILLISECOND, 0);
+        return cal.getTimeInMillis();
+    }
+
+    private static long parseJsonTime(
+            JSONObject item, String[] keys, long baseDayMs, TimeZone zone) {
+        for (String key : keys) {
+            if (!item.has(key) || item.isNull(key)) continue;
+            Object raw = item.opt(key);
+            if (raw instanceof Number) {
+                long n = ((Number) raw).longValue();
+                if (n > 1_000_000_000_000L) return n;
+                if (n > 1_000_000_000L) return n * 1000L;
+            }
+            String s = String.valueOf(raw).trim();
+            if (s.isEmpty()) continue;
+            if (s.matches("^\\d{10}$")) return Long.parseLong(s) * 1000L;
+            if (s.matches("^\\d{13}$")) return Long.parseLong(s);
+            Matcher hm = HHMM_PATTERN.matcher(s);
+            if (hm.matches()) {
+                int h = Integer.parseInt(hm.group(1));
+                int m = Integer.parseInt(hm.group(2));
+                int sec = hm.group(3) != null ? Integer.parseInt(hm.group(3)) : 0;
+                Calendar cal = Calendar.getInstance(zone, Locale.ROOT);
+                cal.setTimeInMillis(baseDayMs);
+                cal.add(Calendar.HOUR_OF_DAY, h);
+                cal.add(Calendar.MINUTE, m);
+                cal.add(Calendar.SECOND, sec);
+                return cal.getTimeInMillis();
+            }
+            long parsed = parseXmltvTime(s);
+            if (parsed > 0L) return parsed;
+        }
+        return 0L;
+    }
+
+    static String expandPerChannelUrl(String templateUrl, String channelQuery, String dateYmd) {
+        if (templateUrl == null || templateUrl.trim().isEmpty()) return "";
+        String encodedName;
+        try {
+            encodedName = URLEncoder.encode(channelQuery == null ? "" : channelQuery.trim(), "UTF-8");
+        } catch (Exception ignored) {
+            encodedName = channelQuery == null ? "" : channelQuery.trim();
+        }
+        String ymd = dateYmd == null ? "" : dateYmd.trim();
+        String compactYmd = ymd.replace("-", "");
+        String out =
+                templateUrl
+                        .trim()
+                        .replace("{name}", encodedName)
+                        .replace("{NAME}", encodedName)
+                        .replace("%7Bname%7D", encodedName)
+                        .replace("%7bname%7d", encodedName)
+                        .replace("{channel}", encodedName)
+                        .replace("{tvg-name}", encodedName)
+                        .replace("{tvg_name}", encodedName)
+                        .replace("{date:yyyyMMdd}", compactYmd)
+                        .replace("{date}", ymd)
+                        .replace("{DATE}", ymd)
+                        .replace("%7Bdate%7D", ymd)
+                        .replace("%7bdate%7d", ymd)
+                        .replace("{day}", ymd);
+        if (!out.contains("ch=") && !templateUrl.contains("{")) {
+            out =
+                    out
+                            + (out.contains("?") ? "&" : "?")
+                            + "ch="
+                            + encodedName
+                            + (ymd.isEmpty() ? "" : "&date=" + ymd);
+        }
+        return out;
+    }
+
+    static List<Program> fetchChannelPrograms(
+            String templateUrl,
+            String tvgId,
+            String tvgName,
+            String channelName,
+            long dayMidnightMs,
+            Map<String, String> headers) {
+        if (templateUrl == null || templateUrl.trim().isEmpty()) return Collections.emptyList();
+        TimeZone zone = TimeZone.getDefault();
+        SimpleDateFormat fmt = new SimpleDateFormat("yyyy-MM-dd", Locale.ROOT);
+        fmt.setTimeZone(zone);
+        String dateYmd = fmt.format(new Date(dayMidnightMs > 0 ? dayMidnightMs : System.currentTimeMillis()));
+        String canonical =
+                LiveQualityPolicy.canonicalChannelName(
+                        tvgName != null && !tvgName.trim().isEmpty() ? tvgName : channelName);
+        String cacheKey = templateUrl.trim() + "|" + compactMatchKey(canonical) + "|" + dateYmd;
+        long now = System.currentTimeMillis();
+        synchronized (CHANNEL_CACHE) {
+            CachedChannelPrograms hit = CHANNEL_CACHE.get(cacheKey);
+            if (hit != null) {
+                long ttl = hit.programs.isEmpty() ? CHANNEL_NEGATIVE_TTL_MS : CHANNEL_CACHE_TTL_MS;
+                if (now - hit.fetchedAt < ttl) return hit.programs;
+            }
+        }
+        LinkedHashSet<String> candidates = new LinkedHashSet<>();
+        if (tvgName != null && !tvgName.trim().isEmpty()) {
+            candidates.add(LiveQualityPolicy.canonicalChannelName(tvgName));
+            candidates.add(tvgName.trim());
+        }
+        if (canonical != null && !canonical.isEmpty()) {
+            candidates.add(canonical);
+            if (canonical.startsWith("CCTV-")) {
+                candidates.add(canonical.replace("CCTV-", "CCTV"));
+            }
+        }
+        if (channelName != null && !channelName.trim().isEmpty()) {
+            candidates.add(channelName.trim());
+        }
+        if (tvgId != null && !tvgId.trim().isEmpty()) {
+            candidates.add(tvgId.trim());
+        }
+
+        List<Program> found = Collections.emptyList();
+        int tried = 0;
+        for (String queryName : candidates) {
+            if (queryName == null || queryName.trim().isEmpty()) continue;
+            if (++tried > 3) break;
+            String reqUrl = expandPerChannelUrl(templateUrl, queryName, dateYmd);
+            try {
+                byte[] raw = downloadBytes(Cms.normalizeHttp(reqUrl), headers);
+                byte[] payload = raw;
+                for (int layer = 0; layer < 2 && isGzip(payload); layer++) {
+                    try (InputStream in = new GZIPInputStream(new ByteArrayInputStream(payload))) {
+                        payload = readBounded(in, 2 * 1024 * 1024);
+                    }
+                }
+                String body = decodeXmlBytes(payload, payload.length).trim();
+                List<Program> parsed;
+                if (body.startsWith("{") || body.startsWith("[")) {
+                    parsed = parseDiypJson(body, dateYmd, zone);
+                } else if (body.contains("<programme") || body.contains("<PROGRAMME")) {
+                    Guide xmlGuide = parseXmltvString(body, now);
+                    parsed = xmlGuide.programsFor(tvgId, tvgName, queryName, now);
+                } else {
+                    parsed = Collections.emptyList();
+                }
+                if (!parsed.isEmpty()) {
+                    found = parsed;
+                    break;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        synchronized (CHANNEL_CACHE) {
+            CHANNEL_CACHE.put(cacheKey, new CachedChannelPrograms(found, now));
+        }
+        return found;
     }
 
     /** Enriches a parsed catalog's channels with current EPG program names in place. */
@@ -624,8 +1310,15 @@ public final class LiveEpgService {
         int min = Integer.parseInt(m.group(5));
         int sec = m.group(6) != null ? Integer.parseInt(m.group(6)) : 0;
         TimeZone tz;
-        if (m.group(7) != null) {
-            tz = TimeZone.getTimeZone("GMT" + m.group(7) + m.group(8) + ":" + m.group(9));
+        String tzToken = m.group(7);
+        if (tzToken != null && !tzToken.isEmpty()) {
+            if ("Z".equalsIgnoreCase(tzToken)
+                    || "UTC".equalsIgnoreCase(tzToken)
+                    || "GMT".equalsIgnoreCase(tzToken)) {
+                tz = TimeZone.getTimeZone("GMT+00:00");
+            } else {
+                tz = TimeZone.getTimeZone("GMT" + m.group(8) + m.group(9) + ":" + m.group(10));
+            }
         } else {
             tz = TimeZone.getDefault();
         }
@@ -768,16 +1461,30 @@ public final class LiveEpgService {
     }
 
     private static int indexOfTag(String xml, String tagPrefix, int from) {
-        int idx = xml.indexOf(tagPrefix, from);
-        while (idx >= 0) {
-            int after = idx + tagPrefix.length();
-            if (after < xml.length()) {
-                char c = xml.charAt(after);
-                if (c == ' ' || c == '>' || c == '\t' || c == '\r' || c == '\n') {
+        int len = xml.length();
+        int prefixLen = tagPrefix.length();
+        int idx = xml.indexOf('<', from);
+        while (idx >= 0 && idx + prefixLen < len) {
+            if (xml.regionMatches(true, idx, tagPrefix, 0, prefixLen)) {
+                char c = xml.charAt(idx + prefixLen);
+                if (c == ' ' || c == '>' || c == '/' || c == '\t' || c == '\r' || c == '\n') {
                     return idx;
                 }
             }
-            idx = xml.indexOf(tagPrefix, after);
+            idx = xml.indexOf('<', idx + 1);
+        }
+        return -1;
+    }
+
+    private static int indexOfCloseTag(String xml, String closeTag, int from) {
+        int len = xml.length();
+        int closeLen = closeTag.length();
+        int idx = xml.indexOf('<', from);
+        while (idx >= 0 && idx + closeLen <= len) {
+            if (xml.regionMatches(true, idx, closeTag, 0, closeLen)) {
+                return idx;
+            }
+            idx = xml.indexOf('<', idx + 1);
         }
         return -1;
     }
@@ -797,23 +1504,47 @@ public final class LiveEpgService {
         int start = indexOfTag(xmlFragment, "<" + tagName, 0);
         if (start < 0) return "";
         int openEnd = xmlFragment.indexOf('>', start);
-        if (openEnd < 0) return "";
-        int close = xmlFragment.indexOf("</" + tagName + ">", openEnd);
+        if (openEnd < 0 || (openEnd > start && xmlFragment.charAt(openEnd - 1) == '/')) return "";
+        int close = indexOfCloseTag(xmlFragment, "</" + tagName + ">", openEnd);
         if (close < 0) return "";
         return unescapeXml(xmlFragment.substring(openEnd + 1, close)).trim();
     }
 
     private static String unescapeXml(String raw) {
         if (raw == null || raw.isEmpty()) return "";
-        String s = raw;
+        String s = raw.trim();
         if (s.startsWith("<![CDATA[") && s.endsWith("]]>")) {
-            s = s.substring(9, s.length() - 3);
+            return s.substring(9, s.length() - 3);
         }
-        return s.replace("&amp;", "&")
-                .replace("&lt;", "<")
-                .replace("&gt;", ">")
-                .replace("&quot;", "\"")
-                .replace("&apos;", "'")
-                .replace("&#39;", "'");
+        String decoded =
+                s.replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'")
+                        .replace("&#39;", "'");
+        if (decoded.contains("&#")) {
+            Matcher nm = NUMERIC_ENTITY.matcher(decoded);
+            StringBuffer sb = new StringBuffer(decoded.length());
+            while (nm.find()) {
+                String spec = nm.group(1);
+                try {
+                    int cp =
+                            spec.startsWith("x") || spec.startsWith("X")
+                                    ? Integer.parseInt(spec.substring(1), 16)
+                                    : Integer.parseInt(spec, 10);
+                    if (Character.isValidCodePoint(cp)) {
+                        nm.appendReplacement(
+                                sb, Matcher.quoteReplacement(new String(Character.toChars(cp))));
+                        continue;
+                    }
+                } catch (Exception ignored) {
+                }
+                nm.appendReplacement(sb, Matcher.quoteReplacement(nm.group(0)));
+            }
+            nm.appendTail(sb);
+            decoded = sb.toString();
+        }
+        return decoded;
     }
 }

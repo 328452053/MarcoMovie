@@ -828,7 +828,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
      * both right entry ({@code x = W_view}) and left tail exit ({@code x = 0}).
      */
     public static final class LayoutEngine {
-        public static final int MIN_ROWS = 2;
+        public static final int MIN_ROWS = 1;
         public static final int MAX_SUPPORTED_LANES = 24;
         public static final int MAX_ACTIVE_SLOTS = 384;
         public static final float CLEARANCE_PX = 24.0f;
@@ -871,7 +871,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
                 int platformRowCap) {
             int cap = Math.max(MIN_ROWS, Math.min(MAX_SUPPORTED_LANES, platformRowCap));
             if (viewHeightPx <= 0 || fontSizePx <= 0f) return MIN_ROWS;
-            float clampedArea = Math.max(0.25f, Math.min(1.0f, area));
+            float clampedArea = Math.max(0.10f, Math.min(1.0f, area));
             float bottomReserve = clampedArea >= 0.75f ? Math.max(0f, bottomSafeInsetPx) : 0f;
             float usableH = Math.max(0f, viewHeightPx - Math.max(0f, topInsetPx) - bottomReserve);
             int computed =
@@ -880,7 +880,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
         }
 
         public static long computeScrollDurationMs(boolean isTv, float speedMultiplier) {
-            float mult = Math.max(0.5f, Math.min(2.0f, speedMultiplier));
+            float mult = Math.max(0.30f, Math.min(2.50f, speedMultiplier));
             long base = isTv ? TV_BASE_SCROLL_MS : MOBILE_BASE_SCROLL_MS;
             return Math.max(2500L, Math.round(base / mult));
         }
@@ -1211,9 +1211,9 @@ public final class DanmuSegmentCache implements AutoCloseable {
         public static final double RECOVER_P90_MS = 15.5;
         public static final int DEGRADE_STREAK_WINDOWS = 2;
         public static final int RECOVER_CONSECUTIVE_FRAMES = 180;
-        public static final int TV_MIN_ROWS = 2;
+        public static final int TV_MIN_ROWS = 1;
         public static final int TV_DEFAULT_ROWS = 6;
-        public static final int TV_MAX_ROWS = 8;
+        public static final int TV_MAX_ROWS = 12;
         public static final int TV_MIN_ITEMS = 20;
         public static final int TV_DEFAULT_ITEMS = 48;
 
@@ -1280,7 +1280,8 @@ public final class DanmuSegmentCache implements AutoCloseable {
                 highLatencyWindowStreak++;
                 lowLatencyFrameStreak = 0;
                 if (highLatencyWindowStreak >= DEGRADE_STREAK_WINDOWS) {
-                    effectiveMaxRows = Math.max(TV_MIN_ROWS, effectiveMaxRows - 2);
+                    int adaptiveFloor = Math.min(ceilingRows, 2);
+                    effectiveMaxRows = Math.max(adaptiveFloor, effectiveMaxRows - 2);
                     effectiveMaxItems = computeItemsForRows(effectiveMaxRows);
                     highLatencyWindowStreak = 0;
                 }
@@ -1300,7 +1301,7 @@ public final class DanmuSegmentCache implements AutoCloseable {
         }
 
         private static int computeItemsForRows(int rows) {
-            if (rows <= TV_MIN_ROWS) return TV_MIN_ITEMS;
+            if (rows <= 2) return TV_MIN_ITEMS;
             if (rows >= TV_DEFAULT_ROWS) return TV_DEFAULT_ITEMS;
             return Math.max(TV_MIN_ITEMS, (TV_DEFAULT_ITEMS * rows) / TV_DEFAULT_ROWS);
         }

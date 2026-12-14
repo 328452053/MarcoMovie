@@ -63,6 +63,7 @@ final class TvTmdbArtworkClient {
         final String logoUrl;
         final String localizedWebLogoTitle;
         final boolean simplifiedLogo;
+        final boolean chineseLogo;
         final int width;
         final int height;
         final long fetchedAtMs;
@@ -78,6 +79,32 @@ final class TvTmdbArtworkClient {
                 int width,
                 int height,
                 long fetchedAtMs) {
+            this(
+                    tmdbId,
+                    mediaType,
+                    backdropUrl,
+                    backdropOriginalUrl,
+                    logoUrl,
+                    localizedWebLogoTitle,
+                    simplifiedLogo,
+                    simplifiedLogo,
+                    width,
+                    height,
+                    fetchedAtMs);
+        }
+
+        ArtworkResult(
+                String tmdbId,
+                String mediaType,
+                String backdropUrl,
+                String backdropOriginalUrl,
+                String logoUrl,
+                String localizedWebLogoTitle,
+                boolean simplifiedLogo,
+                boolean chineseLogo,
+                int width,
+                int height,
+                long fetchedAtMs) {
             this.tmdbId = tmdbId == null ? "" : tmdbId;
             this.mediaType = mediaType == null ? "" : mediaType;
             this.backdropUrl = backdropUrl == null ? "" : backdropUrl;
@@ -85,6 +112,7 @@ final class TvTmdbArtworkClient {
             this.logoUrl = logoUrl == null ? "" : logoUrl;
             this.localizedWebLogoTitle = localizedWebLogoTitle;
             this.simplifiedLogo = simplifiedLogo;
+            this.chineseLogo = chineseLogo || simplifiedLogo;
             this.width = width;
             this.height = height;
             this.fetchedAtMs = fetchedAtMs;
@@ -473,6 +501,12 @@ final class TvTmdbArtworkClient {
                         if (isCallerCancelled(RequestScope.current())) return null;
                         boolean noReplacement = replacement == null || replacement.isEmpty();
                         if (galleryUnavailable && noReplacement) {
+                            // If TMDB API already returned a Chinese ClearLogo, keep it usable
+                            // while www.themoviedb.org is unreachable (without sealing it in
+                            // LOCALIZED_LOGOS so a later recovery can still upgrade to zh-CN).
+                            if (metadata.hasLogo() && metadata.chineseLogo) {
+                                return metadata;
+                            }
                             // A temporary outage cannot make an English or regionless logo the
                             // persisted selection. Keep the backdrop and allow the next lookup.
                             return metadata.hasLogo() ? metadata.withLogo("", false) : metadata;
@@ -537,8 +571,9 @@ final class TvTmdbArtworkClient {
         final String apiBase = cleanApiBase.isEmpty() ? DEFAULT_API_BASE : cleanApiBase;
         String cleanImageBase = normalizeProxyBase(rawImageBase);
         final String imageBase = cleanImageBase.isEmpty() ? DEFAULT_IMAGE_BASE : cleanImageBase;
-        final String title = cleanTitle.trim();
-        final String year = cleanYear == null ? "" : cleanYear.trim();
+        final String title = ImmersivePoster.normalizeTitleForBackdrop(cleanTitle);
+        if (title.isEmpty()) return null;
+        final String year = ImmersivePoster.extractYearFallback(cleanYear, cleanTitle);
         final List<String> sanitizedAlts = sanitizeAltTitles(title, altTitles);
         final String altSig = sanitizedAlts.isEmpty() ? "" : ("#" + sanitizedAlts.get(0));
         final String cacheKey =
@@ -760,6 +795,13 @@ final class TvTmdbArtworkClient {
                 String colonPrefix = extractColonPrefix(title);
                 if (!colonPrefix.isEmpty() && !colonPrefix.equals(title)) {
                     altQueries.add(colonPrefix);
+                }
+                int firstSpace = title.indexOf(' ');
+                if (firstSpace >= 2) {
+                    String leadingToken = title.substring(0, firstSpace).trim();
+                    if (leadingToken.length() >= 2 && containsCjk(leadingToken)) {
+                        altQueries.add(leadingToken);
+                    }
                 }
                 if (altTitles != null) {
                     for (String altTitle : altTitles) {
@@ -1248,6 +1290,8 @@ final class TvTmdbArtworkClient {
                     logoUrl,
                     allowEnglish || containsCjk(mainlandTitle) ? mainlandTitle : "",
                     bestLogoLanguage == LOGO_SIMPLIFIED,
+                    bestLogoLanguage == LOGO_GENERIC_CHINESE
+                            || bestLogoLanguage == LOGO_SIMPLIFIED,
                     bestBackdropW,
                     bestBackdropH,
                     System.currentTimeMillis());

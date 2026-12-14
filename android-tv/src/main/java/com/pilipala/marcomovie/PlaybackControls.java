@@ -4083,8 +4083,101 @@ final class PlaybackControls {
                 site == null ? "" : site.key, VideoSkipStore.videoKeyFrom(video, null));
     }
 
+    private boolean shouldAutoLoadBundledDanmaku() {
+        DanmuSettingsPanel.DanmuConfig cfg = playbackDanmuConfig();
+        if (cfg.enabled) return true;
+        return a.prefs != null
+                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
+                && !DanmuSettingsPanel.isExplicitlyDisabled(a, danmuSeriesKey());
+    }
+
+    private static boolean looksLikeDirectDanmakuUrl(String url) {
+        if (url == null) return false;
+        String lower = url.trim().toLowerCase(java.util.Locale.ROOT);
+        if (lower.isEmpty()) return false;
+        if (lower.contains("{url}") || lower.contains("{name}") || lower.contains("{title}")) {
+            return true;
+        }
+        String path = lower.split("[?#]", 2)[0];
+        return path.endsWith(".xml")
+                || path.endsWith(".json")
+                || path.endsWith(".ass")
+                || path.endsWith(".txt")
+                || lower.contains("do=danmaku")
+                || lower.contains("do=danmu")
+                || lower.contains("?url=")
+                || lower.contains("&url=");
+    }
+
+    private String expandDanmakuTemplate(String rawUrl) {
+        if (rawUrl == null) return "";
+        String url = rawUrl.trim();
+        if (!url.contains("{")) return url;
+        try {
+            String playUrl = resolved != null && resolved.url != null ? resolved.url : "";
+            String title = video != null && video.title != null ? video.title : "";
+            String epName = resolved != null && resolved.name != null ? resolved.name : "";
+            url =
+                    url.replace("{url}", java.net.URLEncoder.encode(playUrl, "UTF-8"))
+                            .replace("{title}", java.net.URLEncoder.encode(title, "UTF-8"))
+                            .replace(
+                                    "{name}",
+                                    java.net.URLEncoder.encode(
+                                            (title + " " + epName).trim(), "UTF-8"));
+        } catch (Exception ignored) {
+        }
+        return url;
+    }
+
+    private List<String> collectSubscriptionDanmuServers() {
+        LinkedHashSet<String> servers = new LinkedHashSet<>();
+        if (site != null
+                && site.danmakuUrl != null
+                && !site.danmakuUrl.trim().isEmpty()
+                && !looksLikeDirectDanmakuUrl(site.danmakuUrl)) {
+            servers.add(site.danmakuUrl.trim());
+        }
+        if (a != null && a.config != null && a.config.danmakuUrls != null) {
+            for (String u : a.config.danmakuUrls) {
+                if (u != null && !u.trim().isEmpty() && !looksLikeDirectDanmakuUrl(u)) {
+                    servers.add(u.trim());
+                }
+            }
+        }
+        return new ArrayList<>(servers);
+    }
+
     private DanmuSettingsPanel.DanmuConfig playbackDanmuConfig() {
-        return DanmuSettingsPanel.loadConfig(a, a.isTvDevice(), danmuSeriesKey());
+        DanmuSettingsPanel.DanmuConfig base =
+                DanmuSettingsPanel.loadConfig(a, a.isTvDevice(), danmuSeriesKey());
+        List<String> subServers = collectSubscriptionDanmuServers();
+        if (subServers.isEmpty()) return base;
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        if (base.serverUrls != null && !base.serverUrls.trim().isEmpty()) {
+            for (String line : base.serverUrls.split("[\\r\\n,]+")) {
+                String trimmed = line.trim();
+                if (!trimmed.isEmpty()) merged.add(trimmed);
+            }
+        }
+        int before = merged.size();
+        merged.addAll(subServers);
+        if (merged.size() == before) return base;
+        StringBuilder joined = new StringBuilder();
+        for (String url : merged) {
+            if (joined.length() > 0) joined.append('\n');
+            joined.append(url);
+        }
+        DanmuSettingsPanel.DanmuConfig.Builder builder = base.toBuilder();
+        builder.serverUrls = joined.toString();
+        return builder.build();
+    }
+
+    private static DanmuSettingsPanel.DanmuConfig withEnabledDanmu(
+            DanmuSettingsPanel.DanmuConfig cfg) {
+        if (cfg.enabled) return cfg;
+        DanmuSettingsPanel.DanmuConfig.Builder b = cfg.toBuilder();
+        b.enabled = true;
+        return b.build();
     }
 
     void openDanmuSettingsPanel() {
@@ -7007,13 +7100,12 @@ final class PlaybackControls {
             resolved.media.put("_danmakuSource", "plugin");
         } catch (Exception ignored) {
         }
-        if (playbackDanmuConfig().enabled
-                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
-                && (!danmakuLoaded || !rewritten.equals(previous))) {
+        if (shouldAutoLoadBundledDanmaku() && (!danmakuLoaded || !rewritten.equals(previous))) {
             final int loadSer = ++danmuLoadSerial;
             final DanmuOwnership.RequestContext ownerSnap = danmuOwner;
             closeSegmentedDanmuSession();
             danmuStatus.markLoading(DanmuOwnership.SourceKind.PLUGIN_PUSH);
+            danmaku.applyConfig(playbackDanmuConfig());
             danmaku.enabled(true);
             danmaku.load(
                     rewritten,
@@ -7028,6 +7120,7 @@ final class PlaybackControls {
                                 DanmuOwnership.GLOBAL.markConfirmedDanmuMounted(ownerSnap);
                                 danmuStatus.markLoaded(
                                         DanmuOwnership.SourceKind.PLUGIN_PUSH, count, "", "");
+                                refreshDanmuBadgeIcon();
                                 a.toast("已加载 " + count + " 条弹幕");
                             } else {
                                 danmuStatus.markNoComments(
@@ -7049,8 +7142,9 @@ final class PlaybackControls {
                                             message));
                             if (!a.isLive() && !a.isCast()) {
                                 DanmuSettingsPanel.DanmuConfig dmCfg = playbackDanmuConfig();
-                                if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
-                                    startSegmentedDanmuSession(dmCfg, false);
+                                if ((dmCfg.enabled || shouldAutoLoadBundledDanmaku())
+                                        && !dmCfg.serverUrls.isEmpty()) {
+                                    startSegmentedDanmuSession(withEnabledDanmu(dmCfg), false);
                                 }
                             }
                         }
@@ -7064,12 +7158,26 @@ final class PlaybackControls {
             org.json.JSONArray list = resolved.media.optJSONArray("danmakuList");
             if (list != null) {
                 for (int i = 0; i < list.length(); i++) {
-                    String u = list.optString(i, "").trim();
-                    if (!u.isEmpty()) out.add(u);
+                    String u = LocalProxy.rewrite(list.optString(i, "").trim());
+                    if (u != null && !u.isEmpty()) out.add(u);
                 }
             }
-            String primary = resolved.media.optString("danmaku", "").trim();
-            if (!primary.isEmpty()) out.add(primary);
+            String primary = LocalProxy.rewrite(resolved.media.optString("danmaku", "").trim());
+            if (primary != null && !primary.isEmpty()) out.add(primary);
+        }
+        if (site != null
+                && site.danmakuUrl != null
+                && looksLikeDirectDanmakuUrl(site.danmakuUrl)) {
+            String expanded = LocalProxy.rewrite(expandDanmakuTemplate(site.danmakuUrl));
+            if (expanded != null && !expanded.isEmpty()) out.add(expanded);
+        }
+        if (a != null && a.config != null && a.config.danmakuUrls != null) {
+            for (String cfgDm : a.config.danmakuUrls) {
+                if (looksLikeDirectDanmakuUrl(cfgDm)) {
+                    String expanded = LocalProxy.rewrite(expandDanmakuTemplate(cfgDm));
+                    if (expanded != null && !expanded.isEmpty()) out.add(expanded);
+                }
+            }
         }
         return new ArrayList<>(out);
     }
@@ -7112,8 +7220,9 @@ final class PlaybackControls {
             if (!a.isLive() && !a.isCast()) {
                 DanmuSettingsPanel.DanmuConfig dmCfg = playbackDanmuConfig();
                 danmaku.applyConfig(dmCfg);
-                if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
-                    startSegmentedDanmuSession(dmCfg, showUserError);
+                if ((dmCfg.enabled || shouldAutoLoadBundledDanmaku())
+                        && !dmCfg.serverUrls.isEmpty()) {
+                    startSegmentedDanmuSession(withEnabledDanmu(dmCfg), showUserError);
                     return;
                 }
             }
@@ -7414,22 +7523,22 @@ final class PlaybackControls {
         }
         if (a.player == null) return;
         if (resolved.media.optString("danmaku").isEmpty()) {
-            String recentDm = CspEngine.consumeRecentPluginDanmaku(danmuOwner, 25000L);
+            String recentDm = CspEngine.consumeRecentPluginDanmaku(danmuOwner, 120000L);
             if (!recentDm.isEmpty()) {
                 applyExternalDanmaku(recentDm, danmuOwner);
             }
         }
         List<String> dmCandidates = collectResolvedDanmakuUrls();
-        if (playbackDanmuConfig().enabled
-                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)
-                && !danmakuLoaded
-                && !dmCandidates.isEmpty()) {
+        if (shouldAutoLoadBundledDanmaku() && !danmakuLoaded && !dmCandidates.isEmpty()) {
+            danmaku.applyConfig(playbackDanmuConfig());
             loadDanmakuCandidateChain(dmCandidates, 0, false);
         } else if (!danmakuLoaded && !a.isLive() && !a.isCast()) {
             DanmuSettingsPanel.DanmuConfig dmCfg = playbackDanmuConfig();
             danmaku.applyConfig(dmCfg);
-            if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
-                startSegmentedDanmuSession(dmCfg, false);
+            boolean hasSubDanmuServer = !collectSubscriptionDanmuServers().isEmpty();
+            if (!dmCfg.serverUrls.isEmpty()
+                    && (dmCfg.enabled || (hasSubDanmuServer && shouldAutoLoadBundledDanmaku()))) {
+                startSegmentedDanmuSession(withEnabledDanmu(dmCfg), false);
             }
         }
         if (danmuMountHook != null) {

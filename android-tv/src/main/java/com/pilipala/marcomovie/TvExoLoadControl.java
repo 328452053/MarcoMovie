@@ -92,6 +92,14 @@ final class TvExoLoadControl extends DefaultLoadControl {
     @Override
     public boolean shouldStartPlayback(Parameters p) {
         if (!super.shouldStartPlayback(p)) return false;
+        // Never deadlock Media3's stuck-player watchdog: if LoadControl has stopped fetching
+        // (e.g. byte cap reached during deep seek on a 4K progressive cloud stream), allow
+        // playback to start immediately instead of holding indefinitely for 5s rebuffer reserve.
+        if (!shouldContinueLoading(p)) {
+            StartupTransferRate rate = startupRate;
+            if (rate != null) rate.abandon();
+            return true;
+        }
         StartupTransferRate rate = startupRate;
         if (!progressiveVod || !demandingVideo || p.playbackSpeed > 1f) {
             if (rate != null) rate.abandon();

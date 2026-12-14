@@ -352,10 +352,11 @@ public final class R3HudChecks {
                 "TvSpecBadgeView renders frameless cinema logotypes with channel constellations & resolution subline");
 
         String chromeSrc = readJava("PlayerChrome.java");
+        String chromeFlat = chromeSrc.replaceAll("\\s+", " ");
         check(
                 chromeSrc.contains("persistentTitleLogo = new TvArtisticTitleView(a)")
                         && chromeSrc.contains("modernTitleSlot.addView(cardTitleView")
-                        && chromeSrc.contains("boolean eligible = !a.controlsVisible && a.prepared")
+                        && chromeFlat.contains("boolean eligible = !a.controlsVisible && a.prepared")
                         && chromeSrc.contains(
                                 "actionHost.setGravity(Gravity.START | Gravity.CENTER_VERTICAL)")
                         && chromeSrc.contains("new TvSpecBadgeView(a, label, badgeUnit)"),

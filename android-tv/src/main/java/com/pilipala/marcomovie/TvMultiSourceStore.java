@@ -2007,12 +2007,16 @@ final class TvMultiSourceStore {
                 return false;
             }
             try {
+                String toPersist =
+                        parsed.raw != null && !parsed.raw.trim().isEmpty()
+                                ? parsed.raw
+                                : fetchedRaw;
                 ConfigLibrary.Entry saved =
                         library.remember(
-                                fetchedRaw, target.origin, curTarget.name, "", Math.max(1L, nowMs));
+                                toPersist, target.origin, curTarget.name, "", Math.max(1L, nowMs));
                 String verifiedRaw = library.raw(saved);
                 Cms.Config verifiedParsed =
-                        verifiedRaw.equals(fetchedRaw)
+                        verifiedRaw.equals(toPersist)
                                 ? parsed
                                 : Cms.parseConfig(verifiedRaw, target.origin);
                 curTarget.libraryEntryId = saved.id;
@@ -2177,11 +2181,16 @@ final class TvMultiSourceStore {
             final Set<String> allRawKeys = new HashSet<>();
             int realVodSiteCount;
 
+            final List<String> danmakuUrls = new ArrayList<>();
+
             LoadedSub(SubscriptionRecord rec, Cms.Config parsed, JSONObject rawRoot) {
                 this.rec = rec;
                 this.spider = parsed.spider == null ? "" : parsed.spider;
                 this.warehouse = parsed.warehouse == null ? "" : parsed.warehouse;
                 this.depots = parsed.depots;
+                if (parsed.danmakuUrls != null) {
+                    this.danmakuUrls.addAll(parsed.danmakuUrls);
+                }
                 this.rawParses = rawRoot.optJSONArray("parses");
                 this.rawRules = rawRoot.optJSONArray("rules");
                 this.rawAds = rawRoot.optJSONArray("ads");
@@ -2272,10 +2281,12 @@ final class TvMultiSourceStore {
         JSONArray mergedAds = new JSONArray();
         JSONArray mergedLives = new JSONArray();
         JSONArray mergedDepots = new JSONArray();
+        JSONArray mergedDanmaku = new JSONArray();
         Set<String> usedStableKeys = new HashSet<>();
         Set<String> seenParses = new HashSet<>();
         Set<String> seenAds = new HashSet<>();
         Set<String> seenDepots = new HashSet<>();
+        Set<String> seenDanmaku = new HashSet<>();
         Map<String, String> keyToSub = new LinkedHashMap<>();
         Map<String, String> keyToRaw = new LinkedHashMap<>();
         String firstSpider = "";
@@ -2328,6 +2339,8 @@ final class TvMultiSourceStore {
                 }
                 if (site.playUrl != null && !site.playUrl.isEmpty())
                     copy.put("playUrl", site.playUrl);
+                if (site.danmakuUrl != null && !site.danmakuUrl.isEmpty())
+                    copy.put("danmaku", site.danmakuUrl);
                 if (site.ext != null) copy.put("ext", site.ext);
                 mergedSites.put(copy);
                 decodedRows.add(rawSite == null ? null : site);
@@ -2374,6 +2387,73 @@ final class TvMultiSourceStore {
             }
             LiveCatalog.appendSubscriptionFeeds(
                     mergedLives, ls.rawLives, rec.name, rec.origin, ls.spider);
+            for (String dmUrl : ls.danmakuUrls) {
+                if (dmUrl != null && !dmUrl.isEmpty() && seenDanmaku.add(dmUrl)) {
+                    mergedDanmaku.put(dmUrl);
+                }
+            }
+        }
+
+        // Preserve & self-heal multi-warehouse depot directory even if user merged child depots
+        // (which disables the parent warehouse subscription while enabling its child depots).
+        if (mergedDepots.length() == 0 && !enabledSubs.isEmpty()) {
+            Set<String> enabledOrigins = new HashSet<>();
+            for (SubscriptionRecord er : enabledSubs) {
+                if (er.origin != null && !er.origin.trim().isEmpty()) {
+                    enabledOrigins.add(er.origin.trim());
+                }
+            }
+            if (!enabledOrigins.isEmpty()) {
+                for (SubscriptionRecord sub : st.subscriptions) {
+                    if (sub == null || sub.enabled) continue;
+                    ConfigLibrary.Entry parentEntry = findLibraryEntry(libEntries, sub);
+                    if (parentEntry == null) continue;
+                    try {
+                        String pRaw = verified.read(library, parentEntry);
+                        if (pRaw == null || !pRaw.contains(com.pilipala.source.Warehouse.DEPOTS)) {
+                            continue;
+                        }
+                        JSONObject pObj = new JSONObject(Cms.withoutComments(pRaw));
+                        JSONArray pDepots =
+                                pObj.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+                        if (pDepots == null || pDepots.length() == 0) continue;
+                        boolean matchesChild = false;
+                        for (int d = 0; d < pDepots.length(); d++) {
+                            JSONObject dep = pDepots.optJSONObject(d);
+                            String depUrl = dep == null ? "" : dep.optString("url", "").trim();
+                            if (!depUrl.isEmpty() && enabledOrigins.contains(depUrl)) {
+                                matchesChild = true;
+                                break;
+                            }
+                        }
+                        if (matchesChild) {
+                            String parentRoot =
+                                    Cms.optSafeString(
+                                                    pObj, com.pilipala.source.Warehouse.ROOT, "")
+                                            .trim();
+                            if (parentRoot.isEmpty()) parentRoot = sub.origin;
+                            if (firstWarehouse.isEmpty() && !parentRoot.isEmpty()) {
+                                firstWarehouse = parentRoot;
+                            }
+                            for (int d = 0; d < pDepots.length(); d++) {
+                                JSONObject dep = pDepots.optJSONObject(d);
+                                if (dep == null) continue;
+                                String u = dep.optString("url", "").trim();
+                                if (!u.isEmpty() && seenDepots.add(u)) {
+                                    JSONObject depCopy = new JSONObject(dep.toString());
+                                    depCopy.put("_subId", sub.id);
+                                    if (!parentRoot.isEmpty()) {
+                                        depCopy.put("_warehouseRoot", parentRoot);
+                                    }
+                                    mergedDepots.put(depCopy);
+                                }
+                            }
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
         }
 
         JSONObject root = new JSONObject();
@@ -2383,6 +2463,7 @@ final class TvMultiSourceStore {
         if (mergedRules.length() > 0) root.put("rules", mergedRules);
         if (mergedAds.length() > 0) root.put("ads", mergedAds);
         if (mergedLives.length() > 0) root.put("lives", mergedLives);
+        if (mergedDanmaku.length() > 0) root.put("danmaku", mergedDanmaku);
         if (mergedDepots.length() > 0) {
             root.put(com.pilipala.source.Warehouse.DEPOTS, mergedDepots);
         }
@@ -2408,6 +2489,10 @@ final class TvMultiSourceStore {
             built.spider = firstSpider;
             built.warehouse = firstWarehouse;
             if (mergedDepots.length() > 0) built.depots = mergedDepots;
+            for (int d = 0; d < mergedDanmaku.length(); d++) {
+                String u = mergedDanmaku.optString(d, "").trim();
+                if (!u.isEmpty()) built.danmakuUrls.add(u);
+            }
         }
         markEffectiveRuntimeConfig(built);
 
@@ -2677,6 +2762,36 @@ final class TvMultiSourceStore {
     }
 
     /**
+     * Extracts the underlying site key from cross-device synced keys: TV stable keys
+     * ({@code raw::8hex}), legacy merged suffixes ({@code raw__8hex}), depot prefixes
+     * ({@code depotN::raw}), or mobile multi-source namespace prefixes ({@code src_<id>_raw}).
+     */
+    static String normalizeCrossDeviceRawKey(String storedKey) {
+        if (storedKey == null) return "";
+        String k = storedKey.trim();
+        if (k.isEmpty()) return "";
+        if (k.matches("(?i)^depot\\d+::.+")) {
+            k = k.substring(k.indexOf("::") + 2);
+        }
+        k = extractRawKeyFromStable(k);
+        int legacySep = k.lastIndexOf("__");
+        if (legacySep > 0 && legacySep + 2 < k.length()) {
+            String tail = k.substring(legacySep + 2);
+            if (tail.matches("[0-9a-fA-F]{6,16}")) {
+                k = k.substring(0, legacySep);
+            }
+        }
+        if (k.matches("(?i)^(?:src|sub|ms)_[0-9a-f]{6,16}_.+")) {
+            int first = k.indexOf('_');
+            int second = k.indexOf('_', first + 1);
+            if (second > first && second + 1 < k.length()) {
+                k = k.substring(second + 1);
+            }
+        }
+        return k.trim();
+    }
+
+    /**
      * Resolves a site key stored in WatchHistory or Favorites without ever cross-contaminating
      * colliding subscriptions or guessing on ambiguous legacy keys.
      */
@@ -2706,7 +2821,9 @@ final class TvMultiSourceStore {
             }
         }
 
-        // 2. If key is stable-scoped ("raw::shortId"), resolve directly to its owning subscription!
+        // 2. If key is stable-scoped ("raw::shortId"), resolve directly to its owning subscription
+        // when that shortId belongs to this device. If shortId is unknown (e.g. synced from
+        // another TV / re-imported subscription), fall through to cross-device raw-key resolution.
         if (isStableScopedKey(key)) {
             String rawKey = extractRawKeyFromStable(key);
             String shortId = extractShortSubIdFromStable(key);
@@ -2744,8 +2861,6 @@ final class TvMultiSourceStore {
                             null);
                 }
             }
-            return new SiteResolution(
-                    SiteResolution.STATUS_MISSING, null, null, rawKey, key, "", null);
         }
 
         // 3. Check persisted legacy alias table (from upgrade migration)
@@ -2754,8 +2869,10 @@ final class TvMultiSourceStore {
             return resolveStoredSiteKey(alias.stableSiteKey, activeConfig, library);
         }
 
-        // 4. Unscoped legacy key not in alias table: scan all subscriptions; ONLY resolve if
-        // unique!
+        // 4. Unscoped legacy key or foreign-device scoped key: scan all subscriptions; resolve if
+        // unique, or return STATUS_AMBIGUOUS when multiple local subscriptions own the same raw key.
+        String lookupRawKey = normalizeCrossDeviceRawKey(key);
+        if (lookupRawKey.isEmpty()) lookupRawKey = key;
         List<SiteResolution.Candidate> matches = new ArrayList<>();
         if (library != null) {
             try {
@@ -2772,7 +2889,10 @@ final class TvMultiSourceStore {
                                 continue;
                             }
                             String normalizedRaw = stripOwnStableSuffix(rec.id, s.key);
-                            if (key.equals(normalizedRaw) || key.equals(s.key)) {
+                            if (key.equals(normalizedRaw)
+                                    || key.equals(s.key)
+                                    || lookupRawKey.equals(normalizedRaw)
+                                    || lookupRawKey.equals(normalizeCrossDeviceRawKey(s.key))) {
                                 matches.add(
                                         new SiteResolution.Candidate(
                                                 rec.copy(),
@@ -2794,9 +2914,34 @@ final class TvMultiSourceStore {
         }
         if (matches.size() > 1) {
             return new SiteResolution(
-                    SiteResolution.STATUS_AMBIGUOUS, null, null, key, "", "", matches);
+                    SiteResolution.STATUS_AMBIGUOUS, null, null, lookupRawKey, "", "", matches);
         }
-        return new SiteResolution(SiteResolution.STATUS_MISSING, null, null, key, "", "", null);
+        // Fallback when library is absent or not yet indexed: check unique raw-key match in activeConfig.
+        if (activeConfig != null) {
+            List<Cms.Site> activeMatches = new ArrayList<>();
+            for (Cms.Site s : activeConfig.sites) {
+                if (s == null || s.key == null) continue;
+                String sRaw = normalizeCrossDeviceRawKey(s.key);
+                if (lookupRawKey.equals(sRaw)
+                        || (s.originalKey != null && lookupRawKey.equals(normalizeCrossDeviceRawKey(s.originalKey)))) {
+                    activeMatches.add(s);
+                }
+            }
+            if (activeMatches.size() == 1) {
+                Cms.Site matched = activeMatches.get(0);
+                String subId = findSubIdForStableKey(st, matched.key);
+                SubscriptionRecord rec = st.findById(subId);
+                return new SiteResolution(
+                        SiteResolution.STATUS_ENABLED,
+                        matched,
+                        rec,
+                        extractRawKeyFromStable(matched.key),
+                        matched.key,
+                        matched.name,
+                        null);
+            }
+        }
+        return new SiteResolution(SiteResolution.STATUS_MISSING, null, null, lookupRawKey, "", "", null);
     }
 
     /** Returns true if the given stable site key belongs to a currently enabled subscription & site. */

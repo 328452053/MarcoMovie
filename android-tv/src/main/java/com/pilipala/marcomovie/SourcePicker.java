@@ -2238,6 +2238,7 @@ final class SourcePicker {
         ViewTreeObserver.OnDrawListener activeFirstDrawListener;
         HorizontalScrollView topToolsScroll;
         FocusMotion.SpringHandle topQrSpring;
+        final int depotCount;
 
         PickerShell(
                 final MainActivity a,
@@ -2258,6 +2259,10 @@ final class SourcePicker {
             this.fontScale = fontScale;
             this.tv = tv;
             this.cardGap = cardGap;
+            this.depotCount =
+                    a != null && a.config != null && a.config.depots != null
+                            ? a.config.depots.length()
+                            : 0;
 
             this.dialog =
                     new TvRemoteDialog(a) {
@@ -3791,12 +3796,17 @@ final class SourcePicker {
         }
 
         boolean matches(MainActivity a, int pw, int mh, int cols, float fs, boolean isTv) {
+            int curDepots =
+                    a != null && a.config != null && a.config.depots != null
+                            ? a.config.depots.length()
+                            : 0;
             return activity == a
                     && panelWidth == pw
                     && maxDialogH == mh
                     && columns == cols
                     && Math.abs(fontScale - fs) < 0.01f
-                    && tv == isTv;
+                    && tv == isTv
+                    && depotCount == curDepots;
         }
     }
 
@@ -4791,7 +4801,7 @@ final class SourcePicker {
             a.toast("当前配置没有可切换的多仓子仓库");
             return;
         }
-        showWarehousesForRows(a, rows, "", previous.warehouse);
+        showWarehousesForRows(a, rows, "", "");
     }
 
     private static void showWarehousesForRows(
@@ -4829,19 +4839,28 @@ final class SourcePicker {
                                     explicitSubId != null && !explicitSubId.isEmpty()
                                             ? explicitSubId
                                             : rowObj.optString("_subId", "");
+                            String fallbackRoot =
+                                    rowObj.optString("_warehouseRoot", "").trim();
+                            if (fallbackRoot.isEmpty()
+                                    && previous != null
+                                    && previous.warehouse != null) {
+                                fallbackRoot = previous.warehouse;
+                            }
                             final String rowWarehouseRoot =
                                     explicitWarehouseRoot != null
                                                     && !explicitWarehouseRoot.isEmpty()
                                             ? explicitWarehouseRoot
-                                            : rowObj.optString("_warehouseRoot", "");
+                                            : fallbackRoot;
                             a.toast("正在读取子仓库…");
                             a.worker.execute(
                                     () -> {
                                         try {
+                                            String effectiveOrigin =
+                                                    SourceController.importOrigin(url);
                                             Cms.Config selected =
                                                     Cms.parseConfig(
                                                             SourceController.fetchImport(a, url),
-                                                            url);
+                                                            effectiveOrigin);
                                             if (a.isTvDevice()
                                                     && !a.privateMode
                                                     && a.multiSourceStore != null
@@ -4971,9 +4990,13 @@ final class SourcePicker {
                             a.worker.execute(
                                     () -> {
                                         try {
+                                            final String warehouseRoot =
+                                                    a.config != null && a.config.warehouse != null
+                                                            ? a.config.warehouse
+                                                            : "";
                                             final SubscriptionManager.MergedResult merged =
                                                     SourceController.fetchAndMergeImportSpecs(
-                                                            a, specs, false);
+                                                            a, specs, false, rows, warehouseRoot);
                                             a.ui.post(
                                                     () -> {
                                                         if (a.isFinishing()) return;

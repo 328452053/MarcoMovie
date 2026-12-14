@@ -42,7 +42,12 @@ final class TvLiveQuickPanel {
         TextView title = text("线路与设置", TvLiveStyle.T_H1, TvLiveStyle.TEXT);
         title.setTypeface(null, Typeface.BOLD);
         panel.addView(title, new LinearLayout.LayoutParams(-1, a.dp(38)));
-        panel.addView(text(TvLiveHudPolicy.display(channel.name, "当前频道"), TvLiveStyle.T_SUB, TvLiveStyle.MUTED),
+        ChannelVm.TitleSpec channelSpec = ChannelVm.parseTitleSpec(channel.name);
+        String subtitleText = TvLiveHudPolicy.display(channelSpec.title, "当前频道");
+        if (!channelSpec.badge.isEmpty()) {
+            subtitleText = subtitleText + " · " + channelSpec.badge;
+        }
+        panel.addView(text(subtitleText, TvLiveStyle.T_SUB, TvLiveStyle.MUTED),
                 new LinearLayout.LayoutParams(-1, a.dp(26)));
 
         TvScrollView scroll = new TvScrollView(a);

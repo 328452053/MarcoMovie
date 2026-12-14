@@ -132,7 +132,7 @@ final class DanmakuView extends View implements AutoCloseable {
     void setTvMode(boolean isTv) {
         tvMode = isTv;
         if (isTv) {
-            configuredMaxRows = Math.max(2, Math.min(8, configuredMaxRows));
+            configuredMaxRows = Math.max(1, Math.min(12, configuredMaxRows));
             tvPacingMonitor.setCeilingRows(configuredMaxRows);
         }
         layoutEngine.reset();

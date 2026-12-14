@@ -257,12 +257,7 @@ final class DetailScreen {
                         return;
                     }
 
-                    WatchHistory.Entry bookmark = null;
-                    for (WatchHistory.Entry entry : a.watchHistory())
-                        if (entry.site.equals(s.key) && entry.id.equals(v.id)) {
-                            bookmark = entry;
-                            break;
-                        }
+                    WatchHistory.Entry bookmark = findHistoryBookmark(a, s, v);
                     final WatchHistory.Entry remembered = bookmark;
 
                     // 3d. Centered Prominent Play / Continue Stadium Button (Mobile Hero Style)
@@ -712,6 +707,33 @@ final class DetailScreen {
         return b;
     }
 
+    private static WatchHistory.Entry findHistoryBookmark(
+            MainActivity a, Cms.Site site, Cms.Video video) {
+        if (a == null || site == null || site.key == null || video == null || video.id == null) {
+            return null;
+        }
+        WatchHistory.Entry best = null;
+        String normActive = TvMultiSourceStore.normalizeCrossDeviceRawKey(site.key);
+        for (WatchHistory.Entry entry : a.watchHistory()) {
+            if (entry == null || !Objects.equals(video.id, entry.id)) continue;
+            boolean matches =
+                    Objects.equals(site.key, entry.site)
+                            || TvMultiSourceStore.siteMatchesHistoryKey(a, site, entry.site)
+                            || (!normActive.isEmpty()
+                                    && normActive.equals(
+                                            TvMultiSourceStore.normalizeCrossDeviceRawKey(
+                                                    entry.site)));
+            if (matches
+                    && (best == null
+                            || entry.updated > best.updated
+                            || (entry.updated == best.updated
+                                    && Objects.equals(site.key, entry.site)))) {
+                best = entry;
+            }
+        }
+        return best;
+    }
+
     static void renderEpisodes(
             MainActivity a,
             Cms.Site site,
@@ -752,16 +774,7 @@ final class DetailScreen {
         final int totalEpisodes = orderedIndices.size();
         final int safePage = EpisodeSelection.boundPage(page, totalEpisodes);
         if (a.current != null) a.current.selection.select(safeLineName, safePage, totalEpisodes);
-        WatchHistory.Entry currentBookmark = null;
-        for (WatchHistory.Entry entry : a.watchHistory()) {
-            if (entry != null
-                    && site != null
-                    && Objects.equals(entry.site, site.key)
-                    && Objects.equals(entry.id, video.id)) {
-                currentBookmark = entry;
-                break;
-            }
-        }
+        WatchHistory.Entry currentBookmark = findHistoryBookmark(a, site, video);
         final String bookmarkedEpisode =
                 currentBookmark != null && safeLineName.equals(currentBookmark.line)
                         ? currentBookmark.episode

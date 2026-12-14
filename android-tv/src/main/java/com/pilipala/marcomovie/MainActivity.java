@@ -578,7 +578,44 @@ public final class MainActivity extends Activity {
         if (intent != null && isManageAllFilesAction(intent.getAction())) {
             try {
                 if (intent.resolveActivity(getPackageManager()) != null) {
-                    super.startActivity(intent, options);
+                    try {
+            super.startActivity(intent, options);
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            AppLog.w("MainActivity", "Failed to start external activity: " + intent, e);
+            if (intent != null) {
+                String rawUrl = intent.getDataString();
+                if (rawUrl != null && Cms.isHttp(rawUrl)) {
+                    if (isTvDevice()) {
+                        ui.post(
+                                () -> {
+                                    if (!isFinishing()) {
+                                        TvQrInputHelper.showLanConfigQrDialog(
+                                                this, "手机扫码打开链接", rawUrl);
+                                    }
+                                });
+                        return;
+                    }
+                    if (intent.getPackage() != null || intent.getComponent() != null) {
+                        try {
+                            Intent fallback = new Intent(intent);
+                            fallback.setPackage(null);
+                            fallback.setComponent(null);
+                            if (fallback.resolveActivity(getPackageManager()) != null) {
+                                super.startActivity(fallback, options);
+                                return;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            ui.post(
+                    () -> {
+                        if (!isFinishing()) {
+                            toast("设备未安装插件请求的外部应用，请在配置中心扫码或手动配置");
+                        }
+                    });
+        }
                     return;
                 }
             } catch (Throwable ignored) {
@@ -587,7 +624,44 @@ public final class MainActivity extends Activity {
                 return;
             }
         }
-        super.startActivity(intent, options);
+        try {
+            super.startActivity(intent, options);
+        } catch (android.content.ActivityNotFoundException | SecurityException e) {
+            AppLog.w("MainActivity", "Failed to start external activity: " + intent, e);
+            if (intent != null) {
+                String rawUrl = intent.getDataString();
+                if (rawUrl != null && Cms.isHttp(rawUrl)) {
+                    if (isTvDevice()) {
+                        ui.post(
+                                () -> {
+                                    if (!isFinishing()) {
+                                        TvQrInputHelper.showLanConfigQrDialog(
+                                                this, "手机扫码打开链接", rawUrl);
+                                    }
+                                });
+                        return;
+                    }
+                    if (intent.getPackage() != null || intent.getComponent() != null) {
+                        try {
+                            Intent fallback = new Intent(intent);
+                            fallback.setPackage(null);
+                            fallback.setComponent(null);
+                            if (fallback.resolveActivity(getPackageManager()) != null) {
+                                super.startActivity(fallback, options);
+                                return;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                }
+            }
+            ui.post(
+                    () -> {
+                        if (!isFinishing()) {
+                            toast("设备未安装插件请求的外部应用，请在配置中心扫码或手动配置");
+                        }
+                    });
+        }
     }
 
     void showLanProxyConfigQr(final String rawUrl, final String title) {
@@ -2397,6 +2471,23 @@ public final class MainActivity extends Activity {
         if (scroll instanceof TvScrollView) ((TvScrollView) scroll).cancelMotion();
     }
 
+    private void transitionSearchScreenForPage(boolean navigation) {
+        if (searchScreen == null) return;
+        boolean retainedOnCurrent =
+                !navigation && current != null && current.retainedSearch == searchScreen;
+        if (isTvDevice()
+                && !navigation
+                && (isSearchRetainedInBackStack(searchScreen) || retainedOnCurrent)) {
+            if (!retainedOnCurrent) {
+                searchScreen.pauseForChildPage();
+                searchScreen = null;
+            }
+        } else {
+            searchScreen.close();
+            searchScreen = null;
+        }
+    }
+
     void preparePage(boolean navigation) {
         cancelActiveTransition();
         dismissOnboarding();
@@ -2406,14 +2497,7 @@ public final class MainActivity extends Activity {
         if (current != null) current.home = navigation;
         tvInitialFocus = null;
         activeCastScreen = null;
-        if (searchScreen != null) {
-            if (isTvDevice() && !navigation && isSearchRetainedInBackStack(searchScreen)) {
-                searchScreen.pauseForChildPage();
-            } else {
-                searchScreen.close();
-            }
-            searchScreen = null;
-        }
+        transitionSearchScreenForPage(navigation);
         stopWeb();
         stopMagnet();
         releasePlayer();
@@ -3732,6 +3816,7 @@ public final class MainActivity extends Activity {
         String prevSelected = prefs != null ? prefs.getString(Prefs.SELECTED_SITE, "") : "";
         boolean playingNow = player != null || (current != null && current.player);
         closeEngines();
+        SourcePicker.clearCachedShell(this);
         GlobalSearchScreen.invalidateContext(this);
         config = built.config;
         configOrigin = built.effectiveOrigin;
@@ -4359,6 +4444,11 @@ public final class MainActivity extends Activity {
                                         }));
     }
 
+    java.util.List<WatchHistory.Entry> displayWatchHistory() {
+        return WatchHistory.collapseCrossDeviceDuplicates(
+                watchHistory(), config != null ? config.sites : null);
+    }
+
     void removeWatchHistory(final String key, final Runnable onUiComplete) {
         invalidateWatchHistoryCache();
         WatchHistory.enqueueRemove(
@@ -4373,6 +4463,25 @@ public final class MainActivity extends Activity {
                                                 onUiComplete.run();
                                             }
                                         }));
+    }
+
+    void removeWatchHistoryEntry(final WatchHistory.Entry target, final Runnable onUiComplete) {
+        if (target == null) return;
+        final java.util.List<String> keys =
+                WatchHistory.matchingDuplicateKeys(
+                        watchHistory(), target, config != null ? config.sites : null);
+        invalidateWatchHistoryCache();
+        WatchHistory.enqueueRemoveAll(
+                historyPersistence(),
+                keys,
+                () ->
+                        ui.post(
+                                () -> {
+                                    if (!isFinishing() && !isDestroyed()) {
+                                        CloudSyncDialog.onHistoriesDeleted(this, keys);
+                                        if (onUiComplete != null) onUiComplete.run();
+                                    }
+                                }));
     }
 
     boolean overwriteWatchHistory(String validJson) {

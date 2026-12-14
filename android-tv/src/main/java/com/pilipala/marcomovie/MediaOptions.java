@@ -95,6 +95,9 @@ final class MediaOptions {
         } else if (subtitles != null) subtitle(normalized, subtitles, out.url);
         out.media.put("subtitles", normalized);
         List<String> danmakuUrls = extractDanmakuUrls(result);
+        if (danmakuUrls.isEmpty() && original != null && original.media != null) {
+            danmakuUrls = extractDanmakuUrls(original.media);
+        }
         if (!danmakuUrls.isEmpty()) {
             out.media.put("danmaku", danmakuUrls.get(0));
             JSONArray dmArr = new JSONArray();
@@ -135,23 +138,43 @@ final class MediaOptions {
         return urls.isEmpty() ? "" : urls.get(0);
     }
 
+    private static final String[] DANMAKU_KEYS = {
+        "danmaku",
+        "danmakuList",
+        "dm",
+        "danmu",
+        "danmuku",
+        "barrage",
+        "danmakuUrl",
+        "danmuUrl",
+        "danmaku_url",
+        "danmu_url",
+        "dmUrl",
+        "danmakuApi",
+        "danmuApi",
+        "danmaku_api",
+        "danmu_api"
+    };
+
     static List<String> extractDanmakuUrls(JSONObject result) {
         if (result == null) return Collections.emptyList();
         LinkedHashSet<String> urls = new LinkedHashSet<>();
-        for (String key : new String[] {"danmaku", "dm", "danmu", "danmuku", "barrage"}) {
-            if (result.has(key) && result.opt(key) != null && result.opt(key) != JSONObject.NULL) {
-                collectDanmakuCandidates(result.opt(key), urls);
-            }
-        }
-        JSONObject extra = result.optJSONObject("extra");
-        if (extra != null) {
-            for (String key : new String[] {"danmaku", "dm", "danmu", "danmuku", "barrage"}) {
-                if (extra.has(key) && extra.opt(key) != null && extra.opt(key) != JSONObject.NULL) {
-                    collectDanmakuCandidates(extra.opt(key), urls);
-                }
+        collectDanmakuFromObject(result, urls);
+        for (String nestedKey : new String[] {"extra", "data", "play"}) {
+            JSONObject nested = result.optJSONObject(nestedKey);
+            if (nested != null) {
+                collectDanmakuFromObject(nested, urls);
             }
         }
         return new ArrayList<>(urls);
+    }
+
+    private static void collectDanmakuFromObject(JSONObject obj, Set<String> urls) {
+        for (String key : DANMAKU_KEYS) {
+            if (obj.has(key) && obj.opt(key) != null && obj.opt(key) != JSONObject.NULL) {
+                collectDanmakuCandidates(obj.opt(key), urls);
+            }
+        }
     }
 
     private static void collectDanmakuCandidates(Object raw, Set<String> out) {

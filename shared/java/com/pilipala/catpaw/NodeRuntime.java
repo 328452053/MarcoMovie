@@ -4,15 +4,207 @@ package com.pilipala.catpaw;
 public final class NodeRuntime {
     /** The runtime cannot start on this installation; no subscription code has executed. */
     public static final class RuntimeUnavailableException extends java.io.IOException {
-        RuntimeUnavailableException(String message) {
+        public RuntimeUnavailableException(String message) {
             super(message);
         }
     }
 
+    private static final String SENTINEL_FILE = "node_boot_attempt.json";
     private static boolean started, exited;
     private static String rootPath;
 
     private static native int run(String script, String root, String ready);
+
+    private static java.io.File sentinelFile(android.content.Context context, String root) {
+        if (root != null && !root.trim().isEmpty()) {
+            return new java.io.File(root, SENTINEL_FILE);
+        }
+        if (context == null) return null;
+        java.io.File files = context.getFilesDir();
+        if (files == null) return null;
+        return new java.io.File(new java.io.File(files, "catpaw"), SENTINEL_FILE);
+    }
+
+    private static long currentVersionCode(android.content.Context context) {
+        if (context == null) return 0L;
+        try {
+            android.content.pm.PackageInfo info =
+                    context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            if (info == null) return 0L;
+            if (android.os.Build.VERSION.SDK_INT >= 28) {
+                return info.getLongVersionCode();
+            }
+            @SuppressWarnings("deprecation")
+            int legacy = info.versionCode;
+            return legacy;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    private static org.json.JSONObject readSentinel(java.io.File file) {
+        if (file == null || !file.isFile() || file.length() <= 0 || file.length() > 16384) {
+            return null;
+        }
+        try (java.io.FileInputStream in = new java.io.FileInputStream(file);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (out.size() + n > 16384) return null;
+                out.write(buf, 0, n);
+            }
+            return new org.json.JSONObject(new String(out.toByteArray(), "UTF-8"));
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static void writeSentinel(java.io.File file, org.json.JSONObject payload) {
+        if (file == null || payload == null) return;
+        try {
+            java.io.File parent = file.getParentFile();
+            if (parent != null && !parent.isDirectory()) parent.mkdirs();
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
+                out.write(payload.toString().getBytes("UTF-8"));
+                out.getFD().sync();
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean isDisabledByCrashGuard(android.content.Context context) {
+        return isDisabledByCrashGuard(context, null);
+    }
+
+    static boolean isDisabledByCrashGuard(android.content.Context context, String root) {
+        java.io.File file = sentinelFile(context, root);
+        org.json.JSONObject obj = readSentinel(file);
+        if (obj == null) return false;
+        long recordedVersion = obj.optLong("versionCode", -1L);
+        long currentVersion = currentVersionCode(context);
+        if (currentVersion > 0L && recordedVersion > 0L && recordedVersion != currentVersion) {
+            return false;
+        }
+        String state = obj.optString("state", "");
+        return "starting".equals(state) || "disabled".equals(state);
+    }
+
+    public static String crashGuardReason(android.content.Context context) {
+        java.io.File file = sentinelFile(context, null);
+        org.json.JSONObject obj = readSentinel(file);
+        if (obj == null) return "";
+        if (!isDisabledByCrashGuard(context, null)) return "";
+        return obj.optString("reason", "native_boot_crash");
+    }
+
+    public static synchronized void resetCrashGuard(android.content.Context context) {
+        java.io.File file = sentinelFile(context, null);
+        if (file != null && file.isFile()) {
+            file.delete();
+        }
+    }
+
+    public static void markHealthy(android.content.Context context, String root) {
+        java.io.File file = sentinelFile(context, root);
+        if (file == null) return;
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject();
+            obj.put("state", "healthy");
+            obj.put("versionCode", currentVersionCode(context));
+            obj.put("ts", System.currentTimeMillis());
+            writeSentinel(file, obj);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public static boolean checkArm32CpuFeaturesSupported(String cpuInfoText) {
+        if (cpuInfoText == null || cpuInfoText.trim().isEmpty()) return true;
+        boolean sawFeaturesLine = false;
+        boolean hasNeon = false;
+        boolean hasVfpv3 = false;
+        for (String line : cpuInfoText.split("\n")) {
+            String trimmed = line.trim();
+            String lower = trimmed.toLowerCase(java.util.Locale.US);
+            if (!lower.startsWith("features")) continue;
+            int colon = lower.indexOf(':');
+            if (colon < 0) continue;
+            sawFeaturesLine = true;
+            String[] tokens = lower.substring(colon + 1).trim().split("\\s+");
+            for (String token : tokens) {
+                if ("neon".equals(token) || "asimd".equals(token)) {
+                    hasNeon = true;
+                }
+                if ("vfpv3".equals(token) || "vfpv4".equals(token) || "asimd".equals(token)) {
+                    hasVfpv3 = true;
+                }
+            }
+        }
+        return !sawFeaturesLine || (hasNeon && hasVfpv3);
+    }
+
+    private static boolean isCurrentProcessArm32() {
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 23 && android.os.Process.is64Bit()) {
+                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            String[] abis = android.os.Build.SUPPORTED_ABIS;
+            if (abis != null && abis.length > 0) {
+                for (String abi : abis) {
+                    if (abi != null && abi.startsWith("armeabi")) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    private static String readProcCpuInfo() {
+        java.io.File cpuInfo = new java.io.File("/proc/cpuinfo");
+        if (!cpuInfo.isFile()) return "";
+        try (java.io.FileInputStream in = new java.io.FileInputStream(cpuInfo);
+                java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream()) {
+            byte[] buf = new byte[2048];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (out.size() + n > 65536) break;
+                out.write(buf, 0, n);
+            }
+            return new String(out.toByteArray(), "UTF-8");
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    public static void recordBootAttemptOrThrow(android.content.Context context, String root)
+            throws RuntimeUnavailableException {
+        java.io.File file = sentinelFile(context, root);
+        long version = currentVersionCode(context);
+        if (isDisabledByCrashGuard(context, root)) {
+            try {
+                org.json.JSONObject disabled = new org.json.JSONObject();
+                disabled.put("state", "disabled");
+                disabled.put("versionCode", version);
+                disabled.put("reason", "native_boot_crash");
+                disabled.put("ts", System.currentTimeMillis());
+                writeSentinel(file, disabled);
+            } catch (Throwable ignored) {
+            }
+            throw new RuntimeUnavailableException(
+                    "检测到本机 CatPaw Node 组件上次启动异常，已自动回退到原生插件引擎");
+        }
+        try {
+            org.json.JSONObject starting = new org.json.JSONObject();
+            starting.put("state", "starting");
+            starting.put("versionCode", version);
+            starting.put("ts", System.currentTimeMillis());
+            writeSentinel(file, starting);
+        } catch (Throwable ignored) {
+        }
+    }
 
     public static synchronized void start(
             android.content.Context context,
@@ -26,6 +218,10 @@ public final class NodeRuntime {
         long pageSize = android.system.Os.sysconf(android.system.OsConstants._SC_PAGESIZE);
         if (pageSize > 4096 && !verifiedPageSize(context, pageSize))
             throw new RuntimeUnavailableException("当前 CatPaw 运行组件尚不支持此设备的 16 KB 内存页，请使用其他片源");
+        if (isCurrentProcessArm32() && !checkArm32CpuFeaturesSupported(readProcCpuInfo())) {
+            throw new RuntimeUnavailableException("当前设备处理器指令集不兼容 CatPaw Node 组件，已自动改用原生插件引擎");
+        }
+        recordBootAttemptOrThrow(context, root);
         try {
             System.loadLibrary("node");
             System.loadLibrary("marco_node");

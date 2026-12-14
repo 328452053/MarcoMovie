@@ -65,6 +65,7 @@ final class TvSeekFramePreview {
     private SeekGesture remoteGesture;
     private volatile int gesture;
     private TvPreviewRangeFile.Budget budget;
+    private TvPreviewRangeFile.Pages sessionPages;
 
     static TvSeekFramePreview create(
             MainActivity host, Cms.Site site, Cms.Episode episode, TvSeekPreviewAnchor anchor) {
@@ -129,8 +130,9 @@ final class TvSeekFramePreview {
         if (!local && track == null) {
             headers = Cms.inheritedHeaders(site.api, address, site.headers);
             Cms.mergeHeaders(headers, episode.headers);
-            hls = TvHlsFramePreview.from(address, headers);
-            if (hls == null && !TvPreviewRangeFile.isPlaybackFile(address)) {
+            String declaredMime = MediaOptions.mime(episode.media);
+            hls = TvHlsFramePreview.forPlayback(address, headers, declaredMime);
+            if (hls == null && !TvPreviewRangeFile.isPlaybackMedia(address, declaredMime)) {
                 TvSeekPerf.rejected("media_policy");
                 return null;
             }
@@ -236,9 +238,15 @@ final class TvSeekFramePreview {
         target = Math.max(0, Math.min(positionMs, durationMs - 1));
         wanted = keyAt(target);
         if (budget == null) {
-            budget = new TvPreviewRangeFile.Budget(hls == null ? null : hls.userAgent, hls != null);
+            budget =
+                    TvPreviewRangeFile.Budget.forPlayback(
+                            hls == null ? null : hls.userAgent,
+                            hls != null,
+                            playbackHeaders,
+                            sessionPages);
             ensurePanel();
             anchor.preparePicture(panel);
+            showPendingPlaceholder();
             perf.report(
                     TvSeekPerf.Event.REQUEST,
                     remoteGesture == null ? "touch" : "remote",
@@ -268,10 +276,10 @@ final class TvSeekFramePreview {
         Bitmap hit = cache.get(wanted);
         if (hit != null) {
             if (!commit.active()
-                    || Math.abs((long) sampleTime(wanted) - target) <= SeekGesture.TAP_MS) {
+                    || Math.abs((long) sampleTime(wanted) - target) <= SeekGesture.TAP_MS * 2L) {
                 show(wanted, hit);
             } else {
-                hide();
+                showPendingPlaceholder();
             }
             if (remoteGesture == null || !remoteGesture.accelerated(SystemClock.uptimeMillis()))
                 return;
@@ -283,9 +291,12 @@ final class TvSeekFramePreview {
                             || Math.abs((long) sampleTime(lastReady) - target)
                                     < Math.abs((long) sampleTime(closest) - target)))
                 closest = lastReady;
+            if (closest < 0 && lastReady >= 0 && cache.get(lastReady) != null) {
+                closest = lastReady;
+            }
             Bitmap nearby = closest < 0 ? null : cache.get(closest);
             if (nearby != null) show(closest, nearby);
-            else if (shown >= 0) hide();
+            else showPendingPlaceholder();
         }
         if (!busy && !missing.get(wanted) && SystemClock.uptimeMillis() >= retryAfter) {
             // Keep a single pending dispatch. Repeated key pulses replace the target, never queue
@@ -362,7 +373,7 @@ final class TvSeekFramePreview {
                                     if (closed || wanted < 0) return;
                                     if (token == gesture) {
                                         if (cues == null && !(hls != null && hls.ready())) {
-                                            retryAfter = SystemClock.uptimeMillis() + 15000;
+                                            retryAfter = SystemClock.uptimeMillis() + 3000;
                                             return;
                                         }
                                         if (cues != null) storyboard.install(cues);
@@ -422,7 +433,7 @@ final class TvSeekFramePreview {
                                         retryAfter =
                                                 transientFailure && commit.active() && key != wanted
                                                         ? 0
-                                                        : SystemClock.uptimeMillis() + 15000;
+                                                        : SystemClock.uptimeMillis() + 2500;
                                     } else {
                                         missing.put(key, true);
                                     }
@@ -611,6 +622,12 @@ final class TvSeekFramePreview {
         }
     }
 
+    private void showPendingPlaceholder() {
+        if (panel == null || caption == null) return;
+        caption.setText(PlaybackController.formatTime(target));
+        anchor.showPicture(panel);
+    }
+
     private void show(int key, Bitmap frame) {
         boolean changed = shown != key;
         if (changed) {
@@ -649,7 +666,10 @@ final class TvSeekFramePreview {
         ui.removeCallbacks(expireCommit);
         gesture++;
         ui.removeCallbacks(dispatch);
-        if (budget != null) budget.cancel();
+        if (budget != null) {
+            if (budget.sharedPages != null) sessionPages = budget.sharedPages;
+            budget.cancel();
+        }
         budget = null;
         wanted = -1;
         lastReady = -1;
@@ -661,6 +681,7 @@ final class TvSeekFramePreview {
     void close() {
         if (closed) return;
         closed = true;
+        sessionPages = null;
         cancel();
         if (panel != null) layer.removeView(panel);
         cache.evictAll();

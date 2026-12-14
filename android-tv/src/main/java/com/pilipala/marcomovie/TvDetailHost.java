@@ -656,18 +656,25 @@ final class TvDetailHost {
     private static WatchHistory.Entry findBookmark(MainActivity a, Cms.Site site, Cms.Video video) {
         if (a == null || site == null || site.key == null || video == null || video.id == null)
             return null;
-        WatchHistory.Entry aliasMatch = null;
+        WatchHistory.Entry best = null;
+        String normActiveKey = TvMultiSourceStore.normalizeCrossDeviceRawKey(site.key);
         for (WatchHistory.Entry entry : a.watchHistory()) {
             if (entry == null || !Objects.equals(video.id, entry.id)) continue;
-            if (Objects.equals(site.key, entry.site)) {
-                return entry;
-            }
-            if (aliasMatch == null
-                    && TvMultiSourceStore.siteMatchesHistoryKey(a, site, entry.site)) {
-                aliasMatch = entry;
+            boolean matches =
+                    Objects.equals(site.key, entry.site)
+                            || TvMultiSourceStore.siteMatchesHistoryKey(a, site, entry.site)
+                            || (!normActiveKey.isEmpty()
+                                    && normActiveKey.equals(
+                                            TvMultiSourceStore.normalizeCrossDeviceRawKey(
+                                                    entry.site)));
+            if (!matches) continue;
+            if (best == null
+                    || entry.updated > best.updated
+                    || (entry.updated == best.updated && Objects.equals(site.key, entry.site))) {
+                best = entry;
             }
         }
-        return aliasMatch;
+        return best;
     }
 
     private static boolean isGenericPlaceholderVodId(String id) {
@@ -2337,8 +2344,18 @@ final class TvDetailHost {
                 a.notice("详情数据无法显示，请返回后重试。");
             }
         } else if (initiallyPlayable) {
-            if (!a.reduced
-                    && (listing.description == null || listing.description.trim().isEmpty())) {
+            int initialEpisodeCount = 0;
+            for (Cms.Line initialLine : listing.lines) {
+                if (initialLine != null && initialLine.episodes != null) {
+                    initialEpisodeCount += initialLine.episodes.size();
+                }
+            }
+            boolean needsDetailCompletion =
+                    listing.description == null
+                            || listing.description.trim().isEmpty()
+                            || listing.hasPendingLinkNotice
+                            || (listing.lines.size() <= 1 && initialEpisodeCount <= 1);
+            if (!a.reduced && needsDetailCompletion) {
                 ui.setLoadingStatus("正在补全详情…");
                 a.loadDetail(site, listing.id, bindInPlace, onDetailError);
             }

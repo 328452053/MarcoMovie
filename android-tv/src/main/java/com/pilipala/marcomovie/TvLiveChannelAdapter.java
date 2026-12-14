@@ -154,6 +154,30 @@ final class TvLiveChannelAdapter extends RecyclerView.Adapter<TvLiveChannelAdapt
         buildRows(onBound);
     }
 
+    void refreshChannelProgramme(LiveCatalog.Channel target, LiveEpgService.Guide updatedGuide) {
+        if (target == null || updatedGuide == null) return;
+        this.guide = updatedGuide;
+        int pos = indexForChannel(target);
+        if (pos < 0 || pos >= rows.size()) return;
+        ChannelVm old = rows.get(pos);
+        ChannelVm refreshed =
+                ChannelVm.of(
+                        old.channel,
+                        old.channelOrderKey,
+                        old.number,
+                        favorites,
+                        updatedGuide,
+                        System.currentTimeMillis());
+        rows.set(pos, refreshed);
+        if (list != null) {
+            RecyclerView.ViewHolder holder = list.findViewHolderForAdapterPosition(pos);
+            if (holder instanceof Holder) {
+                ((Holder) holder).row.bindProgramme(refreshed);
+            }
+        }
+        listener.onProgrammeChanged(refreshed);
+    }
+
     void submitPrepared(List<ChannelVm> rows, LiveCatalog.Channel playing, LiveEpgService.Guide guide,
             Runnable onBound) {
         cancelPending();

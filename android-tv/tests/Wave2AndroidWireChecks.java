@@ -539,9 +539,9 @@ public final class Wave2AndroidWireChecks {
                 true,
                 tvDef.createProvider().getConfiguredOrigins().isEmpty(),
                 "danmu.tv.noOrigins");
-        checkEq(2, DanmuSettingsPanel.clampMaxRows(1, true), "danmu.tv.minRows2");
-        checkEq(8, DanmuSettingsPanel.clampMaxRows(14, true), "danmu.tv.maxRows8");
-        checkEq(14, DanmuSettingsPanel.clampMaxRows(20, false), "danmu.mobile.maxRows14");
+        checkEq(1, DanmuSettingsPanel.clampMaxRows(1, true), "danmu.tv.minRows1");
+        checkEq(12, DanmuSettingsPanel.clampMaxRows(14, true), "danmu.tv.maxRows12");
+        checkEq(16, DanmuSettingsPanel.clampMaxRows(20, false), "danmu.mobile.maxRows16");
 
         DanmuSegmentCache.FramePacingMonitor pacing = new DanmuSegmentCache.FramePacingMonitor();
         pacing.setCeilingRows(8);
@@ -549,7 +549,7 @@ public final class Wave2AndroidWireChecks {
             pacing.recordFrameIntervalMs(28.0); // heavy jank triggers downgrade
         }
         int downgraded = pacing.getEffectiveMaxRows();
-        check(downgraded >= 2 && downgraded < 8, "danmu.tv.p90DowngradedWithin2To8=" + downgraded);
+        check(downgraded >= 1 && downgraded < 8, "danmu.tv.p90DowngradedWithin1To8=" + downgraded);
 
         // 4. Gate 2 Review Fix Regressions (Majors 1-3 + Minors 1-2).
         // Major 1: TV Onboarding must NOT post container requestFocus over OnboardingScreen's

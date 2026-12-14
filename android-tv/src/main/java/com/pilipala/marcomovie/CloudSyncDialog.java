@@ -140,18 +140,28 @@ final class CloudSyncDialog {
 
     /** Records a local watch-history deletion tombstone and schedules an auto-push. */
     static void onHistoryDeleted(final MainActivity a, final String itemKey) {
-        if (a == null || a.privateMode || a.prefs == null || itemKey == null || itemKey.isEmpty())
+        if (itemKey == null || itemKey.isEmpty()) return;
+        onHistoriesDeleted(a, Collections.singletonList(itemKey));
+    }
+
+    /** Records deletion tombstones for all collapsed cross-device sibling keys and schedules auto-push. */
+    static void onHistoriesDeleted(final MainActivity a, final List<String> itemKeys) {
+        if (a == null || a.privateMode || a.prefs == null || itemKeys == null || itemKeys.isEmpty())
             return;
         final SharedPreferences prefs = a.prefs;
+        final List<String> keysSnapshot = new ArrayList<>(itemKeys);
         final long deletedAt = System.currentTimeMillis();
         WatchHistory.STORAGE_EXECUTOR.execute(
                 () -> {
                     try {
-                        String next =
-                                CloudSync.Tombstones.recordHistoryDelete(
-                                        prefs.getString(Prefs.SYNC_TOMBSTONES, ""),
-                                        itemKey,
-                                        deletedAt);
+                        String next = prefs.getString(Prefs.SYNC_TOMBSTONES, "");
+                        for (String key : keysSnapshot) {
+                            if (key != null && !key.isEmpty()) {
+                                next =
+                                        CloudSync.Tombstones.recordHistoryDelete(
+                                                next, key, deletedAt);
+                            }
+                        }
                         prefs.edit().putString(Prefs.SYNC_TOMBSTONES, next).apply();
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Failed to persist history deletion tombstone", e);

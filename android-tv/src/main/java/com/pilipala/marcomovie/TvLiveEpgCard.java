@@ -4,10 +4,13 @@ import android.graphics.Typeface;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.util.Collections;
+import java.util.List;
 
 /** Shared read-only current and upcoming programme content. Actions belong to the host. */
 final class TvLiveEpgCard extends LinearLayout {
@@ -25,12 +28,14 @@ final class TvLiveEpgCard extends LinearLayout {
     private final TextView number;
     private final TextView meta;
     private final View metaRow;
+    private final SpecFlowLayout specRow;
     private final TextView nowHeading;
     private final TextView nowTitle;
     private final TvLiveProgressView progress;
     private final TextView nextHeading;
     private final TextView[] next;
     private String boundLogo;
+    private List<String> boundSpecs = Collections.emptyList();
 
     TvLiveEpgCard(MainActivity a, Mode mode) {
         super(a);
@@ -96,6 +101,10 @@ final class TvLiveEpgCard extends LinearLayout {
         live.addView(meta, new LayoutParams(0, -2, 1f));
         metaRow = live;
         if (mode != Mode.BANNER) captions.addView(metaRow, rowParams(4));
+        specRow = new SpecFlowLayout(a, a.dp(6), a.dp(4));
+        specRow.setTag("live-epg-card-specs");
+        specRow.setVisibility(GONE);
+        if (mode != Mode.BANNER) addView(specRow, rowParams(guide ? 10 : 6));
         nowHeading = label(TvLiveStyle.T_CAP, TvLiveStyle.MUTED, overVideo);
         if (guide) nowHeading.setTextColor(TvLiveStyle.LIVE);
         addView(nowHeading, rowParams(mode == Mode.BANNER ? 0 : guide && !compact ? 20 : 12));
@@ -144,6 +153,7 @@ final class TvLiveEpgCard extends LinearLayout {
             header.setText(empty ? "选择频道" : vm.name);
             meta.setText(empty ? "" : vm.browseMeta());
             metaRow.setVisibility(empty || vm.lineCount == 0 ? GONE : VISIBLE);
+            bindSpecs(empty ? Collections.emptyList() : vm.specTags);
             TvLiveStyle.bindMonogram(monogram, empty ? "" : vm.name);
             String image = empty ? "" : vm.logo;
             if (!image.equals(boundLogo)) {
@@ -173,5 +183,99 @@ final class TvLiveEpgCard extends LinearLayout {
         ImageLoader.unbindBitmapTarget(a, logo);
         logo.setImageDrawable(null);
         boundLogo = null;
+    }
+
+    private void bindSpecs(List<String> specs) {
+        List<String> nextSpecs = specs == null ? Collections.emptyList() : specs;
+        if (nextSpecs.equals(boundSpecs)) return;
+        boundSpecs = nextSpecs;
+        specRow.removeAllViews();
+        if (nextSpecs.isEmpty()) {
+            specRow.setVisibility(GONE);
+            return;
+        }
+        boolean overVideo = mode != Mode.GUIDE;
+        int hPad = a.dp(7);
+        int vPad = a.dp(2);
+        for (String tag : nextSpecs) {
+            if (tag == null || tag.isEmpty()) continue;
+            boolean scanTag = "隔行".equals(tag) || "逐行".equals(tag);
+            int textColor = scanTag ? TvLiveStyle.CATCHUP : TvLiveStyle.TEXT;
+            int bgColor = scanTag ? 0x267dd3fc : TvLiveStyle.ROW_SELECTED;
+            TextView pill = label(TvLiveStyle.T_CAP, textColor, overVideo);
+            pill.setTypeface(null, Typeface.BOLD);
+            pill.setText(tag);
+            pill.setPadding(hPad, vPad, hPad, vPad);
+            pill.setBackground(TvLiveStyle.badge(a, bgColor));
+            specRow.addView(pill, new ViewGroup.LayoutParams(-2, -2));
+        }
+        specRow.setVisibility(specRow.getChildCount() > 0 ? VISIBLE : GONE);
+    }
+
+    /** Left-aligned multi-row flow container for channel resolution & interlace tags. */
+    private static final class SpecFlowLayout extends ViewGroup {
+        private final int hGap;
+        private final int vGap;
+
+        SpecFlowLayout(MainActivity a, int hGap, int vGap) {
+            super(a);
+            this.hGap = hGap;
+            this.vGap = vGap;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int maxWidth = MeasureSpec.getSize(widthMeasureSpec);
+            int widthMode = MeasureSpec.getMode(widthMeasureSpec);
+            int avail = widthMode == MeasureSpec.UNSPECIFIED ? Integer.MAX_VALUE : Math.max(0, maxWidth);
+            int x = 0;
+            int y = 0;
+            int rowH = 0;
+            int usedW = 0;
+            int childSpec = MeasureSpec.makeMeasureSpec(avail, MeasureSpec.AT_MOST);
+            int count = getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                child.measure(childSpec, MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED));
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + cw > avail) {
+                    y += rowH + vGap;
+                    x = 0;
+                    rowH = 0;
+                }
+                x += cw;
+                usedW = Math.max(usedW, x);
+                x += hGap;
+                rowH = Math.max(rowH, ch);
+            }
+            int totalH = rowH > 0 ? y + rowH : 0;
+            int finalW = widthMode == MeasureSpec.EXACTLY ? maxWidth : Math.min(maxWidth, usedW);
+            setMeasuredDimension(finalW, resolveSize(totalH, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            int avail = Math.max(0, r - l);
+            int x = 0;
+            int y = 0;
+            int rowH = 0;
+            int count = getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+                int cw = child.getMeasuredWidth();
+                int ch = child.getMeasuredHeight();
+                if (x > 0 && x + cw > avail) {
+                    y += rowH + vGap;
+                    x = 0;
+                    rowH = 0;
+                }
+                child.layout(x, y, Math.min(avail, x + cw), y + ch);
+                x += cw + hGap;
+                rowH = Math.max(rowH, ch);
+            }
+        }
     }
 }

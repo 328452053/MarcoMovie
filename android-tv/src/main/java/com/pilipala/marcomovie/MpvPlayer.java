@@ -487,6 +487,7 @@ public final class MpvPlayer extends MoviePlayer {
     private boolean hdrToneMappingActive;
     private volatile boolean prepared;
     private volatile boolean fileLoaded;
+    private volatile boolean observedVoFlag;
     private volatile boolean voConfigured;
     private volatile int voConfiguredSurfaceId;
     private volatile String currentVo = "";
@@ -501,6 +502,8 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile boolean eofReached;
     private volatile int width;
     private volatile int height;
+    private volatile int rawWidth;
+    private volatile int rawHeight;
     private volatile double positionSec;
     private volatile double durationSec;
     private volatile boolean mpvSeeking;
@@ -531,6 +534,20 @@ public final class MpvPlayer extends MoviePlayer {
     private OnAudioTracksChangedListener audioTracksChangedListener;
     private SubtitleListener subtitleListener;
 
+    private void enqueueVolumeProperty(final int volume) {
+        LIFECYCLE.enqueueCommand(
+                lifecycleGen,
+                MPV_DESTROY_POOL,
+                () -> {
+                    if (!released && initialized) {
+                        try {
+                            MPVLib.setPropertyInt("volume", volume);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+    }
+
     private final AudioManager.OnAudioFocusChangeListener focusChange =
             change -> {
                 if (released || !initialized) return;
@@ -538,17 +555,9 @@ public final class MpvPlayer extends MoviePlayer {
                         || change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                     pause();
                 } else if (change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-                    onMain(
-                            () -> {
-                                if (!released && initialized) MPVLib.setPropertyInt("volume", 25);
-                                return null;
-                            });
+                    enqueueVolumeProperty(25);
                 } else if (change == AudioManager.AUDIOFOCUS_GAIN) {
-                    onMain(
-                            () -> {
-                                if (!released && initialized) MPVLib.setPropertyInt("volume", 100);
-                                return null;
-                            });
+                    enqueueVolumeProperty(100);
                 }
             };
 
@@ -570,6 +579,18 @@ public final class MpvPlayer extends MoviePlayer {
                     } else if ("dheight".equals(property)) {
                         height = (int) Math.max(0L, value);
                         notifyVideoSize();
+                    } else if ("width".equals(property)) {
+                        rawWidth = (int) Math.max(0L, value);
+                        if (width <= 0 && rawWidth > 0) {
+                            width = rawWidth;
+                            notifyVideoSize();
+                        }
+                    } else if ("height".equals(property)) {
+                        rawHeight = (int) Math.max(0L, value);
+                        if (height <= 0 && rawHeight > 0) {
+                            height = rawHeight;
+                            notifyVideoSize();
+                        }
                     } else if ("cache-speed".equals(property)) {
                         cacheSpeedBytesPerSec = Math.max(0L, value);
                     } else if ("cache-buffering-state".equals(property)) {
@@ -598,6 +619,7 @@ public final class MpvPlayer extends MoviePlayer {
                     } else if ("eof-reached".equals(property)) {
                         eofReached = value;
                     } else if ("vo-configured".equals(property)) {
+                        observedVoFlag = value;
                         final Surface surf = attachedSurface;
                         final int surfId = attachedSurfaceId;
                         final boolean activeVo =
@@ -875,6 +897,8 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.observeProperty("eof-reached", MPVLib.MPV_FORMAT_FLAG);
                 MPVLib.observeProperty("dwidth", MPVLib.MPV_FORMAT_INT64);
                 MPVLib.observeProperty("dheight", MPVLib.MPV_FORMAT_INT64);
+                MPVLib.observeProperty("width", MPVLib.MPV_FORMAT_INT64);
+                MPVLib.observeProperty("height", MPVLib.MPV_FORMAT_INT64);
                 MPVLib.observeProperty("video-codec", MPVLib.MPV_FORMAT_STRING);
                 MPVLib.observeProperty("audio-codec-name", MPVLib.MPV_FORMAT_STRING);
                 MPVLib.observeProperty("video-params/gamma", MPVLib.MPV_FORMAT_STRING);
@@ -936,34 +960,29 @@ public final class MpvPlayer extends MoviePlayer {
             voConfiguredSurfaceId = 0;
             return;
         }
-        try {
-            Boolean voFlag = MPVLib.getPropertyBoolean("vo-configured");
-            String voName = MPVLib.getPropertyString("current-vo");
-            if (voName != null) currentVo = voName;
-            boolean activeVo =
-                    Boolean.TRUE.equals(voFlag)
-                            && currentVo != null
-                            && !currentVo.isEmpty()
-                            && !"null".equalsIgnoreCase(currentVo);
-            boolean changed =
-                    (activeVo != voConfigured) || (activeVo && voConfiguredSurfaceId != surfId);
-            voConfigured = activeVo;
-            voConfiguredSurfaceId = activeVo ? surfId : 0;
-            if (changed) {
-                notifyVideoOutputConfigured(surf, activeVo);
-            }
-        } catch (Throwable ignored) {
+        // Read asynchronously observed volatile properties only; never call synchronous
+        // MPVLib.getProperty* on the Android main thread (prevents ANR when libmpv holds
+        // its core lock during codec reconfig / seek).
+        boolean voNameValid =
+                currentVo == null
+                        || currentVo.isEmpty()
+                        || !"null".equalsIgnoreCase(currentVo);
+        boolean activeVo = observedVoFlag && voNameValid;
+        boolean changed =
+                (activeVo != voConfigured) || (activeVo && voConfiguredSurfaceId != surfId);
+        voConfigured = activeVo;
+        voConfiguredSurfaceId = activeVo ? surfId : 0;
+        if (changed) {
+            notifyVideoOutputConfigured(surf, activeVo);
         }
     }
 
     private void syncVideoDimensions() {
         if (released || !initialized) return;
         syncVoConfiguredState();
-        Integer w = MPVLib.getPropertyInt("dwidth");
-        Integer h = MPVLib.getPropertyInt("dheight");
-        if (w == null || w <= 0) w = MPVLib.getPropertyInt("width");
-        if (h == null || h <= 0) h = MPVLib.getPropertyInt("height");
-        if (w != null && w > 0 && h != null && h > 0) {
+        int w = width > 0 ? width : rawWidth;
+        int h = height > 0 ? height : rawHeight;
+        if (w > 0 && h > 0) {
             width = w;
             height = h;
             if (sizeListener != null) sizeListener.onVideoSizeChanged(MpvPlayer.this, w, h);
@@ -992,11 +1011,6 @@ public final class MpvPlayer extends MoviePlayer {
         // MPV_EVENT_FILE_LOADED only means demuxer opened the media, NOT that a frame rendered on
         // the TV Surface. Keep firstFrameMs at -1 and mark video output as OUTPUT_UNCONFIRMED.
         syncVideoDimensions();
-        try {
-            String vidProp = MPVLib.getPropertyString("vid");
-            if (vidProp != null) activeVid = vidProp;
-        } catch (Throwable ignored) {
-        }
         boolean hasVideo = detectMpvHasVideoTrack();
         notifyFileOpened();
         if (hasVideo) {
@@ -1013,37 +1027,47 @@ public final class MpvPlayer extends MoviePlayer {
                 notifyVideoOutputConfigured(surf, true);
             }
         }
-        try {
-            if (Math.abs(speed - 1.0f) > 0.01f) {
-                MPVLib.setPropertyDouble("speed", (double) speed);
-            }
-            MPVLib.setPropertyString("loop-file", repeatOne ? "inf" : "no");
-            JSONObject extra = options.optJSONObject("extra");
-            String extraAudio = extra == null ? "" : extra.optString("audio");
-            if (Cms.isHttp(extraAudio)) {
-                MPVLib.command(new String[] {"audio-add", extraAudio, "select"});
-            }
-            JSONArray subtitles = options.optJSONArray("subtitles");
-            if (subtitles != null) {
-                for (int i = 0; i < subtitles.length(); i++) {
-                    JSONObject sub = subtitles.optJSONObject(i);
-                    if (sub == null) continue;
-                    String subUrl = sub.optString("url", "").trim();
-                    if (!subUrl.isEmpty()) {
-                        String resolvedSub = resolveMpvTarget(Uri.parse(subUrl));
-                        if (!resolvedSub.isEmpty()) {
-                            MPVLib.command(
-                                    new String[] {
-                                        "sub-add", resolvedSub, i == 0 ? "select" : "auto"
-                                    });
-                        }
-                    }
+        final float targetSpeed = speed;
+        final boolean targetRepeat = repeatOne;
+        final JSONObject extra = options.optJSONObject("extra");
+        final String extraAudio = extra == null ? "" : extra.optString("audio");
+        final JSONArray subtitles = options.optJSONArray("subtitles");
+        final List<String> resolvedSubs = new ArrayList<>();
+        if (subtitles != null) {
+            for (int i = 0; i < subtitles.length(); i++) {
+                JSONObject sub = subtitles.optJSONObject(i);
+                if (sub == null) continue;
+                String subUrl = sub.optString("url", "").trim();
+                if (!subUrl.isEmpty()) {
+                    String resolvedSub = resolveMpvTarget(Uri.parse(subUrl));
+                    if (!resolvedSub.isEmpty()) resolvedSubs.add(resolvedSub);
                 }
             }
-            if (wantPlay) queuePauseProperty(false);
-        } catch (Exception error) {
-            AppLog.w("MpvPlayer", "post-load setup failed", error);
         }
+        LIFECYCLE.enqueueCommand(
+                lifecycleGen,
+                MPV_DESTROY_POOL,
+                () -> {
+                    if (released || !initialized) return;
+                    try {
+                        if (Math.abs(targetSpeed - 1.0f) > 0.01f) {
+                            MPVLib.setPropertyDouble("speed", (double) targetSpeed);
+                        }
+                        MPVLib.setPropertyString("loop-file", targetRepeat ? "inf" : "no");
+                        if (Cms.isHttp(extraAudio)) {
+                            MPVLib.command(new String[] {"audio-add", extraAudio, "select"});
+                        }
+                        for (int i = 0; i < resolvedSubs.size(); i++) {
+                            MPVLib.command(
+                                    new String[] {
+                                        "sub-add", resolvedSubs.get(i), i == 0 ? "select" : "auto"
+                                    });
+                        }
+                    } catch (Exception error) {
+                        AppLog.w("MpvPlayer", "post-load setup failed", error);
+                    }
+                });
+        if (wantPlay) queuePauseProperty(false);
         if (preparedListener != null) {
             preparedListener.onPrepared(MpvPlayer.this);
         }
@@ -1279,34 +1303,74 @@ public final class MpvPlayer extends MoviePlayer {
                     firstFrameMs = -1L;
                     prepareStarted = SystemClock.elapsedRealtime();
 
-                    String userAgent = defaultUserAgent(context);
-                    String referer = "";
-                    MPVLib.setPropertyString("http-header-fields", "");
+                    final String finalUserAgent;
+                    final String finalReferer;
+                    final List<String> extraHeaderFields = new ArrayList<>();
+                    String ua = defaultUserAgent(context);
+                    String ref = "";
                     for (Map.Entry<String, String> entry : headers.entrySet()) {
                         String key = entry.getKey();
                         String value = entry.getValue();
                         if (key == null || value == null || value.isEmpty()) continue;
                         if (key.equalsIgnoreCase("User-Agent")) {
-                            userAgent = value;
+                            ua = value;
                         } else if (key.equalsIgnoreCase("Referer")) {
-                            referer = value;
+                            ref = value;
                         } else if (!key.equalsIgnoreCase("Host")) {
-                            MPVLib.command(
-                                    new String[] {
-                                        "change-list",
-                                        "http-header-fields",
-                                        "append",
-                                        key + ": " + value
-                                    });
+                            extraHeaderFields.add(key + ": " + value);
                         }
                     }
-                    MPVLib.setPropertyString("user-agent", userAgent);
-                    if (!referer.isEmpty()) {
-                        MPVLib.setPropertyString("referrer", referer);
-                    }
-                    MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
-                    String targetPath = resolveMpvTarget(mediaUri);
-                    MPVLib.command(new String[] {"loadfile", targetPath, "replace"});
+                    finalUserAgent = ua;
+                    finalReferer = ref;
+                    final String targetPath = resolveMpvTarget(mediaUri);
+                    final boolean liveStream = options.optBoolean("live", false);
+                    final String targetHwdec =
+                            liveStream
+                                            && configuredHwdec != null
+                                            && configuredHwdec.startsWith("mediacodec")
+                                            && !"no".equalsIgnoreCase(configuredHwdec)
+                                    ? "mediacodec-copy"
+                                    : configuredHwdec;
+                    LIFECYCLE.enqueueCommand(
+                            lifecycleGen,
+                            MPV_DESTROY_POOL,
+                            () -> {
+                                if (released || !initialized) return;
+                                try {
+                                    if (targetHwdec != null && !targetHwdec.isEmpty()) {
+                                        MPVLib.setPropertyString("hwdec", targetHwdec);
+                                    }
+                                    if (liveStream) {
+                                        MPVLib.setPropertyString("deinterlace", "auto");
+                                    }
+                                    MPVLib.setPropertyString("http-header-fields", "");
+                                    for (String field : extraHeaderFields) {
+                                        MPVLib.command(
+                                                new String[] {
+                                                    "change-list",
+                                                    "http-header-fields",
+                                                    "append",
+                                                    field
+                                                });
+                                    }
+                                    MPVLib.setPropertyString("user-agent", finalUserAgent);
+                                    if (!finalReferer.isEmpty()) {
+                                        MPVLib.setPropertyString("referrer", finalReferer);
+                                    }
+                                    MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
+                                    MPVLib.command(
+                                            new String[] {"loadfile", targetPath, "replace"});
+                                } catch (RuntimeException error) {
+                                    AppLog.w("MpvPlayer", "prepareAsync loadfile failed", error);
+                                    main.post(
+                                            () -> {
+                                                if (!released && errorListener != null) {
+                                                    lastError = "MPV_LOAD_FAILED";
+                                                    errorListener.onError(MpvPlayer.this, -1, 0);
+                                                }
+                                            });
+                                }
+                            });
                     return null;
                 });
     }
@@ -1509,13 +1573,17 @@ public final class MpvPlayer extends MoviePlayer {
     }
 
     public void applyLoudnessBoost(int boostDb) {
-        onMain(
+        final int targetVolume = Math.min(200, 100 + Math.max(0, Math.min(15, boostDb)) * 6);
+        LIFECYCLE.enqueueCommand(
+                lifecycleGen,
+                MPV_DESTROY_POOL,
                 () -> {
                     if (!released && initialized) {
-                        int clamped = Math.max(0, Math.min(15, boostDb));
-                        MPVLib.setPropertyInt("volume", Math.min(200, 100 + clamped * 6));
+                        try {
+                            MPVLib.setPropertyInt("volume", targetVolume);
+                        } catch (Throwable ignored) {
+                        }
                     }
-                    return null;
                 });
     }
 
@@ -1653,7 +1721,23 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     checkState();
                     if (subtitle != null) {
-                        MPVLib.command(new String[] {"sub-add", subtitle.toString(), "select"});
+                        final String resolvedSub = resolveMpvTarget(subtitle);
+                        if (!resolvedSub.isEmpty()) {
+                            LIFECYCLE.enqueueCommand(
+                                    lifecycleGen,
+                                    MPV_DESTROY_POOL,
+                                    () -> {
+                                        if (!released && initialized) {
+                                            try {
+                                                MPVLib.command(
+                                                        new String[] {
+                                                            "sub-add", resolvedSub, "select"
+                                                        });
+                                            } catch (Throwable ignored) {
+                                            }
+                                        }
+                                    });
+                        }
                     }
                     return null;
                 });
@@ -1665,7 +1749,18 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     checkState();
                     speed = Math.max(0.25f, Math.min(4.0f, value));
-                    MPVLib.setPropertyDouble("speed", (double) speed);
+                    final double targetSpeed = speed;
+                    LIFECYCLE.enqueueCommand(
+                            lifecycleGen,
+                            MPV_DESTROY_POOL,
+                            () -> {
+                                if (!released && initialized) {
+                                    try {
+                                        MPVLib.setPropertyDouble("speed", targetSpeed);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
                     return null;
                 });
     }
@@ -1681,7 +1776,18 @@ public final class MpvPlayer extends MoviePlayer {
                 () -> {
                     checkState();
                     repeatOne = repeat;
-                    MPVLib.setPropertyString("loop-file", repeat ? "inf" : "no");
+                    final String loopVal = repeat ? "inf" : "no";
+                    LIFECYCLE.enqueueCommand(
+                            lifecycleGen,
+                            MPV_DESTROY_POOL,
+                            () -> {
+                                if (!released && initialized) {
+                                    try {
+                                        MPVLib.setPropertyString("loop-file", loopVal);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                            });
                     return null;
                 });
     }

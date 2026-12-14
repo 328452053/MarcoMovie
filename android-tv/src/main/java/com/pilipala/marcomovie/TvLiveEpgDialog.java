@@ -44,6 +44,7 @@ final class TvLiveEpgDialog {
     private int pendingFocus = RecyclerView.NO_POSITION;
     private long now;
     private String emptyMessage = "";
+    private final java.util.Set<Integer> diypFetchedDays = new java.util.HashSet<>();
 
     private TvLiveEpgDialog(
             MainActivity a, LiveSession session, LiveCatalog.Channel channel, boolean inPlayer) {
@@ -63,9 +64,19 @@ final class TvLiveEpgDialog {
 
         LinearLayout header = a.row();
         header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = text(channel.name + " · 节目单", TvLiveStyle.T_H1, TvLiveStyle.TEXT);
+        ChannelVm.TitleSpec channelSpec = ChannelVm.parseTitleSpec(channel.name);
+        TextView title = text(channelSpec.title + " · 节目单", TvLiveStyle.T_H1, TvLiveStyle.TEXT);
         title.setTypeface(null, Typeface.BOLD);
         header.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (!channelSpec.badge.isEmpty()) {
+            TextView specTag = text(channelSpec.badge, TvLiveStyle.T_CAP, TvLiveStyle.CATCHUP);
+            specTag.setTypeface(null, Typeface.BOLD);
+            specTag.setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(2));
+            specTag.setBackground(TvLiveStyle.badge(a, TvLiveStyle.ROW_SELECTED));
+            LinearLayout.LayoutParams specParams = new LinearLayout.LayoutParams(-2, -2);
+            specParams.leftMargin = a.dp(10);
+            header.addView(specTag, specParams);
+        }
         if (catchup) {
             TextView capability =
                     text("支持回看 " + catchupDays + " 天", TvLiveStyle.T_SUB, TvLiveStyle.CATCHUP);
@@ -199,12 +210,13 @@ final class TvLiveEpgDialog {
             return;
         TvLiveEpgDialog dialog = new TvLiveEpgDialog(a, session, channel, inPlayer);
         dialog.modal.setBackAction(onBack);
+        boolean perChannel = !LiveController.perChannelEpgTemplate(a, session).isEmpty();
         boolean loading =
-                session.epgGuide == null
+                (session.epgGuide == null || perChannel)
                         && !LiveEpgService.firstEpgUrl(
                                         session.catalog, a.prefs.getString(Prefs.LIVE_EPG_URL, ""))
                                 .isEmpty();
-        dialog.bind(session.epgGuide, loading, session.epgLoadFailed, false);
+        dialog.bind(session.epgGuide, loading && !perChannel, session.epgLoadFailed, false);
         dialog.modal.present(
                 dialog.panel,
                 Math.max(1, Math.min(a.dp(480), a.windowWidth() - a.dp(64))),
@@ -248,6 +260,14 @@ final class TvLiveEpgDialog {
     }
 
     private void requestGuide(boolean force) {
+        if (!LiveController.perChannelEpgTemplate(a, session).isEmpty()) {
+            if (force) {
+                diypFetchedDays.clear();
+                tabs[day].requestFocus();
+            }
+            fetchPerChannelDay(day, force || rows.isEmpty());
+            return;
+        }
         if (force) {
             tabs[day].requestFocus();
             bind(session.epgGuide, true, false, false);
@@ -268,14 +288,42 @@ final class TvLiveEpgDialog {
                 });
     }
 
+    private long dayMidnightMs(int targetDay) {
+        Calendar midnight = Calendar.getInstance();
+        midnight.setTimeInMillis(System.currentTimeMillis());
+        midnight.set(Calendar.HOUR_OF_DAY, 0);
+        midnight.set(Calendar.MINUTE, 0);
+        midnight.set(Calendar.SECOND, 0);
+        midnight.set(Calendar.MILLISECOND, 0);
+        midnight.add(Calendar.DAY_OF_YEAR, targetDay - today);
+        return midnight.getTimeInMillis();
+    }
+
+    private void fetchPerChannelDay(int targetDay, boolean showLoading) {
+        if (!diypFetchedDays.add(targetDay) && !showLoading) return;
+        if (showLoading) bind(session.epgGuide, true, false, false);
+        long midnightMs = dayMidnightMs(targetDay);
+        LiveController.ensureChannelEpgAsync(
+                a,
+                session,
+                channel,
+                midnightMs,
+                () -> {
+                    if (modal.isShowing() && a.liveSession == session) {
+                        bind(session.epgGuide, false, false, tabs[day].hasFocus());
+                    }
+                });
+    }
+
     private void bind(
             LiveEpgService.Guide guide, boolean loading, boolean failed, boolean moveFocus) {
         warning.setVisibility(guide != null && guide.truncated() ? View.VISIBLE : View.GONE);
+        long nowTs = System.currentTimeMillis();
         programmes =
                 guide == null
                         ? Collections.emptyList()
                         : guide.programsFor(
-                                channel.id, channel.options.get("tvg-name"), channel.name);
+                                channel.id, channel.options.get("tvg-name"), channel.name, nowTs);
         String inline = channel.options.get("epg");
         retry.setVisibility(failed ? View.VISIBLE : View.GONE);
         emptyMessage =
@@ -330,6 +378,12 @@ final class TvLiveEpgDialog {
             View fallback =
                     rows.isEmpty() && retry.getVisibility() == View.VISIBLE ? retry : tabs[day];
             fallback.requestFocus();
+        }
+        if (rows.isEmpty()
+                && modal.isShowing()
+                && !LiveController.perChannelEpgTemplate(a, session).isEmpty()
+                && !diypFetchedDays.contains(day)) {
+            fetchPerChannelDay(day, true);
         }
     }
 

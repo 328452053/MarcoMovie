@@ -103,6 +103,55 @@ public final class CspEngine implements SourceEngine {
             }
             return base.checkPermission(permission, pid, uid);
         }
+
+        @Override
+        public void startActivity(android.content.Intent intent) {
+            startActivity(intent, null);
+        }
+
+        @Override
+        public void startActivity(android.content.Intent intent, android.os.Bundle options) {
+            if (intent == null) return;
+            android.app.Activity current = MainActivity.activeActivity;
+            if (current != null && !current.isFinishing() && !current.isDestroyed()) {
+                try {
+                    current.startActivity(intent, options);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+            try {
+                android.content.Intent copy = new android.content.Intent(intent);
+                copy.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                base.startActivity(copy, options);
+            } catch (android.content.ActivityNotFoundException | SecurityException e) {
+                AppLog.w("CspEngine", "Blocked unresolvable plugin startActivity: " + intent, e);
+                android.content.Intent fallback = new android.content.Intent(intent);
+                fallback.setPackage(null);
+                fallback.setComponent(null);
+                fallback.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    if (fallback.getData() != null
+                            && fallback.resolveActivity(base.getPackageManager()) != null) {
+                        base.startActivity(fallback, options);
+                        return;
+                    }
+                } catch (Throwable ignored) {
+                }
+                new Handler(Looper.getMainLooper())
+                        .post(
+                                () -> {
+                                    try {
+                                        Toast.makeText(
+                                                        base,
+                                                        "未安装插件请求的外部应用，请在配置中心扫码或手动配置",
+                                                        Toast.LENGTH_SHORT)
+                                                .show();
+                                    } catch (Throwable ignored) {
+                                    }
+                                });
+            }
+        }
     }
 
     static Application wrapPluginApplication(Application app) {
@@ -245,7 +294,7 @@ public final class CspEngine implements SourceEngine {
                         loader.loadClass(className).getDeclaredConstructor().newInstance();
                 if (!(candidate instanceof Spider)) throw new IOException("插件父接口与当前宿主不兼容");
                 spider = (Spider) candidate;
-                spider.siteKey = site.key == null ? "" : site.key;
+                spider.siteKey = rawSpiderSiteKey(site.key);
                 synchronized (pluginLock) {
                     try {
                         spider.initApi(new com.github.catvod.crawler.SpiderApi());
@@ -260,19 +309,23 @@ public final class CspEngine implements SourceEngine {
                             usingRequestedJar
                                     && "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd"
                                             .equals(pluginSha256);
-                    // This Pan implementation fetches each provider field as a URL during init.
-                    if (verifiedPanAccountStore) {
+                    // Pan subclasses fetch each provider field as a URL during init. Only supply
+                    // panFileExt when the user has already approved credentials for this site.
+                    if (usingRequestedJar) {
+                        boolean isPanSubclass = false;
                         for (Class<?> parent = candidate.getClass();
                                 parent != null;
                                 parent = parent.getSuperclass()) {
                             if ("com.github.catvod.spider.Pan".equals(parent.getName())) {
-                                ext =
-                                        NetdiskCookieSync.panFileExt(
-                                                app,
-                                                site.ext,
-                                                NetdiskCookieSync.approvedCredentials(
-                                                        app, config, site));
+                                isPanSubclass = true;
                                 break;
+                            }
+                        }
+                        if (isPanSubclass) {
+                            Map<String, String> approvedCreds =
+                                    NetdiskCookieSync.approvedCredentials(app, config, site);
+                            if (verifiedPanAccountStore || !approvedCreds.isEmpty()) {
+                                ext = NetdiskCookieSync.panFileExt(app, ext, approvedCreds);
                             }
                         }
                     }
@@ -330,9 +383,26 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    static String rawSpiderSiteKey(String key) {
+        if (key == null) return "";
+        String trimmed = key.trim();
+        int sep = trimmed.lastIndexOf("::");
+        if (sep > 0 && sep + 10 == trimmed.length()) {
+            String suffix = trimmed.substring(sep + 2);
+            if (suffix.matches("[0-9a-fA-F]{8}")) {
+                return trimmed.substring(0, sep);
+            }
+        }
+        return trimmed;
+    }
+
     static DexClassLoader loader(Application app, File artifact, String sha) throws Exception {
+        app = wrapPluginApplication(app);
+        DexClassLoader fast = LOADERS.get(sha);
+        if (fast != null) {
+            return fast;
+        }
         synchronized (LOADER_LOCK) {
-            app = wrapPluginApplication(app);
             DexClassLoader existing = LOADERS.get(sha);
             if (existing != null) {
                 collectPluginLoaders(existing, null);
@@ -756,11 +826,20 @@ public final class CspEngine implements SourceEngine {
                         && params[0].isAssignableFrom(android.app.Activity.class)
                         && m.getName().toLowerCase(Locale.ROOT).contains("activity")) {
                     m.setAccessible(true);
-                    if (Modifier.isStatic(m.getModifiers())) {
-                        m.invoke(null, activity);
-                    } else if (instance != null) {
-                        m.invoke(instance, activity);
-                    }
+                    final Method targetMethod = m;
+                    final Object targetInstance =
+                            Modifier.isStatic(m.getModifiers()) ? null : instance;
+                    if (!Modifier.isStatic(m.getModifiers()) && targetInstance == null) continue;
+                    Runnable invoke =
+                            () -> {
+                                try {
+                                    if (!activity.isFinishing() && !activity.isDestroyed()) {
+                                        targetMethod.invoke(targetInstance, activity);
+                                    }
+                                } catch (Throwable ignored) {
+                                }
+                            };
+                    new Handler(Looper.getMainLooper()).post(invoke);
                 }
             } catch (Throwable ignored) {
             }
@@ -1212,11 +1291,15 @@ public final class CspEngine implements SourceEngine {
     private String call(String operation, Call c, boolean cmsObject) throws Exception {
         synchronized (pluginLock) {
             try {
-                syncAllPluginActivities(MainActivity.activeActivity);
+                if ("player".equals(operation) || "detail".equals(operation) || "action".equals(operation)) {
+                    syncAllPluginActivities(MainActivity.activeActivity);
+                }
                 String result = c.run();
                 if (result == null || result.trim().isEmpty()) throw new IOException("插件返回空结果");
                 if (cmsObject) new JSONObject(result);
-                diagnostic(operation + "_ok", site.api, null);
+                if ("player".equals(operation) || "action".equals(operation)) {
+                    diagnostic(operation + "_ok", site.api, null);
+                }
                 return result;
             } catch (Throwable t) {
                 Throwable error = unwrap(t);
@@ -1340,6 +1423,7 @@ public final class CspEngine implements SourceEngine {
                 () -> {
                     Throwable lastError = null;
                     String raw = null;
+                    boolean quick = site != null && site.quickSearch;
                     if (page <= 1) {
                         boolean signatureUnsupported = false;
                         try {
@@ -1360,7 +1444,7 @@ public final class CspEngine implements SourceEngine {
                                                 .getDeclaringClass()
                                         == Spider.class) throw new IOException("插件未提供搜索接口");
                                 signatureUnsupported = true;
-                            } else raw = spider.searchContent(keyword, false);
+                            } else raw = spider.searchContent(keyword, quick);
                         } catch (NoSuchMethodError
                                 | UnsupportedOperationException
                                 | AbstractMethodError unsupported) {
@@ -1368,15 +1452,22 @@ public final class CspEngine implements SourceEngine {
                             lastError = unwrap(unsupported);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
+                            if (lastError instanceof InterruptedIOException
+                                    || lastError instanceof InterruptedException
+                                    || Thread.currentThread().isInterrupted()) {
+                                if (lastError instanceof Exception) throw (Exception) lastError;
+                                throw new InterruptedIOException("搜索已取消");
+                            }
                             if (lastError instanceof NoSuchMethodException
                                     || lastError instanceof UnsupportedOperationException) {
                                 signatureUnsupported = true;
                             }
                         }
-                        if ((signatureUnsupported || raw == null) && lastError == null
-                                || signatureUnsupported) {
+                        if (((signatureUnsupported || raw == null) && lastError == null
+                                        || signatureUnsupported)
+                                && !Thread.currentThread().isInterrupted()) {
                             try {
-                                String alt = spider.searchContent(keyword, false, "1");
+                                String alt = spider.searchContent(keyword, quick, "1");
                                 if (alt != null && !alt.trim().isEmpty()) {
                                     raw = alt;
                                     lastError = null;
@@ -1387,7 +1478,7 @@ public final class CspEngine implements SourceEngine {
                         }
                     } else {
                         try {
-                            raw = spider.searchContent(keyword, false, "" + page);
+                            raw = spider.searchContent(keyword, quick, "" + page);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
                         }
@@ -1414,8 +1505,25 @@ public final class CspEngine implements SourceEngine {
                         activeProxyLoader = (DexClassLoader) spiderLoader;
                     }
                     initPluginProxy(spiderLoader);
-                    return resolveSpiderPlayer(spider, flag, id);
+                    DanmuOwnership.RequestContext ownerCtx = DanmuOwnership.GLOBAL.activeContext();
+                    DanmuOwnership.GLOBAL.beginActiveResolveCall(ownerCtx);
+                    try {
+                        return resolveSpiderPlayer(spider, flag, id);
+                    } finally {
+                        DanmuOwnership.GLOBAL.endActiveResolveCall(ownerCtx);
+                    }
                 });
+    }
+
+    private static boolean isWrongThreadUiError(Throwable err) {
+        if (err == null) return false;
+        String cls = err.getClass().getName();
+        if (cls.contains("CalledFromWrongThreadException")) return true;
+        String msg = err.getMessage();
+        return msg != null
+                && (msg.contains("Only the original thread that created a view hierarchy")
+                        || msg.contains("Can't toast on a thread that has not called Looper.prepare")
+                        || msg.contains("Looper.prepare()"));
     }
 
     static String resolveSpiderPlayer(Spider spider, String flag, String id) throws Exception {
@@ -1427,8 +1535,18 @@ public final class CspEngine implements SourceEngine {
                 if (raw != null && !raw.trim().isEmpty()) break;
             } catch (Throwable t) {
                 lastError = unwrap(t);
+                if (lastError instanceof InterruptedIOException
+                        || lastError instanceof InterruptedException
+                        || Thread.currentThread().isInterrupted()) {
+                    if (lastError instanceof Exception) throw (Exception) lastError;
+                    throw new InterruptedIOException("解析已取消");
+                }
                 if (PlaybackFailure.requiresNetdiskLogin(lastError.getMessage())) {
                     return loginRequiredPlayerResult();
+                }
+                if (isWrongThreadUiError(lastError)) {
+                    AppLog.w("CspEngine", "Spider touched UI on worker thread during playerContent", lastError);
+                    break;
                 }
                 if (attempt == 0) {
                     try {

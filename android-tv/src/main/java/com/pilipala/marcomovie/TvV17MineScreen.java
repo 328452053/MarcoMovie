@@ -50,7 +50,7 @@ final class TvV17MineScreen {
             a.body.setPadding(a.dp(48), a.dp(22), a.dp(48), a.dp(40));
         }
 
-        List<WatchHistory.Entry> history = a.watchHistory();
+        List<WatchHistory.Entry> history = a.displayWatchHistory();
         boolean historyCorrupted =
                 WatchHistory.isCorrupted()
                         || a.prefs.getBoolean(WatchHistory.CORRUPTED_PREF, false);

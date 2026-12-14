@@ -540,6 +540,20 @@ public class MoviePlayer {
 
     private CueListener cueListener;
 
+    protected volatile boolean lastStuckPlayer;
+
+    public boolean isLastErrorStuckPlayer() {
+        return lastStuckPlayer;
+    }
+
+    static boolean isStuckPlayerCause(Throwable error) {
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            String name = cause.getClass().getSimpleName();
+            if ("StuckPlayerException".equals(name)) return true;
+        }
+        return false;
+    }
+
     public static MoviePlayer createIjk(Context context) {
         return new MoviePlayer(context, true, -1, true);
     }
@@ -654,6 +668,10 @@ public class MoviePlayer {
                                     .setVideoChangeFrameRateStrategy(
                                             C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
                                     .setLoadControl(loadControl)
+                                    .setStuckBufferingDetectionTimeoutMs(600_000)
+                                    .setStuckPlayingDetectionTimeoutMs(30_000)
+                                    .setStuckPlayingNotEndingTimeoutMs(120_000)
+                                    .setStuckSuppressedDetectionTimeoutMs(600_000)
                                     .setLooper(Looper.getMainLooper())
                                     .build();
                     androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters.Builder
@@ -965,6 +983,9 @@ public class MoviePlayer {
                                                     : C.TRACK_TYPE_UNKNOWN;
                                     lastHttpStatus = 0;
                                     lastTlsError = PlaybackFailure.isTlsError(error);
+                                    lastStuckPlayer =
+                                            error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT
+                                                    || isStuckPlayerCause(error);
                                     for (Throwable cause = error;
                                             cause != null;
                                             cause = cause.getCause())
@@ -1555,11 +1576,13 @@ public class MoviePlayer {
                             context, new ChunkedProxyDataSource.Factory(http, startupState));
             mediaMime = resolvedMime;
             explicitMediaMime = probed;
+            boolean liveStream = options.optBoolean("live", false);
             androidx.media3.extractor.DefaultExtractorsFactory extractors =
                     new androidx.media3.extractor.DefaultExtractorsFactory()
                             .setConstantBitrateSeekingEnabled(true)
-                            .setTsExtractorTimestampSearchBytes((ijkMode ? 3600 : 1500) * 188);
-            if (ijkMode) {
+                            .setTsExtractorTimestampSearchBytes(
+                                    (ijkMode || liveStream ? 3600 : 1500) * 188);
+            if (ijkMode || liveStream) {
                 extractors.setTsExtractorFlags(
                         androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                         .FLAG_ALLOW_NON_IDR_KEYFRAMES
@@ -1573,7 +1596,7 @@ public class MoviePlayer {
             androidx.media3.extractor.ExtractorsFactory containers =
                     wrapDisguisedMp3Extractors(extractors);
             ResilientLoadErrorPolicy loadErrors =
-                    new ResilientLoadErrorPolicy(options.optBoolean("live", false), startupState);
+                    new ResilientLoadErrorPolicy(liveStream, startupState);
             mediaSourceFactory =
                     new DefaultMediaSourceFactory(data, containers)
                             .setLoadErrorHandlingPolicy(loadErrors);
@@ -1586,13 +1609,25 @@ public class MoviePlayer {
                             : null;
             subtitleDataSourceFactory = data;
             boolean forceHighest =
-                    options.optBoolean("live", false)
-                            && options.optBoolean("livePreferHighQuality", true);
-            exo.setTrackSelectionParameters(
+                    liveStream && options.optBoolean("livePreferHighQuality", true);
+            androidx.media3.common.TrackSelectionParameters.Builder paramBuilder =
                     exo.getTrackSelectionParameters()
                             .buildUpon()
-                            .setForceHighestSupportedBitrate(forceHighest)
-                            .build());
+                            .setForceHighestSupportedBitrate(forceHighest);
+            if (liveStream) {
+                // Tunneling on interlaced 1080i IPTV broadcasts causes white mosaic artifacts on
+                // many Amlogic/Rockchip/MediaTek TV SoCs; keep tunneling off for live TV.
+                if (paramBuilder
+                        instanceof
+                        androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters
+                                .Builder) {
+                    ((androidx.media3.exoplayer.trackselection.DefaultTrackSelector.Parameters
+                                            .Builder)
+                                    paramBuilder)
+                            .setTunnelingEnabled(false);
+                }
+            }
+            exo.setTrackSelectionParameters(paramBuilder.build());
             exo.setMediaSource(playbackSource(address));
             exo.prepare();
         } catch (Exception error) {

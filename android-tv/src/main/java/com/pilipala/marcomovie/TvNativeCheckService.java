@@ -26,11 +26,20 @@ import org.json.JSONObject;
 /** Keeps native search outside the TV UI process. Health checks remain serial. */
 public final class TvNativeCheckService extends Service {
     static final int SEARCH = 1, STARTED = 2, RESULT = 3, SEARCH_PAGE = 4, CANCEL_PAGE = 5;
+    private static final int MAX_WARM_ENGINES = 20;
     private final ExecutorService engine = Executors.newSingleThreadExecutor();
-    private final ThreadPoolExecutor pageWorkers =
-            new ThreadPoolExecutor(2, 2, 0L, TimeUnit.MILLISECONDS, new ArrayBlockingQueue<>(16));
+    private final ThreadPoolExecutor pageWorkers = createPageWorkers();
     private final ConcurrentHashMap<IBinder, FutureTask<Void>> pages = new ConcurrentHashMap<>();
+    private final java.util.LinkedHashMap<String, SourceEngine> warmEngines =
+            new java.util.LinkedHashMap<String, SourceEngine>(24, 0.75f, true);
     private LocalProxy proxy;
+
+    private static ThreadPoolExecutor createPageWorkers() {
+        ThreadPoolExecutor pool =
+                new ThreadPoolExecutor(6, 6, 30L, TimeUnit.SECONDS, new ArrayBlockingQueue<>(48));
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
     private final Messenger inbox =
             new Messenger(
                     new Handler(
@@ -83,6 +92,8 @@ public final class TvNativeCheckService extends Service {
         b.putString("name", site.name);
         b.putString("playUrl", site.playUrl);
         b.putBoolean("requiresParser", site.requiresParser);
+        b.putBoolean("quickSearch", site.quickSearch);
+        b.putInt("timeoutSec", site.timeoutSec);
         Bundle headers = new Bundle();
         for (String name : site.headers.keySet()) headers.putString(name, site.headers.get(name));
         b.putBundle("headers", headers);
@@ -106,6 +117,8 @@ public final class TvNativeCheckService extends Service {
         s.name = b.getString("name");
         s.playUrl = b.getString("playUrl");
         s.requiresParser = b.getBoolean("requiresParser");
+        s.quickSearch = b.getBoolean("quickSearch", false);
+        s.timeoutSec = b.getInt("timeoutSec", 0);
         Bundle headers = b.getBundle("headers");
         if (headers != null)
             for (String name : headers.keySet()) s.headers.put(name, headers.getString(name));
@@ -146,6 +159,76 @@ public final class TvNativeCheckService extends Service {
                 : new CspEngine(getApplication(), cfg, site);
     }
 
+    private static String warmEngineKey(Cms.Site site, Bundle data) {
+        String ext = data.getString("ext");
+        int extHash = ext == null ? 0 : ext.hashCode();
+        int extLen = ext == null ? 0 : ext.length();
+        return (data.getString("origin") == null ? "" : data.getString("origin"))
+                + "|"
+                + (data.getString("spider") == null ? "" : data.getString("spider"))
+                + "|"
+                + (site.key == null ? "" : site.key)
+                + "|"
+                + (site.api == null ? "" : site.api)
+                + "|"
+                + (site.jar == null ? "" : site.jar)
+                + "|"
+                + extLen
+                + ":"
+                + extHash;
+    }
+
+    private SourceEngine openWarm(Cms.Site site, Bundle data) throws Exception {
+        String cacheKey = warmEngineKey(site, data);
+        synchronized (warmEngines) {
+            SourceEngine cached = warmEngines.get(cacheKey);
+            if (cached != null) return cached;
+        }
+        SourceEngine created = open(site, data);
+        SourceEngine evicted = null;
+        synchronized (warmEngines) {
+            SourceEngine race = warmEngines.get(cacheKey);
+            if (race != null) {
+                evicted = created;
+                created = race;
+            } else {
+                warmEngines.put(cacheKey, created);
+                if (warmEngines.size() > MAX_WARM_ENGINES) {
+                    java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                            warmEngines.entrySet().iterator();
+                    if (it.hasNext()) {
+                        evicted = it.next().getValue();
+                        it.remove();
+                    }
+                }
+            }
+        }
+        if (evicted != null) {
+            try {
+                evicted.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        return created;
+    }
+
+    private void evictWarmEngine(String cacheKey, SourceEngine target) {
+        if (cacheKey == null || target == null) return;
+        boolean removed = false;
+        synchronized (warmEngines) {
+            if (warmEngines.get(cacheKey) == target) {
+                warmEngines.remove(cacheKey);
+                removed = true;
+            }
+        }
+        if (removed) {
+            try {
+                target.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void enqueuePage(IBinder owner, Bundle data) {
         ParcelFileDescriptor write = data.getParcelable("output");
         if (write == null) return;
@@ -161,19 +244,32 @@ public final class TvNativeCheckService extends Service {
                                     "MarcoSearchIPC", android.util.Log.DEBUG))
                                 android.util.Log.d(
                                         "MarcoSearchIPC", "page started in source_check");
-                            SourceEngine source = open(site, data);
+                            String cacheKey = warmEngineKey(site, data);
+                            SourceEngine source = openWarm(site, data);
                             try (ParcelFileDescriptor.AutoCloseOutputStream stream =
                                     new ParcelFileDescriptor.AutoCloseOutputStream(write)) {
                                 if (!TvNativeSearchPage.canRun(
                                         until, android.os.SystemClock.elapsedRealtime()))
                                     return null;
+                                long remainingMs =
+                                        until - android.os.SystemClock.elapsedRealtime();
+                                RequestScope scope = new RequestScope();
                                 String raw =
-                                        source.search(data.getString("term"), data.getInt("page"));
+                                        scope.call(
+                                                () -> {
+                                                    RequestScope.configureSearchBudget(
+                                                            Math.max(1500L, remainingMs), true);
+                                                    return source.search(
+                                                            data.getString("term"),
+                                                            data.getInt("page"));
+                                                });
                                 if (TvNativeSearchPage.canRun(
                                         until, android.os.SystemClock.elapsedRealtime()))
                                     TvNativeSearchPage.write(raw, stream);
-                            } finally {
-                                source.close();
+                            } catch (Throwable err) {
+                                evictWarmEngine(cacheKey, source);
+                                if (err instanceof Exception) throw (Exception) err;
+                                throw new IOException(err);
                             }
                             return null;
                         }) {
@@ -235,6 +331,15 @@ public final class TvNativeCheckService extends Service {
     @Override
     public void onDestroy() {
         for (FutureTask<Void> task : pages.values()) task.cancel(true);
+        synchronized (warmEngines) {
+            for (SourceEngine s : warmEngines.values()) {
+                try {
+                    s.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            warmEngines.clear();
+        }
         pageWorkers.shutdownNow();
         engine.shutdownNow();
         // A native plugin can ignore interruption. No other component lives in this private

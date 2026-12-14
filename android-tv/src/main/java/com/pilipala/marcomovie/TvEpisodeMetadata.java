@@ -33,7 +33,14 @@ final class TvEpisodeMetadata {
                     "(?i)(?<![a-z0-9])S0+E0*([1-9][0-9]{0,3})(?![0-9a-z]|[-~至]\\s*(?:E)?[0-9])");
     private static final Pattern EPISODE_MARKER =
             Pattern.compile(
-                    "(?i)(?:S[0-9]+E[0-9]+|(?:^|[^a-z0-9])EP?\\s*0*[1-9][0-9]*|第\\s*[一二两三四五六七八九十百零〇0-9]+\\s*[集话話]|^\\s*0*[1-9][0-9]{0,2}\\s*$)");
+                    "(?i)(?:S[0-9]+E[0-9]+|(?:^|[^a-z0-9])EP?\\s*0*[1-9][0-9]*|第\\s*[一二两三四五六七八九十百零〇0-9]+\\s*[集话話]|(?:^|[^0-9])0*[1-9][0-9]{0,2}\\s*[集话話]|(?:^|[\\s_\\[【(-])0*[1-9][0-9]{0,2}(?:[\\]】)]|\\.(?:mp4|mkv|m4v|ts|avi|flv|webm))?$)");
+    private static final Pattern PUBLIC_WEB_STILL =
+            Pattern.compile(
+                    "https?://(?:image|media)\\.themoviedb\\.org/t/p/[^\"'\\s<>]+(/[A-Za-z0-9_-]+\\.(?i:jpe?g|png|webp))");
+    private static final Pattern PUBLIC_WEB_EP_HREF =
+            Pattern.compile("/tv/([1-9][0-9]{0,9})/season/([0-9]{1,3})/episode/([1-9][0-9]{0,3})(?:[/?#\"']|$)");
+    private static final Pattern PUBLIC_WEB_TV_PATH =
+            Pattern.compile("/tv/([1-9][0-9]{0,9})(?:-[^/?#]+)?(?:\\?[^#]*)?");
     private static final Pattern COMBINED =
             Pattern.compile("(?i)(?:E|第)\\s*[0-9]+\\s*(?:[-~～至/、+]\\s*(?:E|第)?|E)\\s*[0-9]+");
     private static final Pattern EMBY_ITEM = Pattern.compile("/Videos/([A-Za-z0-9_-]+)/stream$");
@@ -223,6 +230,26 @@ final class TvEpisodeMetadata {
             int[] identity = episodeNumbers(ep, scraped);
             if (identity == null) return source;
             List<String> names = lookupNames(video);
+            SeriesScrapeStore.OverrideRecord scrapeOverride =
+                    SeriesScrapeStore.load(a, site.key, video.id, video.title, video.year);
+            if (scrapeOverride != null) {
+                if (scrapeOverride.matchedTitle != null
+                        && !scrapeOverride.matchedTitle.trim().isEmpty()) {
+                    String ovTitle = scrapeOverride.matchedTitle.trim();
+                    if (!names.contains(ovTitle)) {
+                        List<String> merged = new ArrayList<>(names.size() + 1);
+                        merged.add(ovTitle);
+                        merged.addAll(names);
+                        names = merged;
+                    }
+                }
+                if (scrapeOverride.officialEpisodeTitles != null) {
+                    String ovEpTitle = scrapeOverride.officialEpisodeTitles.get(identity[1]);
+                    if (ovEpTitle != null && !ovEpTitle.trim().isEmpty()) {
+                        source = source.fill(ovEpTitle.trim(), "", "");
+                    }
+                }
+            }
             if (names.isEmpty()
                     && video.tmdbSeriesId.isEmpty()
                     && video.tvmazeSeriesId.isEmpty()
@@ -258,6 +285,33 @@ final class TvEpisodeMetadata {
                     source = fromTmdb(a, source, video, identity, names, tmdbDisk);
                 } catch (java.io.IOException failure) {
                     failed = true;
+                }
+            }
+            if ((source.stillUrl.isEmpty() || source.title.isEmpty() || source.overview.isEmpty())
+                    && identity[0] != 0
+                    && externalAllowed(
+                            a.privateMode,
+                            a.switchingPrivacy,
+                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true),
+                            site)
+                    && !Thread.currentThread().isInterrupted()) {
+                try {
+                    source = fromTmdbPublicWeb(a, source, video, identity, names);
+                } catch (java.io.IOException failure) {
+                    failed = true;
+                }
+            }
+            if ((source.title.isEmpty() || source.overview.isEmpty())
+                    && identity[0] != 0
+                    && externalAllowed(
+                            a.privateMode,
+                            a.switchingPrivacy,
+                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true),
+                            site)
+                    && !Thread.currentThread().isInterrupted()) {
+                try {
+                    source = fromBangumi(source, video, identity, names);
+                } catch (java.io.IOException ignored) {
                 }
             }
             if ((source.stillUrl.isEmpty() || source.overview.isEmpty())
@@ -362,7 +416,6 @@ final class TvEpisodeMetadata {
                 || !enabled
                 || site == null
                 || site.api == null
-                || site.isNetdiskSite()
                 || "mydrive".equals(site.key)) return false;
         for (String header : site.headers.keySet())
             if (header.equalsIgnoreCase("Authorization")
@@ -409,8 +462,16 @@ final class TvEpisodeMetadata {
                     || name.matches("(?i).*\\.(?:mkv|mp4|strm|m3u8|avi)$")) continue;
             if (TvSeriesScraper.extractSeasonNumber(name) > 0)
                 name = TvTmdbArtworkClient.stripSeasonQualifier(name);
+            String cleaned = TvSeriesScraper.cleanWorkTitle(name);
             if (!names.contains(name)) names.add(name);
-            if (names.size() == 3) break;
+            if (cleaned != null
+                    && cleaned.length() >= 2
+                    && !cleaned.equals(name)
+                    && !names.contains(cleaned)
+                    && names.size() < 4) {
+                names.add(cleaned);
+            }
+            if (names.size() >= 4) break;
         }
         return names;
     }
@@ -437,18 +498,23 @@ final class TvEpisodeMetadata {
         String id = video.tmdbSeriesId == null ? "" : video.tmdbSeriesId;
         int seasonNumber = identity[0];
         if (id.isEmpty()) {
+            String videoYear = yearOf(video.year);
             for (String name : names) {
                 JSONObject hits =
                         tmdb(ctx, tmdbSearchPath(name, seasonNumber, video.year), "zh-CN");
-                id = exactSeries(hits, name, seasonNumber > 1 ? "" : video.year);
+                id = exactSeries(hits, name, seasonNumber > 1 ? "" : videoYear);
+                if (id.isEmpty() && !videoYear.isEmpty()) {
+                    JSONObject broad = tmdb(ctx, tmdbSearchPath(name, seasonNumber, ""), "zh-CN");
+                    id = exactSeries(broad, name, "");
+                }
                 if (!id.isEmpty()) break;
             }
         }
         if (!id.matches("[1-9][0-9]{0,9}")) return source;
         if (seasonNumber < 0) {
             JSONObject series = tmdb(ctx, "/tv/" + id, "zh-CN");
-            if (series.optInt("number_of_seasons", -1) != 1) return source;
-            seasonNumber = 1;
+            seasonNumber = resolveImplicitTmdbSeason(series, video.year, identity[1]);
+            if (seasonNumber < 0) return source;
         }
         String path = "/tv/" + id + "/season/" + seasonNumber;
         String images = TvTmdbArtworkClient.getImageBaseUrl(ctx);
@@ -457,7 +523,7 @@ final class TvEpisodeMetadata {
         if (zhRow == EMPTY) return source;
         if (disk != null) disk.save("tmdb", "zh-CN", id, seasonNumber, zhRow);
         TvEpisodeMetadata zh = source.withFallback(zhRow);
-        if (!zh.overview.isEmpty()) return zh;
+        if (!zh.overview.isEmpty() && !zh.stillUrl.isEmpty() && !zh.title.isEmpty()) return zh;
         try {
             TvEpisodeMetadata raw =
                     fromSeason(
@@ -471,6 +537,356 @@ final class TvEpisodeMetadata {
             return zh.withFallback(en);
         } catch (java.io.IOException unavailable) {
             return zh.failed();
+        }
+    }
+
+    static int resolveImplicitTmdbSeason(JSONObject series, String rawYear, int episodeNumber) {
+        if (series == null) return -1;
+        if (series.optInt("number_of_seasons", -1) == 1) return 1;
+        JSONArray seasons = series.optJSONArray("seasons");
+        String wantedYear = yearOf(rawYear);
+        if (seasons != null && seasons.length() > 0) {
+            if (!wantedYear.isEmpty()) {
+                int yearMatch = -1;
+                for (int i = 0; i < seasons.length(); i++) {
+                    JSONObject s = seasons.optJSONObject(i);
+                    if (s == null) continue;
+                    int sn = s.optInt("season_number", -1);
+                    if (sn <= 0) continue;
+                    if (text(s, "air_date").startsWith(wantedYear + "-")) {
+                        if (yearMatch > 0 && yearMatch != sn) {
+                            yearMatch = -1;
+                            break;
+                        }
+                        yearMatch = sn;
+                    }
+                }
+                if (yearMatch > 0) return yearMatch;
+            }
+            for (int i = 0; i < seasons.length(); i++) {
+                JSONObject s = seasons.optJSONObject(i);
+                if (s == null) continue;
+                if (s.optInt("season_number", -1) == 1) {
+                    int count = s.optInt("episode_count", 0);
+                    if (count <= 0 || episodeNumber <= count) return 1;
+                }
+            }
+        }
+        return series.optInt("number_of_seasons", 0) >= 1 ? 1 : -1;
+    }
+
+    private static TvEpisodeMetadata fromTmdbPublicWeb(
+            Context ctx,
+            TvEpisodeMetadata source,
+            Cms.Video video,
+            int[] identity,
+            List<String> names)
+            throws Exception {
+        String id = video.tmdbSeriesId == null ? "" : video.tmdbSeriesId;
+        int seasonNumber = identity[0] < 0 ? 1 : identity[0];
+        if (!id.matches("[1-9][0-9]{0,9}")) {
+            String wantedYear = yearOf(video.year);
+            for (String name : names) {
+                JSONObject search =
+                        cached(
+                                "tmdbweb/search/" + norm(name),
+                                () -> fetchTmdbPublicWebSearch(name));
+                if (search == null) throw new java.io.IOException("TMDB web search unavailable");
+                id = exactSeries(search, name, identity[0] > 1 ? "" : wantedYear);
+                if (id.isEmpty() && !wantedYear.isEmpty()) {
+                    id = exactSeries(search, name, "");
+                }
+                if (!id.isEmpty()) break;
+            }
+        }
+        if (!id.matches("[1-9][0-9]{0,9}")) return source;
+        final String seriesId = id;
+        final int targetSeason = seasonNumber;
+        String imageBase = TvTmdbArtworkClient.getImageBaseUrl(ctx);
+        JSONObject seasonDoc =
+                cached(
+                        "tmdbweb/season/" + seriesId + "/" + targetSeason,
+                        () -> fetchTmdbPublicWebSeason(seriesId, targetSeason));
+        if (seasonDoc == null) throw new java.io.IOException("TMDB web season unavailable");
+        TvEpisodeMetadata parsed =
+                fromSeason(EMPTY, seasonDoc, seriesId, targetSeason, identity[1], imageBase);
+        return source.withFallback(parsed);
+    }
+
+    private static JSONObject fetchTmdbPublicWebSearch(String query) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        okhttp3.HttpUrl url =
+                new okhttp3.HttpUrl.Builder()
+                        .scheme("https")
+                        .host("www.themoviedb.org")
+                        .addPathSegments("search/tv")
+                        .addQueryParameter("language", "zh-CN")
+                        .addQueryParameter("query", query)
+                        .build();
+        String html = fetchPublicWebHtml(url);
+        if (html == null) return null;
+        return parseTmdbPublicWebSearchHtml(html);
+    }
+
+    static JSONObject parseTmdbPublicWebSearchHtml(String html) throws Exception {
+        org.jsoup.nodes.Document doc = org.jsoup.Jsoup.parse(html);
+        org.jsoup.nodes.Element results = doc.getElementById("tv_results");
+        if (results == null) return null;
+        JSONArray items = new JSONArray();
+        for (org.jsoup.nodes.Element heading : results.select("a[data-media-type=tv] > h2")) {
+            org.jsoup.nodes.Element link = heading.parent();
+            Matcher m = PUBLIC_WEB_TV_PATH.matcher(link.attr("href"));
+            if (!m.matches()) continue;
+            org.jsoup.nodes.Element localizedSpan = heading.selectFirst("span");
+            String localized = localizedSpan == null ? heading.text() : localizedSpan.text();
+            org.jsoup.nodes.Element originalSpan = heading.selectFirst("span + span");
+            String original =
+                    originalSpan == null
+                            ? ""
+                            : originalSpan.text().replaceAll("^\\(|\\)$", "");
+            org.jsoup.nodes.Element dateEl = link.nextElementSibling();
+            String y = dateEl == null ? "" : yearOf(dateEl.text());
+            JSONObject row = new JSONObject();
+            row.put("id", Integer.parseInt(m.group(1)));
+            row.put("name", localized.trim());
+            if (!original.trim().isEmpty()) row.put("original_name", original.trim());
+            if (!y.isEmpty()) row.put("first_air_date", y + "-01-01");
+            items.put(row);
+        }
+        return new JSONObject().put("total_pages", 1).put("results", items);
+    }
+
+    private static JSONObject fetchTmdbPublicWebSeason(String seriesId, int seasonNumber)
+            throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        okhttp3.HttpUrl url =
+                new okhttp3.HttpUrl.Builder()
+                        .scheme("https")
+                        .host("www.themoviedb.org")
+                        .addPathSegments("tv/" + seriesId + "/season/" + seasonNumber)
+                        .addQueryParameter("language", "zh-CN")
+                        .build();
+        String html = fetchPublicWebHtml(url);
+        if (html == null) return null;
+        return parseTmdbPublicWebSeasonHtml(html, seriesId, seasonNumber);
+    }
+
+    static JSONObject parseTmdbPublicWebSeasonHtml(
+            String html, String seriesId, int seasonNumber) throws Exception {
+        org.jsoup.nodes.Document doc = org.jsoup.Jsoup.parse(html);
+        JSONArray episodes = new JSONArray();
+        java.util.Set<Integer> seenEps = new java.util.HashSet<>();
+        for (org.jsoup.nodes.Element card : doc.select("div.card, div.episode")) {
+            org.jsoup.nodes.Element epLink =
+                    card.selectFirst("a[href*=/season/" + seasonNumber + "/episode/]");
+            if (epLink == null) continue;
+            Matcher m = PUBLIC_WEB_EP_HREF.matcher(epLink.attr("href"));
+            if (!m.find()) continue;
+            if (!seriesId.equals(m.group(1))) continue;
+            int sn = Integer.parseInt(m.group(2));
+            int en = Integer.parseInt(m.group(3));
+            if (sn != seasonNumber || en <= 0 || !seenEps.add(en)) continue;
+            String epTitle = "";
+            org.jsoup.nodes.Element titleEl =
+                    card.selectFirst("h3 a[href*=/episode/" + en + "], .episode_title a");
+            if (titleEl != null) epTitle = titleEl.text().trim();
+            if (epTitle.isEmpty()) {
+                String attrTitle = epLink.attr("title").trim();
+                if (!attrTitle.isEmpty()) epTitle = attrTitle;
+            }
+            String overview = "";
+            org.jsoup.nodes.Element ovEl = card.selectFirst(".overview p, .episode_overview p");
+            if (ovEl != null) overview = synopsis(ovEl.text());
+            String stillPath = "";
+            for (org.jsoup.nodes.Element img : card.select("img")) {
+                String cand = img.attr("data-src");
+                if (cand == null || cand.isEmpty()) cand = img.attr("src");
+                if (cand == null || cand.isEmpty()) cand = img.attr("srcset");
+                if (cand == null || cand.isEmpty()) continue;
+                Matcher sm = PUBLIC_WEB_STILL.matcher(cand);
+                if (sm.find()) {
+                    stillPath = sm.group(1);
+                    break;
+                }
+            }
+            JSONObject row = new JSONObject();
+            row.put("show_id", Integer.parseInt(seriesId));
+            row.put("season_number", seasonNumber);
+            row.put("episode_number", en);
+            if (!epTitle.isEmpty()) row.put("name", epTitle);
+            if (!overview.isEmpty()) row.put("overview", overview);
+            if (!stillPath.isEmpty()) row.put("still_path", stillPath);
+            episodes.put(row);
+        }
+        return new JSONObject().put("season_number", seasonNumber).put("episodes", episodes);
+    }
+
+    private static String fetchPublicWebHtml(okhttp3.HttpUrl url) throws Exception {
+        okhttp3.OkHttpClient client = TvTmdbArtworkClient.getTmdbOkHttpClient();
+        okhttp3.Request req =
+                new okhttp3.Request.Builder()
+                        .url(url)
+                        .header("User-Agent", Cms.USER_AGENT)
+                        .header("Accept", "text/html,application/xhtml+xml")
+                        .header("Accept-Language", "zh-CN,zh;q=0.9")
+                        .build();
+        okhttp3.Call call = client.newCall(req);
+        try (okhttp3.Response resp = call.execute()) {
+            if (!resp.isSuccessful() || resp.body() == null) return null;
+            byte[] bytes = resp.body().bytes();
+            if (bytes.length == 0 || bytes.length > 1024 * 1024) return null;
+            return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
+        } catch (java.io.IOException e) {
+            return null;
+        }
+    }
+
+    private static TvEpisodeMetadata fromBangumi(
+            TvEpisodeMetadata source,
+            Cms.Video video,
+            int[] identity,
+            List<String> names)
+            throws Exception {
+        if (identity[1] <= 0) return source;
+        String wantedYear = yearOf(video.year);
+        String subjectId = "";
+        for (String name : names) {
+            JSONObject search =
+                    cached("bangumi/search/" + norm(name), () -> fetchBangumiSearch(name));
+            if (search == null) continue;
+            subjectId = matchBangumiSubject(search, name, identity[0] > 1 ? "" : wantedYear);
+            if (subjectId.isEmpty() && !wantedYear.isEmpty()) {
+                subjectId = matchBangumiSubject(search, name, "");
+            }
+            if (!subjectId.isEmpty()) break;
+        }
+        if (!subjectId.matches("[1-9][0-9]{0,9}")) return source;
+        final String sid = subjectId;
+        JSONObject epDoc =
+                cached("bangumi/episodes/" + sid, () -> fetchBangumiEpisodes(sid));
+        if (epDoc == null) return source;
+        return fromBangumiEpisodes(source, epDoc, identity[1]);
+    }
+
+    private static JSONObject fetchBangumiSearch(String query) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        JSONArray combined = new JSONArray();
+        for (int type : new int[] {2, 6}) {
+            String url =
+                    "https://api.bgm.tv/search/subject/"
+                            + URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+                            + "?type="
+                            + type
+                            + "&responseGroup=small&max_results=6";
+            String body = fetchJsonText(url, "MarcoMovie-AndroidTV/1.0 (episode metadata)");
+            if (body == null || !body.trim().startsWith("{")) continue;
+            JSONObject root = new JSONObject(body);
+            JSONArray list = root.optJSONArray("list");
+            if (list == null) continue;
+            for (int i = 0; i < list.length(); i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                JSONObject row = new JSONObject();
+                row.put("id", item.optInt("id", 0));
+                row.put("name", text(item, "name"));
+                row.put("name_cn", text(item, "name_cn"));
+                row.put("air_date", text(item, "air_date"));
+                combined.put(row);
+            }
+        }
+        return new JSONObject().put("list", combined);
+    }
+
+    static String matchBangumiSubject(JSONObject search, String title, String year) {
+        JSONArray list = search == null ? null : search.optJSONArray("list");
+        if (list == null || list.length() == 0) return "";
+        String target = norm(title);
+        String requiredYear = yearOf(year);
+        String found = "";
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject item = list.optJSONObject(i);
+            if (item == null) continue;
+            String n1 = norm(text(item, "name_cn"));
+            String n2 = norm(text(item, "name"));
+            if (!target.equals(n1) && !target.equals(n2)) continue;
+            if (!requiredYear.isEmpty()
+                    && !text(item, "air_date").startsWith(requiredYear + "-")) continue;
+            String id = item.optString("id", "");
+            if (!id.matches("[1-9][0-9]{0,9}")) continue;
+            if (!found.isEmpty() && !found.equals(id)) return "";
+            found = id;
+        }
+        return found;
+    }
+
+    private static JSONObject fetchBangumiEpisodes(String subjectId) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        String url =
+                "https://api.bgm.tv/v0/episodes?subject_id="
+                        + URLEncoder.encode(subjectId, "UTF-8")
+                        + "&type=0&limit=100";
+        String body = fetchJsonText(url, "MarcoMovie-AndroidTV/1.0 (episode metadata)");
+        if (body == null || !body.trim().startsWith("{")) return null;
+        JSONObject root = new JSONObject(body);
+        JSONArray data = root.optJSONArray("data");
+        JSONArray rows = new JSONArray();
+        if (data != null) {
+            for (int i = 0; i < data.length(); i++) {
+                JSONObject ep = data.optJSONObject(i);
+                if (ep == null) continue;
+                int num = (int) Math.round(ep.optDouble("ep", ep.optDouble("sort", 0)));
+                if (num <= 0) continue;
+                JSONObject row = new JSONObject();
+                row.put("ep", num);
+                row.put("name_cn", text(ep, "name_cn"));
+                row.put("name", text(ep, "name"));
+                row.put("desc", synopsis(text(ep, "desc")));
+                row.put("airdate", text(ep, "airdate"));
+                rows.put(row);
+            }
+        }
+        return new JSONObject().put("rows", rows);
+    }
+
+    static TvEpisodeMetadata fromBangumiEpisodes(
+            TvEpisodeMetadata source, JSONObject doc, int episodeNumber) {
+        JSONArray rows = doc == null ? null : doc.optJSONArray("rows");
+        if (rows == null) return source;
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.optJSONObject(i);
+            if (row == null || row.optInt("ep", -1) != episodeNumber) continue;
+            String title = text(row, "name_cn");
+            if (title.isEmpty()) title = text(row, "name");
+            String desc = text(row, "desc");
+            return source.fill(title, desc, "").withBroadcastFacts(row, "airdate", "duration");
+        }
+        return source;
+    }
+
+    private static String fetchJsonText(String rawUrl, String ua) {
+        java.net.HttpURLConnection conn = null;
+        try {
+            conn = (java.net.HttpURLConnection) new java.net.URL(rawUrl).openConnection();
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(3000);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty("User-Agent", ua);
+            conn.setRequestProperty("Accept", "application/json");
+            if (conn.getResponseCode() != 200) return null;
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            try (java.io.InputStream in = conn.getInputStream()) {
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                    if (out.size() > 512 * 1024) return null;
+                }
+            }
+            return new String(out.toByteArray(), java.nio.charset.StandardCharsets.UTF_8);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) conn.disconnect();
         }
     }
 
@@ -504,7 +920,7 @@ final class TvEpisodeMetadata {
 
     static String exactSeries(JSONObject json, String title, String year) {
         JSONArray rows = json == null ? null : json.optJSONArray("results");
-        if (rows == null || json.optInt("total_pages", 1) > 1) return "";
+        if (rows == null) return "";
         String query = norm(title), found = "";
         Matcher y = YEAR.matcher(year == null ? "" : year);
         String requiredYear = y.find() ? y.group() : "";
@@ -575,6 +991,18 @@ final class TvEpisodeMetadata {
         JSONObject compact =
                 new JSONObject(
                         json, new String[] {"number_of_seasons", "season_number", "total_pages"});
+        JSONArray rawSeasons = json.optJSONArray("seasons");
+        if (rawSeasons != null) {
+            JSONArray keptSeasons = new JSONArray();
+            for (int i = 0; i < rawSeasons.length(); i++) {
+                JSONObject s = rawSeasons.optJSONObject(i);
+                if (s == null) continue;
+                keptSeasons.put(
+                        new JSONObject(
+                                s, new String[] {"season_number", "air_date", "episode_count"}));
+            }
+            compact.put("seasons", keptSeasons);
+        }
         if (rows == null) return compact;
         JSONArray items = new JSONArray();
         for (int i = 0; i < rows.length(); i++) {

@@ -41,15 +41,27 @@ public final class LiveQualityPolicy {
             Pattern.compile("(?i)^CCTV[-\\s_]*0*([1-9]|1[0-7])(?![0-9+]).*$");
     private static final Pattern NOISE_BRACKETS =
             Pattern.compile(
-                    "(?i)[\\[\\(（【]\\s*(?:8K|4K|2K|UHD|FHD|HD|SD|1080[PI]?|720P?|576P?|480P?|"
-                            + "50FPS|60FPS|25FPS|HEVC|H\\.?265|H\\.?264|AVC|HDR|HLG|"
-                            + "超高清|超清|高清|标清|流畅|蓝光|原画|高码|低码|"
-                            + "IPV6|IPV4|V6|V4|组播|单播|备用|主线|专线|电信|联通|移动|广电|[0-9]+M)"
-                            + "[\\s/·\\-A-Z0-9]*[\\]\\)）】]");
+                    "(?i)[\\[\\(（【]\\s*(?:8K|4K|2K|UHD|FHD|HD|SD|"
+                            + "(?:3840|2560|1920|1440|1280|1024|960|720|640)\\s*[xX×*]\\s*(?:2160|1440|1080|720|576|480)[PI]?|"
+                            + "2160[PI]?|1440[PI]?|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?(?:50)?|480[PI]?|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|25帧|30帧|50I|60I|25I|50P|60P|"
+                            + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
+                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|SDR|10BIT|8BIT|"
+                            + "超高清|超清|高清|标清|流畅|蓝光|原画|高码率?|低码|"
+                            + "IPV6|IPV4|V6|V4|组播|单播|备用|主线|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?)"
+                            + "[\\s/·×x*\\-A-Z0-9\\u4e00-\\u9fff]*[\\]\\)）】]");
     private static final Pattern TRAILING_QUALITY_TOKENS =
             Pattern.compile(
-                    "(?i)(?:[\\s\\-_·]+(?:FHD|UHD|HD|SD|1080[PI]?|720P?|576P?|HEVC|H\\.?265|"
-                            + "50FPS|60FPS|IPV6|IPV4|高清|超清|标清|蓝光|原画|高码|备用))+$");
+                    "(?i)(?:[\\s\\-_·/|]+(?:"
+                            + "(?:3840|2560|1920|1440|1280|1024|960|720|640)\\s*[xX×*]\\s*(?:2160|1440|1080|720|576|480)[PI]?|"
+                            + "FHD|UHD|HD|SD|2160[PI]?|1440[PI]?|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?(?:50)?|480[PI]?|"
+                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|10BIT|8BIT|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|50I|60I|25I|50P|60P|"
+                            + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
+                            + "IPV6|IPV4|超高清|高清|超清|标清|蓝光|原画|高码率?|备用|[0-9]+M(?:BPS)?))+$");
+    private static final Pattern ATTACHED_TRAILING_QUALITY =
+            Pattern.compile(
+                    "(?i)(?<=[\\u4e00-\\u9fff])(?:(?:1920|1280|3840)[xX×*](?:1080|720|2160)[PI]?|(?:2160|1080|720|576)[PI](?:50|60|25)?|FHD|UHD|HD|SD|隔行扫描|隔行|逐行|高清|超清|标清)+$");
     private static final Pattern VOLATILE_QUERY_KEY =
             Pattern.compile(
                     "(?i)^(token|sign|signature|auth|auth_key|wssecret|wstime|txsecret|txtime|"
@@ -240,6 +252,8 @@ public final class LiveQualityPolicy {
 
         String stripped = TRAILING_QUALITY_TOKENS.matcher(s).replaceAll("").trim();
         if (!stripped.isEmpty()) s = stripped;
+        String attachedStripped = ATTACHED_TRAILING_QUALITY.matcher(s).replaceAll("").trim();
+        if (!attachedStripped.isEmpty()) s = attachedStripped;
 
         if (s.contains("卫视")) {
             boolean dedicated4k =
@@ -769,13 +783,15 @@ public final class LiveQualityPolicy {
         Map<String, LiveCatalog.Channel> channelByCanonical = new LinkedHashMap<>();
         Map<String, Set<String>> seenUrlsByCanonical = new LinkedHashMap<>();
 
+        Set<String> mergedEpgUrls = new java.util.LinkedHashSet<>();
         if (inputs != null) {
             for (NamedCatalog named : inputs) {
                 if (named == null || named.catalog == null) continue;
-                if (!merged.options.containsKey("x-tvg-url")) {
-                    String epgUrl = LiveCatalog.declaredEpgUrl(named.catalog);
-                    if (!epgUrl.isEmpty()) {
-                        merged.options.put("x-tvg-url", epgUrl);
+                List<String> feedEpgs = LiveCatalog.declaredEpgUrls(named.catalog);
+                if (!feedEpgs.isEmpty()) {
+                    boolean first = mergedEpgUrls.isEmpty();
+                    mergedEpgUrls.addAll(feedEpgs);
+                    if (first) {
                         merged.epgHeaders.putAll(named.sourceHeaders);
                     }
                 }
@@ -852,6 +868,17 @@ public final class LiveQualityPolicy {
                     }
                 }
             }
+        }
+
+        if (!mergedEpgUrls.isEmpty()) {
+            StringBuilder joined = new StringBuilder();
+            int count = 0;
+            for (String u : mergedEpgUrls) {
+                if (joined.length() > 0) joined.append(',');
+                joined.append(u);
+                if (++count >= 6) break;
+            }
+            merged.options.put("x-tvg-url", joined.toString());
         }
 
         for (LiveCatalog.Group g : groupMap.values()) {

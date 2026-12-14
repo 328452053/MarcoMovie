@@ -23,9 +23,41 @@ final class RequestScope {
     final Set<Runnable> cancelListeners =
             java.util.Collections.newSetFromMap(new ConcurrentHashMap<Runnable, Boolean>());
     volatile boolean cancelled;
+    volatile long deadlineNanos;
+    volatile boolean searchFastFail;
 
     static RequestScope current() {
         return CURRENT.get();
+    }
+
+    static void configureSearchBudget(long budgetMs, boolean fastFail) {
+        RequestScope scope = CURRENT.get();
+        if (scope == null) return;
+        scope.searchFastFail = fastFail;
+        scope.deadlineNanos =
+                budgetMs > 0L
+                        ? System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+                        : 0L;
+    }
+
+    static boolean isSearchFastFail() {
+        RequestScope scope = CURRENT.get();
+        return scope != null && scope.searchFastFail;
+    }
+
+    static long remainingBudgetMs() {
+        RequestScope scope = CURRENT.get();
+        if (scope == null || scope.deadlineNanos <= 0L) return Long.MAX_VALUE;
+        long remainingNanos = scope.deadlineNanos - System.nanoTime();
+        return remainingNanos <= 0L ? 0L : TimeUnit.NANOSECONDS.toMillis(remainingNanos);
+    }
+
+    static int boundedTimeoutMs(int defaultMs, int floorMs) {
+        long remaining = remainingBudgetMs();
+        if (remaining == Long.MAX_VALUE) return defaultMs;
+        int floor = Math.max(150, floorMs);
+        if (remaining <= floor) return floor;
+        return (int) Math.min(defaultMs, remaining);
     }
 
     static void checkCurrent() throws InterruptedIOException {

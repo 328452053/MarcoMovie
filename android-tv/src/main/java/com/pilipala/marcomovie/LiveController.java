@@ -433,8 +433,30 @@ final class LiveController {
         String sourceKey = session.source.selectionKey();
         String cacheKey = catalogCacheKey(a, session.source);
         java.util.Map<String, String> headers = new java.util.LinkedHashMap<>(session.source.headers);
-        if (epgUrl.equals(LiveEpgService.firstEpgUrl(session.catalog, ""))) {
+        String catalogEpgSpec = LiveEpgService.joinEpgUrls(LiveCatalog.declaredEpgUrls(session.catalog));
+        if (epgUrl.equals(catalogEpgSpec)) {
             headers.putAll(session.catalog.epgHeaders);
+        }
+        String firstUrl = epgUrl.split("[,\\s]+")[0].trim();
+        if (LiveEpgService.isPerChannelEpgUrl(firstUrl)) {
+            LiveEpgService.Guide guide = session.epgGuide;
+            if (guide == null || !guide.isPerChannelOnDemand()) {
+                guide = new LiveEpgService.Guide();
+                guide.markPerChannelOnDemand();
+                session.epgGuide = guide;
+            }
+            session.epgLoading = false;
+            session.epgLoadFailed = false;
+            session.epgCheckedAt = System.currentTimeMillis();
+            synchronized (CATALOG_CACHE) {
+                CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
+                if (cached != null && cached.catalog == session.catalog) {
+                    CATALOG_CACHE.put(
+                            cacheKey, new CachedCatalog(cached.catalog, guide, cached.loadedAtMs));
+                }
+            }
+            if (onLoaded != null) onLoaded.receive(guide, LiveSession.EpgUpdate.COMPLETE);
+            return;
         }
         java.io.File cacheDir = a.privateMode ? null : a.getCacheDir();
         LiveEpgService.Request request = new LiveEpgService.Request(epgUrl, headers, cacheDir);
@@ -464,9 +486,78 @@ final class LiveController {
         }
     }
 
+    static String perChannelEpgTemplate(MainActivity a, LiveSession session) {
+        if (a == null || session == null || session.catalog == null) return "";
+        String configured = a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_EPG_URL, "");
+        for (String url : LiveEpgService.candidateEpgUrls(session.catalog, configured)) {
+            if (LiveEpgService.isPerChannelEpgUrl(url)) return url;
+        }
+        return "";
+    }
+
+    static boolean ensureChannelEpgAsync(
+            MainActivity a,
+            LiveSession session,
+            LiveCatalog.Channel channel,
+            long dayMidnightMs,
+            Runnable onUpdated) {
+        if (a == null
+                || session == null
+                || channel == null
+                || a.liveSession != session
+                || a.isFinishing()) return false;
+        String template = perChannelEpgTemplate(a, session);
+        if (template.isEmpty()) return false;
+        LiveEpgService.Guide existing = session.epgGuide;
+        if (existing == null) {
+            existing = new LiveEpgService.Guide();
+            existing.markPerChannelOnDemand();
+            session.epgGuide = existing;
+        }
+        final LiveEpgService.Guide targetGuide = existing;
+        final java.util.Map<String, String> headers = new java.util.LinkedHashMap<>();
+        if (session.source != null) headers.putAll(session.source.headers);
+        if (session.catalog != null) headers.putAll(session.catalog.epgHeaders);
+        final String tvgId = channel.id;
+        final String tvgName = channel.options.get("tvg-name");
+        final String channelName = channel.name;
+        final long targetDayMs = dayMidnightMs > 0L ? dayMidnightMs : System.currentTimeMillis();
+        try {
+            a.pageWorker.submit(
+                    () -> {
+                        List<LiveEpgService.Program> programs =
+                                LiveEpgService.fetchChannelPrograms(
+                                        template, tvgId, tvgName, channelName, targetDayMs, headers);
+                        if (!programs.isEmpty()) {
+                            String idKey =
+                                    tvgId != null && !tvgId.trim().isEmpty()
+                                            ? tvgId.trim()
+                                            : LiveQualityPolicy.canonicalChannelName(channelName);
+                            List<String> aliases = new ArrayList<>();
+                            if (tvgName != null && !tvgName.trim().isEmpty()) aliases.add(tvgName);
+                            if (channelName != null && !channelName.trim().isEmpty())
+                                aliases.add(channelName);
+                            targetGuide.mergeChannelPrograms(idKey, aliases, programs);
+                        }
+                        if (onUpdated != null) {
+                            a.ui.post(
+                                    () -> {
+                                        if (!a.isFinishing() && a.liveSession == session) {
+                                            onUpdated.run();
+                                        }
+                                    });
+                        }
+                    });
+            return true;
+        } catch (java.util.concurrent.RejectedExecutionException ignored) {
+            return false;
+        }
+    }
+
     private static String epgUrlFor(MainActivity a, LiveSession session) {
         String configured = a.prefs == null ? "" : a.prefs.getString(Prefs.LIVE_EPG_URL, "");
-        return LiveEpgService.firstEpgUrl(session.catalog, configured);
+        return LiveEpgService.joinEpgUrls(
+                LiveEpgService.candidateEpgUrls(session.catalog, configured));
     }
 
     private static void publishEpg(MainActivity a, LiveSession session, String sourceKey,
@@ -479,7 +570,7 @@ final class LiveController {
             if (complete) session.beginEpgRequest(null, null);
             return;
         }
-        if (guide != null && (!guide.isEmpty() || guide.truncated())) {
+        if (guide != null && (!guide.isEmpty() || guide.truncated() || guide.isPerChannelOnDemand())) {
             session.epgGuide = guide;
             synchronized (CATALOG_CACHE) {
                 CachedCatalog cached = CATALOG_CACHE.get(cacheKey);

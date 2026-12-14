@@ -597,7 +597,7 @@ final class CatalogScreen {
             }
             return;
         }
-        Cms.Site site = findSiteByKey(a.config, e.site);
+        Cms.Site site = findSiteForHistory(a.config, e.site);
         if (site == null || !a.available(site)) {
             if (e.title != null
                     && !e.title.trim().isEmpty()
@@ -651,7 +651,7 @@ final class CatalogScreen {
             } catch (Throwable ignored) {
             }
         }
-        Cms.Site direct = findSiteByKey(a.config, e.site);
+        Cms.Site direct = findSiteForHistory(a.config, e.site);
         return (direct != null && a.available(direct)) ? direct : null;
     }
 
@@ -917,6 +917,32 @@ final class CatalogScreen {
             if (s != null && key.equals(s.key)) return s;
         }
         return null;
+    }
+
+    static Cms.Site findSiteForHistory(Cms.Config cfg, String storedSiteKey) {
+        if (cfg == null || storedSiteKey == null || storedSiteKey.trim().isEmpty()) return null;
+        Cms.Site exact = findSiteByKey(cfg, storedSiteKey.trim());
+        if (exact != null) return exact;
+        for (Cms.Site s : cfg.sites) {
+            if (s != null && TvMultiSourceStore.siteMatchesHistoryKey(s, storedSiteKey)) {
+                return s;
+            }
+        }
+        String normStored = TvMultiSourceStore.normalizeCrossDeviceRawKey(storedSiteKey);
+        if (normStored.isEmpty()) return null;
+        Cms.Site uniqueMatch = null;
+        for (Cms.Site s : cfg.sites) {
+            if (s == null || s.key == null) continue;
+            if (normStored.equals(TvMultiSourceStore.normalizeCrossDeviceRawKey(s.key))
+                    || (s.originalKey != null
+                            && normStored.equals(
+                                    TvMultiSourceStore.normalizeCrossDeviceRawKey(
+                                            s.originalKey)))) {
+                if (uniqueMatch != null) return null;
+                uniqueMatch = s;
+            }
+        }
+        return uniqueMatch;
     }
 
     private static void openHistoryOnSite(MainActivity a, WatchHistory.Entry e, Cms.Site selected) {
@@ -1298,13 +1324,7 @@ final class CatalogScreen {
                         (d, n) -> {
                             if (n == 0) resumeHistory(a, e);
                             else {
-                                final String entryKey = e.key();
-                                a.removeWatchHistory(
-                                        entryKey,
-                                        () -> {
-                                            CloudSyncDialog.onHistoryDeleted(a, entryKey);
-                                            a.refresh();
-                                        });
+                                a.removeWatchHistoryEntry(e, a::refresh);
                             }
                         })
                 .setNegativeButton("返回", null)
@@ -1589,7 +1609,7 @@ final class CatalogScreen {
                                     theme.headerSummaryPaint.measureText(
                                             "31 部观看记录 · 确认继续观看，长按确认或按菜单键管理");
                                     theme.subTextWarmup();
-                                    List<WatchHistory.Entry> entries = a.watchHistory();
+                                    List<WatchHistory.Entry> entries = a.displayWatchHistory();
                                     int cap = Math.min(entries.size(), columns * 2);
                                     for (int i = 0; i < cap; i++) {
                                         prewarmPreparedText(theme, entries.get(i));
@@ -2017,7 +2037,7 @@ final class CatalogScreen {
                                     obtainOrCreateTvHistoryHost(a, columns, theme, gridH, null);
                             a.attachPrewarmedHistoryRoot(host.root);
                             final RecyclerView.RecycledViewPool pool = host.pool;
-                            final List<WatchHistory.Entry> entries = a.watchHistory();
+                            final List<WatchHistory.Entry> entries = a.displayWatchHistory();
                             final int visibleCap = Math.min(entries.size(), columns * 2);
                             // Prime Minikin glyph caches for common history badge/time characters.
                             theme.progTextPaint.measureText("已看 99% 已看完 刚刚观看");
@@ -2142,7 +2162,7 @@ final class CatalogScreen {
         final HistoryOpenProfile profile = new HistoryOpenProfile(enterNs);
         lastHistoryOpenProfile = profile;
         a.pendingHistoryMigration = null;
-        final List<WatchHistory.Entry> entries = a.watchHistory();
+        final List<WatchHistory.Entry> entries = a.displayWatchHistory();
         profile.entriesReadNs = SystemClock.elapsedRealtimeNanos();
         profile.entryCount = entries.size();
         if (entries.isEmpty()) {
@@ -2403,15 +2423,7 @@ final class CatalogScreen {
                     a.navButton(
                             "移除",
                             "history-remove:" + e.key(),
-                            () -> {
-                                final String entryKey = e.key();
-                                a.removeWatchHistory(
-                                        entryKey,
-                                        () -> {
-                                            CloudSyncDialog.onHistoryDeleted(a, entryKey);
-                                            a.refresh();
-                                        });
-                            }));
+                            () -> a.removeWatchHistoryEntry(e, a::refresh)));
             a.body.addView(line);
             a.gap(a.body, 8);
         }

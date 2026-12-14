@@ -29,10 +29,37 @@ final class TvNativeCheckClient implements AutoCloseable {
     private static final int CONNECTED = -1, LOST = -2;
     private static final java.util.WeakHashMap<Cms.Config, TvNativeSearchPage.Family> families =
             new java.util.WeakHashMap<>();
+    private static final Object SHARED_PAGE_LOCK = new Object();
+    private static volatile TvNativeCheckClient sharedPageClient;
     private final Context context;
     private Binding binding;
     private Messenger remote;
     private int sequence;
+
+    private static TvNativeCheckClient acquireSharedPageClient(Context context) {
+        TvNativeCheckClient client = sharedPageClient;
+        if (client != null) return client;
+        synchronized (SHARED_PAGE_LOCK) {
+            if (sharedPageClient == null) {
+                sharedPageClient = new TvNativeCheckClient(context);
+            }
+            return sharedPageClient;
+        }
+    }
+
+    static void resetSharedPageClient() {
+        TvNativeCheckClient toClose;
+        synchronized (SHARED_PAGE_LOCK) {
+            toClose = sharedPageClient;
+            sharedPageClient = null;
+        }
+        if (toClose != null) {
+            try {
+                toClose.close();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     TvNativeCheckClient(Context context) {
         this.context = context.getApplicationContext();
@@ -73,19 +100,18 @@ final class TvNativeCheckClient implements AutoCloseable {
         if (activity.isTvDevice() && useWorker(activity, snapshot, site)) {
             if (!activity.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true))
                 throw new IOException("此来源的扩展插件已关闭");
-            try (TvNativeCheckClient client = new TvNativeCheckClient(activity)) {
-                raw =
-                        client.searchPage(
-                                snapshot,
-                                site,
-                                term,
-                                page,
-                                () ->
-                                        scope.matches(
-                                                activity.config,
-                                                activity.privateMode,
-                                                activity.engineEpoch));
-            }
+            TvNativeCheckClient client = acquireSharedPageClient(activity);
+            raw =
+                    client.searchPage(
+                            snapshot,
+                            site,
+                            term,
+                            page,
+                            () ->
+                                    scope.matches(
+                                            activity.config,
+                                            activity.privateMode,
+                                            activity.engineEpoch));
         } else {
             SourceEngine direct = SourceController.engine(activity, site, scope);
             if (!scope.matches(activity.config, activity.privateMode, activity.engineEpoch)
@@ -139,18 +165,36 @@ final class TvNativeCheckClient implements AutoCloseable {
         boolean valid();
     }
 
+    private synchronized Messenger ensureRemote() throws InterruptedException {
+        if (binding != null && remote != null && remote.getBinder().isBinderAlive()) {
+            return remote;
+        }
+        close();
+        if (!connect()) return null;
+        return remote;
+    }
+
     private String searchPage(
             Cms.Config config, Cms.Site site, String term, int page, Current scope)
             throws Exception {
-        if (!connect()) throw new IOException("来源搜索进程未能连接");
+        Messenger target = ensureRemote();
+        if (target == null) throw new IOException("来源搜索进程未能连接");
         if (!scope.valid() || Thread.currentThread().isInterrupted())
             throw new InterruptedException();
+        // Per-request reply token ensures concurrent pages on the shared connection cancel independently.
+        Messenger requestToken =
+                new Messenger(new Handler(Looper.getMainLooper(), msg -> true));
         Message query = Message.obtain(null, TvNativeCheckService.SEARCH_PAGE);
-        query.replyTo = binding.reply;
+        query.replyTo = requestToken;
         Bundle data = TvNativeCheckService.request(config, site);
         data.putString("term", term);
         data.putInt("page", page);
-        long until = SystemClock.elapsedRealtime() + 30_000;
+        long budgetMs = RequestScope.remainingBudgetMs();
+        long waitMs =
+                budgetMs > 0L && budgetMs < 30_000L
+                        ? Math.max(2500L, budgetMs)
+                        : 30_000L;
+        long until = SystemClock.elapsedRealtime() + waitMs;
         data.putLong("until", until);
         ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
         boolean completed = false;
@@ -159,7 +203,14 @@ final class TvNativeCheckClient implements AutoCloseable {
                 ParcelFileDescriptor write = pipe[1]) {
             data.putParcelable("output", write);
             query.setData(data);
-            remote.send(query);
+            try {
+                target.send(query);
+            } catch (RemoteException dead) {
+                close();
+                target = ensureRemote();
+                if (target == null) throw new IOException("来源搜索进程已断开", dead);
+                target.send(query);
+            }
             write.close(); // Only the service holds a writer now. Process death gives the reader
             // EOF.
             StructPollfd fd = new StructPollfd();
@@ -205,9 +256,9 @@ final class TvNativeCheckClient implements AutoCloseable {
                 if (android.util.Log.isLoggable("MarcoSearchIPC", android.util.Log.DEBUG))
                     android.util.Log.d("MarcoSearchIPC", "page interrupted or unavailable");
                 Message cancel = Message.obtain(null, TvNativeCheckService.CANCEL_PAGE);
-                cancel.replyTo = binding.reply;
+                cancel.replyTo = requestToken;
                 try {
-                    remote.send(cancel);
+                    target.send(cancel);
                 } catch (RemoteException ignored) {
                 }
             }

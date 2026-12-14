@@ -12,18 +12,31 @@ import java.util.regex.Pattern;
 
 /** Public HLS VOD only. Timing comes from the declared durations, including discontinuities. */
 final class TvPreviewHlsIndex {
-    private static final int MAX_INDEX = 256 * 1024;
+    private static final int MAX_INDEX = 512 * 1024;
     private static final Pattern BANDWIDTH = Pattern.compile("(?:^|,)BANDWIDTH=([0-9]+)(?:,|$)");
     private static final Pattern CODECS = Pattern.compile("(?:^|,)CODECS=\"([^\"]+)\"");
+    private static final Pattern KEY_METHOD = Pattern.compile("(?:^|,)METHOD=([^,\\s]+)");
+    private static final Pattern KEY_URI = Pattern.compile("(?:^|,)URI=\"([^\"]+)\"");
+    private static final Pattern KEY_IV = Pattern.compile("(?:^|,)IV=0[xX]([0-9a-fA-F]+)");
 
     static final class Segment {
         final int start, end;
         final URI uri;
+        final URI keyUri;
+        final byte[] iv;
+        final long sequence;
 
         Segment(int start, int end, URI uri) {
+            this(start, end, uri, null, null, 0L);
+        }
+
+        Segment(int start, int end, URI uri, URI keyUri, byte[] iv, long sequence) {
             this.start = start;
             this.end = end;
             this.uri = uri;
+            this.keyUri = keyUri;
+            this.iv = iv;
+            this.sequence = sequence;
         }
     }
 
@@ -31,6 +44,7 @@ final class TvPreviewHlsIndex {
     private URI variant;
     private long variantRate = Long.MAX_VALUE;
     private boolean variantHasVideo;
+    private boolean playbackMode;
 
     static URI publicIndex(String address, Map<String, String> headers) {
         if (address == null) return null;
@@ -51,35 +65,145 @@ final class TvPreviewHlsIndex {
         }
     }
 
+    /** Active playback HLS index: permits playback headers, query tokens, proxies, and CDN hosts. */
+    static URI playbackIndex(String address, String declaredMime) {
+        if (address == null || address.trim().isEmpty()) return null;
+        try {
+            URI uri = URI.create(address.trim());
+            String scheme = uri.getScheme();
+            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    || uri.getHost() == null
+                    || uri.getUserInfo() != null) {
+                return null;
+            }
+            String lower = address.toLowerCase(Locale.ROOT);
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+            String mime = declaredMime == null ? "" : declaredMime.toLowerCase(Locale.ROOT);
+            if (path.endsWith(".m3u8")
+                    || path.contains(".m3u8")
+                    || path.endsWith("/hls")
+                    || path.contains("/hls/")
+                    || lower.contains(".m3u8?")
+                    || lower.contains("type=m3u8")
+                    || lower.contains("format=m3u8")
+                    || mime.contains("mpegurl")
+                    || mime.contains("m3u8")) {
+                return uri;
+            }
+            return null;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    static URI resolvePlaybackUri(URI base, String value) {
+        if (base == null || value == null || value.trim().isEmpty()) return null;
+        try {
+            URI url = base.resolve(value.trim());
+            String scheme = url.getScheme();
+            if (!("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                    || url.getHost() == null
+                    || url.getUserInfo() != null) {
+                return null;
+            }
+            return url;
+        } catch (IllegalArgumentException invalid) {
+            return null;
+        }
+    }
+
+    private static byte[] parseHexIv(String hex) {
+        if (hex == null || hex.isEmpty() || hex.length() > 32) return null;
+        String padded = hex;
+        while (padded.length() < 32) padded = "0" + padded;
+        byte[] out = new byte[16];
+        for (int i = 0; i < 16; i++) {
+            out[i] = (byte) Integer.parseInt(padded.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
+
     static TvPreviewHlsIndex load(URI uri, TvPreviewRangeFile.Budget budget) throws IOException {
-        TvPreviewHlsIndex playlist = read(uri, budget);
-        if (playlist.variant != null) playlist = read(playlist.variant, budget);
+        return load(uri, budget, false);
+    }
+
+    static TvPreviewHlsIndex load(URI uri, TvPreviewRangeFile.Budget budget, boolean playbackMode)
+            throws IOException {
+        TvPreviewHlsIndex playlist = read(uri, budget, playbackMode);
+        if (playlist.variant != null) playlist = read(playlist.variant, budget, playbackMode);
         if (playlist.segments.isEmpty()) throw new IOException("No VOD media playlist");
+        playlist.playbackMode = playbackMode;
         return playlist;
     }
 
-    private static TvPreviewHlsIndex read(URI uri, TvPreviewRangeFile.Budget budget)
-            throws IOException {
-        return parse(
-                uri,
+    private static TvPreviewHlsIndex read(
+            URI uri, TvPreviewRangeFile.Budget budget, boolean playbackMode) throws IOException {
+        String doc =
                 new String(
-                        TvSeekStoryboard.download(uri, MAX_INDEX, budget), StandardCharsets.UTF_8));
+                        TvSeekStoryboard.download(
+                                uri, playbackMode ? MAX_INDEX : 256 * 1024, budget),
+                        StandardCharsets.UTF_8);
+        return playbackMode ? parseForPlayback(uri, doc) : parse(uri, doc);
+    }
+
+    static TvPreviewHlsIndex parseForPlayback(URI base, String doc) throws IOException {
+        TvPreviewHlsIndex list = parseInternal(base, doc, true);
+        list.playbackMode = true;
+        return list;
     }
 
     static TvPreviewHlsIndex parse(URI base, String doc) throws IOException {
+        return parseInternal(base, doc, false);
+    }
+
+    private static TvPreviewHlsIndex parseInternal(URI base, String doc, boolean playbackMode)
+            throws IOException {
         TvPreviewHlsIndex list = new TvPreviewHlsIndex();
-        if (doc.length() > MAX_INDEX) throw new IOException("Large HLS index");
+        int maxLen = playbackMode ? MAX_INDEX : 256 * 1024;
+        if (doc.length() > maxLen) throw new IOException("Large HLS index");
         String[] lines = doc.trim().split("\\r?\\n");
         if (!"#EXTM3U".equals(lines[0].replace("\uFEFF", "").trim()))
             throw new IOException("Invalid HLS");
-        long timeUs = 0, durationUs = -1;
+        long timeUs = 0, durationUs = -1, mediaSeq = 0;
         boolean ended = false, master = false, gap = false;
         String attrs = null;
+        URI activeKeyUri = null;
+        byte[] activeKeyIv = null;
         for (int i = 1; i < lines.length; i++) {
             String s = lines[i].trim();
             if (s.isEmpty()) continue;
-            if (s.startsWith("#EXT-X-KEY:") && !s.equals("#EXT-X-KEY:METHOD=NONE")
-                    || s.startsWith("#EXT-X-SESSION-KEY")
+            if (s.startsWith("#EXT-X-MEDIA-SEQUENCE:")) {
+                try {
+                    mediaSeq = Long.parseLong(s.substring(22).trim());
+                } catch (NumberFormatException ignored) {
+                }
+                continue;
+            }
+            if (s.startsWith("#EXT-X-KEY:")) {
+                if ("#EXT-X-KEY:METHOD=NONE".equals(s)) {
+                    activeKeyUri = null;
+                    activeKeyIv = null;
+                    continue;
+                }
+                if (!playbackMode) throw new IOException("Unsupported HLS timeline");
+                String keyAttrs = s.substring(11);
+                Matcher mm = KEY_METHOD.matcher(keyAttrs);
+                String method = mm.find() ? mm.group(1).trim().toUpperCase(Locale.ROOT) : "";
+                if ("NONE".equals(method)) {
+                    activeKeyUri = null;
+                    activeKeyIv = null;
+                    continue;
+                }
+                if (!"AES-128".equals(method)) throw new IOException("Unsupported HLS encryption");
+                Matcher um = KEY_URI.matcher(keyAttrs);
+                URI kUri = um.find() ? resolvePlaybackUri(base, um.group(1)) : null;
+                if (kUri == null) throw new IOException("Invalid HLS key URI");
+                activeKeyUri = kUri;
+                Matcher ivm = KEY_IV.matcher(keyAttrs);
+                activeKeyIv = ivm.find() ? parseHexIv(ivm.group(1)) : null;
+                continue;
+            }
+            if (s.startsWith("#EXT-X-SESSION-KEY")
                     || s.startsWith("#EXT-X-BYTERANGE")
                     || s.startsWith("#EXT-X-MAP")
                     || s.startsWith("#EXT-X-I-FRAMES-ONLY")
@@ -118,7 +242,7 @@ final class TvPreviewHlsIndex {
             if (s.startsWith("#")) continue;
             URI uri;
             try {
-                uri = TvSeekStoryboard.resolve(base, s);
+                uri = playbackMode ? resolvePlaybackUri(base, s) : TvSeekStoryboard.resolve(base, s);
             } catch (IllegalArgumentException invalid) {
                 uri = null;
             }
@@ -134,13 +258,17 @@ final class TvPreviewHlsIndex {
             timeUs += durationUs;
             if (timeUs > (long) Integer.MAX_VALUE * 1000)
                 throw new IOException("Long HLS playlist");
+            long segSeq = mediaSeq + list.segments.size();
             // Keep gaps in the time map. Unsafe or excessively long segments never become a
             // preview.
             list.segments.add(
                     new Segment(
                             start,
                             (int) ((timeUs + 500) / 1000),
-                            gap || durationUs > 30_000_000 ? null : uri));
+                            gap || (!playbackMode && durationUs > 30_000_000) ? null : uri,
+                            activeKeyUri,
+                            activeKeyIv,
+                            segSeq));
             durationUs = -1;
             gap = false;
         }
@@ -194,9 +322,13 @@ final class TvPreviewHlsIndex {
 
     boolean matchesPlaybackDuration(int playerMs) {
         int end = segments.get(segments.size() - 1).end;
+        if (playerMs <= 0 || end <= 0) return false;
+        if (playbackMode) {
+            long diff = Math.abs((long) end - playerMs);
+            return diff <= Math.max(15_000L, Math.min(180_000L, end / 6));
+        }
         // A proxy may have removed ad periods from the playing timeline. Never show an unaligned
         // shot.
-        return playerMs > 0
-                && Math.abs((long) end - playerMs) <= Math.max(1500, Math.min(3000, end / 1000));
+        return Math.abs((long) end - playerMs) <= Math.max(1500, Math.min(3000, end / 1000));
     }
 }

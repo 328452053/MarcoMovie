@@ -66,6 +66,7 @@ final class TvLiveChannelDrawer {
     private String pendingFocusKey = "";
     private ChannelVm pendingInspector;
     private ChannelVm inspected;
+    private LiveCatalog.Channel diypRequestedChannel;
     private long startedAt;
     private long windowReadyAt;
     private long rowsStartedAt;
@@ -659,6 +660,20 @@ final class TvLiveChannelDrawer {
         lines.setAvailable(canChange);
         lines.setVisibility(canChange ? View.VISIBLE : View.GONE);
         favorite.setNextFocusRightId(canChange ? lines.getId() : favorite.getId());
+        if (row != null && row.nowTitle.isEmpty() && diypRequestedChannel != row.channel) {
+            final LiveCatalog.Channel target = row.channel;
+            diypRequestedChannel = target;
+            LiveController.ensureChannelEpgAsync(
+                    a,
+                    session,
+                    target,
+                    0L,
+                    () -> {
+                        if (active() && session.epgGuide != null) {
+                            adapter.refreshChannelProgramme(target, session.epgGuide);
+                        }
+                    });
+        }
     }
 
     private boolean channelKey(View view, ChannelVm row, int position, int key, KeyEvent event) {

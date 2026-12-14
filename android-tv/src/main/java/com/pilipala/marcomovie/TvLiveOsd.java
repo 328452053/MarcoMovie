@@ -27,6 +27,7 @@ final class TvLiveOsd extends FrameLayout {
     private final FrameLayout banner;
     private final TextView number;
     private final TextView name;
+    private final TextView spec;
     private final TextView source;
     private final TextView monogram;
     private final ImageView logo;
@@ -45,6 +46,7 @@ final class TvLiveOsd extends FrameLayout {
     private final Runnable hideBanner = this::hideBannerIfReady;
     private final Runnable hideStatus;
     private ChannelVm shown;
+    private LiveCatalog.Channel diypRequestedChannel;
     private String shownLogo;
     private int logoGeneration;
     private boolean previewing;
@@ -164,6 +166,12 @@ final class TvLiveOsd extends FrameLayout {
         connectingIndicator.setIndeterminateTintList(
                 ColorStateList.valueOf(TvLiveStyle.PROGRESS_FILL));
         route.addView(connectingIndicator, new LinearLayout.LayoutParams(a.dp(72), a.dp(2)));
+
+        spec = label(TvLiveStyle.T_CAP, TvLiveStyle.CATCHUP);
+        spec.setTag("live-banner-spec");
+        spec.setTypeface(null, Typeface.BOLD);
+        spec.setVisibility(GONE);
+        contents.addView(spec, below(4));
 
         programme = label(TvLiveStyle.T_BODY, TvLiveStyle.TEXT);
         programme.setTypeface(null, Typeface.BOLD);
@@ -366,6 +374,8 @@ final class TvLiveOsd extends FrameLayout {
         connecting = pending || awaitingAttach;
         number.setText(shown.numberLabel);
         name.setText(TvLiveHudPolicy.display(shown.name, "频道 " + shown.numberLabel));
+        spec.setText(shown.specBadge);
+        spec.setVisibility(shown.specBadge.isEmpty() ? GONE : VISIBLE);
         String sourceName = session.source == null ? "" : session.source.name;
         if (session.source != null
                 && LiveQualityPolicy.MERGED_SOURCE_URL.equals(session.source.url)) {
@@ -390,6 +400,10 @@ final class TvLiveOsd extends FrameLayout {
         bindLogo();
         bindProgramme();
         updateLine();
+        if (!previewing && shown.nowTitle.isEmpty() && diypRequestedChannel != channel) {
+            diypRequestedChannel = channel;
+            LiveController.ensureChannelEpgAsync(a, session, channel, 0L, this::guideUpdated);
+        }
         boolean entering = !bannerVisible();
         banner.animate().cancel();
         banner.setVisibility(VISIBLE);

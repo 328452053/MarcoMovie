@@ -22,7 +22,22 @@ final class CatPawEngine implements SourceEngine {
                     .append('=')
                     .append(URLEncoder.encode(pairs[i + 1], "UTF-8"));
         }
-        return host.read(address.toString());
+        int timeoutMs = RequestScope.isSearchFastFail() ? RequestScope.boundedTimeoutMs(35000, 1200) : 0;
+        return host.read(
+                address.toString(),
+                new CatPawHost.ConnectionObserver() {
+                    @Override
+                    public void opened(java.net.HttpURLConnection connection)
+                            throws java.io.IOException {
+                        RequestScope.attach(connection);
+                    }
+
+                    @Override
+                    public void closed(java.net.HttpURLConnection connection) {
+                        RequestScope.detach(connection);
+                    }
+                },
+                timeoutMs);
     }
 
     public String home() throws Exception {

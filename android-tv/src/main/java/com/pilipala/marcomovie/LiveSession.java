@@ -52,7 +52,9 @@ final class LiveSession {
     void completeEpgRequest(LiveEpgService.Guide fresh, long checkedAt) {
         epgLoading = false;
         epgCheckedAt = checkedAt;
-        epgLoadFailed = fresh == null && (epgGuide == null || epgGuide.isEmpty());
+        boolean usableGuide =
+                epgGuide != null && (!epgGuide.isEmpty() || epgGuide.isPerChannelOnDemand());
+        epgLoadFailed = fresh == null && !usableGuide;
         notifyEpgListeners(epgGuide, EpgUpdate.COMPLETE);
     }
 

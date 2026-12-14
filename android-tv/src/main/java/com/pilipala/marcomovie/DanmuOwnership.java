@@ -115,14 +115,15 @@ final class DanmuOwnership {
     }
 
     static final class Coordinator {
-        private static final long POST_EXIT_AMBIGUITY_WINDOW_MS = 30000L;
+        private static final long POST_EXIT_AMBIGUITY_WINDOW_MS = 4000L;
 
-        private final InheritableThreadLocal<RequestContext> threadScope =
-                new InheritableThreadLocal<RequestContext>();
+        private final ThreadLocal<RequestContext> threadScope =
+                new ThreadLocal<RequestContext>();
         private final Object lock = new Object();
 
         private long nextRequestId = 1L;
         private RequestContext activeContext;
+        private RequestContext resolvingContext;
         private boolean currentHasConfirmedDanmu;
         private String pendingUrl = "";
         private RequestContext pendingOwner;
@@ -189,6 +190,7 @@ final class DanmuOwnership {
             synchronized (lock) {
                 nextRequestId++;
                 activeContext = null;
+                resolvingContext = null;
                 currentHasConfirmedDanmu = false;
                 pendingUrl = "";
                 pendingOwner = null;
@@ -241,6 +243,24 @@ final class DanmuOwnership {
             }
         }
 
+        void beginActiveResolveCall(RequestContext ctx) {
+            if (ctx == null) return;
+            synchronized (lock) {
+                if (activeContext != null && activeContext.matches(ctx)) {
+                    resolvingContext = ctx;
+                }
+            }
+        }
+
+        void endActiveResolveCall(RequestContext ctx) {
+            if (ctx == null) return;
+            synchronized (lock) {
+                if (resolvingContext != null && resolvingContext.matches(ctx)) {
+                    resolvingContext = null;
+                }
+            }
+        }
+
         PushResolution onPluginPush(String rawUrl) {
             return onPluginPush(rawUrl, null);
         }
@@ -255,6 +275,13 @@ final class DanmuOwnership {
             synchronized (lock) {
                 if (activeContext == null) {
                     return PushResolution.reject("no_active_scope");
+                }
+                if (boundOwner == null
+                        && resolvingContext != null
+                        && resolvingContext.matches(activeContext)) {
+                    // Spider pushed danmaku via LocalProxy / background thread during active
+                    // playerContent() resolution for this exact episode.
+                    boundOwner = resolvingContext;
                 }
                 if (boundOwner != null) {
                     if (!boundOwner.matches(activeContext)) {
@@ -308,6 +335,7 @@ final class DanmuOwnership {
             synchronized (lock) {
                 nextRequestId = 1L;
                 activeContext = null;
+                resolvingContext = null;
                 currentHasConfirmedDanmu = false;
                 pendingUrl = "";
                 pendingOwner = null;

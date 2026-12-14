@@ -1053,6 +1053,20 @@ final class SettingsScreen {
                             Prefs.WEBVIEW_JS_FALLBACK,
                             true,
                             a::closeEngines);
+                    boolean nodeGuarded =
+                            com.pilipala.catpaw.NodeRuntime.isDisabledByCrashGuard(a);
+                    toggle(
+                            nodeGuarded
+                                    ? "CatPaw Node 运行环境（上次启动闪退已自动保护）"
+                                    : "CatPaw Node 运行环境（关闭可规避老盒子闪退）",
+                            Prefs.CATPAW_NODE_ENABLED,
+                            true,
+                            () -> {
+                                if (a.prefs.getBoolean(Prefs.CATPAW_NODE_ENABLED, true)) {
+                                    com.pilipala.catpaw.NodeRuntime.resetCrashGuard(a);
+                                }
+                                a.closeEngines();
+                            });
                     toggle("启用来源扩展", Prefs.EXPERIMENTAL_CSP, true, a::closeEngines);
                     toggle("仅允许 HTTPS 插件", Prefs.ONLY_ALLOW_HTTPS_PLUGINS, false, a::closeEngines);
                     if (!a.privateMode) {

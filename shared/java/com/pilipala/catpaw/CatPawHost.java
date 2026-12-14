@@ -272,6 +272,12 @@ public final class CatPawHost {
                     String secret = state.optString("secret");
                     if (port > 0 && port < 65536 && secret.matches("[a-f0-9]{64}")) {
                         endpoint = "http://127.0.0.1:" + port + "/" + secret;
+                        try {
+                            NodeRuntime.class
+                                    .getDeclaredMethod("markHealthy", Context.class, String.class)
+                                    .invoke(null, context, root.getAbsolutePath());
+                        } catch (Throwable ignored) {
+                        }
                         return endpoint;
                     }
                 }
@@ -310,6 +316,15 @@ public final class CatPawHost {
         return read(address, "GET");
     }
 
+    public String read(String address, ConnectionObserver observer) throws Exception {
+        return read(address, "GET", null, observer, 0);
+    }
+
+    public String read(String address, ConnectionObserver observer, int readTimeoutMs)
+            throws Exception {
+        return read(address, "GET", null, observer, readTimeoutMs);
+    }
+
     public String settings(String address) throws Exception {
         URI logical = new URI(address);
         String raw = read("catpaw://" + logical.getHost() + "/_manage", "POST");
@@ -331,7 +346,13 @@ public final class CatPawHost {
 
     public String post(String address, JSONObject body, ConnectionObserver observer)
             throws Exception {
-        return read(address, "POST", body.toString().getBytes("UTF-8"), observer);
+        return read(address, "POST", body.toString().getBytes("UTF-8"), observer, 0);
+    }
+
+    public String post(
+            String address, JSONObject body, ConnectionObserver observer, int readTimeoutMs)
+            throws Exception {
+        return read(address, "POST", body.toString().getBytes("UTF-8"), observer, readTimeoutMs);
     }
 
     /** Decode only a reviewed imported artifact; never execute its Android bytecode. */
@@ -484,10 +505,20 @@ public final class CatPawHost {
     }
 
     private String read(String address, String method, byte[] body) throws Exception {
-        return read(address, method, body, null);
+        return read(address, method, body, null, 0);
     }
 
     private String read(String address, String method, byte[] body, ConnectionObserver observer)
+            throws Exception {
+        return read(address, method, body, observer, 0);
+    }
+
+    private String read(
+            String address,
+            String method,
+            byte[] body,
+            ConnectionObserver observer,
+            int readTimeoutMs)
             throws Exception {
         URI logical = new URI(address);
         HttpURLConnection connection =
@@ -496,8 +527,11 @@ public final class CatPawHost {
             if (observer != null) observer.opened(connection);
             connection.setRequestMethod(method);
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout("/api/drpy".equals(logical.getPath()) ? 45000 : 35000);
+            int defaultRead = "/api/drpy".equals(logical.getPath()) ? 45000 : 35000;
+            int effectiveRead = readTimeoutMs > 0 ? Math.min(defaultRead, readTimeoutMs) : defaultRead;
+            int effectiveConnect = readTimeoutMs > 0 ? Math.min(8000, effectiveRead) : 8000;
+            connection.setConnectTimeout(Math.max(500, effectiveConnect));
+            connection.setReadTimeout(Math.max(500, effectiveRead));
             if (body != null) {
                 if (body.length > 4 * 1024 * 1024) throw new IOException("DRPY 请求超过大小限制");
                 connection.setDoOutput(true);

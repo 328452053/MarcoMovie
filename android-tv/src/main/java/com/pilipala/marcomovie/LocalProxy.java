@@ -505,10 +505,37 @@ public final class LocalProxy implements Closeable {
         } else if (lower.startsWith("tvbox/tv/")) {
             rel = rel.substring(9);
             lower = rel.toLowerCase(Locale.ROOT);
+        } else if (lower.startsWith("duoduo/")) {
+            rel = rel.substring(7);
+            lower = rel.toLowerCase(Locale.ROOT);
+        } else if (lower.startsWith("pg/")) {
+            rel = rel.substring(3);
+            lower = rel.toLowerCase(Locale.ROOT);
+        } else if (lower.startsWith("tvbox/")) {
+            rel = rel.substring(6);
+            lower = rel.toLowerCase(Locale.ROOT);
         }
         if (rel.isEmpty()) return null;
-        if (!(lower.endsWith(".txt")
+        String baseFile = rel;
+        int lastSlash = rel.lastIndexOf('/');
+        if (lastSlash >= 0 && lastSlash + 1 < rel.length()) {
+            baseFile = rel.substring(lastSlash + 1);
+        }
+        String lowerBase = baseFile.toLowerCase(Locale.ROOT);
+        boolean allowedExtensionless =
+                "quark_cookie".equals(lowerBase)
+                        || "uc_cookie".equals(lowerBase)
+                        || "ali_token".equals(lowerBase)
+                        || "bili_cookie".equals(lowerBase)
+                        || "cookie".equals(lowerBase)
+                        || "token".equals(lowerBase)
+                        || "tokenm".equals(lowerBase);
+        if (!(allowedExtensionless
+                || lower.endsWith(".txt")
                 || lower.endsWith(".json")
+                || lower.endsWith(".pg")
+                || lower.endsWith(".cfg")
+                || lower.endsWith(".ini")
                 || lower.endsWith(".quark")
                 || lower.endsWith(".uc")
                 || lower.endsWith(".ali")
@@ -570,14 +597,22 @@ public final class LocalProxy implements Closeable {
             return false;
         }
         List<File> roots = new ArrayList<>();
+        String[] tvSubDirs = {"TV", "DuoDuo", "PG", "TVBox"};
         if (app != null) {
-            if (app.getFilesDir() != null) roots.add(new File(app.getFilesDir(), "TV"));
+            if (app.getFilesDir() != null) {
+                for (String sub : tvSubDirs) roots.add(new File(app.getFilesDir(), sub));
+            }
             File extFiles = app.getExternalFilesDir(null);
-            if (extFiles != null) roots.add(new File(extFiles, "TV"));
+            if (extFiles != null) {
+                for (String sub : tvSubDirs) roots.add(new File(extFiles, sub));
+            }
             if (app.getCacheDir() != null) roots.add(new File(app.getCacheDir(), "TV"));
         }
         try {
-            roots.add(new File(android.os.Environment.getExternalStorageDirectory(), "TV"));
+            File extRoot = android.os.Environment.getExternalStorageDirectory();
+            if (extRoot != null) {
+                for (String sub : tvSubDirs) roots.add(new File(extRoot, sub));
+            }
         } catch (Throwable ignored) {
         }
         File target = resolveSandboxedTvFile(path, roots);
@@ -794,7 +829,8 @@ public final class LocalProxy implements Closeable {
             return handler.handle(path, method, queryParams, headers, out);
         }
         if (isActionRoute
-                || (("danmaku".equalsIgnoreCase(params.get("do"))
+                || (!isProxyRoute
+                        && ("danmaku".equalsIgnoreCase(params.get("do"))
                                 || "danmu".equalsIgnoreCase(params.get("do")))
                         && (requestToken == null || requestToken.isEmpty())
                         && (params.get("path") != null || params.get("danmaku") != null))) {

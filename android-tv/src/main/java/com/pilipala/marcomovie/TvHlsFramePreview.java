@@ -10,25 +10,44 @@ import java.util.Map;
 /** Decode the leading sync frame of a bounded MPEG-TS segment, without starting playback. */
 final class TvHlsFramePreview {
     private static final int MAX_PREFIX = 768 * 1024;
+    private static final int PLAYBACK_MAX_PREFIX = 1536 * 1024;
     private final URI uri;
     final String userAgent;
+    private final boolean playbackMode;
     private volatile TvPreviewHlsIndex index;
+    private URI cachedKeyUri;
+    private byte[] cachedKeyBytes;
 
-    private TvHlsFramePreview(URI uri, String userAgent) {
+    private TvHlsFramePreview(URI uri, String userAgent, boolean playbackMode) {
         this.uri = uri;
         this.userAgent = userAgent;
+        this.playbackMode = playbackMode;
     }
 
     static TvHlsFramePreview from(String url, Map<String, String> headers) {
         URI uri = TvPreviewHlsIndex.publicIndex(url, headers);
         if (uri == null) return null;
-        String ua = null;
-        if (headers != null)
-            for (Map.Entry<String, String> field : headers.entrySet())
-                if ("User-Agent".equalsIgnoreCase(field.getKey())) ua = field.getValue();
+        String ua = extractUserAgent(headers);
         if (ua != null && (ua.length() > 512 || ua.contains("\r") || ua.contains("\n")))
             return null;
-        return new TvHlsFramePreview(uri, ua);
+        return new TvHlsFramePreview(uri, ua, false);
+    }
+
+    static TvHlsFramePreview forPlayback(
+            String url, Map<String, String> headers, String declaredMime) {
+        URI uri = TvPreviewHlsIndex.playbackIndex(url, declaredMime);
+        if (uri == null) return null;
+        String ua = extractUserAgent(headers);
+        if (ua != null && (ua.length() > 512 || ua.contains("\r") || ua.contains("\n"))) ua = null;
+        return new TvHlsFramePreview(uri, ua, true);
+    }
+
+    private static String extractUserAgent(Map<String, String> headers) {
+        if (headers == null) return null;
+        for (Map.Entry<String, String> field : headers.entrySet()) {
+            if ("User-Agent".equalsIgnoreCase(field.getKey())) return field.getValue();
+        }
+        return null;
     }
 
     boolean ready() {
@@ -37,7 +56,7 @@ final class TvHlsFramePreview {
 
     void prepare(TvPreviewRangeFile.Budget budget) throws IOException {
         if (index == null) {
-            TvPreviewHlsIndex result = TvPreviewHlsIndex.load(uri, budget);
+            TvPreviewHlsIndex result = TvPreviewHlsIndex.load(uri, budget, playbackMode);
             if (!budget.active()) throw new IOException("Preview cancelled");
             index = result;
         }
@@ -45,7 +64,8 @@ final class TvHlsFramePreview {
 
     int startAt(long ms, int playerDuration) {
         if (!index.matchesPlaybackDuration(playerDuration)) return -1;
-        TvPreviewHlsIndex.Segment s = index.at(ms);
+        long clamped = Math.max(0L, Math.min(ms, Math.max(0, durationMs() - 1)));
+        TvPreviewHlsIndex.Segment s = index.at(clamped);
         return s == null ? -1 : s.start;
     }
 
@@ -67,8 +87,10 @@ final class TvHlsFramePreview {
         TvPreviewHlsIndex.Segment part = index.at(ms);
         if (part == null) return null;
         long started = android.os.SystemClock.uptimeMillis();
-        byte[] bytes = TvSeekStoryboard.download(part.uri, MAX_PREFIX, budget, true);
+        int maxBytes = playbackMode ? PLAYBACK_MAX_PREFIX : MAX_PREFIX;
+        byte[] rawBytes = TvSeekStoryboard.download(part.uri, maxBytes, budget, true);
         if (budget.cancelled()) throw new IOException("Preview cancelled");
+        final byte[] bytes = decryptIfNeeded(part, rawBytes, budget);
         int first = HlsStreamProxy.findTsSyncOffset(bytes, bytes.length);
         if (bytes.length - first < 3 * 188
                 || bytes[first] != 0x47
@@ -115,6 +137,41 @@ final class TvHlsFramePreview {
             } finally {
                 source.close();
             }
+        }
+    }
+
+    private byte[] decryptIfNeeded(
+            TvPreviewHlsIndex.Segment part, byte[] input, TvPreviewRangeFile.Budget budget)
+            throws IOException {
+        if (part.keyUri == null) return input;
+        if (input == null || input.length < 16) throw new IOException("Encrypted HLS too small");
+        byte[] key = cachedKeyBytes;
+        if (key == null || !part.keyUri.equals(cachedKeyUri)) {
+            byte[] downloaded = TvSeekStoryboard.download(part.keyUri, 64, budget, false);
+            if (downloaded.length != 16) throw new IOException("Invalid AES-128 key");
+            cachedKeyUri = part.keyUri;
+            cachedKeyBytes = downloaded;
+            key = downloaded;
+        }
+        byte[] iv = part.iv;
+        if (iv == null) {
+            iv = new byte[16];
+            long seq = part.sequence;
+            for (int i = 15; i >= 8; i--) {
+                iv[i] = (byte) (seq & 0xffL);
+                seq >>>= 8;
+            }
+        }
+        int aligned = (input.length / 16) * 16;
+        try {
+            javax.crypto.Cipher cipher = javax.crypto.Cipher.getInstance("AES/CBC/NoPadding");
+            cipher.init(
+                    javax.crypto.Cipher.DECRYPT_MODE,
+                    new javax.crypto.spec.SecretKeySpec(key, "AES"),
+                    new javax.crypto.spec.IvParameterSpec(iv));
+            return cipher.doFinal(input, 0, aligned);
+        } catch (Exception err) {
+            throw new IOException("HLS preview decrypt failed", err);
         }
     }
 }

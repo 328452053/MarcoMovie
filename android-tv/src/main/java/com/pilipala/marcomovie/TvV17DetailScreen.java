@@ -1313,6 +1313,38 @@ final class TvV17DetailScreen {
         if (showArtwork) {
             cover.load(
                     artwork, video.title, video.year, video.actor, video.director, true, likelyTv);
+        } else if (headerLogoUrl.isEmpty() && video.title != null && !video.title.trim().isEmpty()) {
+            final int logoTicket = a.generation;
+            final String cleanLogoTitle = ImmersivePoster.normalizeTitleForBackdrop(video.title);
+            final String cleanLogoYear =
+                    ImmersivePoster.extractYearFallback(video.year, video.title);
+            final boolean isSeries = likelyTv;
+            final String resolveSiteKey = site != null && site.key != null ? site.key : "";
+            TvClearLogoResolver.LOGO_POOL.execute(
+                    () -> {
+                        String resolved = "";
+                        try {
+                            resolved =
+                                    TvClearLogoResolver.resolveClearLogoSync(
+                                            a.getApplicationContext(),
+                                            resolveSiteKey,
+                                            video,
+                                            cleanLogoTitle,
+                                            cleanLogoYear,
+                                            isSeries);
+                        } catch (Throwable ignored) {
+                        }
+                        if (resolved == null || resolved.isEmpty()) return;
+                        final String finalUrl = resolved;
+                        a.ui.post(
+                                () -> {
+                                    if (logoTicket == a.generation
+                                            && !a.isFinishing()
+                                            && headerLogoUrl.isEmpty()) {
+                                        setTitleLogoUrl(finalUrl);
+                                    }
+                                });
+                    });
         }
 
         ImmersivePoster.resolveSubjectDetails(
@@ -2066,7 +2098,11 @@ final class TvV17DetailScreen {
                                         () -> {
                                             SeriesScrapeStore.OverrideRecord nextOv =
                                                     SeriesScrapeStore.load(
-                                                            host, siteKey, videoId, rawTitle);
+                                                            host,
+                                                            siteKey,
+                                                            videoId,
+                                                            rawTitle,
+                                                            video.year);
                                             if (nextOv != null) {
                                                 TvSeriesScrapeDialog.applyOverrideToVideo(
                                                         video, nextOv);
@@ -2721,10 +2757,23 @@ final class TvV17DetailScreen {
 
         WatchHistory.Entry bookmark = currentBookmark;
         if (bookmark == null && site != null && video.id != null) {
+            String normActiveKey = TvMultiSourceStore.normalizeCrossDeviceRawKey(site.key);
             for (WatchHistory.Entry entry : host.watchHistory()) {
-                if (site.key.equals(entry.site) && video.id.equals(entry.id)) {
+                if (entry == null || !video.id.equals(entry.id)) continue;
+                boolean matches =
+                        site.key.equals(entry.site)
+                                || TvMultiSourceStore.siteMatchesHistoryKey(
+                                        host, site, entry.site)
+                                || (!normActiveKey.isEmpty()
+                                        && normActiveKey.equals(
+                                                TvMultiSourceStore.normalizeCrossDeviceRawKey(
+                                                        entry.site)));
+                if (matches
+                        && (bookmark == null
+                                || entry.updated > bookmark.updated
+                                || (entry.updated == bookmark.updated
+                                        && site.key.equals(entry.site)))) {
                     bookmark = entry;
-                    break;
                 }
             }
         }

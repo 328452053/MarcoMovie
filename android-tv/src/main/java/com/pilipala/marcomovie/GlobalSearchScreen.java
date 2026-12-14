@@ -720,6 +720,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 && contextMatches()
                 && keyboard != null) {
             a.preparePage(false);
+            if (retainedRoot == null || retainedBody == null) {
+                show();
+                return;
+            }
+            a.searchScreen = this;
             closed = false;
             pageTicket = a.generation;
             a.root = retainedRoot;
@@ -754,14 +759,15 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     tvResultLayout.scrollToPositionWithOffset(pos, off);
                 }
                 if (targetTag != null && !targetTag.isEmpty()) {
-                    View immediate = retainedRoot.findViewWithTag(targetTag);
+                    View immediate = retainedRoot != null ? retainedRoot.findViewWithTag(targetTag) : null;
                     if (immediate != null && immediate.isShown() && immediate.isFocusable()) {
                         a.tvInitialFocus = immediate;
                     } else {
                         final int serial = searchSerial;
                         tvResultRecycler.post(
                                 () -> {
-                                    if (!current() || serial != searchSerial) return;
+                                    if (!current() || serial != searchSerial || retainedRoot == null)
+                                        return;
                                     View delayed = retainedRoot.findViewWithTag(targetTag);
                                     if (delayed != null
                                             && delayed.isShown()
@@ -772,7 +778,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     }
                 }
             } else {
-                if (targetTag != null && !targetTag.isEmpty()) {
+                if (targetTag != null && !targetTag.isEmpty() && retainedRoot != null) {
                     View v = retainedRoot.findViewWithTag(targetTag);
                     if (v != null && v.isShown() && v.isFocusable()) {
                         a.tvInitialFocus = v;
@@ -2858,6 +2864,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     static void invalidateContext(MainActivity activity) {
         TvSearchContext.revokeAll();
         cache = null;
+        clearDepotSearchCache();
         activity.ui.removeCallbacks(activity.learnPendingTitles);
         activity.pendingTitles.clear();
         if (activity.searchScreen != null) activity.searchScreen.discardContext();
@@ -4421,6 +4428,175 @@ public final class GlobalSearchScreen implements AutoCloseable {
         submit(true);
     }
 
+    static final String SEARCH_SCOPE_ALL_DEPOTS = "__ALL_DEPOTS__";
+    private static final long DEPOT_SEARCH_CACHE_TTL_MS = 15L * 60L * 1000L;
+    private static final int MAX_DEPOTS_IN_SEARCH = 8;
+    private static final Object DEPOT_CACHE_LOCK = new Object();
+    private static String cachedDepotScopeKey = "";
+    private static List<Cms.Site> cachedDepotExtraSites = Collections.emptyList();
+    private static long cachedDepotLoadedAtMs = 0L;
+
+    static void clearDepotSearchCache() {
+        synchronized (DEPOT_CACHE_LOCK) {
+            cachedDepotScopeKey = "";
+            cachedDepotExtraSites = Collections.emptyList();
+            cachedDepotLoadedAtMs = 0L;
+        }
+    }
+
+    static boolean hasMultipleDepots(Cms.Config config) {
+        return depotCount(config) > 1;
+    }
+
+    static int depotCount(Cms.Config config) {
+        if (config == null || config.depots == null) return 0;
+        int valid = 0;
+        for (int i = 0; i < config.depots.length(); i++) {
+            org.json.JSONObject row = config.depots.optJSONObject(i);
+            if (row != null && !Cms.optSafeString(row, "url", "").trim().isEmpty()) {
+                valid++;
+            }
+        }
+        return valid;
+    }
+
+    private static String siteRouteFingerprint(Cms.Site site) {
+        if (site == null) return "";
+        String api = site.api == null ? "" : site.api.trim();
+        String jar = site.jar == null ? "" : site.jar.trim();
+        String ext = site.ext == null ? "" : site.ext.toString().trim();
+        return api + "\u0000" + jar + "\u0000" + ext;
+    }
+
+    static List<Cms.Site> mergeDepotSites(List<Cms.Site> baseSites, List<Cms.Site> extraSites) {
+        List<Cms.Site> merged = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+        Set<String> seenRoutes = new HashSet<>();
+        if (baseSites != null) {
+            for (Cms.Site s : baseSites) {
+                if (s == null || s.key == null || s.key.isEmpty()) continue;
+                seenKeys.add(s.key);
+                seenRoutes.add(siteRouteFingerprint(s));
+                merged.add(s);
+            }
+        }
+        if (extraSites != null) {
+            for (Cms.Site s : extraSites) {
+                if (s == null || !s.searchable || s.key == null || s.key.isEmpty()) continue;
+                if (!seenRoutes.add(siteRouteFingerprint(s))) continue;
+                if (!seenKeys.add(s.key)) continue;
+                merged.add(s);
+            }
+        }
+        return merged;
+    }
+
+    interface DepotSitesCallback {
+        void onReady(List<Cms.Site> sites);
+    }
+
+    static void loadAllDepotSearchSitesAsync(
+            final MainActivity activity,
+            final List<Cms.Site> baseSites,
+            final DepotSitesCallback onReady) {
+        if (activity == null || activity.config == null || !hasMultipleDepots(activity.config)) {
+            onReady.onReady(
+                    baseSites == null ? Collections.emptyList() : new ArrayList<>(baseSites));
+            return;
+        }
+        final Cms.Config cfgSnap = activity.config;
+        final String scopeKey =
+                (cfgSnap.warehouse == null ? "" : cfgSnap.warehouse)
+                        + "|"
+                        + cfgSnap.depots.toString();
+        long now = android.os.SystemClock.elapsedRealtime();
+        synchronized (DEPOT_CACHE_LOCK) {
+            if (scopeKey.equals(cachedDepotScopeKey)
+                    && now - cachedDepotLoadedAtMs < DEPOT_SEARCH_CACHE_TTL_MS) {
+                onReady.onReady(mergeDepotSites(baseSites, cachedDepotExtraSites));
+                return;
+            }
+        }
+        final List<Cms.Site> baseCopy =
+                baseSites == null ? Collections.emptyList() : new ArrayList<>(baseSites);
+        final String activeOrigin = cfgSnap.origin == null ? "" : cfgSnap.origin.trim();
+        final List<String[]> depotSpecs = new ArrayList<>();
+        for (int i = 0; i < cfgSnap.depots.length() && depotSpecs.size() < MAX_DEPOTS_IN_SEARCH; i++) {
+            org.json.JSONObject row = cfgSnap.depots.optJSONObject(i);
+            if (row == null) continue;
+            String url = Cms.optSafeString(row, "url", "").trim();
+            if (url.isEmpty() || url.equals(activeOrigin)) continue;
+            String name = Cms.optSafeString(row, "name", "").trim();
+            if (name.isEmpty()) name = "子仓 " + (i + 1);
+            depotSpecs.add(new String[] {String.valueOf(i + 1), name, url});
+        }
+        if (depotSpecs.isEmpty()) {
+            onReady.onReady(baseCopy);
+            return;
+        }
+        activity.worker.execute(
+                () -> {
+                    List<Cms.Site> extra = new ArrayList<>();
+                    java.util.concurrent.ExecutorService pool =
+                            java.util.concurrent.Executors.newFixedThreadPool(
+                                    Math.min(4, depotSpecs.size()));
+                    List<java.util.concurrent.Future<List<Cms.Site>>> futures =
+                            new ArrayList<>(depotSpecs.size());
+                    for (final String[] spec : depotSpecs) {
+                        futures.add(
+                                pool.submit(
+                                        () -> {
+                                            List<Cms.Site> found = new ArrayList<>();
+                                            String depotIndex = spec[0];
+                                            String depotName = spec[1];
+                                            String depotUrl = spec[2];
+                                            try {
+                                                String origin = SourceController.importOrigin(depotUrl);
+                                                String raw = SourceController.fetchImport(activity, depotUrl);
+                                                Cms.Config depotCfg = Cms.parseConfig(raw, origin);
+                                                for (Cms.Site s : depotCfg.sites) {
+                                                    if (s == null
+                                                            || !s.searchable
+                                                            || "live-only-placeholder".equals(s.key)
+                                                            || SourceController.isConfigOrNetdiskSite(s)
+                                                            || !SourceController.available(
+                                                                    activity, depotCfg, s)) {
+                                                        continue;
+                                                    }
+                                                    // Stamp each site with its owning depot spider so CspEngine
+                                                    // loads the right JAR even when active config differs.
+                                                    if (s.jar == null || s.jar.trim().isEmpty()) {
+                                                        s.jar = s.primaryJar(depotCfg);
+                                                    }
+                                                    s.key = "depot" + depotIndex + "::" + s.key;
+                                                    s.group = depotName;
+                                                    found.add(s);
+                                                }
+                                            } catch (Throwable ignored) {
+                                            }
+                                            return found;
+                                        }));
+                    }
+                    for (java.util.concurrent.Future<List<Cms.Site>> f : futures) {
+                        try {
+                            List<Cms.Site> batch =
+                                    f.get(8L, java.util.concurrent.TimeUnit.SECONDS);
+                            if (batch != null) extra.addAll(batch);
+                        } catch (Throwable ignored) {
+                            f.cancel(true);
+                        }
+                    }
+                    pool.shutdownNow();
+                    synchronized (DEPOT_CACHE_LOCK) {
+                        cachedDepotScopeKey = scopeKey;
+                        cachedDepotExtraSites = extra;
+                        cachedDepotLoadedAtMs = android.os.SystemClock.elapsedRealtime();
+                    }
+                    final List<Cms.Site> merged = mergeDepotSites(baseCopy, extra);
+                    activity.ui.post(() -> onReady.onReady(merged));
+                });
+    }
+
     static List<String> collectSearchableGroups(List<Cms.Site> sites) {
         List<String> groups = new ArrayList<>();
         if (sites == null) return groups;
@@ -4472,17 +4648,28 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private void refreshGroupScopeButton(List<Cms.Site> allAvailable) {
         if (groupScopeBtn == null) return;
         List<String> groups = collectSearchableGroups(allAvailable);
-        if (!activeSearchGroup.isEmpty() && !groups.contains(activeSearchGroup)) {
+        boolean multiDepots = hasMultipleDepots(a.config);
+        boolean allDepotsSelected = SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup);
+        if (allDepotsSelected && !multiDepots) {
+            activeSearchGroup = "";
+            allDepotsSelected = false;
+        } else if (!allDepotsSelected
+                && !activeSearchGroup.isEmpty()
+                && !groups.contains(activeSearchGroup)) {
             activeSearchGroup = "";
         }
-        if (groups.size() < 2) {
+        if (groups.size() < 2 && !multiDepots) {
             activeSearchGroup = "";
             groupScopeBtn.setVisibility(View.GONE);
             return;
         }
         groupScopeBtn.setVisibility(View.VISIBLE);
         groupScopeBtn.setText(
-                activeSearchGroup.isEmpty() ? "全部分组 ▾" : ("分组：" + activeSearchGroup + " ▾"));
+                allDepotsSelected
+                        ? ("全部子仓(" + depotCount(a.config) + ") ▾")
+                        : (activeSearchGroup.isEmpty()
+                                ? "全部分组 ▾"
+                                : ("分组：" + activeSearchGroup + " ▾")));
         if (groupScopeSpring != null) {
             groupScopeSpring.refresh();
         } else if (!groupScopeBtn.hasFocus()
@@ -4500,11 +4687,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (!current()) return;
         final List<Cms.Site> allAvailable = collectAvailableSearchSites();
         final List<String> groups = collectSearchableGroups(allAvailable);
-        if (groups.size() < 2) {
+        final boolean multiDepots = hasMultipleDepots(a.config);
+        if (groups.size() < 2 && !multiDepots) {
             a.toast("当前只有一个片源分组");
             return;
         }
-        String[] labels = new String[groups.size() + 1];
+        List<String> optionLabels = new ArrayList<>();
+        final List<String> optionValues = new ArrayList<>();
         List<Cms.Site> included =
                 a.tvSourceCheck.included(a.config, allAvailable, TvSourceCheck.skipped(a.prefs));
         Map<String, Integer> counts = new LinkedHashMap<>();
@@ -4513,24 +4702,40 @@ public final class GlobalSearchScreen implements AutoCloseable {
             Integer n = counts.get(group);
             counts.put(group, n == null ? 1 : n + 1);
         }
-        labels[0] =
-                (activeSearchGroup.isEmpty() ? "● " : "") + "全部分组（" + included.size() + " 个参与搜索）";
-        for (int i = 0; i < groups.size(); i++) {
-            String g = groups.get(i);
-            Integer count = counts.get(g);
-            labels[i + 1] =
-                    (g.equals(activeSearchGroup) ? "● " : "")
-                            + g
-                            + "（"
-                            + (count == null ? 0 : count)
-                            + "）";
+        optionLabels.add(
+                (activeSearchGroup.isEmpty() ? "● " : "")
+                        + "当前仓库全部分组（"
+                        + included.size()
+                        + " 个参与搜索）");
+        optionValues.add("");
+        if (multiDepots) {
+            optionLabels.add(
+                    (SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup) ? "● " : "")
+                            + "全部子仓合并搜索（共 "
+                            + depotCount(a.config)
+                            + " 仓 · 同片归并）");
+            optionValues.add(SEARCH_SCOPE_ALL_DEPOTS);
+        }
+        if (groups.size() >= 2) {
+            for (int i = 0; i < groups.size(); i++) {
+                String g = groups.get(i);
+                Integer count = counts.get(g);
+                optionLabels.add(
+                        (g.equals(activeSearchGroup) ? "● " : "")
+                                + g
+                                + "（"
+                                + (count == null ? 0 : count)
+                                + "）");
+                optionValues.add(g);
+            }
         }
         new AppDialog.Builder(a)
-                .setTitle("选择搜索分组")
+                .setTitle("选择搜索范围")
                 .setItems(
-                        labels,
+                        optionLabels.toArray(new String[0]),
                         (d, which) -> {
-                            String nextGroup = which <= 0 ? "" : groups.get(which - 1);
+                            if (which < 0 || which >= optionValues.size()) return;
+                            String nextGroup = optionValues.get(which);
                             if (nextGroup.equals(activeSearchGroup)) return;
                             activeSearchGroup = nextGroup;
                             refreshGroupScopeButton(allAvailable);
@@ -4636,15 +4841,47 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final int serial = ++searchSerial;
         List<Cms.Site> allAvailable = collectAvailableSearchSites();
         refreshGroupScopeButton(allAvailable);
+        if (SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup) && hasMultipleDepots(a.config)) {
+            if (status != null) {
+                status.setText("正在汇集全部 " + depotCount(a.config) + " 个子仓站点…");
+            }
+            if (a.isTvDevice()) {
+                if (tvRecentScroll != null) tvRecentScroll.setVisibility(View.GONE);
+                if (tvRecentContainer != null) tvRecentContainer.setVisibility(View.GONE);
+                if (tvResultAdapter != null) tvResultAdapter.clearAll();
+                if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
+            } else {
+                resetGrid();
+            }
+            loadAllDepotSearchSitesAsync(
+                    a,
+                    allAvailable,
+                    mergedSites -> {
+                        if (!current() || serial != searchSerial) return;
+                        launchSearchWithCandidateSites(
+                                mergedSites, query, serial, preserveFilter, autoCollapseLeft);
+                    });
+            return;
+        }
         List<Cms.Site> groupSites = filterSitesByGroup(allAvailable, activeSearchGroup);
+        launchSearchWithCandidateSites(groupSites, query, serial, preserveFilter, autoCollapseLeft);
+    }
+
+    private void launchSearchWithCandidateSites(
+            List<Cms.Site> candidateSites,
+            String query,
+            int serial,
+            String preserveFilter,
+            boolean autoCollapseLeft) {
         List<Cms.Site> sources =
                 a.isTvDevice()
                         ? a.tvSourceCheck.included(
-                                a.config, groupSites, TvSourceCheck.skipped(a.prefs))
-                        : groupSites;
-        excludedBySourceCheck = groupSites.size() - sources.size();
+                                a.config, candidateSites, TvSourceCheck.skipped(a.prefs))
+                        : candidateSites;
+        excludedBySourceCheck = candidateSites.size() - sources.size();
         final int total = sources.size();
         sourceCount = total;
+        searchSites.clear();
         searchSites.addAll(sources);
 
         activeFilter = "";
@@ -4677,9 +4914,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         if (status != null) {
             status.setText(
-                    activeSearchGroup.isEmpty()
-                            ? ("正在搜索全部 " + total + " 个来源…")
-                            : ("正在搜索" + "「" + activeSearchGroup + "」分组 " + total + " 个来源…"));
+                    SEARCH_SCOPE_ALL_DEPOTS.equals(activeSearchGroup)
+                            ? ("正在跨仓搜索全部 " + total + " 个来源…")
+                            : (activeSearchGroup.isEmpty()
+                                    ? ("正在搜索全部 " + total + " 个来源…")
+                                    : ("正在搜索"
+                                            + "「"
+                                            + activeSearchGroup
+                                            + "」分组 "
+                                            + total
+                                            + " 个来源…")));
         }
         renderResults();
         if (autoCollapseLeft) {

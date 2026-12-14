@@ -66,6 +66,7 @@ final class PlayerChrome {
             cardTitleView,
             modernEpisodeLabel,
             style1ResolutionSubline;
+    final TvArtisticTitleView modernArtisticTitle;
     final TvArtisticTitleView persistentTitleLogo;
     private final String artworkSiteKey;
     private boolean persistentLogoEnabled;
@@ -408,7 +409,8 @@ final class PlayerChrome {
 
     private void bindPlaybackArtisticTitle(Cms.Video video, Cms.Episode episode) {
         final int serial = ++hudLogoSerial;
-        TvArtisticTitleView target = persistentTitleLogo;
+        TvArtisticTitleView primaryTarget = modernArtisticTitle;
+        TvArtisticTitleView cornerTarget = persistentTitleLogo;
         String base = video != null && video.title != null ? video.title.trim() : "";
         String epTag = formatEpisodeTagOnly(video, episode);
         String displayTitle = !base.isEmpty() ? base : epTag;
@@ -417,15 +419,20 @@ final class PlayerChrome {
             modernEpisodeLabel.setText(showEp ? epTag : "");
             modernEpisodeLabel.setVisibility(showEp ? View.VISIBLE : View.GONE);
         }
-        if (target == null) return;
+        if (primaryTarget == null && cornerTarget == null) return;
         String yearStr = video != null && video.year != null ? video.year : "";
-        String cleanYear = TvArtisticTitleView.extractFourDigitYear(yearStr);
+        String cleanYear = ImmersivePoster.extractYearFallback(yearStr, displayTitle);
         String cleanTitle = ImmersivePoster.normalizeTitleForBackdrop(displayTitle);
         String cachedLogo =
                 (!isLiveStream && !cleanTitle.isEmpty())
                         ? ImmersivePoster.peekResolvedLogoUrl(a, artworkSiteKey, video)
                         : "";
-        target.setTitleContent(displayTitle, "", cleanYear, cachedLogo);
+        if (primaryTarget != null) {
+            primaryTarget.setTitleContent(displayTitle, "", cleanYear, cachedLogo);
+        }
+        if (cornerTarget != null) {
+            cornerTarget.setTitleContent(displayTitle, "", cleanYear, cachedLogo);
+        }
         if (!isLiveStream && cachedLogo.isEmpty() && !cleanTitle.isEmpty()) {
             final int ticket = a.generation;
             final Cms.Video itemSnap = video;
@@ -463,7 +470,12 @@ final class PlayerChrome {
                                             || a.playerChrome != this) {
                                         return;
                                     }
-                                    target.updateLogoUrl(finalLogo);
+                                    if (primaryTarget != null) {
+                                        primaryTarget.updateLogoUrl(finalLogo);
+                                    }
+                                    if (cornerTarget != null) {
+                                        cornerTarget.updateLogoUrl(finalLogo);
+                                    }
                                 });
                     });
         }
@@ -881,11 +893,30 @@ final class PlayerChrome {
             modernTitleSlot.setClipChildren(false);
             modernTitleSlot.setClipToPadding(false);
 
+            if (!live) {
+                modernArtisticTitle = new TvArtisticTitleView(a);
+                modernArtisticTitle.setTag("player-artistic-title");
+                modernArtisticTitle.setMaxLogoBoundsDp(340, 62);
+                modernArtisticTitle.setBaseTextSizeSp(24f);
+                modernArtisticTitle.setMaxTextHeightDp(50);
+                modernArtisticTitle.setMaxTextWidthPx(vp(a, 460));
+                modernArtisticTitle.setStyleVariant(TvArtisticTitleView.STYLE_GILDED);
+                modernTitleSlot.addView(
+                        modernArtisticTitle, new LinearLayout.LayoutParams(-2, -2));
+            } else {
+                modernArtisticTitle = null;
+            }
+
             cardTitleView = a.text(formatCardTitle(video, episode), 16.0f, 0xfff5f7fb);
             cardTitleView.setTag("player-card-title");
             cardTitleView.setSingleLine(true);
             cardTitleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            modernTitleSlot.addView(cardTitleView, new LinearLayout.LayoutParams(-2, -2));
+            if (modernArtisticTitle != null) {
+                cardTitleView.setVisibility(View.GONE);
+                modernTitleSlot.addView(cardTitleView, new LinearLayout.LayoutParams(0, 0));
+            } else {
+                modernTitleSlot.addView(cardTitleView, new LinearLayout.LayoutParams(-2, -2));
+            }
 
             LinearLayout.LayoutParams ctLp = new LinearLayout.LayoutParams(0, -2, 1f);
             ctLp.rightMargin = vp(a, 14);
@@ -984,6 +1015,7 @@ final class PlayerChrome {
             modernProgressRow = null;
             actionHost = null;
             cardTitleView = null;
+            modernArtisticTitle = null;
             modernEpisodeLabel = null;
             progress = a.vertical();
             progress.setTag("player-progress");

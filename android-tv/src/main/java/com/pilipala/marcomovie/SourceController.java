@@ -41,6 +41,25 @@ final class SourceController {
         return tvDevice ? MAX_CACHED_ENGINES_TV : MAX_CACHED_ENGINES_MOBILE;
     }
 
+    static int maxCachedEngines(MainActivity a) {
+        if (a == null || !a.isTvDevice()) return MAX_CACHED_ENGINES_MOBILE;
+        try {
+            android.app.ActivityManager am =
+                    (android.app.ActivityManager)
+                            a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+            if (am != null && !am.isLowRamDevice()) {
+                android.app.ActivityManager.MemoryInfo mi =
+                        new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                if (mi.totalMem >= 2L * 1024L * 1024L * 1024L) {
+                    return MAX_CACHED_ENGINES_MOBILE;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return MAX_CACHED_ENGINES_TV;
+    }
+
     private static void closeEnginesAsync(final List<SourceEngine> toClose) {
         if (toClose == null || toClose.isEmpty()) return;
         CLOSE_EXECUTOR.execute(
@@ -290,7 +309,7 @@ final class SourceController {
                             if (raw instanceof JsEngine) ((JsEngine) raw).activate();
                             a.engines.put(s.key, created);
                             accepted = true;
-                            int cap = maxCachedEngines(a.isTvDevice());
+                            int cap = maxCachedEngines(a);
                             if (a.engines.size() > cap) {
                                 String selectedKey =
                                         a.prefs != null
@@ -344,6 +363,7 @@ final class SourceController {
         GlobalSearchScreen.invalidateContext(a);
         a.liveSession = null;
         CspEngine.resetActiveProxy();
+        TvNativeCheckClient.resetSharedPageClient();
         if (a.detailPrefetch != null) a.detailPrefetch.cancel(true);
         a.detailCache.clear();
         a.homeData.clear();
@@ -656,12 +676,17 @@ final class SourceController {
     }
 
     static String usableDetailResponse(String raw) {
+        return parseUsableDetail(raw) != null ? raw : null;
+    }
+
+    static Cms.Video parseUsableDetail(String raw) {
         if (raw == null) return null;
         try {
             Cms.Listing listing = Cms.listing(raw);
-            return !listing.videos.isEmpty() && Cms.hasReadyLines(listing.videos.get(0))
-                    ? raw
-                    : null;
+            if (!listing.videos.isEmpty() && Cms.hasReadyLines(listing.videos.get(0))) {
+                return listing.videos.get(0);
+            }
+            return null;
         } catch (Exception invalid) {
             return null;
         }
@@ -701,23 +726,27 @@ final class SourceController {
                                 timing.dispatched = SystemClock.elapsedRealtime();
                                 final boolean skipDetailCache =
                                         refresh || site != null && site.isNetdiskSite();
-                                String raw =
-                                        skipDetailCache
-                                                ? null
-                                                : usableDetailResponse(a.detailCache.get(key));
-                                if (raw == null && !skipDetailCache) {
-                                    String disk =
-                                            usableDetailResponse(readDetailDiskCache(a, site, id));
-                                    if (disk != null) {
-                                        raw = disk;
-                                        if (detailContext.matches(
-                                                a.config, a.privateMode, a.engineEpoch)) {
-                                            a.detailCache.put(key, disk);
+                                String raw = null;
+                                Cms.Video cachedVideo = null;
+                                if (!skipDetailCache) {
+                                    String memRaw = a.detailCache.get(key);
+                                    cachedVideo = parseUsableDetail(memRaw);
+                                    if (cachedVideo != null) {
+                                        raw = memRaw;
+                                    } else {
+                                        String diskRaw = readDetailDiskCache(a, site, id);
+                                        cachedVideo = parseUsableDetail(diskRaw);
+                                        if (cachedVideo != null) {
+                                            raw = diskRaw;
+                                            if (detailContext.matches(
+                                                    a.config, a.privateMode, a.engineEpoch)) {
+                                                a.detailCache.put(key, diskRaw);
+                                            }
                                         }
                                     }
                                 }
-                                timing.cached = raw != null;
-                                if (raw == null) {
+                                timing.cached = cachedVideo != null;
+                                if (cachedVideo == null) {
                                     final long[] phases = new long[2];
                                     raw =
                                             a.detailFlights.get(
@@ -749,16 +778,22 @@ final class SourceController {
                                     timing.engineReady =
                                             timing.returned = SystemClock.elapsedRealtime();
                                 if (Thread.currentThread().isInterrupted()) return;
-                                Cms.Listing listing = Cms.listing(raw);
-                                if (listing.videos.isEmpty()) throw new IOException("来源没有返回影片详情");
+                                Cms.Video video = cachedVideo;
+                                if (video == null) {
+                                    Cms.Listing listing = Cms.listing(raw);
+                                    if (listing.videos.isEmpty())
+                                        throw new IOException("来源没有返回影片详情");
+                                    video = listing.videos.get(0);
+                                }
                                 timing.parsed = SystemClock.elapsedRealtime();
-                                Cms.Video video = listing.videos.get(0);
-                                if ((video.id == null || video.id.trim().isEmpty()) && id != null) {
-                                    video.id = id.trim();
+                                final Cms.Video resolvedVideo = video;
+                                if ((resolvedVideo.id == null || resolvedVideo.id.trim().isEmpty())
+                                        && id != null) {
+                                    resolvedVideo.id = id.trim();
                                 }
                                 if (!timing.cached
                                         && (site == null || !site.isNetdiskSite())
-                                        && Cms.hasReadyLines(video)
+                                        && Cms.hasReadyLines(resolvedVideo)
                                         && detailContext.matches(
                                                 a.config, a.privateMode, a.engineEpoch)) {
                                     a.detailCache.put(key, raw);
@@ -774,7 +809,7 @@ final class SourceController {
                                                             a.config, a.privateMode, a.engineEpoch))
                                                 return;
                                             try {
-                                                done.accept(video);
+                                                done.accept(resolvedVideo);
                                                 a.root.postOnAnimation(timing::ready);
                                             } catch (Throwable error) {
                                                 a.paragraph("详情数据无法显示，请返回后重试。");
@@ -1700,8 +1735,53 @@ final class SourceController {
      * config), persists each individual HTTP subscription in {@link ConfigLibrary}, and merges all
      * bundles into an auto-grouped {@link Cms.Config}.
      */
+    private static String injectPreservedDepots(
+            String rawJson, org.json.JSONArray preserveDepots, String preserveWarehouseRoot) {
+        if (rawJson == null || preserveDepots == null || preserveDepots.length() == 0) {
+            return rawJson;
+        }
+        try {
+            org.json.JSONObject obj = new org.json.JSONObject(Cms.withoutComments(rawJson));
+            org.json.JSONArray existing = obj.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+            if (existing == null || existing.length() == 0) {
+                org.json.JSONArray clean = new org.json.JSONArray();
+                for (int i = 0; i < preserveDepots.length(); i++) {
+                    org.json.JSONObject row = preserveDepots.optJSONObject(i);
+                    if (row == null) continue;
+                    String u = row.optString("url", "").trim();
+                    if (u.isEmpty()) continue;
+                    org.json.JSONObject copy = new org.json.JSONObject();
+                    copy.put("name", row.optString("name", "子仓库 " + (i + 1)));
+                    copy.put("url", u);
+                    clean.put(copy);
+                }
+                if (clean.length() > 0) {
+                    obj.put(com.pilipala.source.Warehouse.DEPOTS, clean);
+                }
+            }
+            if (preserveWarehouseRoot != null
+                    && !preserveWarehouseRoot.trim().isEmpty()
+                    && obj.optString(com.pilipala.source.Warehouse.ROOT, "").trim().isEmpty()) {
+                obj.put(com.pilipala.source.Warehouse.ROOT, preserveWarehouseRoot.trim());
+            }
+            return obj.toString();
+        } catch (Throwable ignored) {
+            return rawJson;
+        }
+    }
+
     static SubscriptionManager.MergedResult fetchAndMergeImportSpecs(
             MainActivity a, List<SubscriptionManager.ImportSpec> specs, boolean appendToExisting)
+            throws Exception {
+        return fetchAndMergeImportSpecs(a, specs, appendToExisting, null, "");
+    }
+
+    static SubscriptionManager.MergedResult fetchAndMergeImportSpecs(
+            MainActivity a,
+            List<SubscriptionManager.ImportSpec> specs,
+            boolean appendToExisting,
+            org.json.JSONArray preserveDepots,
+            String preserveWarehouseRoot)
             throws Exception {
         if (specs == null || specs.isEmpty()) {
             throw new IOException("请至少提供一个有效的订阅地址");
@@ -1809,10 +1889,13 @@ final class SourceController {
                     continue;
                 }
                 try {
+                    String persistedRaw =
+                            injectPreservedDepots(
+                                    o.parsed.raw, preserveDepots, preserveWarehouseRoot);
                     TvMultiSourceStore.SubscriptionRecord rec =
                             a.multiSourceStore.registerSubscription(
                                     library,
-                                    o.parsed.raw,
+                                    persistedRaw,
                                     o.effectiveOrigin,
                                     o.savedName,
                                     true,
@@ -1956,8 +2039,27 @@ final class SourceController {
             if (lastError != null) throw lastError;
             throw new IOException("未能成功读取任何订阅源，请检查地址与网络");
         }
-        return SubscriptionManager.mergeSources(
-                new ArrayList<SubscriptionManager.SourceBundle>(ordered.values()));
+        SubscriptionManager.MergedResult mergedResult =
+                SubscriptionManager.mergeSources(
+                        new ArrayList<SubscriptionManager.SourceBundle>(ordered.values()));
+        if (preserveDepots != null
+                && preserveDepots.length() > 0
+                && mergedResult != null
+                && mergedResult.config != null
+                && (mergedResult.config.depots == null
+                        || mergedResult.config.depots.length() == 0)) {
+            String enrichedRaw =
+                    injectPreservedDepots(
+                            mergedResult.rawJson, preserveDepots, preserveWarehouseRoot);
+            Cms.Config enrichedCfg = Cms.parseConfig(enrichedRaw, mergedResult.origin);
+            return new SubscriptionManager.MergedResult(
+                    enrichedCfg,
+                    enrichedRaw,
+                    mergedResult.origin,
+                    mergedResult.groupNames,
+                    mergedResult.sourceCount);
+        }
+        return mergedResult;
     }
 
     /**
@@ -2448,14 +2550,14 @@ final class SourceController {
         if (!a.isTvDevice()) panel.setPadding(a.dp(4), a.dp(6), a.dp(4), a.dp(4));
         TextView tip =
                 a.text(
-                        "填写自定义 XMLTV 节目单地址（支持 .xml 与 .xml.gz，留空则自动读取 M3U 头部声明的 x-tvg-url）：",
+                        "填写自定义节目单地址（支持 XMLTV .xml / .xml.gz / .zip 及 DIYP 接口 ?ch={name}&date={date}，留空自动读取订阅声明）：",
                         13,
                         MainActivity.MUTED);
         panel.addView(tip);
         a.gap(panel, 10);
         final android.widget.EditText input = new android.widget.EditText(a);
         input.setSingleLine(true);
-        input.setHint("例如 https://…/epg.xml.gz");
+        input.setHint("例如 https://…/epg.xml.gz 或 https://…/?ch={name}&date={date}");
         input.setHintTextColor(0xff6b7280);
         input.setTextColor(MainActivity.WHITE);
         input.setTextSize(14);
@@ -2470,7 +2572,7 @@ final class SourceController {
                 TvQrInputHelper.wrap(a, input, "EPG 节目单地址"), new LinearLayout.LayoutParams(-1, -2));
         AppDialog.Builder builder =
                 new AppDialog.Builder(a).live()
-                        .setTitle("自定义 XMLTV 节目单 (EPG)")
+                        .setTitle("自定义节目单 (EPG)")
                         .setView(panel)
                         .setNegativeButton("取消", null)
                         .setPositiveButton(
@@ -2481,12 +2583,12 @@ final class SourceController {
                                         a.prefs.edit().remove(Prefs.LIVE_EPG_URL).apply();
                                         LiveController.clearCatalogCache();
                                         a.toast("已恢复使用列表自带 EPG");
-                                    } else if (!Cms.isHttp(raw)) {
-                                        a.toast("请输入有效的 HTTP(S) XMLTV 地址");
+                                    } else if (!Cms.isHttp(raw.split("[,\\s]+")[0].trim())) {
+                                        a.toast("请输入有效的 HTTP(S) 节目单地址");
                                         return;
                                     } else {
                                         try {
-                                            String norm = Cms.normalizeHttp(raw);
+                                            String norm = LiveEpgService.normalizeEpgUrlForStorage(raw);
                                             a.prefs
                                                     .edit()
                                                     .putString(Prefs.LIVE_EPG_URL, norm)
@@ -3189,6 +3291,7 @@ final class SourceController {
             pointerStore.applyPointers(nextPointers);
         }
         a.closeEngines();
+        SourcePicker.clearCachedShell(a);
         a.config = c;
         a.configOrigin = targetOrigin;
         if (!isLocalFile && !incomingIsEffectiveRuntime) {

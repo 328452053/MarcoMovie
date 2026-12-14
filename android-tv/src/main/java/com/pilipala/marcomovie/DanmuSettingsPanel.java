@@ -317,40 +317,24 @@ public final class DanmuSettingsPanel {
     }
 
     public static float clampOpacity(float value) {
-        float clamped = Math.max(0.20f, Math.min(1.00f, value));
+        float clamped = Math.max(0.10f, Math.min(1.00f, value));
         return Math.round(clamped * 20f) / 20f;
     }
 
     public static float snapArea(float value) {
-        float best = AREA_OPTIONS[1];
-        float bestDiff = Float.MAX_VALUE;
-        for (float opt : AREA_OPTIONS) {
-            float diff = Math.abs(opt - value);
-            if (diff < bestDiff) {
-                bestDiff = diff;
-                best = opt;
-            }
-        }
-        return best;
+        float clamped = Math.max(0.10f, Math.min(1.00f, value));
+        return Math.round(clamped * 20f) / 20f;
     }
 
     public static float clampFontSize(float sp, boolean isTv) {
-        float min = isTv ? 18f : 14f;
-        float max = isTv ? 36f : 32f;
+        float min = isTv ? 12f : 10f;
+        float max = isTv ? 38f : 34f;
         return Math.max(min, Math.min(max, Math.round(sp)));
     }
 
     public static float snapSpeed(float value) {
-        float best = SPEED_OPTIONS[1];
-        float bestDiff = Float.MAX_VALUE;
-        for (float opt : SPEED_OPTIONS) {
-            float diff = Math.abs(opt - value);
-            if (diff < bestDiff) {
-                bestDiff = diff;
-                best = opt;
-            }
-        }
-        return best;
+        float clamped = Math.max(0.30f, Math.min(2.50f, value));
+        return Math.round(clamped * 20f) / 20f;
     }
 
     public static long clampTimeOffsetMs(long offsetMs) {
@@ -359,8 +343,8 @@ public final class DanmuSettingsPanel {
     }
 
     public static int clampMaxRows(int rows, boolean isTv) {
-        int cap = isTv ? 8 : 14;
-        return Math.max(2, Math.min(cap, rows));
+        int cap = isTv ? 12 : 16;
+        return Math.max(1, Math.min(cap, rows));
     }
 
     public static List<String> sanitizeBlockRules(List<String> rawRules) {
@@ -420,6 +404,15 @@ public final class DanmuSettingsPanel {
     private static SharedPreferences preferences(Context context) {
         return context.getSharedPreferences(context instanceof MainActivity && ((MainActivity) context).privateMode
                 ? "movie-private" : PREFS_FILE, Context.MODE_PRIVATE);
+    }
+
+    static boolean isExplicitlyDisabled(Context context, String series) {
+        if (context == null) return false;
+        SharedPreferences prefs = preferences(context);
+        if (series != null && !series.isEmpty() && prefs.contains(SERIES_PREFIX + series)) {
+            return !prefs.getBoolean(SERIES_PREFIX + series, false);
+        }
+        return prefs.contains(KEY_ENABLED) && !prefs.getBoolean(KEY_ENABLED, false);
     }
 
     static void setEnabled(Context context, String series, boolean enabled) {
@@ -922,8 +915,11 @@ public final class DanmuSettingsPanel {
         final TextView offsetPlus =
                 makePill(context, "+0.5s", d, isTv, reducedMotion, PillStyle.SEGMENT);
 
-        // 1. 显示行数 (maxRows)
+        // 1. 显示行数 (maxRows) — 快捷档位 + ±1行 无级微调
         LinearLayout rowTrack = makeSegmentTrack(context, d);
+        final TextView rowMinus = makePill(context, "−", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        final TextView rowPlus = makePill(context, "+", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        addSegmentPill(rowTrack, rowMinus, d, isTv);
         for (int i = 0; i < rowPresetValues.length; i++) {
             final int rows = rowPresetValues[i];
             TextView pill =
@@ -931,10 +927,15 @@ public final class DanmuSettingsPanel {
             rowPills[i] = pill;
             addSegmentPill(rowTrack, pill, d, isTv);
         }
+        addSegmentPill(rowTrack, rowPlus, d, isTv);
         addControlRow(controlsCard, context, "显示行数", rowsBadge, rowTrack, d, isTv, false);
 
-        // 2. 字体大小 (fontSizeSp)
+        // 2. 字体大小 (fontSizeSp) — 快捷档位 + ±1sp 无级微调
         LinearLayout fontTrack = makeSegmentTrack(context, d);
+        final TextView fontMinus =
+                makePill(context, "−", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        final TextView fontPlus = makePill(context, "+", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        addSegmentPill(fontTrack, fontMinus, d, isTv);
         for (int i = 0; i < fontPresetValues.length; i++) {
             String label =
                     i < FONT_PRESET_LABELS.length
@@ -944,10 +945,16 @@ public final class DanmuSettingsPanel {
             fontPills[i] = pill;
             addSegmentPill(fontTrack, pill, d, isTv);
         }
+        addSegmentPill(fontTrack, fontPlus, d, isTv);
         addControlRow(controlsCard, context, "字体大小", fontBadge, fontTrack, d, isTv, true);
 
-        // 3. 移动速度 (speedMultiplier)
+        // 3. 移动速度 (speedMultiplier) — 快捷档位 + ±0.05x 无级微调
         LinearLayout speedTrack = makeSegmentTrack(context, d);
+        final TextView speedMinus =
+                makePill(context, "−", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        final TextView speedPlus =
+                makePill(context, "+", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        addSegmentPill(speedTrack, speedMinus, d, isTv);
         for (int i = 0; i < SPEED_OPTIONS.length; i++) {
             String label =
                     i < SPEED_PRESET_LABELS.length
@@ -957,20 +964,31 @@ public final class DanmuSettingsPanel {
             speedPills[i] = pill;
             addSegmentPill(speedTrack, pill, d, isTv);
         }
+        addSegmentPill(speedTrack, speedPlus, d, isTv);
         addControlRow(controlsCard, context, "移动速度", speedBadge, speedTrack, d, isTv, true);
 
-        // 4. 不透明度 (opacity)
+        // 4. 不透明度 (opacity) — 快捷档位 + ±5% 无级微调
         LinearLayout opacityTrack = makeSegmentTrack(context, d);
+        final TextView opacityMinus =
+                makePill(context, "−", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        final TextView opacityPlus =
+                makePill(context, "+", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        addSegmentPill(opacityTrack, opacityMinus, d, isTv);
         for (int i = 0; i < opacityPresetValues.length; i++) {
             String label = Math.round(opacityPresetValues[i] * 100f) + "%";
             TextView pill = makePill(context, label, d, isTv, reducedMotion, PillStyle.SEGMENT);
             opacityPills[i] = pill;
             addSegmentPill(opacityTrack, pill, d, isTv);
         }
+        addSegmentPill(opacityTrack, opacityPlus, d, isTv);
         addControlRow(controlsCard, context, "不透明度", opacityBadge, opacityTrack, d, isTv, true);
 
-        // 5. 显示区域 (displayArea)
+        // 5. 显示区域 (displayArea) — 快捷档位 + ±5% 无级微调
         LinearLayout areaTrack = makeSegmentTrack(context, d);
+        final TextView areaMinus =
+                makePill(context, "−", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        final TextView areaPlus = makePill(context, "+", d, isTv, reducedMotion, PillStyle.SEGMENT);
+        addSegmentPill(areaTrack, areaMinus, d, isTv);
         for (int i = 0; i < AREA_OPTIONS.length; i++) {
             String label =
                     i < AREA_PRESET_LABELS.length
@@ -980,6 +998,7 @@ public final class DanmuSettingsPanel {
             areaPills[i] = pill;
             addSegmentPill(areaTrack, pill, d, isTv);
         }
+        addSegmentPill(areaTrack, areaPlus, d, isTv);
         addControlRow(controlsCard, context, "显示区域", areaBadge, areaTrack, d, isTv, true);
 
         // 6. 显示位置 (滚动 / 顶部 / 底部)
@@ -1354,7 +1373,23 @@ public final class DanmuSettingsPanel {
                     }
                 });
 
-        // Row presets
+        // Row fine steppers + presets
+        rowMinus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.maxRows = clampMaxRows(state[0].maxRows - 1, isTv);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        rowPlus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.maxRows = clampMaxRows(state[0].maxRows + 1, isTv);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
         for (int i = 0; i < rowPresetValues.length; i++) {
             final int rows = rowPresetValues[i];
             rowPills[i].setOnClickListener(
@@ -1370,7 +1405,23 @@ public final class DanmuSettingsPanel {
                     });
         }
 
-        // Font presets
+        // Font fine steppers + presets
+        fontMinus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.fontSizeSp = clampFontSize(state[0].fontSizeSp - 1f, isTv);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        fontPlus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.fontSizeSp = clampFontSize(state[0].fontSizeSp + 1f, isTv);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
         for (int i = 0; i < fontPresetValues.length; i++) {
             final float fontSp = fontPresetValues[i];
             fontPills[i].setOnClickListener(
@@ -1386,7 +1437,55 @@ public final class DanmuSettingsPanel {
                     });
         }
 
-        // Speed presets
+        // Speed fine steppers + presets
+        speedMinus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.speedMultiplier = snapSpeed(state[0].speedMultiplier - 0.05f);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        speedPlus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.speedMultiplier = snapSpeed(state[0].speedMultiplier + 0.05f);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        opacityMinus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.opacity = clampOpacity(state[0].opacity - 0.05f);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        opacityPlus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.opacity = clampOpacity(state[0].opacity + 0.05f);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        areaMinus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.displayArea = snapArea(state[0].displayArea - 0.05f);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
+        areaPlus.setOnClickListener(
+                v -> {
+                    DanmuConfig.Builder b = state[0].toBuilder();
+                    b.displayArea = snapArea(state[0].displayArea + 0.05f);
+                    state[0] = b.build();
+                    persistAndNotify(context, state[0], listener);
+                    refreshAll.run();
+                });
         for (int i = 0; i < SPEED_OPTIONS.length; i++) {
             final float speed = SPEED_OPTIONS[i];
             speedPills[i].setOnClickListener(

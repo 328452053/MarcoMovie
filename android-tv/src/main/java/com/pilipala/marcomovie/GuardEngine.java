@@ -84,7 +84,17 @@ final class GuardEngine {
         String declaration = site.primaryJar(config);
         // All acquisition, declared digest and ZIP checks occur before any permissible fallback.
         File artifact = CspEngine.obtain(context, declaration);
-        if ((android.os.Build.VERSION.SDK_INT > 0 && deviceNodeUnavailable)
+        boolean nodeEnabledByUser = true;
+        try {
+            android.content.SharedPreferences prefs =
+                    context.getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE);
+            if (prefs != null) {
+                nodeEnabledByUser = prefs.getBoolean(Prefs.CATPAW_NODE_ENABLED, true);
+            }
+        } catch (Throwable ignored) {
+        }
+        if (!nodeEnabledByUser
+                || (android.os.Build.VERSION.SDK_INT > 0 && deviceNodeUnavailable)
                 || artifact.length() > 16L * 1024L * 1024L) {
             return fallback.open();
         }

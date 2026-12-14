@@ -1265,7 +1265,7 @@ final class HomeScreen {
             List<WatchHistory.Entry> recentEntries =
                     showHistory
                             ? selectCuratedRecentHistory(
-                                    a.watchHistory(), a.privateMode, maxHistoryCards)
+                                    a.displayWatchHistory(), a.privateMode, maxHistoryCards)
                             : java.util.Collections.emptyList();
             String nextSig =
                     (expandFullRow ? "F:" : "S:") + buildCuratedHistorySignature(recentEntries);
@@ -2053,7 +2053,7 @@ final class HomeScreen {
         List<WatchHistory.Entry> recent =
                 showHistory
                         ? selectCuratedRecentHistory(
-                                a.watchHistory(), a.privateMode, maxHistoryCards)
+                                a.displayWatchHistory(), a.privateMode, maxHistoryCards)
                         : java.util.Collections.emptyList();
         lastCuratedHistorySig =
                 (expandHistoryFullRow ? "F:" : "S:") + buildCuratedHistorySignature(recent);
@@ -3703,7 +3703,7 @@ final class HomeScreen {
         historyHost.removeAllViews();
         historyCards.clear();
         allHistory = null;
-        List<WatchHistory.Entry> entries = a.watchHistory();
+        List<WatchHistory.Entry> entries = a.displayWatchHistory();
         if (entries.isEmpty()) return;
         boolean compactStack = a.useBottomDock();
         LinearLayout section = a.vertical();
