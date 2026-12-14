@@ -27,12 +27,19 @@
 
 ## 验证范围
 
-待 GitHub Actions `ios-verify.yml` 构建完成后补充精确构建提交、CI 链接与安装包 SHA-256 校验值。
+- CI 构建提交：`7d70cc9220c8e6b610cb63760f2de0f639381d71`
+- CI 全量验证记录：[GitHub Actions Run #49352096299](https://github.com/Pilipala9919/MarcoMovie/actions/runs/49352096299)（5/5 全部通过）
+  - `Offline Guardrails, README Sync & iOS Python Tests`（40 项 Python / Mach-O / 公共内容合规测试）
+  - `Build iOS 14.0+ Native Compat IPA (Xcode 16 / iOS 14.0+ Universal)`
+  - `build-ios / Build iOS & iPadOS IPA (Xcode 27)`（含 Duo 姿态与旋转测试）
+  - `build-ios / Build iOS & iPadOS IPA (Xcode 26)`（含 `MarcoIOSCore` 全量 Swift 单元测试）
+  - `iOS & iPadOS Simulator (iPhone + iPad Portrait/Landscape HD Screenshots)`（含首页 Hero 三大评分铭牌与分类标签几何校验）
 
 ## 安装包 SHA-256
 
-| 文件 | SHA-256 |
-|---|---|
-| `MarcoMovie-0.8.13-ios-iphone-ipad-unsigned.ipa` | `待 CI 构建后回填` |
-| `MarcoMovie-0.8.13-ios-unsigned.ipa` | `待 CI 构建后回填` |
-| `MarcoMovie-0.8.13-ios14-unsigned.ipa` | `待 CI 构建后回填` |
+| 文件 | 大小 / 说明 | SHA-256 |
+|---|---|---|
+| `MarcoMovie-0.8.13-ios-iphone-ipad-unsigned.ipa` | iOS 15.0+ 主包（推荐） | `2f6d5b7190f15844a654aed7eba7acbec9300412198b5882e46a4de06e060053` |
+| `MarcoMovie-0.8.13-ios-unsigned.ipa` | iOS 15.0+ 主包（同字节兼容文件名） | `2f6d5b7190f15844a654aed7eba7acbec9300412198b5882e46a4de06e060053` |
+| `MarcoMovie-0.8.13-ios14-unsigned.ipa` | iOS 14.0+ 兼容包 | `3e33896691f53922732d8c50183325104aa5bb8898b0ea22ae7dddf120c3d5cc` |
+| `MarcoMovie-ios-v0.8.13-source.zip` | 见 Release 页 | 对应主线提交完整源码包（精确字节与 SHA-256 见对应 GitHub Release 发布页） |
