@@ -491,6 +491,12 @@ public actor CatpawSourceHost {
         regBox.attach(coordinator: networkCoordinator, token: tok)
     }
 
+    public static func defaultRootDirectory() -> URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        return appSupport.appendingPathComponent("MarcoMovie/catpaw", isDirectory: true)
+    }
+
     public func setBundleFetcher(_ fetcher: BundleSourceFetcher?) {
         self.bundleFetcher = fetcher
     }

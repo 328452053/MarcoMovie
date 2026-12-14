@@ -1512,6 +1512,10 @@ public struct CmsSite: Codable, Hashable, Identifiable, Sendable {
         CspBridge.isPickerHiddenUtilitySite(self)
     }
 
+    public var isConfigCenterSite: Bool {
+        CspBridge.isConfigCenterSite(self)
+    }
+
     public var isDoubanSearchUtilitySite: Bool {
         CspBridge.isDoubanSearchUtilitySite(self)
     }

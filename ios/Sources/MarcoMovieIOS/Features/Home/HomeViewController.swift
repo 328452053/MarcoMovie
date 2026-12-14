@@ -6643,8 +6643,9 @@ public final class HomeViewController: UIViewController,
 
     private func makeQuickSiteMenu() -> UIMenu {
         let sites = store.visibleAvailableSites()
-            .filter { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite }
-        let pool = Array((sites.isEmpty ? store.visibleAvailableSites() : sites).prefix(12))
+            .filter { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite && !$0.isConfigCenterSite }
+        let nonConfigFallback = store.visibleAvailableSites().filter { !$0.isConfigCenterSite }
+        let pool = Array((sites.isEmpty ? nonConfigFallback : sites).prefix(12))
         let currentKey = store.activeSite?.key
 
         let actions: [UIAction] = pool.map { site in
@@ -6660,11 +6661,30 @@ public final class HomeViewController: UIViewController,
             self?.presentSitePicker()
         }
         let inlineList = UIMenu(title: "", options: .displayInline, children: actions)
+        let configCenters = store.visibleConfigCenterSites()
+        if !configCenters.isEmpty {
+            let openSourceCenters = UIAction(
+                title: "源配置中心（\(configCenters.count) 个）",
+                image: UIImage(systemName: "gearshape.2")
+            ) { [weak self] _ in
+                guard let self = self else { return }
+                if configCenters.count == 1, let single = configCenters.first {
+                    SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: single)
+                } else {
+                    ConfigCenterViewController.presentSheet(
+                        from: self,
+                        store: self.store,
+                        focusSourceConfigCenters: true
+                    )
+                }
+            }
+            return UIMenu(title: "源管理", children: [inlineList, openSourceCenters, openPicker])
+        }
         return UIMenu(title: "源管理", children: [inlineList, openPicker])
     }
 
     private func makeConfigCenterMenu() -> UIMenu {
-        let openConfig = UIAction(title: "配置中心", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
+        let openConfig = UIAction(title: "网盘与全局配置中心", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
             guard let self = self else { return }
             ConfigCenterViewController.presentSheet(from: self, store: self.store)
         }
@@ -6684,7 +6704,44 @@ public final class HomeViewController: UIViewController,
         let openScan = UIAction(title: "扫码导入 / 快传", image: UIImage(systemName: "qrcode.viewfinder")) { [weak self] _ in
             self?.presentQrBindScanner()
         }
-        return UIMenu(title: "配置中心", children: [openConfig, addMediaLib, importSub, openScan])
+
+        let sourceCenters = store.visibleConfigCenterSites()
+        var menuChildren: [UIMenuElement] = [openConfig]
+        if !sourceCenters.isEmpty {
+            let directActions = sourceCenters.prefix(6).map { centerSite in
+                UIAction(
+                    title: centerSite.name,
+                    image: UIImage(systemName: "gearshape.2")
+                ) { [weak self] _ in
+                    guard let self = self else { return }
+                    SourceConfigCenterDetailViewController.presentOrPush(from: self, store: self.store, site: centerSite)
+                }
+            }
+            var sourceGroupItems: [UIMenuElement] = directActions
+            if sourceCenters.count > 6 {
+                sourceGroupItems.append(
+                    UIAction(
+                        title: "查看全部源配置中心（\(sourceCenters.count) 个）…",
+                        image: UIImage(systemName: "ellipsis.circle")
+                    ) { [weak self] _ in
+                        guard let self = self else { return }
+                        ConfigCenterViewController.presentSheet(
+                            from: self,
+                            store: self.store,
+                            focusSourceConfigCenters: true
+                        )
+                    }
+                )
+            }
+            let sourceSubmenu = UIMenu(
+                title: "各订阅源配置中心（\(sourceCenters.count)）",
+                options: .displayInline,
+                children: sourceGroupItems
+            )
+            menuChildren.append(sourceSubmenu)
+        }
+        menuChildren.append(contentsOf: [addMediaLib, importSub, openScan])
+        return UIMenu(title: "配置中心", children: menuChildren)
     }
 
     // MARK: - Compositional Layout
@@ -8833,6 +8890,7 @@ public final class HomeViewController: UIViewController,
                     && candidate.supported
                     && !candidate.isPickerHiddenUtilitySite
                     && !candidate.isBannerNoticeSite
+                    && !candidate.isConfigCenterSite
                     && !CuratedDiscoveryService.isCuratedSite(candidate)
                     && candidate.isEffectivelyPrivate == site.isEffectivelyPrivate
             }
@@ -10003,6 +10061,26 @@ public final class HomeViewController: UIViewController,
 
     private func openDetail(for video: CmsVideo, site explicitSite: CmsSite?, sourceView: UIView?) {
         guard let site = explicitSite ?? resolveActiveSite() else { return }
+        if site.isConfigCenterSite || CspBridge.isConfigCenterItem(video, in: site) {
+            if let matchedDrive = NetdiskCredentialSyncBridge.detectDriveProvider(
+                forConfigItemTitle: video.title,
+                id: video.id,
+                description: video.description
+            ), !site.isConfigCenterSite {
+                ConfigCenterViewController.presentSheet(
+                    from: self,
+                    store: store,
+                    initialDriveFilter: matchedDrive
+                )
+            } else {
+                SourceConfigCenterDetailViewController.presentOrPush(
+                    from: self,
+                    store: store,
+                    site: site
+                )
+            }
+            return
+        }
         if video.tag == ExternalMediaLibraryDispatcher.folderTag {
             let browser = NetdiskAndMediaBrowserViewController(
                 mode: .mediaLibrary(site: site, categoryId: video.id, title: video.title)

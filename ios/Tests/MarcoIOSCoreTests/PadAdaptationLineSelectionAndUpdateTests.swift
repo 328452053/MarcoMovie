@@ -565,4 +565,163 @@ final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: healedUrl), fullPayload)
         XCTAssertEqual(secondPassRanges.value, ["bytes=32768-", "<none>"])
     }
+
+    // MARK: - Source-Bundled Config Center Auto-Detection & Per-Source Cookie Sync Audit
+
+    func testConfigCenterAutoDetectionExcludesPlayableLinesAndGuardsDetailRoute() {
+        let configCenters: [CmsSite] = [
+            CmsSite(key: "Wexconfig", name: "⚙️配置┃中心", type: 3, api: "csp_Wexconfig"),
+            CmsSite(key: "config", name: "配置中心", type: 3, api: "csp_Config"),
+            CmsSite(key: "nodejs_baseset", name: "基础设置", type: 3, api: "catpaw://bundle/api/baseset"),
+            CmsSite(key: "py_cfg", name: "网盘┃配置", type: 3, api: "http://127.0.0.1/spiders/config_center.py"),
+            CmsSite(key: "js_cfg", name: "云盘配置", type: 3, api: "http://127.0.0.1/js/baseset.js"),
+            CmsSite(key: "mydrive_ok", name: "我的云盘", type: 3, api: "csp_MyDrive"),
+            CmsSite(key: "pan_cfg", name: "WEX配置", type: 3, api: "csp_PanConfig"),
+        ]
+        for site in configCenters {
+            XCTAssertTrue(
+                site.isConfigCenterSite,
+                "Expected \(site.name) (\(site.key) / \(site.api)) to be detected as a Config Center site"
+            )
+            XCTAssertTrue(
+                CspBridge.isGuideOrDirectorySite(site),
+                "Config Center site \(site.name) must also be excluded from VOD guide/search pools"
+            )
+            XCTAssertTrue(
+                CspBridge.isConfigCenterItem(CmsVideo(id: "any_id", title: "夸克设置"), in: site),
+                "Any item inside Config Center site \(site.name) must never open VideoDetailViewController"
+            )
+        }
+
+        let regularSites: [CmsSite] = [
+            CmsSite(key: "wogg", name: "玩偶哥哥", type: 3, api: "csp_Wogg"),
+            CmsSite(key: "feifan", name: "非凡影视", type: 1, api: "http://127.0.0.1/provide/vod/"),
+            CmsSite(key: "push_agent", name: "推送", type: 3, api: "csp_Push"),
+            CmsSite(key: "notice_1", name: "免费分享 谨防受骗", type: 3, api: "csp_Douban"),
+            CmsSite(key: "emby_home", name: "我的 Emby 媒体库", type: 3, api: "emby://home_server"),
+        ]
+        for site in regularSites {
+            XCTAssertFalse(
+                site.isConfigCenterSite,
+                "Regular/utility/media site \(site.name) must NOT be misclassified as a Config Center"
+            )
+        }
+
+        // Action / QR item guard even outside a Config Center site
+        XCTAssertTrue(CspBridge.isConfigCenterItem(CmsVideo(id: "netdisk_qr:quark", title: "我的夸父")))
+        XCTAssertTrue(CspBridge.isConfigCenterItem(CmsVideo(id: "cfg_1", title: "设置Cookie", tag: "action")))
+        XCTAssertFalse(CspBridge.isConfigCenterItem(CmsVideo(id: "12345", title: "三体")))
+
+        // Default site selection must NEVER pick a Config Center when playable sites exist
+        let mixedPool = [configCenters[0], configCenters[2], regularSites[1]]
+        let selectedDefault = CspBridge.selectDefaultSite(
+            from: mixedPool,
+            preferredKey: configCenters[0].key,
+            selectedKey: configCenters[0].key
+        )
+        XCTAssertEqual(selectedDefault?.key, regularSites[1].key)
+
+        // Detection helper preserves stable order and deduplicates
+        let detected = NetdiskCredentialSyncBridge.detectConfigCenterSites(in: configCenters + regularSites)
+        XCTAssertEqual(detected.map(\.key), configCenters.map(\.key))
+    }
+
+    func testPerSourceConfigCenterAuditTracksRealSandboxSyncAndMasksSecrets() throws {
+        let tmpRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco-cfg-audit-\(UUID().uuidString)", isDirectory: true)
+        let storageDir = tmpRoot.appendingPathComponent("storage", isDirectory: true)
+        let catpawDir = tmpRoot.appendingPathComponent("catpaw", isDirectory: true)
+        try FileManager.default.createDirectory(at: storageDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: catpawDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmpRoot) }
+
+        let storage = IOSStorageManager(storageDirectory: storageDir, keychain: InMemoryKeychainStore())
+        let quarkCookie = "__pus=1234567890abcdef1234567890; __puus=secret_quark_token_value_9988"
+        let ucCookie = "__pus=uc_cookie_secret_11223344; __puus=uc_puus_secret_55667788"
+        try storage.setPublicNetdiskCredential(quarkCookie, for: "quark")
+        try storage.setPublicNetdiskCredential(ucCookie, for: "uc")
+
+        // 1. CatPaw Config Center BEFORE sandbox files are written -> must truthfully report pendingSync
+        let catpawSite = CmsSite(
+            key: "nodejs_baseset",
+            name: "CatPaw 配置中心",
+            type: 3,
+            api: "catpaw://demo_bundle/api/baseset",
+            ext: "",
+            subscriptionId: "sub_catpaw"
+        )
+        let sub = SubscriptionEntry(id: "sub_catpaw", name: "猫爪精选源", url: "http://127.0.0.1/catpaw.json")
+
+        let beforeStatus = NetdiskCredentialSyncBridge.inspectSourceConfigCenter(
+            catpawSite,
+            subscriptions: [sub],
+            storage: storage,
+            catpawRootOverride: catpawDir
+        )
+        XCTAssertEqual(beforeStatus.kind, .catpaw)
+        XCTAssertEqual(beforeStatus.subscriptionName, "猫爪精选源")
+        XCTAssertEqual(beforeStatus.loggedInDriveCount, 2)
+        XCTAssertEqual(beforeStatus.syncedDriveCount, 0)
+        XCTAssertEqual(beforeStatus.pendingDriveCount, 2)
+        XCTAssertTrue(beforeStatus.verifiedSandboxFiles.isEmpty)
+        XCTAssertEqual(
+            beforeStatus.driveEntries.first(where: { $0.provider == .quark })?.channel,
+            .pendingSync
+        )
+
+        // 2. Write real wexfnwconfig.json + quark_cookie.txt into CatPaw sandbox -> audit turns green
+        let wexObj: [String: Any] = [
+            "quark_cookie": quarkCookie,
+            "uc_cookie": ucCookie,
+        ]
+        let wexData = try JSONSerialization.data(withJSONObject: wexObj, options: [.sortedKeys])
+        try wexData.write(to: catpawDir.appendingPathComponent("wexfnwconfig.json"), options: [.atomic])
+        try Data(quarkCookie.utf8).write(to: catpawDir.appendingPathComponent("quark_cookie.txt"), options: [.atomic])
+
+        let afterStatus = NetdiskCredentialSyncBridge.inspectSourceConfigCenter(
+            catpawSite,
+            subscriptions: [sub],
+            storage: storage,
+            catpawRootOverride: catpawDir
+        )
+        XCTAssertEqual(afterStatus.loggedInDriveCount, 2)
+        XCTAssertEqual(afterStatus.syncedDriveCount, 2)
+        XCTAssertEqual(afterStatus.pendingDriveCount, 0)
+        XCTAssertTrue(afterStatus.verifiedSandboxFiles.contains("wexfnwconfig.json"))
+        XCTAssertTrue(afterStatus.verifiedSandboxFiles.contains("quark_cookie.txt"))
+        let quarkEntry = afterStatus.driveEntries.first(where: { $0.provider == .quark })
+        XCTAssertEqual(quarkEntry?.isSyncedToSource, true)
+        XCTAssertEqual(quarkEntry?.channel, .sandboxFile)
+        XCTAssertFalse(quarkEntry?.maskedPreview.contains("secret_quark_token_value") ?? true)
+
+        // 3. Ext-JSON Config Center verifies ext injection & secret masking
+        let extJsonSite = CmsSite(
+            key: "wex_cfg",
+            name: "WEX配置中心",
+            type: 3,
+            api: "csp_Wexconfig",
+            ext: #"{"quark_cookie":"","uc_cookie":""}"#
+        )
+        let extStatus = NetdiskCredentialSyncBridge.inspectSourceConfigCenter(
+            extJsonSite,
+            storage: storage,
+            catpawRootOverride: tmpRoot.appendingPathComponent("empty_catpaw", isDirectory: true),
+            pythonStateDirOverride: tmpRoot.appendingPathComponent("empty_py", isDirectory: true)
+        )
+        XCTAssertEqual(extStatus.kind, .wex)
+        XCTAssertEqual(extStatus.syncedDriveCount, 2)
+        XCTAssertEqual(extStatus.driveEntries.first(where: { $0.provider == .quark })?.channel, .extInjected)
+        XCTAssertFalse(extStatus.maskedExtPreview.contains("secret_quark_token_value"))
+        XCTAssertTrue(extStatus.maskedExtPreview.contains("••••"))
+
+        // 4. Config item -> netdisk provider detection
+        XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "我的夸父 · 夸克网盘"), .quark)
+        XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "设置优汐 Cookie"), .uc)
+        XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "阿狸云盘Token"), .ali)
+        XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "我的嘟嘟"), .baidu)
+        XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "天翼189配置"), .tianyi)
+        XCTAssertEqual(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "移动139彩云"), .yidong)
+        XCTAssertNil(NetdiskCredentialSyncBridge.detectDriveProvider(forConfigItemTitle: "线路优先级排序"))
+    }
 }
+

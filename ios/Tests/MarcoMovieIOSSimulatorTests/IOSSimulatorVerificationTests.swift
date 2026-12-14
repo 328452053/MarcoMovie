@@ -3425,6 +3425,30 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNotNil(findView(accessibilityIdentifier: "marco.sitepicker.batch_disable", in: sitePicker.view))
         XCTAssertNotNil(findView(accessibilityIdentifier: "marco.sitepicker.batch_delete", in: sitePicker.view))
 
+        // Verify zero duplicate overlapping group header labels in multi-select mode
+        if let pickerTable = findSubview(ofType: UITableView.self, in: sitePicker.view) {
+            let secCount = sitePicker.numberOfSections(in: pickerTable)
+            XCTAssertGreaterThanOrEqual(secCount, 1, "SitePicker must have at least 1 section in multi-select mode")
+            for sec in 0..<secCount {
+                XCTAssertNil(
+                    sitePicker.tableView(pickerTable, titleForHeaderInSection: sec),
+                    "SitePicker must return nil from titleForHeaderInSection so UIKit never overlays a duplicate group title"
+                )
+                if let header = pickerTable.headerView(forSection: sec) {
+                    let builtInText = header.textLabel?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    XCTAssertTrue(
+                        header.textLabel?.isHidden ?? true || builtInText.isEmpty,
+                        "SitePickerSectionHeaderView built-in textLabel must stay hidden/empty to avoid overlapping 默认分组 labels"
+                    )
+                    let customTitle = findView(accessibilityIdentifier: "marco.sitepicker.section_header_title", in: header) as? UILabel
+                    XCTAssertFalse(
+                        (customTitle?.text ?? "").isEmpty,
+                        "SitePickerSectionHeaderView must render its single custom group title label"
+                    )
+                }
+            }
+        }
+
         sitePicker.toggleSelectAllForTesting()
         XCTAssertGreaterThanOrEqual(
             sitePicker.selectedBatchCountForTesting,

@@ -119,13 +119,14 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     /// Identifies non-playable guide, directory, recommendation, banner notice, QR-login,
-    /// and utility entries (e.g., `csp_Douban`, `片单 | <修复夸父扫码>`, `配置中心`, `推送`)
+    /// config center, and utility entries (e.g., `csp_Douban`, `片单 | <修复夸父扫码>`, `配置中心`, `推送`)
     /// that must not waste cross-site search slots or default Home VOD selection.
     public static func isGuideOrDirectorySite(_ site: CmsSite) -> Bool {
         let lowerApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = site.name.trimmingCharacters(in: .whitespacesAndNewlines)
         return isBannerNoticeSite(site)
             || isPickerHiddenUtilitySite(site)
+            || isConfigCenterSite(site)
             || isDoubanSearchUtilitySite(site)
             || isDoubanSite(site)
             || isMyDriveSite(site)
@@ -134,6 +135,214 @@ public final class CspBridge: @unchecked Sendable {
             || lowerApi.hasPrefix("csp_newdouban")
             || name.contains("片单")
             || name.contains("扫码")
+    }
+
+    /// Automatically detects source-bundled Config Center entries (e.g., `csp_Config`, `csp_Wexconfig`,
+    /// `csp_Wexokconfig`, `csp_LocalConfig`, `csp_PanConfig`, `csp_MyDrive`, CatPaw `/api/baseset` /
+    /// `nodejs_baseset`, Python/JS `config_center.py`/`wexconfig.py`/`baseset.js`, or Chinese titles
+    /// like `配置中心`, `⚙️配置┃中心`, `网盘配置`, `云盘配置`, `我的云盘`, `基础设置`).
+    /// These entries must be excluded from playable VOD line lists and routed to the dedicated
+    /// per-source Config Center hub instead of opening as drama/episode detail pages.
+    public static func isConfigCenterSite(_ site: CmsSite) -> Bool {
+        if isBannerNoticeSite(site) || site.isExternalMediaLibrary {
+            return false
+        }
+        let lowerKey = site.key.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerApi = site.api.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let rawName = site.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowerName = rawName.lowercased()
+
+        // Exclude pure push/about/notice utilities (they are hidden utilities, not source config centers).
+        if lowerKey == "cc"
+            || lowerKey == "push_agent"
+            || lowerApi == "csp_about"
+            || lowerApi.hasPrefix("csp_push")
+        {
+            return false
+        }
+
+        // 1. Canonical CSP / WEX / OK / FTY / PG / MyDrive config center APIs
+        let apiConfigTokens = [
+            "mydrive",
+            "panwebshare",
+            "panconfig",
+            "configcenter",
+            "config_center",
+            "localconfig",
+            "wexconfig",
+            "wexokconfig",
+            "mypan",
+            "csp_config",
+            "csp_setting",
+            "csp_baseset",
+            "csp_token",
+            "nodejs_baseset",
+            "nodejs_mypan",
+        ]
+        if apiConfigTokens.contains(where: { lowerApi.contains($0) }) {
+            return true
+        }
+        if CmsSite.cspVariantCandidates(lowerApi).contains(where: { cand in
+            cand == "csp_config"
+                || cand == "csp_configcenter"
+                || cand == "csp_wexconfig"
+                || cand == "csp_wexokconfig"
+                || cand == "csp_localconfig"
+                || cand == "csp_panconfig"
+                || cand == "csp_mydrive"
+                || cand == "csp_mypan"
+                || cand == "csp_baseset"
+                || cand == "csp_setting"
+        }) {
+            return true
+        }
+
+        // 2. CatPaw / HTTP / Python / JS script path matching (e.g. /api/baseset, config_center.py, baseset.js)
+        let apiPathNoQuery: String = {
+            if let url = URL(string: lowerApi), !url.path.isEmpty {
+                return url.path.lowercased()
+            }
+            return lowerApi.components(separatedBy: "?").first?.components(separatedBy: "#").first ?? lowerApi
+        }()
+        let lastComponent = (apiPathNoQuery as NSString).lastPathComponent
+        let decodedLastComponent = (lastComponent.removingPercentEncoding ?? lastComponent).lowercased()
+        let exactScriptFileNames: Set<String> = [
+            "baseset",
+            "baseset.js",
+            "baseset.mjs",
+            "baseset.py",
+            "config.py",
+            "config_center.py",
+            "configcenter.py",
+            "config_center.js",
+            "configcenter.js",
+            "wexconfig.py",
+            "wexconfig.js",
+            "pan_config.py",
+            "panconfig.py",
+            "pan_config.js",
+            "panconfig.js",
+            "localconfig.py",
+            "localconfig.js",
+            "mypan.py",
+            "mypan.js",
+            "配置中心.py",
+            "配置中心.js",
+            "网盘配置.py",
+            "网盘配置.js",
+            "云盘配置.py",
+            "云盘配置.js",
+        ]
+        if exactScriptFileNames.contains(decodedLastComponent) {
+            return true
+        }
+        if site.isCatPaw {
+            let catPawConfigPaths = [
+                "/baseset",
+                "/api/baseset",
+                "/config",
+                "/api/config",
+                "/configcenter",
+                "/api/configcenter",
+                "/wexconfig",
+                "/api/wexconfig",
+                "/mypan",
+                "/api/mypan",
+                "/panconfig",
+                "/api/panconfig",
+            ]
+            if catPawConfigPaths.contains(where: { apiPathNoQuery.hasSuffix($0) }) {
+                return true
+            }
+        }
+
+        // 3. Key patterns
+        let exactKeys: Set<String> = [
+            "config",
+            "baseset",
+            "nodejs_baseset",
+            "nodejs_mypan",
+            "cat_baseset",
+            "setting",
+            "settings",
+            "pan_config",
+            "token_config",
+            "config_center",
+            "configcenter",
+        ]
+        if exactKeys.contains(lowerKey) {
+            return true
+        }
+        let keySubstrings = [
+            "mydrive",
+            "configcenter",
+            "config_center",
+            "wexconfig",
+            "wexokconfig",
+            "localconfig",
+            "panconfig",
+            "baseset",
+            "nodejs_mypan",
+            "配置中心",
+            "网盘配置",
+            "云盘配置",
+        ]
+        if keySubstrings.contains(where: { lowerKey.contains($0) }) {
+            return true
+        }
+
+        // 4. Normalized display name (strips vertical bars, dots, hyphens, whitespace so `⚙️配置┃中心` matches `配置中心`)
+        let separatorSet = CharacterSet.whitespacesAndNewlines
+            .union(CharacterSet(charactersIn: "┃|｜丨·•-—_/:：[]【】()（）<>《》"))
+        let normalizedName = lowerName.components(separatedBy: separatorSet).joined()
+        let namePatterns = [
+            "配置中心",
+            "源配置",
+            "网盘配置",
+            "云盘配置",
+            "我的云盘",
+            "我的网盘",
+            "网盘设置",
+            "云盘设置",
+            "网盘管理",
+            "基础设置",
+            "参数配置",
+            "扫码配置",
+            "token配置",
+            "cookie配置",
+            "阿里配置",
+            "夸克配置",
+            "uc配置",
+            "百度配置",
+            "wex配置",
+            "ok配置",
+            "pg配置",
+        ]
+        if namePatterns.contains(where: { normalizedName.contains($0) }) {
+            return true
+        }
+
+        return false
+    }
+
+    /// Detects whether a tapped listing item represents a Config Center action/entry rather than a
+    /// playable drama/movie, acting as a hard safety net so tapping it never pushes `VideoDetailViewController`.
+    public static func isConfigCenterItem(_ video: CmsVideo, in site: CmsSite? = nil) -> Bool {
+        if let site = site, isConfigCenterSite(site) {
+            return true
+        }
+        let lowerId = video.id.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerTag = video.tag.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lowerId.hasPrefix("netdisk_qr:") || lowerId.hasPrefix("config://") || lowerId.hasPrefix("action://") {
+            return true
+        }
+        if lowerTag == "action" || lowerTag == "config" {
+            return true
+        }
+        if video.lines.isEmpty && lowerId.hasPrefix("{") && lowerId.contains("\"actionid\"") {
+            return true
+        }
+        return false
     }
 
     /// True when `site` is either a configured native external media library or a TVBox
@@ -366,38 +575,49 @@ public final class CspBridge: @unchecked Sendable {
     }
 
     /// Selects the default site from `pool` using strict preference order:
-    /// `preferredKey` -> `selectedKey` -> primary playable VOD -> non-banner/non-douban-search -> non-banner -> first.
+    /// `preferredKey` -> `selectedKey` -> primary playable VOD -> non-banner/non-config-center/non-douban-search -> non-banner -> first.
     public static func selectDefaultSite(
         from pool: [CmsSite],
         preferredKey: String = "",
         selectedKey: String = ""
     ) -> CmsSite? {
         guard !pool.isEmpty else { return nil }
+        let nonConfigPool = pool.filter { !isConfigCenterSite($0) }
+        let effectivePool = nonConfigPool.isEmpty ? pool : nonConfigPool
+
         let pref = preferredKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !pref.isEmpty,
-           let matched = pool.first(where: { $0.key == pref || $0.sourceKey == pref })
+           let matched = effectivePool.first(where: { $0.key == pref || $0.sourceKey == pref })
         {
             return matched
         }
         let sel = selectedKey.trimmingCharacters(in: .whitespacesAndNewlines)
         if !sel.isEmpty,
-           let matched = pool.first(where: { $0.key == sel || $0.sourceKey == sel })
+           let matched = effectivePool.first(where: { $0.key == sel || $0.sourceKey == sel })
         {
             return matched
         }
-        if let primary = pool.first(where: { isPrimaryPlayableVodSite($0) }) {
+        if let primary = effectivePool.first(where: { isPrimaryPlayableVodSite($0) }) {
             return primary
         }
-        if let clean = pool.first(where: {
-            !isBannerNoticeSite($0) && !isPickerHiddenUtilitySite($0) && !isDoubanSearchUtilitySite($0)
+        if let clean = effectivePool.first(where: {
+            !isBannerNoticeSite($0)
+                && !isPickerHiddenUtilitySite($0)
+                && !isConfigCenterSite($0)
+                && !isDoubanSearchUtilitySite($0)
         }) {
             return clean
         }
-        if let nonSearch = pool.first(where: { !isBannerNoticeSite($0) && !isDoubanSearchUtilitySite($0) }) {
+        if let nonSearch = effectivePool.first(where: {
+            !isBannerNoticeSite($0) && !isConfigCenterSite($0) && !isDoubanSearchUtilitySite($0)
+        }) {
             return nonSearch
         }
-        if let nonBanner = pool.first(where: { !isBannerNoticeSite($0) }) {
+        if let nonBanner = effectivePool.first(where: { !isBannerNoticeSite($0) && !isConfigCenterSite($0) }) {
             return nonBanner
+        }
+        if let fallbackNonBanner = pool.first(where: { !isBannerNoticeSite($0) }) {
+            return fallbackNonBanner
         }
         return pool.first
     }

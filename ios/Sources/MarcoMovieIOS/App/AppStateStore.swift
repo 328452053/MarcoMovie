@@ -332,17 +332,20 @@ public final class AppStateStore {
         let prefs = storage.preferences()
 
         if let current = activeSite,
-           let resolvedCurrent = storage.resolveSite(matching: current.key, in: pool)
+           let resolvedCurrent = storage.resolveSite(matching: current.key, in: pool),
+           !resolvedCurrent.isConfigCenterSite
         {
             activeSite = resolvedCurrent
         } else if !prefs.selectedSiteKey.isEmpty,
                   let selected = storage.resolveSite(matching: prefs.selectedSiteKey, in: pool),
-                  !selected.isBannerNoticeSite
+                  !selected.isBannerNoticeSite,
+                  !selected.isConfigCenterSite
         {
             activeSite = selected
         } else if !prefs.preferredSiteKey.isEmpty,
                   let preferred = storage.resolveSite(matching: prefs.preferredSiteKey, in: pool),
-                  !preferred.isBannerNoticeSite
+                  !preferred.isBannerNoticeSite,
+                  !preferred.isConfigCenterSite
         {
             activeSite = preferred
         } else {
@@ -374,10 +377,18 @@ public final class AppStateStore {
     public func syncAllNetdiskCredentials() -> NetdiskSyncAuditReport {
         let storageRef = storage
         cmsClient.clearDetailCaches()
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .utility) { [weak self] in
             _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
             await PythonSourceHost.shared.syncNetdiskSandboxFiles(from: storageRef)
             await PythonSourceHost.shared.closeAll()
+            await MainActor.run {
+                guard let self = self else { return }
+                NotificationCenter.default.post(
+                    name: .marcoStateDidChange,
+                    object: self,
+                    userInfo: ["netdiskCountRefreshed": true, "netdiskSandboxSynced": true]
+                )
+            }
         }
 
         let loggedInKeys = storage.loggedInNetdiskDrives()
@@ -398,6 +409,39 @@ public final class AppStateStore {
             name: .marcoStateDidChange,
             object: self,
             userInfo: ["netdiskCountRefreshed": true]
+        )
+        return report
+    }
+
+    /// Async variant that awaits CatPaw and CPython sandbox disk writes before reloading config and
+    /// broadcasting `.marcoStateDidChange`, so per-source Config Center views immediately show verified files.
+    @MainActor
+    @discardableResult
+    public func syncAllNetdiskCredentialsAndWait() async -> NetdiskSyncAuditReport {
+        let storageRef = storage
+        cmsClient.clearDetailCaches()
+        let catpawWritten = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
+        await PythonSourceHost.shared.syncNetdiskSandboxFiles(from: storageRef)
+        await PythonSourceHost.shared.closeAll()
+
+        let loggedInKeys = storage.loggedInNetdiskDrives()
+        cachedLoggedInNetdiskCount = loggedInKeys.count
+        reloadConfig(postNotification: false)
+        let matchedSites = NetdiskCredentialSyncBridge.countMatchingSites(
+            in: visibleAvailableSites(),
+            storage: storage
+        )
+        let syncedFileCount = max(catpawWritten, loggedInKeys.isEmpty ? 0 : (4 + 1 + loggedInKeys.count))
+        let report = NetdiskSyncAuditReport(
+            loggedInDriveCount: loggedInKeys.count,
+            loggedInDriveKeys: loggedInKeys,
+            matchedSiteCount: matchedSites,
+            syncedFileCount: syncedFileCount
+        )
+        NotificationCenter.default.post(
+            name: .marcoStateDidChange,
+            object: self,
+            userInfo: ["netdiskCountRefreshed": true, "netdiskSandboxSynced": true]
         )
         return report
     }
@@ -536,6 +580,33 @@ public final class AppStateStore {
         }
         #endif
         return isPrivacySpaceUnlocked ? config.privateAvailableSites : config.publicAvailableSites
+    }
+
+    /// Returns all detected source-bundled Config Center sites in the active privacy space,
+    /// including ones marked unsupported as playable VOD lines (e.g. JAR/WEX config descriptors)
+    /// so every subscription's Config Center has a dedicated inspection & sync entry.
+    public func visibleConfigCenterSites() -> [CmsSite] {
+        #if DEBUG || targetEnvironment(simulator)
+        if isSimulatorDemoMode {
+            return NetdiskCredentialSyncBridge.detectConfigCenterSites(in: SimulatorDemoFixtures.sites)
+        }
+        #endif
+        let inPrivacy = isPrivacySpaceUnlocked
+        let scoped = config.sites.filter { $0.isEffectivelyPrivate == inPrivacy }
+        return NetdiskCredentialSyncBridge.detectConfigCenterSites(in: scoped)
+    }
+
+    /// Returns per-source Config Center audit snapshots (including real netdisk cookie sync status)
+    /// for all detected source Config Centers in the active privacy space.
+    public func visibleSourceConfigCenterStatuses() -> [SourceConfigCenterStatus] {
+        let sites = visibleConfigCenterSites()
+        guard !sites.isEmpty else { return [] }
+        let subs = storage.subscriptions()
+        return NetdiskCredentialSyncBridge.inspectAllSourceConfigCenters(
+            in: sites,
+            subscriptions: subs,
+            storage: storage
+        )
     }
 
     public func visibleWatchHistory() -> [WatchHistoryItem] {

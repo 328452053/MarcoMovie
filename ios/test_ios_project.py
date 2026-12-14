@@ -4815,12 +4815,97 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "testSummarizeReleaseNotesCondensesVerboseMarkdownAndDropsBoilerplate",
             "testResumableIpaDownloadRecoversFromMidStreamTimeoutAndDrops",
             "testResumableIpaDownloadPreservesPartialProgressAndSelfHealsCorruptPart",
+            "testConfigCenterAutoDetectionExcludesPlayableLinesAndGuardsDetailRoute",
+            "testPerSourceConfigCenterAuditTracksRealSandboxSyncAndMasksSecrets",
         ):
             self.assertIn(token, update_test_src, f"PadAdaptationLineSelectionAndUpdateTests.swift missing {token}")
+
+    def test_v29_source_config_center_isolation_and_sitepicker_header_dedup_guardrails(self) -> None:
+        """Regression guardrails for automatic source Config Center isolation, per-source Cookie sync hub, and SitePicker multi-select header overlap fix."""
+        # 1. Core canonical Config Center detection & per-source Cookie sync audit
+        csp_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CspBridge.swift").read_text(encoding="utf-8")
+        for token in (
+            "public static func isConfigCenterSite(_ site: CmsSite) -> Bool",
+            "public static func isConfigCenterItem(_ video: CmsVideo, in site: CmsSite? = nil) -> Bool",
+            "|| isConfigCenterSite(site)",
+            "let nonConfigPool = pool.filter { !isConfigCenterSite($0) }",
+        ):
+            self.assertIn(token, csp_src, f"CspBridge.swift missing {token}")
+
+        models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
+        self.assertIn("public var isConfigCenterSite: Bool", models_src)
+
+        sync_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskCredentialSyncBridge.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public enum SourceConfigCenterKind:",
+            "public enum SourceDriveSyncChannel:",
+            "public struct SourceDriveCookieSyncEntry:",
+            "public struct SourceConfigCenterStatus:",
+            "public static func detectConfigCenterSites(in sites: [CmsSite]) -> [CmsSite]",
+            "public static func inspectSourceConfigCenter(",
+            "public static func inspectAllSourceConfigCenters(",
+            "public static func detectDriveProvider(",
+        ):
+            self.assertIn(token, sync_src, f"NetdiskCredentialSyncBridge.swift missing {token}")
+
+        # 2. Dedicated Config Center hub & per-source detail view controller
+        cfg_vc_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "ConfigCenterViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.config_center.source_centers_section",
+            "public final class SourceConfigCenterDetailViewController: UIViewController",
+            "marco.source_config_center.sync_button",
+            "marco.source_config_center.cookie_matrix",
+            "marco.source_config_center.live_items",
+            "syncAllNetdiskCredentialsAndWait()",
+        ):
+            self.assertIn(token, cfg_vc_src, f"ConfigCenterViewController.swift missing {token}")
+
+        # 3. Home hard safety net (never open VideoDetailViewController for Config Center sites/items)
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "if site.isConfigCenterSite || CspBridge.isConfigCenterItem(video, in: site)",
+            "SourceConfigCenterDetailViewController.presentOrPush(",
+            "&& !$0.isConfigCenterSite",
+            "&& !candidate.isConfigCenterSite",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
+
+        # 4. SitePickerViewController: Config Center exclusion + dedicated entry + zero duplicate overlapping group header in multi-select
+        picker_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "SitePickerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "marco.sitepicker.config_center_entry",
+            "marco.sitepicker.section_header_title",
+            "private func suppressBuiltInHeaderLabels()",
+            "override func prepareForReuse()",
+            "let rawPool = pools.enabled.filter { !$0.isConfigCenterSite }",
+            "return pools.enabled.filter { !$0.isConfigCenterSite }",
+            "if site.isConfigCenterSite {",
+        ):
+            self.assertIn(token, picker_src, f"SitePickerViewController.swift missing {token}")
+
+        # Ensure titleForHeaderInSection never returns sections[section].title alongside viewForHeaderInSection
+        header_title_match = re.search(
+            r"func tableView\(_ tableView: UITableView, titleForHeaderInSection section: Int\) -> String\?\s*\{([^}]*)\}",
+            picker_src,
+            re.DOTALL,
+        )
+        self.assertIsNotNone(header_title_match, "SitePickerViewController must define titleForHeaderInSection")
+        header_title_body = header_title_match.group(1) if header_title_match else ""
+        self.assertIn("nil", header_title_body, "SitePickerViewController.titleForHeaderInSection must return nil to prevent duplicate headers")
+        self.assertNotIn("sections[section].title", header_title_body, "SitePickerViewController.titleForHeaderInSection must not return sections[section].title")
 
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
 

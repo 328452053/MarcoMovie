@@ -590,12 +590,31 @@ private final class SitePickerSectionHeaderView: UITableViewHeaderFooterView {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        onToggleGroupSelection = nil
+        suppressBuiltInHeaderLabels()
+    }
+
+    private func suppressBuiltInHeaderLabels() {
+        if #available(iOS 14.0, *) {
+            contentConfiguration = nil
+        }
+        textLabel?.text = nil
+        textLabel?.isHidden = true
+        detailTextLabel?.text = nil
+        detailTextLabel?.isHidden = true
+    }
+
     private func setup() {
+        suppressBuiltInHeaderLabels()
+
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         titleLabel.textColor = MarcoColors.secondaryText
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
+        titleLabel.accessibilityIdentifier = "marco.sitepicker.section_header_title"
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         contentView.addSubview(titleLabel)
 
@@ -620,6 +639,7 @@ private final class SitePickerSectionHeaderView: UITableViewHeaderFooterView {
     }
 
     func configure(title: String, showBatchToggle: Bool, allSelectedInGroup: Bool) {
+        suppressBuiltInHeaderLabels()
         titleLabel.text = title
         groupSelectButton.isHidden = !showBatchToggle
         groupSelectButton.setTitle(allSelectedInGroup ? "取消本组" : "全选本组", for: .normal)
@@ -756,6 +776,7 @@ public final class SitePickerViewController: UIViewController,
 
     private var groupTitles: [(name: String, count: Int)] = []
     private var sections: [SiteSection] = []
+    private var detectedConfigCenterSites: [CmsSite] = []
     private var pinnedKeySet = Set<String>()
 
     private let searchBar = UISearchBar()
@@ -797,6 +818,12 @@ public final class SitePickerViewController: UIViewController,
     private var quickSelectBarTopConstraint: NSLayoutConstraint!
     private var quickSelectBarHeightConstraint: NSLayoutConstraint!
 
+    private let configCenterEntryCard = UIControl()
+    private let configCenterEntryTitleLabel = UILabel()
+    private let configCenterEntrySubtitleLabel = UILabel()
+    private var configCenterEntryTopConstraint: NSLayoutConstraint!
+    private var configCenterEntryHeightConstraint: NSLayoutConstraint!
+
     private var groupCollectionView: UICollectionView!
     private var groupCollectionTopConstraint: NSLayoutConstraint!
     private var groupCollectionHeightConstraint: NSLayoutConstraint!
@@ -815,6 +842,7 @@ public final class SitePickerViewController: UIViewController,
     public var selectedBatchCountForTesting: Int { selectedRowIdentifiers.count }
     public var currentHealthResultsForTesting: [String: SiteHealthProbeResult] { healthResultsBySiteKey }
     public var isOnlyAbnormalFilterActiveForTesting: Bool { onlyAbnormalFilter }
+    public var detectedConfigCenterSiteKeysForTesting: [String] { detectedConfigCenterSites.map(\.key) }
     public var visibleEnabledSiteKeysForTesting: [String] {
         sections.flatMap { section in
             section.items.compactMap { item in
@@ -999,7 +1027,16 @@ public final class SitePickerViewController: UIViewController,
             updateHealthActionBarState()
             updateQuickSelectBarState()
         }
+        updateConfigCenterEntryAppearance()
         updateNavigationBarItems()
+    }
+
+    public override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        guard isViewLoaded else { return }
+        if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            configCenterEntryCard.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.32))
+        }
     }
 
     public override func viewWillDisappear(_ animated: Bool) {
@@ -1171,6 +1208,7 @@ public final class SitePickerViewController: UIViewController,
         controlTrailingStack.addArrangedSubview(utilityToggleButton)
 
         setupQuickSelectBar()
+        setupConfigCenterEntryCard()
 
         let groupFlow = UICollectionViewFlowLayout()
         groupFlow.scrollDirection = .horizontal
@@ -1223,7 +1261,10 @@ public final class SitePickerViewController: UIViewController,
         quickSelectBarTopConstraint = quickSelectBar.topAnchor.constraint(equalTo: controlBar.bottomAnchor, constant: 0)
         quickSelectBarHeightConstraint = quickSelectBar.heightAnchor.constraint(equalToConstant: 0)
 
-        groupCollectionTopConstraint = groupCollectionView.topAnchor.constraint(equalTo: quickSelectBar.bottomAnchor, constant: 4)
+        configCenterEntryTopConstraint = configCenterEntryCard.topAnchor.constraint(equalTo: quickSelectBar.bottomAnchor, constant: 0)
+        configCenterEntryHeightConstraint = configCenterEntryCard.heightAnchor.constraint(equalToConstant: 0)
+
+        groupCollectionTopConstraint = groupCollectionView.topAnchor.constraint(equalTo: configCenterEntryCard.bottomAnchor, constant: 4)
         groupCollectionHeightConstraint = groupCollectionView.heightAnchor.constraint(equalToConstant: 34)
 
         NSLayoutConstraint.activate([
@@ -1266,6 +1307,11 @@ public final class SitePickerViewController: UIViewController,
             quickSelectBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             quickSelectBarHeightConstraint,
 
+            configCenterEntryTopConstraint,
+            configCenterEntryCard.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            configCenterEntryCard.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+            configCenterEntryHeightConstraint,
+
             groupCollectionTopConstraint,
             groupCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             groupCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
@@ -1280,6 +1326,83 @@ public final class SitePickerViewController: UIViewController,
             batchActionBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -14),
             batchActionBar.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10),
             batchActionBar.heightAnchor.constraint(equalToConstant: 58),
+        ])
+    }
+
+    private func setupConfigCenterEntryCard() {
+        configCenterEntryCard.translatesAutoresizingMaskIntoConstraints = false
+        configCenterEntryCard.accessibilityIdentifier = "marco.sitepicker.config_center_entry"
+        configCenterEntryCard.backgroundColor = MarcoColors.cardSurface
+        configCenterEntryCard.applyContinuousCorners(12)
+        configCenterEntryCard.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.32))
+        configCenterEntryCard.clipsToBounds = true
+        configCenterEntryCard.isHidden = true
+        configCenterEntryCard.addTarget(self, action: #selector(handleOpenConfigCenterEntry), for: .touchUpInside)
+        view.addSubview(configCenterEntryCard)
+
+        let hStack = UIStackView()
+        hStack.translatesAutoresizingMaskIntoConstraints = false
+        hStack.axis = .horizontal
+        hStack.alignment = .center
+        hStack.spacing = 10
+        hStack.isUserInteractionEnabled = false
+        configCenterEntryCard.addSubview(hStack)
+
+        let iconWrap = UIView()
+        iconWrap.translatesAutoresizingMaskIntoConstraints = false
+        iconWrap.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        iconWrap.applyContinuousCorners(8)
+        iconWrap.widthAnchor.constraint(equalToConstant: 30).isActive = true
+        iconWrap.heightAnchor.constraint(equalToConstant: 30).isActive = true
+
+        let iconView = UIImageView(image: MarcoSymbols.image(
+            "gearshape.2.fill",
+            pointSize: 15,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.accentTint
+        ))
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconWrap.addSubview(iconView)
+        NSLayoutConstraint.activate([
+            iconView.centerXAnchor.constraint(equalTo: iconWrap.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconWrap.centerYAnchor),
+        ])
+
+        let textStack = UIStackView()
+        textStack.axis = .vertical
+        textStack.spacing = 2
+
+        configCenterEntryTitleLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        configCenterEntryTitleLabel.textColor = MarcoColors.primaryText
+        configCenterEntryTitleLabel.numberOfLines = 1
+        configCenterEntryTitleLabel.lineBreakMode = .byTruncatingTail
+
+        configCenterEntrySubtitleLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
+        configCenterEntrySubtitleLabel.textColor = MarcoColors.secondaryText
+        configCenterEntrySubtitleLabel.numberOfLines = 1
+        configCenterEntrySubtitleLabel.lineBreakMode = .byTruncatingTail
+
+        textStack.addArrangedSubview(configCenterEntryTitleLabel)
+        textStack.addArrangedSubview(configCenterEntrySubtitleLabel)
+
+        let chevron = UIImageView(image: MarcoSymbols.image(
+            "chevron.right",
+            pointSize: 12.5,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.secondaryText
+        ))
+        chevron.contentMode = .scaleAspectFit
+        chevron.setContentHuggingPriority(.required, for: .horizontal)
+
+        hStack.addArrangedSubview(iconWrap)
+        hStack.addArrangedSubview(textStack)
+        hStack.addArrangedSubview(chevron)
+
+        NSLayoutConstraint.activate([
+            hStack.leadingAnchor.constraint(equalTo: configCenterEntryCard.leadingAnchor, constant: 10),
+            hStack.trailingAnchor.constraint(equalTo: configCenterEntryCard.trailingAnchor, constant: -10),
+            hStack.centerYAnchor.constraint(equalTo: configCenterEntryCard.centerYAnchor),
         ])
     }
 
@@ -1628,6 +1751,7 @@ public final class SitePickerViewController: UIViewController,
         quickSelectBar.isHidden = !enabled
         quickSelectBarTopConstraint.constant = enabled ? 4 : 0
         quickSelectBarHeightConstraint.constant = enabled ? 32 : 0
+        updateConfigCenterEntryAppearance()
         updateQuickSelectBarState()
         updateNavigationBarItems()
         updateBatchBarState()
@@ -1977,10 +2101,12 @@ public final class SitePickerViewController: UIViewController,
         let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
         let activeKey = store.activeSite?.key ?? ""
         let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
-        let rawPool = pools.enabled
+        let configCenters = NetdiskCredentialSyncBridge.detectConfigCenterSites(in: pools.enabled)
+        detectedConfigCenterSites = configCenters
+        let rawPool = pools.enabled.filter { !$0.isConfigCenterSite }
         let allDisabled = pools.disabled
         currentRemovedCount = pools.removedCount
-        hasNoSourcesInCurrentSpace = rawPool.isEmpty && allDisabled.isEmpty
+        hasNoSourcesInCurrentSpace = rawPool.isEmpty && allDisabled.isEmpty && configCenters.isEmpty
 
         let hasRegularSites = rawPool.contains { !$0.isPickerHiddenUtilitySite && !$0.isBannerNoticeSite }
         let hiddenUtilityCount = rawPool.filter { $0.isPickerHiddenUtilitySite || $0.isBannerNoticeSite }.count
@@ -2022,6 +2148,8 @@ public final class SitePickerViewController: UIViewController,
         controlBar.isHidden = hideControlBar
         controlBarTopConstraint.constant = hideControlBar ? 0 : 6
         controlBarHeightConstraint.constant = hideControlBar ? 0 : 34
+
+        updateConfigCenterEntryAppearance()
 
         groupCollectionView.isHidden = hideEnabledControls
         groupCollectionTopConstraint.constant = hideEnabledControls ? 0 : 4
@@ -2509,13 +2637,73 @@ public final class SitePickerViewController: UIViewController,
         tableView.reloadSections(IndexSet(integer: sectionIndex), with: .none)
     }
 
+    private func updateConfigCenterEntryAppearance() {
+        let shouldShow = !detectedConfigCenterSites.isEmpty
+            && statusFilter != .disabled
+            && !isMultiSelectMode
+        configCenterEntryCard.isHidden = !shouldShow
+        configCenterEntryTopConstraint.constant = shouldShow ? 6 : 0
+        configCenterEntryHeightConstraint.constant = shouldShow ? 52 : 0
+        guard shouldShow else { return }
+
+        configCenterEntryCard.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.32))
+        let count = detectedConfigCenterSites.count
+        if count == 1, let single = detectedConfigCenterSites.first {
+            configCenterEntryTitleLabel.text = "源配置中心 · \(single.name)"
+        } else {
+            configCenterEntryTitleLabel.text = "源配置中心（\(count) 个订阅源配置）"
+        }
+
+        let statuses = NetdiskCredentialSyncBridge.inspectAllSourceConfigCenters(
+            in: detectedConfigCenterSites,
+            subscriptions: store.storage.subscriptions(),
+            storage: store.storage
+        )
+        let totalLogged = statuses.first?.loggedInDriveCount ?? store.storage.loggedInNetdiskDrives().count
+        let anyPending = statuses.contains { $0.pendingDriveCount > 0 }
+        let syncedSourcesCount = statuses.filter { $0.loggedInDriveCount > 0 && $0.pendingDriveCount == 0 }.count
+        if totalLogged == 0 {
+            configCenterEntrySubtitleLabel.text = "已与播放线路分离 · 点击进入各源配置并登录网盘 Cookie"
+            configCenterEntrySubtitleLabel.textColor = MarcoColors.secondaryText
+        } else if anyPending {
+            configCenterEntrySubtitleLabel.text = "部分源网盘 Cookie 待同步 · 点击核验各源同步状态"
+            configCenterEntrySubtitleLabel.textColor = UIColor.systemOrange
+        } else {
+            configCenterEntrySubtitleLabel.text = "✓ \(totalLogged) 个已登录网盘 Cookie 已同步至 \(syncedSourcesCount)/\(count) 个源配置中心"
+            configCenterEntrySubtitleLabel.textColor = MarcoColors.success
+        }
+    }
+
+    @objc private func handleOpenConfigCenterEntry() {
+        MarcoHaptics.selection()
+        guard !detectedConfigCenterSites.isEmpty else { return }
+        if detectedConfigCenterSites.count == 1, let single = detectedConfigCenterSites.first {
+            SourceConfigCenterDetailViewController.presentOrPush(
+                from: self,
+                store: store,
+                site: single
+            )
+            return
+        }
+        let hub = ConfigCenterViewController(store: store, focusSourceConfigCenters: true)
+        if let nav = navigationController {
+            nav.pushViewController(hub, animated: true)
+        } else {
+            ConfigCenterViewController.presentSheet(
+                from: self,
+                store: store,
+                focusSourceConfigCenters: true
+            )
+        }
+    }
+
     // MARK: - Health Probe, Abnormal Filter, One-Click Clean & Quick-Select
 
     private func currentEnabledSitesForHealthActions() -> [CmsSite] {
         let inPrivacy = store.isPrivacySpaceUnlocked
         let defaultGroupName = inPrivacy ? "隐私分组" : "默认分组"
         let pools = resolveEnabledAndDisabledPools(inPrivacy: inPrivacy, defaultGroupName: defaultGroupName)
-        return pools.enabled
+        return pools.enabled.filter { !$0.isConfigCenterSite }
     }
 
     private func currentEnabledProbeTargets() -> [CmsSite] {
@@ -3309,11 +3497,13 @@ public final class SitePickerViewController: UIViewController,
     }
 
     public func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        sections[section].title
+        // Always rendered via SitePickerSectionHeaderView so UIKit never injects a duplicate
+        // built-in textLabel / contentConfiguration overlapping our custom header titleLabel.
+        nil
     }
 
     public func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
-        guard isMultiSelectMode, section < sections.count else { return nil }
+        guard section < sections.count else { return nil }
         guard let header = tableView.dequeueReusableHeaderFooterView(
             withIdentifier: SitePickerSectionHeaderView.reuseIdentifier
         ) as? SitePickerSectionHeaderView else {
@@ -3321,11 +3511,11 @@ public final class SitePickerViewController: UIViewController,
         }
         let sec = sections[section]
         let sectionIds = Set(sec.items.map(\.batchRowIdentifier))
-        let allSelected = !sectionIds.isEmpty && sectionIds.isSubset(of: selectedRowIdentifiers)
-        header.configure(title: sec.title, showBatchToggle: true, allSelectedInGroup: allSelected)
-        header.onToggleGroupSelection = { [weak self] in
+        let allSelected = isMultiSelectMode && !sectionIds.isEmpty && sectionIds.isSubset(of: selectedRowIdentifiers)
+        header.configure(title: sec.title, showBatchToggle: isMultiSelectMode, allSelectedInGroup: allSelected)
+        header.onToggleGroupSelection = isMultiSelectMode ? { [weak self] in
             self?.toggleSelection(forSection: section)
-        }
+        } : nil
         return header
     }
 
@@ -3410,6 +3600,15 @@ public final class SitePickerViewController: UIViewController,
 
         switch item {
         case .enabled(let site):
+            if site.isConfigCenterSite {
+                MarcoHaptics.selection()
+                SourceConfigCenterDetailViewController.presentOrPush(
+                    from: self,
+                    store: store,
+                    site: site
+                )
+                return
+            }
             guard site.supported else {
                 MarcoHaptics.warning()
                 let alert = UIAlertController(
