@@ -1,3 +1,9 @@
+## 2026-12-14 iOS / iPadOS 0.8.13
+
+- 精简更新页摘要显示：新增 `AppUpdateService.summarizeReleaseNotes` 自动过滤下载说明、验证记录与 SHA-256 校验表，仅提炼 2–4 行核心更新要点展示，同时隐藏未提供构建号时的 `(0)` 占位显示。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.13.md)
+- 修复更新页背景色与文字对比度过低问题：消除 `subtleFill.withAlphaComponent(0.55)` 覆盖透明度导致的灰底浅字（暗色模式对比度低至 1.89:1），改为深浅双模式独立校准的不透明色板与高对比度正文字色（对比度 > 13:1）及动态边框刷新。
+- 修复拉取更新「下载未完成，请求超时」问题：将 IPA 下载升级为持久化 `.part` + HTTP `Range` 断点续传引擎，内置 25 秒无数据假死看门狗与最多 6 次重建连接自动重试（302 重定向强制 HTTPS 且透传 `Range`），支持损坏分片自愈、手动重试续传及引用计数防锁屏/后台保活；检查更新 GitHub 回退改为轻量 `per_page=30`。
+
 ## 2026-12-14 iOS / iPadOS 0.8.12
 
 - 优化播放中拉起 HUD 掉帧卡顿：消除底栏玻璃容器内嵌的 12+ 个嵌套 `UIGlassEffect` 按钮叠层，移出 `isHudVisible`/`isScreenLocked` 引发的约 40 个约束重建，关闭全屏组透明度离屏缓冲并在淡出后隐藏玻璃采样层，升级 libmpv 三缓冲渲染环与 Metal 最新帧合并及 C++ 高频事件限频。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.12.md)
