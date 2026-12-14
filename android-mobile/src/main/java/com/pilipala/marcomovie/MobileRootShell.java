@@ -730,6 +730,8 @@ final class MobileRootShell {
     }
 
     static void openTab(MainActivity a, int tab) {
+        // Programmatic navigation may replace detail without ever remounting the search view.
+        if (activeTab == TAB_SEARCH && tab != TAB_SEARCH) MobileSearchPage.onPageExit();
         activeTab = tab;
         if (tab == TAB_SETTINGS) settingsSubPage = 0;
         if (a.current != null && a.current.home && a.mobileShell != null) {

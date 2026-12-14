@@ -709,11 +709,16 @@ public class MoviePlayer {
 
                                 @Override
                                 public void onVideoSizeChanged(VideoSize size) {
-                                    if (!released && sizeListener != null)
+                                    if (!released && sizeListener != null) {
+                                        int[] dims =
+                                                VideoAspectPolicy.effectiveDisplaySize(
+                                                        size.width,
+                                                        size.height,
+                                                        size.pixelWidthHeightRatio,
+                                                        size.unappliedRotationDegrees);
                                         sizeListener.onVideoSizeChanged(
-                                                MoviePlayer.this,
-                                                Math.round(size.width * size.pixelWidthHeightRatio),
-                                                size.height);
+                                                MoviePlayer.this, dims[0], dims[1]);
+                                    }
                                 }
 
                                 @Override
@@ -879,6 +884,22 @@ public class MoviePlayer {
     }
 
     public void setSurfaceSize(int width, int height) {}
+
+    public void setAspectMode(int mode) {
+        final int scalingMode =
+                mode == VideoAspectPolicy.MODE_CROP
+                        ? C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                        : C.VIDEO_SCALING_MODE_SCALE_TO_FIT;
+        onMain(
+                () -> {
+                    if (released || exo == null) return null;
+                    try {
+                        exo.setVideoScalingMode(scalingMode);
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
+                });
+    }
 
     public void setOnPreparedListener(OnPreparedListener listener) {
         onMain(
@@ -1383,12 +1404,15 @@ public class MoviePlayer {
 
     public int getVideoWidth() {
         return onMain(
-                () ->
-                        released || exo == null
-                                ? 0
-                                : Math.round(
-                                        exo.getVideoSize().width
-                                                * exo.getVideoSize().pixelWidthHeightRatio));
+                () -> {
+                    if (released || exo == null) return 0;
+                    VideoSize vs = exo.getVideoSize();
+                    return VideoAspectPolicy.effectiveDisplaySize(
+                            vs.width,
+                            vs.height,
+                            vs.pixelWidthHeightRatio,
+                            vs.unappliedRotationDegrees)[0];
+                });
     }
 
     private static String shortVideoCodec(String mime) {
@@ -1637,7 +1661,16 @@ public class MoviePlayer {
     }
 
     public int getVideoHeight() {
-        return onMain(() -> released || exo == null ? 0 : exo.getVideoSize().height);
+        return onMain(
+                () -> {
+                    if (released || exo == null) return 0;
+                    VideoSize vs = exo.getVideoSize();
+                    return VideoAspectPolicy.effectiveDisplaySize(
+                            vs.width,
+                            vs.height,
+                            vs.pixelWidthHeightRatio,
+                            vs.unappliedRotationDegrees)[1];
+                });
     }
 
     public String getLastError() {

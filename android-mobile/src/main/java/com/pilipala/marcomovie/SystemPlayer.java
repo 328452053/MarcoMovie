@@ -200,6 +200,23 @@ public final class SystemPlayer extends MoviePlayer {
     }
 
     @Override
+    public void setAspectMode(int mode) {
+        final int scalingMode =
+                mode == VideoAspectPolicy.MODE_CROP
+                        ? MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                        : MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT;
+        onMain(
+                () -> {
+                    if (released || nativePlayer == null) return null;
+                    try {
+                        nativePlayer.setVideoScalingMode(scalingMode);
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
+                });
+    }
+
+    @Override
     public void setOnPreparedListener(OnPreparedListener listener) {
         onMain(
                 () -> {
@@ -1051,13 +1068,44 @@ public final class SystemPlayer extends MoviePlayer {
                     if (released) return null;
                     released = true;
                     prepared = false;
-                    nativePlayer.release();
+                    final MediaPlayer doomed = nativePlayer;
+                    final List<File> doomedCaptions = new ArrayList<>(captionFiles);
+                    captionFiles.clear();
                     if (audio != null && focusHeld) audio.abandonAudioFocus(focusChange);
                     focusHeld = false;
                     main.removeCallbacksAndMessages(null);
-                    for (File file : captionFiles) file.delete();
-                    captionFiles.clear();
                     caption("");
+                    if (doomed != null) {
+                        try {
+                            doomed.setOnPreparedListener(null);
+                            doomed.setOnCompletionListener(null);
+                            doomed.setOnErrorListener(null);
+                            doomed.setOnVideoSizeChangedListener(null);
+                            doomed.setOnSeekCompleteListener(null);
+                            doomed.setOnTimedTextListener(null);
+                            doomed.setSurface(null);
+                        } catch (Throwable ignored) {
+                        }
+                        // Issue #291: Offload blocking MediaPlayer.release() binder IPC off main
+                        // thread so mediaserver stalls cannot trigger a 5s Input Dispatching ANR.
+                        Thread releaser =
+                                new Thread(
+                                        () -> {
+                                            try {
+                                                doomed.release();
+                                            } catch (Throwable ignored) {
+                                            }
+                                            for (File file : doomedCaptions) {
+                                                try {
+                                                    file.delete();
+                                                } catch (Throwable ignored) {
+                                                }
+                                            }
+                                        },
+                                        "sys-player-release");
+                        releaser.setDaemon(true);
+                        releaser.start();
+                    }
                     return null;
                 });
     }

@@ -1101,6 +1101,14 @@ final class PlaybackController {
                                             directEp.headers.putAll(
                                                     Cms.inheritedHeaders(
                                                             s.api, outcome.url, s.headers));
+                                            if (ep.media != null) {
+                                                try {
+                                                    directEp.media =
+                                                            new JSONObject(ep.media.toString());
+                                                } catch (Exception ignored) {
+                                                    directEp.media = ep.media;
+                                                }
+                                            }
                                             clearPlaybackLoading(a);
                                             openPlayer(a, s, v, directEp);
                                         } else if (ExternalParserResolver.ResolutionOutcome
@@ -1199,9 +1207,18 @@ final class PlaybackController {
                 resolveWebPage(a, s, v, e, "");
                 return;
             }
-            if (a.config != null
-                    && (e.url.regionMatches(true, 0, "proxy://", 0, 8)
-                            || e.url.contains("/proxy"))) {
+            boolean needsProxy =
+                    e.url.regionMatches(true, 0, "proxy://", 0, 8) || e.url.contains("/proxy");
+            if (!needsProxy && e.media != null) {
+                for (String dmCand : MediaOptions.extractDanmakuUrls(e.media)) {
+                    if (dmCand.regionMatches(true, 0, "proxy://", 0, 8)
+                            || dmCand.contains("/proxy")) {
+                        needsProxy = true;
+                        break;
+                    }
+                }
+            }
+            if (a.config != null && needsProxy) {
                 try {
                     a.ensureProxy(a.config);
                 } catch (Exception ignored) {
@@ -1873,10 +1890,21 @@ final class PlaybackController {
             if (dm != null && !dm.isEmpty()) {
                 ep.media.put("danmaku", LocalProxy.rewrite(dm));
             } else {
-                String recentDm = CspEngine.consumeRecentPluginDanmaku(25000L);
+                String recentDm = CspEngine.consumeRecentPluginDanmaku(120000L);
                 if (!recentDm.isEmpty()) {
                     ep.media.put("danmaku", LocalProxy.rewrite(recentDm));
                 }
+            }
+            JSONArray dmList = ep.media.optJSONArray("danmakuList");
+            if (dmList != null && dmList.length() > 0) {
+                JSONArray rewrittenList = new JSONArray();
+                for (int i = 0; i < dmList.length(); i++) {
+                    String item = dmList.optString(i, "").trim();
+                    if (!item.isEmpty()) {
+                        rewrittenList.put(LocalProxy.rewrite(item));
+                    }
+                }
+                ep.media.put("danmakuList", rewrittenList);
             }
             JSONArray subtitles = ep.media.optJSONArray("subtitles");
             if (subtitles != null)
@@ -2122,6 +2150,24 @@ final class PlaybackController {
             a.foldableTabletop = new FoldableTabletopController(a, s, v, ep, a.playbackControls);
         }
         final PlaybackControls controls = a.playbackControls;
+        a.playbackLayer.addOnLayoutChangeListener(
+                (layerView, l, t, r, b, ol, ot, or, ob) -> {
+                    int lw = r - l;
+                    int lh = b - t;
+                    int prevW = or - ol;
+                    int prevH = ob - ot;
+                    if (lw > 0 && lh > 0 && (lw != prevW || lh != prevH)) {
+                        layerView.post(
+                                () -> {
+                                    if (ticket != a.generation
+                                            || a.isFinishing()
+                                            || a.playbackControls != controls) {
+                                        return;
+                                    }
+                                    controls.resize(controls.videoWidth, controls.videoHeight);
+                                });
+                    }
+                });
         a.root.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
                     int w = r - l, h = b - t;

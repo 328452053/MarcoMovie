@@ -4086,6 +4086,9 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(level);
         MobileClearLogoResolver.trimMemory(level);
         MobileHeroArtworkResolver.trimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            SourceController.trimIdleSearchEngines(this);
+        }
     }
 
     @Override
@@ -4095,6 +4098,7 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
         MobileClearLogoResolver.trimMemory(TRIM_MEMORY_COMPLETE);
         MobileHeroArtworkResolver.trimMemory(TRIM_MEMORY_COMPLETE);
+        SourceController.trimIdleSearchEngines(this);
     }
 
     @Override
@@ -4347,7 +4351,10 @@ public final class MainActivity extends Activity {
             VideoMarkerRepository.clearPrivate();
             PrivacySpace.active = false;
         }
-        if (activeActivity == this) activeActivity = null;
+        if (activeActivity == this) {
+            if (!isTvDevice()) MobileSearchPage.invalidateSession();
+            activeActivity = null;
+        }
         if (!isTvDevice()) {
             MobilePosterTransition.clearSavedState(this);
         }

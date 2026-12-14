@@ -404,6 +404,7 @@ public final class MpvPlayer extends MoviePlayer {
     private Surface attachedSurface;
     private int lastSurfaceWidth;
     private int lastSurfaceHeight;
+    private int aspectMode = VideoAspectPolicy.MODE_FIT;
     private boolean focusHeld;
     private boolean repeatOne;
     private boolean wantPlay;
@@ -667,6 +668,11 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setOptionString("save-position-on-quit", "no");
             MPVLib.setOptionString("volume-max", "200");
             MPVLib.setOptionString("pause", "yes");
+            aspectMode = VideoAspectPolicy.clampMode(prefs.getInt(Prefs.ASPECT, 0));
+            VideoAspectPolicy.MpvProps initAspect = VideoAspectPolicy.mpvPropsForMode(aspectMode);
+            MPVLib.setOptionString("keepaspect", initAspect.keepAspect);
+            MPVLib.setOptionString("video-aspect-override", initAspect.videoAspectOverride);
+            MPVLib.setOptionString("panscan", String.valueOf(initAspect.panscan));
             // Android gpu-context=android + opengl-es=yes renders into an sRGB EGL swapchain
             // (no EGL_EXT_gl_colorspace_bt2020_pq). Always disable target-colorspace-hint and
             // GLES compute-shader peak detection so libplacebo executes accurate Dolby Vision RPU
@@ -766,6 +772,7 @@ public final class MpvPlayer extends MoviePlayer {
         }
         refreshOutput();
         try {
+            applyMpvAspectLocked(aspectMode);
             if (Math.abs(speed - 1.0f) > 0.01f) {
                 MPVLib.setPropertyDouble("speed", (double) speed);
             }
@@ -902,6 +909,29 @@ public final class MpvPlayer extends MoviePlayer {
                     }
                     return null;
                 });
+    }
+
+    @Override
+    public void setAspectMode(int mode) {
+        final int clamped = VideoAspectPolicy.clampMode(mode);
+        onMain(
+                () -> {
+                    aspectMode = clamped;
+                    applyMpvAspectLocked(clamped);
+                    return null;
+                });
+    }
+
+    private void applyMpvAspectLocked(int mode) {
+        if (released || !initialized) return;
+        try {
+            VideoAspectPolicy.MpvProps props = VideoAspectPolicy.mpvPropsForMode(mode);
+            MPVLib.setPropertyString("keepaspect", props.keepAspect);
+            MPVLib.setPropertyString("video-aspect-override", props.videoAspectOverride);
+            MPVLib.setPropertyDouble("panscan", props.panscan);
+        } catch (Throwable error) {
+            AppLog.w("MpvPlayer", "applyMpvAspectLocked failed mode=" + mode, error);
+        }
     }
 
     @Override

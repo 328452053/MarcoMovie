@@ -256,6 +256,8 @@ public final class CspEngine implements SourceEngine {
                         if (activity.isFinishing()) return;
                         if (activity.playbackControls != null) {
                             activity.playbackControls.applyExternalDanmaku(trimmed);
+                        } else if (activity.inlinePlayer != null) {
+                            activity.inlinePlayer.attachPluginDanmaku(trimmed);
                         }
                     });
         }
@@ -1229,9 +1231,12 @@ public final class CspEngine implements SourceEngine {
 
     private static void syncSingleLoaderProxyPort(ClassLoader cl, int port) {
         if (cl == null || port <= 0) return;
+        com.github.catvod.Proxy.set(port);
         for (String proxyClassName :
                 new String[] {
-                    "com.github.catvod.spider.Proxy", "com.github.catvod.spider.ProxyOrigin"
+                    "com.github.catvod.Proxy",
+                    "com.github.catvod.spider.Proxy",
+                    "com.github.catvod.spider.ProxyOrigin"
                 }) {
             try {
                 Class<?> proxyClass = Class.forName(proxyClassName, false, cl);
@@ -1715,14 +1720,25 @@ public final class CspEngine implements SourceEngine {
                     String raw = null;
                     if (page <= 1) {
                         // Match 影视仓 / OK影视 search semantics: pass site.quickSearch directly
-                        // on the first call, and avoid wasting 2-3 sequential fallback requests
-                        // when the spider already returned valid JSON or timed out / interrupted.
+                        // on the first call, and avoid wasting 2-3 sequential slow network
+                        // fallback requests when the spider already took network time or timed out.
+                        long call1Start = System.nanoTime();
                         try {
                             raw = spider.searchContent(keyword, quick);
                         } catch (Throwable t) {
                             lastError = unwrap(t);
                         }
-                        if (isBlankOrEmptyPayload(raw) && !isSearchAbortError(lastError)) {
+                        long call1Ms =
+                                java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                        System.nanoTime() - call1Start);
+                        boolean fastSearch = RequestScope.isSearchFastFail();
+                        long call2Ms = Long.MAX_VALUE;
+                        if (isBlankOrEmptyPayload(raw)
+                                && !isSearchAbortError(lastError)
+                                && (!fastSearch
+                                        || (call1Ms < 1500L
+                                                && RequestScope.remainingBudgetMs() >= 2500))) {
+                            long call2Start = System.nanoTime();
                             try {
                                 String alt = spider.searchContent(keyword, !quick);
                                 if (!isBlankOrEmptyPayload(alt)) {
@@ -1732,8 +1748,16 @@ public final class CspEngine implements SourceEngine {
                             } catch (Throwable t) {
                                 if (lastError == null) lastError = unwrap(t);
                             }
+                            call2Ms =
+                                    java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(
+                                            System.nanoTime() - call2Start);
                         }
-                        if (isBlankOrEmptyPayload(raw) && !isSearchAbortError(lastError)) {
+                        if (isBlankOrEmptyPayload(raw)
+                                && !isSearchAbortError(lastError)
+                                && (!fastSearch
+                                        || (call1Ms < 150L
+                                                && call2Ms < 150L
+                                                && RequestScope.remainingBudgetMs() >= 2500))) {
                             try {
                                 String paged = spider.searchContent(keyword, quick, "1");
                                 if (!isBlankOrEmptyPayload(paged)) {
@@ -2675,6 +2699,9 @@ public final class CspEngine implements SourceEngine {
 
     void diagnostic(String state, String className, Throwable error) {
         if (error != null) AppLog.w("CspEngine", state + ":" + className, error);
+        if (error == null && "search_ok".equals(state)) {
+            return;
+        }
         try {
             JSONObject j = new JSONObject();
             j.put("state", state);

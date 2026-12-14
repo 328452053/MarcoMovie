@@ -22,12 +22,16 @@ final class SourceController {
     private SourceController() {}
 
     static String importOrigin(String address) {
-        return com.pilipala.emby.CheckedScript.matches(address) ? "" : address;
+        if (address == null) return "";
+        return (com.pilipala.emby.CheckedScript.matches(address)
+                        || com.pilipala.emby.CheckedScript.hasCredentials(address))
+                ? ""
+                : address;
     }
 
-    static String fetchImport(android.content.Context context, String address) throws Exception {
-        if (!com.pilipala.emby.CheckedScript.matches(address)) return Cms.fetchImport(address);
-        com.pilipala.emby.CheckedScript script = com.pilipala.emby.CheckedScript.read(address);
+    private static String installOrWrapCheckedScript(
+            android.content.Context context, com.pilipala.emby.CheckedScript script)
+            throws Exception {
         if (com.pilipala.catpaw.CatPawHost.isBundle(script.code))
             return new com.pilipala.catpaw.CatPawHost(context).install(script.code);
         if (!Cms.looksLikeJsSpider(script.code, "")) throw new IOException("已校验的文件没有兼容的来源入口");
@@ -41,6 +45,46 @@ final class SourceController {
         return new org.json.JSONObject()
                 .put("sites", new org.json.JSONArray().put(site))
                 .toString();
+    }
+
+    static String fetchImport(android.content.Context context, String address) throws Exception {
+        if (com.pilipala.emby.CheckedScript.matches(address)) {
+            return installOrWrapCheckedScript(
+                    context, com.pilipala.emby.CheckedScript.read(address));
+        }
+        if (com.pilipala.emby.CheckedScript.isConfigJs(address)) {
+            boolean hasAuth = com.pilipala.emby.CheckedScript.hasCredentials(address);
+            Exception lastErr = null;
+            for (String candidate :
+                    com.pilipala.emby.CheckedScript.companionBundleCandidates(address)) {
+                try {
+                    if (com.pilipala.emby.CheckedScript.matches(candidate)) {
+                        return installOrWrapCheckedScript(
+                                context, com.pilipala.emby.CheckedScript.read(candidate));
+                    }
+                    String raw = Cms.fetchImport(candidate);
+                    if (com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
+                        return new com.pilipala.catpaw.CatPawHost(context).install(raw);
+                    }
+                } catch (Exception err) {
+                    lastErr = err;
+                }
+            }
+            if (hasAuth) {
+                throw new IOException("猫源配置文件未找到可用的同目录入口，请改用 .js.md5 或检查账号密码");
+            }
+            if (lastErr != null) {
+                AppLog.w(
+                        "SourceController",
+                        "CatPaw config.js companion resolution fallback: "
+                                + lastErr.getClass().getSimpleName());
+            }
+        }
+        String raw = Cms.fetchImport(address);
+        if (raw != null && com.pilipala.catpaw.CatPawHost.isBundle(raw)) {
+            return new com.pilipala.catpaw.CatPawHost(context).install(raw);
+        }
+        return raw;
     }
 
     static boolean available(MainActivity a, Cms.Site s) {
@@ -62,13 +106,31 @@ final class SourceController {
         return true;
     }
 
+    static boolean isConstrainedHeapMetrics(
+            boolean lowRamDevice, int largeMemoryClassMb, long totalRamMb) {
+        if (lowRamDevice) return true;
+        if (totalRamMb > 0L && totalRamMb <= 3072L) return true;
+        return largeMemoryClassMb > 0 && largeMemoryClassMb <= 256;
+    }
+
     static boolean isConstrainedHeap(android.content.Context context) {
         if (context == null) return false;
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
                             context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
-            return am != null && am.getMemoryClass() <= 384;
+            if (am == null) return false;
+            boolean lowRam = android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice();
+            int largeClass = am.getLargeMemoryClass();
+            long totalRamMb = 0L;
+            try {
+                android.app.ActivityManager.MemoryInfo mi =
+                        new android.app.ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                if (mi.totalMem > 0L) totalRamMb = mi.totalMem / (1024L * 1024L);
+            } catch (Throwable ignored) {
+            }
+            return isConstrainedHeapMetrics(lowRam, largeClass, totalRamMb);
         } catch (Throwable ignored) {
             return false;
         }
@@ -1430,7 +1492,10 @@ final class SourceController {
                 succeeded++;
             } catch (Exception err) {
                 lastError = err;
-                AppLog.w("SourceController", "Batch import source failed: " + spec.url, err);
+                // The submitted URL (or a transport exception) may include a password.
+                AppLog.w(
+                        "SourceController",
+                        "Batch import source failed: " + err.getClass().getSimpleName());
             }
         }
         if (succeeded == 0) {
@@ -3234,9 +3299,7 @@ final class SourceController {
 
         TextView confirmBtn =
                 a.text(
-                        uris.size() == 1
-                                ? "确认导入"
-                                : ("确认批量导入 (" + uris.size() + " 个文件)"),
+                        uris.size() == 1 ? "确认导入" : ("确认批量导入 (" + uris.size() + " 个文件)"),
                         14.5f,
                         p.accentOnFill);
         confirmBtn.setTypeface(null, android.graphics.Typeface.BOLD);
@@ -3248,7 +3311,8 @@ final class SourceController {
                     java.util.List<String> names = new java.util.ArrayList<>(nameInputs.size());
                     for (int i = 0; i < nameInputs.size(); i++) {
                         String val = nameInputs.get(i).getText().toString().trim();
-                        names.add(val.isEmpty() ? defaultDisplayNameForUri(a, uris.get(i), i) : val);
+                        names.add(
+                                val.isEmpty() ? defaultDisplayNameForUri(a, uris.get(i), i) : val);
                     }
                     if (handleRef[0] != null) handleRef[0].dismiss();
                     if (uris.size() == 1) {
@@ -3513,9 +3577,7 @@ final class SourceController {
                                 final String liveUrl = Cms.fileUri(liveFile);
                                 final int count = cat.channelCount();
                                 final String baseLive =
-                                        !resolvedCustomName.isEmpty()
-                                                ? resolvedCustomName
-                                                : "本地直播";
+                                        !resolvedCustomName.isEmpty() ? resolvedCustomName : "本地直播";
                                 a.ui.post(
                                         () -> {
                                             if (!canCommitConfigImport(
@@ -3924,8 +3986,7 @@ final class SourceController {
                 }
                 for (ConfigLibrary.Entry entry : library.entries()) {
                     if (id.equals(entry.id)) {
-                        if (explicitSelectedSite == null
-                                || explicitSelectedSite.isEmpty()) {
+                        if (explicitSelectedSite == null || explicitSelectedSite.isEmpty()) {
                             if (!id.equals(previousId)) selected = entry.selected;
                         }
                         if (entry.name != null && !entry.name.trim().isEmpty()) {

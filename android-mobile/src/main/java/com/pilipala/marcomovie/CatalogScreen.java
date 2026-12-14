@@ -485,6 +485,26 @@ final class CatalogScreen {
                 return s;
             }
         }
+        // TV appends ::<8 lower-hex subscription id> to the raw site key. Exact literal
+        // keys already won above; otherwise verify subscription origin identity cleanly.
+        if (isTvScopedKey(target)) {
+            String raw = target.substring(0, target.length() - 10);
+            String shortId = target.substring(target.length() - 8);
+            Cms.Site match = null;
+            for (Cms.Site s : availableSites) {
+                if (s == null || (!raw.equals(s.key) && !raw.equals(s.siteId()))) continue;
+                String origin = s.sourceOrigin == null ? "" : s.sourceOrigin.trim();
+                if (origin.isEmpty() || SubscriptionManager.isMergedOrigin(origin)) continue;
+                try {
+                    if (!ConfigLibrary.identity(origin, "").startsWith(shortId)) continue;
+                } catch (Exception unavailable) {
+                    return null;
+                }
+                if (match != null) return null;
+                match = s;
+            }
+            return match;
+        }
         String strippedTarget = stripSiteNamespace(target);
         Cms.Site idMatch = null;
         for (Cms.Site s : availableSites) {
@@ -494,8 +514,7 @@ final class CatalogScreen {
                     || target.equalsIgnoreCase(s.key)
                     || (!strippedTarget.isEmpty()
                             && (strippedTarget.equalsIgnoreCase(stripSiteNamespace(s.key))
-                                    || strippedTarget.equalsIgnoreCase(
-                                            stripSiteNamespace(sid))))) {
+                                    || strippedTarget.equalsIgnoreCase(stripSiteNamespace(sid))))) {
                 if (idMatch == null) idMatch = s;
                 else {
                     // Prefer exact siteId match if multiple sites share stripped suffix.
@@ -541,6 +560,37 @@ final class CatalogScreen {
             }
         }
         return nameMatch;
+    }
+
+    static boolean isTvScopedKey(String key) {
+        if (key == null || key.length() <= 10 || !key.startsWith("::", key.length() - 10))
+            return false;
+        return key.substring(key.length() - 8).matches("[0-9a-f]{8}");
+    }
+
+    static String stripTvScopedKey(String key) {
+        if (key == null) return "";
+        String trimmed = key.trim();
+        return isTvScopedKey(trimmed) ? trimmed.substring(0, trimmed.length() - 10) : trimmed;
+    }
+
+    // An old local row for the same video must not mask the newer TV bookmark the
+    // user just opened. Keep both storage keys intact for old clients and tombstones.
+    static WatchHistory.Entry preferNewerTvBookmark(
+            List<Cms.Site> sites,
+            Cms.Site selected,
+            WatchHistory.Entry local,
+            WatchHistory.Entry tv) {
+        if (local == null
+                || tv == null
+                || selected == null
+                || tv.updated <= local.updated
+                || !isTvScopedKey(tv.site)
+                || Cms.Site.isGenericPlaceholderVodId(local.id)
+                || !local.id.equals(tv.id)
+                || !java.util.Objects.equals(local.site, selected.key)) return local;
+        // Replacing the subscription while details load invalidates the earlier selection.
+        return findSiteForHistory(sites, tv.site) == selected ? tv : local;
     }
 
     static void resumeHistory(MainActivity a, WatchHistory.Entry e) {
@@ -1019,13 +1069,11 @@ final class CatalogScreen {
                         (d, n) -> {
                             if (n == 0) resumeHistory(a, e);
                             else {
-                                final String entryKey = e.key();
-                                a.removeWatchHistory(
-                                        entryKey,
-                                        () -> {
-                                            CloudSyncDialog.onHistoryDeleted(a, entryKey);
-                                            a.refresh();
-                                        });
+                                List<Cms.Site> avail = a.config != null ? a.config.sites : null;
+                                List<String> keys =
+                                        WatchHistory.matchingDuplicateKeys(
+                                                a.watchHistory(), e, avail);
+                                CloudSyncDialog.removeHistoriesWithTombstone(a, keys, a::refresh);
                             }
                         })
                 .setNegativeButton("返回", null)
@@ -1034,7 +1082,9 @@ final class CatalogScreen {
 
     static void historyPage(MainActivity a) {
         a.renderPage("观看历史", "CONTINUE WATCHING");
-        List<WatchHistory.Entry> entries = a.watchHistory();
+        List<WatchHistory.Entry> entries =
+                WatchHistory.collapseCrossDeviceDuplicates(
+                        a.watchHistory(), a.config != null ? a.config.sites : null);
         if (entries.isEmpty()) {
             boolean corrupted =
                     WatchHistory.isCorrupted()

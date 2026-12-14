@@ -220,7 +220,10 @@ final class MobileLibraryPage {
     private static void renderHistoryList(
             final MainActivity a, LinearLayout parent, final Runnable reload) {
         MobileTheme.Palette p = MobileTheme.of(a);
-        List<WatchHistory.Entry> items = a.watchHistory();
+        List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
+        List<WatchHistory.Entry> rawItems = a.watchHistory();
+        List<WatchHistory.Entry> items =
+                WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
         if (items.isEmpty()) {
             renderEmptyState(
                     a,
@@ -289,8 +292,11 @@ final class MobileLibraryPage {
                                     "确认移除",
                                     true,
                                     () ->
-                                            CloudSyncDialog.removeHistoryWithTombstone(
-                                                    a, e.key(), reload));
+                                            CloudSyncDialog.removeHistoriesWithTombstone(
+                                                    a,
+                                                    WatchHistory.matchingDuplicateKeys(
+                                                            rawItems, e, availableSites),
+                                                    reload));
             row.setOnClickListener(v -> a.resumeHistory(e));
             row.setOnLongClickListener(
                     v -> {

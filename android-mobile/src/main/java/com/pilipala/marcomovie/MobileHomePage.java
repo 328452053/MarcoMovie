@@ -966,6 +966,8 @@ final class MobileHomePage {
 
         // Full-bleed Immersive Cinema Hero slot (placed first at y = 0 when on "推荐")
         final FrameLayout heroHolder = new FrameLayout(a);
+        heroHolder.setClipChildren(true);
+        heroHolder.setClipToPadding(true);
         heroHolder.setVisibility(View.GONE);
         body.addView(heroHolder, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1152,7 +1154,8 @@ final class MobileHomePage {
                                     scrollY, hasHero, curHeroH, headerTravel);
                     floatingTopBar.setTranslationY(headerTy);
                     if (hasHero) {
-                        floatingTopBar.setVisibility(View.VISIBLE);
+                        floatingTopBar.setVisibility(
+                                Math.abs(headerTy) >= headerTravel ? View.INVISIBLE : View.VISIBLE);
                         float veilAlpha =
                                 Math.max(
                                         0f,
@@ -1180,11 +1183,9 @@ final class MobileHomePage {
                         configPill.applyPolarity(a, true, p);
                     } else {
                         a.applyMobileSystemBars(false, false);
-                        if (!hasHero) {
-                            depotPill.applyPolarity(a, false, p);
-                            srcPill.applyPolarity(a, false, p);
-                            configPill.applyPolarity(a, false, p);
-                        }
+                        depotPill.applyPolarity(a, false, p);
+                        srcPill.applyPolarity(a, false, p);
+                        configPill.applyPolarity(a, false, p);
                     }
                 };
         syncHeroHeaderPolarity.run();
@@ -1201,6 +1202,14 @@ final class MobileHomePage {
                     heroHeightRef[0] = resolveHeroBillboardHeightPx(a, liveSpec);
                 }
                 int curHeroH = Math.max(a.dp(200), heroHeightRef[0]);
+                if (hasHero && heroHolder.getChildCount() > 0) {
+                    View billboardChild = heroHolder.getChildAt(0);
+                    ViewGroup.LayoutParams bLp = billboardChild.getLayoutParams();
+                    if (bLp != null && bLp.height != curHeroH) {
+                        bLp.height = curHeroH;
+                        billboardChild.setLayoutParams(bLp);
+                    }
+                }
                 boolean hasShelfBelowHero =
                         historyWrap.getVisibility() == View.VISIBLE
                                 || curatedWrap.getVisibility() == View.VISIBLE;
@@ -1514,8 +1523,19 @@ final class MobileHomePage {
                         }
                     }
                     if (showCurated) {
+                        boolean heroMounted = heroHolder.getChildCount() > 0;
+                        boolean curatedOverHero = heroMounted && !showHistory;
                         MobileCuratedSection.renderInto(
-                                a, curatedWrap, true, heroAllowed && !showHistory, enabledCurated);
+                                a, curatedWrap, true, curatedOverHero, enabledCurated);
+                        if (curatedOverHero) {
+                            Object liveAtmoObj = heroHolder.getTag();
+                            if (liveAtmoObj instanceof Integer) {
+                                boolean lightInk =
+                                        useLightInkForHeroAtmo((Integer) liveAtmoObj, p.isDark);
+                                MobileCuratedSection.applyFirstHeaderInk(
+                                        curatedWrap, p, true, lightInk);
+                            }
+                        }
                     } else {
                         ImageLoader.detachImageViews(curatedWrap);
                         curatedWrap.removeAllViews();
@@ -1908,7 +1928,10 @@ final class MobileHomePage {
             parent.setVisibility(View.GONE);
             return;
         }
-        List<WatchHistory.Entry> items = a.watchHistory();
+        List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
+        List<WatchHistory.Entry> rawItems = a.watchHistory();
+        List<WatchHistory.Entry> items =
+                WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
         if (items.isEmpty()) {
             parent.setVisibility(View.GONE);
             return;
@@ -1974,9 +1997,10 @@ final class MobileHomePage {
                                 "移除",
                                 true,
                                 () ->
-                                        CloudSyncDialog.removeHistoryWithTombstone(
+                                        CloudSyncDialog.removeHistoriesWithTombstone(
                                                 a,
-                                                e.key(),
+                                                WatchHistory.matchingDuplicateKeys(
+                                                        rawItems, e, availableSites),
                                                 () -> renderContinueWatchingStrip(a, parent)));
                         return true;
                     });
@@ -2737,6 +2761,8 @@ final class MobileHomePage {
                 };
 
         FrameLayout billboard = new FrameLayout(a);
+        billboard.setClipChildren(true);
+        billboard.setClipToPadding(true);
         billboard.setTag("home-immersive-hero");
 
         final boolean isPrivateSite = a.privateMode;
@@ -3746,6 +3772,8 @@ final class MobileHomePage {
         page.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
         final FrameLayout heroHolder = new FrameLayout(a);
+        heroHolder.setClipChildren(true);
+        heroHolder.setClipToPadding(true);
         heroHolder.setVisibility(showHero ? View.VISIBLE : View.GONE);
         heroAtmosphereView.setVisibility(showHero ? View.VISIBLE : View.GONE);
         body.addView(heroHolder, new LinearLayout.LayoutParams(-1, -2));

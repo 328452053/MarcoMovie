@@ -233,6 +233,7 @@ public final class Cms {
         public final List<SniffRule> rules = new ArrayList<>();
         public final List<String> ads = new ArrayList<>();
         public final List<String> flags = new ArrayList<>();
+        public final List<String> danmakuUrls = new ArrayList<>();
         public String raw;
         public String spider;
         public String origin = "", warehouse = "";
@@ -250,6 +251,7 @@ public final class Cms {
         public static final int MAX_EXT_SIZE = 128 * 1024;
 
         public String key = "", name = "", api = "", playUrl = "", jar = "";
+        public String danmakuUrl = "";
         public String originalKey = "", originalApi = "", group = "默认分组", sourceOrigin = "";
         public int type;
         public final Map<String, String> headers = new LinkedHashMap<>();
@@ -920,8 +922,11 @@ public final class Cms {
 
     /** Match CMS data, not just an endpoint-looking URL or an arbitrary JSON list. */
     private static boolean isDirectCmsResponse(JSONObject root) {
-        if (root.has("sites") || root.has("api") || root.has("lives") || Warehouse.isCatalog(root))
-            return false;
+        if (root.has("sites")
+                || root.has("api")
+                || root.has("lives")
+                || root.optJSONObject("video") != null
+                || Warehouse.isCatalog(root)) return false;
         JSONArray videos = root.optJSONArray("list");
         if (videos == null) return false;
         if (root.has("code")) {
@@ -1126,7 +1131,11 @@ public final class Cms {
             root = directCmsConfig(root, directOrigin.isEmpty() ? origin : directOrigin);
             text = root.toString();
         }
+        JSONObject videoSection = root.optJSONObject("video");
         JSONArray sites = root.optJSONArray("sites");
+        if ((sites == null || sites.length() == 0) && videoSection != null) {
+            sites = videoSection.optJSONArray("sites");
+        }
         if ((sites == null || sites.length() == 0)
                 && root.has("api")
                 && !optSafeString(root, "api", "").trim().isEmpty()) {
@@ -1173,6 +1182,9 @@ public final class Cms {
             out.spider = "";
         }
         JSONArray parses = root.optJSONArray("parses");
+        if ((parses == null || parses.length() == 0) && videoSection != null) {
+            parses = videoSection.optJSONArray("parses");
+        }
         if (parses != null) {
             for (int i = 0; i < Math.min(100, parses.length()); i++) {
                 JSONObject pj = parses.optJSONObject(i);
@@ -1221,6 +1233,10 @@ public final class Cms {
             }
         }
         appendStringList(out.ads, root.opt("ads"));
+        collectConfigDanmakuUrls(out.danmakuUrls, root, origin);
+        if (videoSection != null) {
+            collectConfigDanmakuUrls(out.danmakuUrls, videoSection, origin);
+        }
         String defaultJsonParseUrl = "";
         for (Parse p : out.parses) {
             if (p.type == 1 || p.type == 2 || p.type == 3) {
@@ -1262,6 +1278,11 @@ public final class Cms {
                 s.type = hasXmlInUrlPath(s.api) ? 0 : 1;
             }
             s.playUrl = optSafeString(j, "playUrl", "").trim();
+            List<String> siteDmUrls = new ArrayList<>();
+            collectConfigDanmakuUrls(siteDmUrls, j, origin);
+            if (!siteDmUrls.isEmpty()) {
+                s.danmakuUrl = siteDmUrls.get(0);
+            }
             if (s.playUrl.isEmpty()
                     && (Json.integer(j, "parse", 0) == 1 || Json.integer(j, "jx", 0) == 1)) {
                 s.playUrl = defaultJsonParseUrl;
@@ -1354,6 +1375,71 @@ public final class Cms {
             if (!(api instanceof String) || ((String) api).trim().isEmpty()) return false;
         }
         return true;
+    }
+
+    private static final String[] CONFIG_DANMAKU_KEYS = {
+        "danmaku",
+        "danmu",
+        "danmakuApi",
+        "danmuApi",
+        "danmu_api",
+        "danmaku_api",
+        "danmakuUrl",
+        "danmuUrl",
+        "barrage"
+    };
+
+    private static void collectConfigDanmakuUrls(
+            List<String> out, JSONObject container, String origin) {
+        if (out == null || container == null) return;
+        for (String key : CONFIG_DANMAKU_KEYS) {
+            if (!container.has(key) || container.isNull(key)) continue;
+            appendConfigDanmakuCandidate(out, container.opt(key), origin);
+        }
+    }
+
+    private static void appendConfigDanmakuCandidate(List<String> out, Object raw, String origin) {
+        if (raw == null || raw == JSONObject.NULL || out.size() >= 16) return;
+        if (raw instanceof String) {
+            String s = ((String) raw).trim();
+            if (s.isEmpty() || "null".equalsIgnoreCase(s)) return;
+            if (s.startsWith("[")) {
+                try {
+                    appendConfigDanmakuCandidate(out, new JSONArray(s), origin);
+                    return;
+                } catch (JSONException ignored) {
+                }
+            } else if (s.startsWith("{")) {
+                try {
+                    appendConfigDanmakuCandidate(out, new JSONObject(s), origin);
+                    return;
+                } catch (JSONException ignored) {
+                }
+            }
+            String resolved = resolve(origin, s);
+            if (resolved != null
+                    && !resolved.trim().isEmpty()
+                    && (isHttp(resolved) || resolved.regionMatches(true, 0, "proxy://", 0, 8))
+                    && !out.contains(resolved.trim())) {
+                out.add(resolved.trim());
+            }
+            return;
+        }
+        if (raw instanceof JSONObject) {
+            JSONObject obj = (JSONObject) raw;
+            for (String f : new String[] {"url", "api", "path", "src", "server"}) {
+                if (obj.has(f) && !obj.isNull(f)) {
+                    appendConfigDanmakuCandidate(out, obj.opt(f), origin);
+                }
+            }
+            return;
+        }
+        if (raw instanceof JSONArray) {
+            JSONArray arr = (JSONArray) raw;
+            for (int i = 0; i < arr.length(); i++) {
+                appendConfigDanmakuCandidate(out, arr.opt(i), origin);
+            }
+        }
     }
 
     private static boolean needsCommentOrTrailingCommaStrip(String source) {

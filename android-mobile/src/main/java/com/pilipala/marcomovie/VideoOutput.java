@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.SurfaceTexture;
@@ -90,6 +91,9 @@ final class VideoOutput extends FrameLayout
     private int frameGeneration;
     private final java.util.ArrayList<Runnable> frameWaiters = new java.util.ArrayList<>();
     private final Paint glassPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private float cropScaleX = 1f;
+    private float cropScaleY = 1f;
+    private final Matrix textureTransform = new Matrix();
 
     static boolean detectTvContext(Context context) {
         if (context instanceof MainActivity) {
@@ -197,6 +201,7 @@ final class VideoOutput extends FrameLayout
             texture.setSurfaceTextureListener(
                     new TextureView.SurfaceTextureListener() {
                         public void onSurfaceTextureAvailable(SurfaceTexture value, int w, int h) {
+                            applyTextureCropTransform(w, h);
                             if (current == null) {
                                 ready(new Surface(value));
                             } else if (listener != null && w > 0 && h > 0) {
@@ -206,6 +211,7 @@ final class VideoOutput extends FrameLayout
 
                         public void onSurfaceTextureSizeChanged(
                                 SurfaceTexture value, int w, int h) {
+                            applyTextureCropTransform(w, h);
                             if (listener != null) listener.resized(w, h);
                         }
 
@@ -291,6 +297,9 @@ final class VideoOutput extends FrameLayout
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
+        if (texture != null && w > 0 && h > 0) {
+            applyTextureCropTransform(w, h);
+        }
         if (texture != null
                 && current != null
                 && current.isValid()
@@ -299,6 +308,32 @@ final class VideoOutput extends FrameLayout
                 && listener != null) {
             listener.resized(w, h);
         }
+    }
+
+    void setCropScale(float sx, float sy) {
+        float safeX = sx > 0f && !Float.isNaN(sx) ? sx : 1f;
+        float safeY = sy > 0f && !Float.isNaN(sy) ? sy : 1f;
+        if (Math.abs(cropScaleX - safeX) < 0.001f && Math.abs(cropScaleY - safeY) < 0.001f) {
+            return;
+        }
+        cropScaleX = safeX;
+        cropScaleY = safeY;
+        applyTextureCropTransform(getWidth(), getHeight());
+    }
+
+    void resetCropScale() {
+        setCropScale(1f, 1f);
+    }
+
+    private void applyTextureCropTransform(int viewW, int viewH) {
+        if (texture == null) return;
+        textureTransform.reset();
+        if (viewW > 0
+                && viewH > 0
+                && (Math.abs(cropScaleX - 1f) >= 0.001f || Math.abs(cropScaleY - 1f) >= 0.001f)) {
+            textureTransform.setScale(cropScaleX, cropScaleY, viewW * 0.5f, viewH * 0.5f);
+        }
+        texture.setTransform(textureTransform);
     }
 
     void listen(Listener value) {
