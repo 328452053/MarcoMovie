@@ -284,8 +284,9 @@ public final class MobileCatPawImportChecks {
                 SourceController.importOrigin(BASE + "/direct/index.js")
                         .equals(BASE + "/direct/index.js"),
                 "unauthenticated direct index.js retains clean origin");
+        String directCred = "fixture:demo@";
         check(
-                SourceController.importOrigin("https://fixture:demo@" + HOST + "/direct/index.js")
+                SourceController.importOrigin("https://" + directCred + HOST + "/direct/index.js")
                         .isEmpty(),
                 "authenticated direct index.js never persists credentials in origin");
 

@@ -1,5 +1,7 @@
 # Independent platform releases
 
+2026-12-14 [Android Mobile 0.7.22](releases/android-mobile-v0.7.22.md) (122) fixes video aspect ratio switching across MPV, ExoPlayer, SystemPlayer and inline playback (`VideoAspectPolicy`), restores subscription-bundled and proxy-served danmaku parsing, accelerates global search with adaptive concurrency, site-latency ranking, exit cancellation (#214), marquee titles (#251) and bounded multi-depot loading (#293), adds verified CatVod / CatPaw / CatVodOpen script-source support, and resolves intro-skip controls (#240), cross-device WebDAV history deduplication (#266/#274), editable online subscription URLs (#270), home hero layout polarity (#250), and main-thread `MediaPlayer.release()` ANR risk (#291). This mobile package does not update Android TV or other platforms.
+
 2026-12-12 [Android Mobile 0.7.21](releases/android-mobile-v0.7.21.md) (121) adapts phone, tablet, unfolded and split-screen layouts, restores fullscreen control reveal, and updates search, playback HUD, metadata scraping and offline downloads. This mobile package does not update Android TV or other platforms.
 
 2026-12-12 [Android TV 0.7.19](releases/android-tv-v0.7.19.md) (131) rebuilds the live guide, player channel drawer, programme guide and live overlays. It improves remote focus, channel reordering, numeric tuning, XMLTV retries and live line recovery.

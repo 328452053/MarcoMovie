@@ -239,6 +239,7 @@ public class TextView extends View {
     public void setAllCaps(boolean b) {}
     public void setMinWidth(int w) {}
     public void setMaxWidth(int w) {}
+    public void setMinHeight(int h) {}
 }
 """
 
