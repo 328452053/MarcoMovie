@@ -195,8 +195,8 @@ public final class AppUpdateService: @unchecked Sendable {
             if skipSection { continue }
 
             let leadingIndent = countLeadingSpaces(rawLine)
-            let bulletInfo = extractBulletContent(trimmedLine)
-            let rawContent = bulletInfo?.content ?? trimmedLine
+            let bulletContent = extractBulletContent(trimmedLine)
+            let rawContent = bulletContent ?? trimmedLine
 
             let plain = cleanSummaryLine(rawContent)
             guard !plain.isEmpty else { continue }
@@ -220,7 +220,7 @@ public final class AppUpdateService: @unchecked Sendable {
             let condensed = condenseSummaryLine(plain, maxLength: maxLineLength)
             guard !condensed.isEmpty else { continue }
 
-            if bulletInfo != nil {
+            if bulletContent != nil {
                 if leadingIndent < 2 {
                     primaryItems.append(condensed)
                 } else {
@@ -1623,10 +1623,11 @@ public final class AppUpdateService: @unchecked Sendable {
         return rest.isEmpty ? nil : rest
     }
 
-    private static func extractBulletContent(_ trimmedLine: String) -> (content: String)? {
+    private static func extractBulletContent(_ trimmedLine: String) -> String? {
         for prefix in ["- ", "* ", "• ", "· "] {
             if trimmedLine.hasPrefix(prefix) {
-                return (String(trimmedLine.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces))
+                let content = String(trimmedLine.dropFirst(prefix.count)).trimmingCharacters(in: .whitespaces)
+                return content.isEmpty ? nil : content
             }
         }
         var idx = trimmedLine.startIndex
@@ -1641,11 +1642,11 @@ public final class AppUpdateService: @unchecked Sendable {
         let afterSep = trimmedLine.index(after: idx)
         if sep == "、" {
             let content = trimmedLine[afterSep...].trimmingCharacters(in: .whitespaces)
-            return content.isEmpty ? nil : (content)
+            return content.isEmpty ? nil : content
         }
         guard afterSep < trimmedLine.endIndex, trimmedLine[afterSep] == " " else { return nil }
         let content = trimmedLine[trimmedLine.index(after: afterSep)...].trimmingCharacters(in: .whitespaces)
-        return content.isEmpty ? nil : (content)
+        return content.isEmpty ? nil : content
     }
 
     private static func stripMarkdownFormatting(_ raw: String) -> String {
