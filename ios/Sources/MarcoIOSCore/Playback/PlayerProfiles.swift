@@ -118,6 +118,35 @@ public enum IosMpvProfile {
         ]
     }
 
+    /// Identifies graphic/bitmap subtitle codecs (PGS, VOBSUB, DVB, XSUB) that must be composited
+    /// directly by libmpv (`sub-visibility=yes`) rather than rendered as plain text via `sub-text`.
+    public static func isBitmapSubtitleCodec(_ codec: String) -> Bool {
+        let lower = codec.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !lower.isEmpty else { return false }
+        if lower.contains("hdmv_text") {
+            return false
+        }
+        return lower.contains("pgs")
+            || lower.contains("dvd_subtitle")
+            || lower.contains("dvdsub")
+            || lower.contains("dvb")
+            || lower.contains("vobsub")
+            || lower.contains("xsub")
+    }
+
+    /// Returns whether libmpv's internal subtitle renderer (`sub-visibility`) should be enabled.
+    ///
+    /// Text subtitles (SRT/ASS/SSA/VTT/mov_text) are rendered natively via CoreText/UIKit using
+    /// mpv's `sub-text` property (which emits regardless of `sub-visibility`), so keeping
+    /// `sub-visibility="no"` for text tracks completely eliminates libass FreeType/CoreText CJK
+    /// glyph rasterization stalls while preserving full PGS/VOBSUB bitmap subtitle rendering.
+    public static func shouldEnableMpvSubVisibility(
+        overlayEnabled: Bool,
+        selectedTrackIsBitmap: Bool
+    ) -> Bool {
+        overlayEnabled && selectedTrackIsBitmap
+    }
+
     public static func buildMpvProperties(
         physicalMemoryBytes: UInt64? = nil,
         largeBuffer: Bool = false,
@@ -145,6 +174,8 @@ public enum IosMpvProfile {
             "demuxer-readahead-secs": "\(tier.readaheadSecs)",
             "hr-seek": "yes",
             "sub-ass-override": "strip",
+            "sub-font-provider": "none",
+            "embeddedfonts": "no",
             "tone-mapping": hdrToneMapping.mpvToneMapping,
             "hdr-compute-peak": "no",
             "gamut-mapping-mode": "perceptual",
@@ -1105,6 +1136,8 @@ public enum AdaptivePlaybackAutoTuner {
             "framedrop": "vo",
             "hr-seek": "yes",
             "sub-ass-override": "strip",
+            "sub-font-provider": "none",
+            "embeddedfonts": "no",
             "tone-mapping": effectiveToneMapping.mpvToneMapping,
             "hdr-compute-peak": "no",
             "gamut-mapping-mode": "perceptual",

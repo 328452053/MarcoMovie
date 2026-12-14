@@ -227,15 +227,45 @@ public final class CinemaPlayerViewController: UIViewController,
     private var lastSelectedSubtitleTrackId: String?
     private lazy var aiSubtitleRefiner = AiSubtitleRefinementService(aiService: AppStateStore.shared.aiService)
     private var originalExternalSubtitleRaw: String = ""
-    private var originalSubtitleCues: [SubtitleCueItem] = []
-    private var aiRefinedSubtitleCues: [SubtitleCueItem] = []
+    private var originalSubtitleCues: [SubtitleCueItem] = [] {
+        didSet { invalidateSubtitleCueRenderCache() }
+    }
+    private var aiRefinedSubtitleCues: [SubtitleCueItem] = [] {
+        didSet { invalidateSubtitleCueRenderCache() }
+    }
     private var activeSubtitleReport: SubtitleCompletenessReport?
-    private var isUsingAiRefinedSubtitle: Bool = false
+    private var isUsingAiRefinedSubtitle: Bool = false {
+        didSet {
+            if isUsingAiRefinedSubtitle != oldValue {
+                invalidateSubtitleCueRenderCache()
+            }
+        }
+    }
     private var isAiSubtitleOverwritingIncomplete: Bool = false
     private var isRefiningSubtitles: Bool = false
-    private var aiSubtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop
+    private var aiSubtitleDisplayStyle: AiSubtitleDisplayStyle = .bilingualZhTop {
+        didSet {
+            if aiSubtitleDisplayStyle != oldValue {
+                invalidateSubtitleCueRenderCache()
+            }
+        }
+    }
     private var recentLiveSubtitleLines: [String] = []
     private var activeLiveCueRawKey: String = ""
+    private var lastRenderedSubtitleText: String?
+    private var cachedSubtitleSourceTag: Int = 0
+    private var cachedSubtitleCueIndex: Int = -1
+    private var cachedSubtitleCueStartMs: Int64 = -1
+    private var cachedSubtitleCueEndMs: Int64 = -1
+    private var cachedSubtitleCueIsEmptyGap: Bool = false
+    private var clearLogoSubtitleLayoutRefreshScheduled: Bool = false
+    private var hasSuppressedAvNativeSubtitles: Bool = false
+    private var lastAvNativeAllowNonText: Bool = false
+    private var lastScrubberElapsedText: String = ""
+    private var lastScrubberRemainingText: String = ""
+    private var lastScrubberProgress: Float = -1
+    private var lastScrubberBufferedProgress: Float = -1
+    private var hudVisibilityAnimationGeneration: Int = 0
     private var consecutiveLiveAiSubtitleErrors: Int = 0
     private var lastLiveAiSubtitleErrorToastAt: CFTimeInterval = 0
     private var externalSubtitleFetchTask: Task<Void, Never>?
@@ -349,7 +379,8 @@ public final class CinemaPlayerViewController: UIViewController,
     private var portraitDeckConstraints: [NSLayoutConstraint] = []
     private let portraitToLandscapeButton = CinemaHudPillButton(
         title: "横屏全屏",
-        symbolName: "arrow.up.left.and.arrow.down.right"
+        symbolName: "arrow.up.left.and.arrow.down.right",
+        isEmbeddedInGlassSurface: false
     )
     private var portraitBelowStageButtonConstraints: [NSLayoutConstraint] = []
     private var portraitOverlayButtonConstraints: [NSLayoutConstraint] = []
@@ -1589,7 +1620,9 @@ public final class CinemaPlayerViewController: UIViewController,
             && !snapshot.isPad
 
         let cameraCorner = DuoPostureLayoutMath.outerLandscapeCameraCorner(for: snapshot.metrics)
-        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.statusHeaderGeometry.verticalRailEdge.rawValue)|\(cameraCorner.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)|\(isHudVisible)|\(isScreenLocked)"
+        // Exclude transient HUD/lock visibility flags so pulling up or hiding HUD never tears down
+        // and reactivates stage/HUD constraints on the main thread during live video playback.
+        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.statusHeaderGeometry.verticalRailEdge.rawValue)|\(cameraCorner.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)"
         if !force && signature == lastAppliedPortraitStageSignature {
             return
         }
@@ -2214,6 +2247,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         hudContainerView.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.backgroundColor = .clear
+        hudContainerView.layer.allowsGroupOpacity = false
         hudContainerView.layer.addSublayer(topScrimLayer)
         hudContainerView.layer.addSublayer(bottomScrimLayer)
         view.addSubview(hudContainerView)
@@ -2304,10 +2338,8 @@ public final class CinemaPlayerViewController: UIViewController,
         titleLabel.textColor = .white
         titleLabel.numberOfLines = 1
         titleLabel.lineBreakMode = .byTruncatingTail
-        titleLabel.layer.shadowColor = UIColor.black.cgColor
-        titleLabel.layer.shadowOpacity = 0.55
-        titleLabel.layer.shadowRadius = 4
-        titleLabel.layer.shadowOffset = CGSize(width: 0, height: 1)
+        titleLabel.shadowColor = UIColor.black.withAlphaComponent(0.75)
+        titleLabel.shadowOffset = CGSize(width: 0, height: 1)
         titleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         titleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
@@ -3524,11 +3556,7 @@ public final class CinemaPlayerViewController: UIViewController,
         alwaysClockSurface.isOpaque = false
         alwaysClockSurface.isUserInteractionEnabled = false
         alwaysClockSurface.accessibilityIdentifier = "marco.player.tv_time_clock_overlay"
-        alwaysClockSurface.layer.shadowColor = UIColor.black.cgColor
-        alwaysClockSurface.layer.shadowOpacity = 0.85
-        alwaysClockSurface.layer.shadowRadius = 3.5
-        alwaysClockSurface.layer.shadowOffset = CGSize(width: 0, height: 1.0)
-        alwaysClockSurface.isHidden = !alwaysShowClock
+        alwaysClockSurface.isHidden = !(alwaysShowClock && !isHudVisible)
         alwaysClockSurface.alpha = (alwaysShowClock && !isHudVisible) ? 1.0 : 0.0
 
         alwaysClockStack.translatesAutoresizingMaskIntoConstraints = false
@@ -3544,6 +3572,8 @@ public final class CinemaPlayerViewController: UIViewController,
         alwaysProgressLabel.translatesAutoresizingMaskIntoConstraints = false
         alwaysProgressLabel.font = MarcoTypography.monospacedDigits(size: 13.0, weight: .semibold)
         alwaysProgressLabel.textColor = UIColor.white.withAlphaComponent(0.92)
+        alwaysProgressLabel.shadowColor = UIColor.black.withAlphaComponent(0.85)
+        alwaysProgressLabel.shadowOffset = CGSize(width: 0, height: 1)
 
         alwaysClockDivider.translatesAutoresizingMaskIntoConstraints = false
         alwaysClockDivider.backgroundColor = UIColor.white.withAlphaComponent(0.36)
@@ -3552,6 +3582,8 @@ public final class CinemaPlayerViewController: UIViewController,
         alwaysClockLabel.translatesAutoresizingMaskIntoConstraints = false
         alwaysClockLabel.font = MarcoTypography.monospacedDigits(size: 14.5, weight: .bold)
         alwaysClockLabel.textColor = UIColor.white.withAlphaComponent(0.96)
+        alwaysClockLabel.shadowColor = UIColor.black.withAlphaComponent(0.85)
+        alwaysClockLabel.shadowOffset = CGSize(width: 0, height: 1)
 
         alwaysClockStack.addArrangedSubview(alwaysLiveDotView)
         alwaysClockStack.setCustomSpacing(5, after: alwaysLiveDotView)
@@ -4006,8 +4038,9 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         subtitleBackdropView.alpha = 1.0
         portraitSubtitleDanmakuDeck.alpha = 1.0
-        subtitleBackdropView.isHidden = true
-        subtitleLabel.text = nil
+        invalidateSubtitleCueRenderCache()
+        applyRenderedSubtitleText(nil)
+        hasSuppressedAvNativeSubtitles = false
         currentPositionMs = max(0, startPositionMs)
         currentDurationMs = 0
         currentBufferedMs = 0
@@ -4985,9 +5018,10 @@ public final class CinemaPlayerViewController: UIViewController,
         setBufferingOverlay(visible: true, text: engine == .mpv ? "libmpv 正在缓冲..." : "正在缓冲...")
         subtitleBackdropView.alpha = 1.0
         portraitSubtitleDanmakuDeck.alpha = 1.0
-        subtitleBackdropView.isHidden = true
-        subtitleLabel.text = nil
+        invalidateSubtitleCueRenderCache()
+        applyRenderedSubtitleText(nil)
         activeMpvSubText = ""
+        hasSuppressedAvNativeSubtitles = false
 
         switch engine {
         case .avplayer:
@@ -5614,8 +5648,8 @@ public final class CinemaPlayerViewController: UIViewController,
         playbackSession.currentBufferedMs = currentBufferedMs
         playbackSession.reportEmbyProgress(positionMs: currentPositionMs, isPaused: !isPlaying)
 
-        if !isScrubbing {
-            updateScrubberUI()
+        if !isScrubbing && (isHudVisible || (activePostureSnapshot?.isDuoTabletop ?? false)) {
+            updateScrubberUI(force: false)
         }
         updateAlwaysClockPlaybackTime()
         danmakuView.updatePlaybackTime(ms: currentPositionMs, isPlaying: isPlaying)
@@ -7490,16 +7524,78 @@ public final class CinemaPlayerViewController: UIViewController,
         showToast("已切换音轨")
     }
 
-    private func ensureSubtitleOverlayVisible() {
-        subtitleBackdropView.alpha = 1.0
-        subtitleBackdropView.isHidden = false
-        if isUsingPortraitHorizontalDeck || subtitleBackdropView.superview === portraitSubtitleDanmakuDeck {
-            portraitSubtitleDanmakuDeck.alpha = 1.0
-            portraitSubtitleDanmakuDeck.isHidden = false
+    private func invalidateSubtitleCueRenderCache() {
+        cachedSubtitleSourceTag = 0
+        cachedSubtitleCueIndex = -1
+        cachedSubtitleCueStartMs = -1
+        cachedSubtitleCueEndMs = -1
+        cachedSubtitleCueIsEmptyGap = false
+    }
+
+    private func scheduleDeferredClearLogoLayoutForSubtitleChange() {
+        guard !clearLogoSubtitleLayoutRefreshScheduled else { return }
+        clearLogoSubtitleLayoutRefreshScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.clearLogoSubtitleLayoutRefreshScheduled = false
+            guard !self.isDismissing,
+                  !self.clearLogoOverlayImageView.isHidden,
+                  self.clearLogoOverlayImageView.alpha > 0.01
+            else {
+                return
+            }
+            self.updatePlayerClearLogoLayout()
         }
-        if !clearLogoOverlayImageView.isHidden {
-            subtitleBackdropView.superview?.layoutIfNeeded()
-            updatePlayerClearLogoLayout()
+    }
+
+    private func applyRenderedSubtitleText(_ text: String?) {
+        let normalized = (text?.isEmpty == true) ? nil : text
+        if normalized == lastRenderedSubtitleText {
+            if normalized == nil && subtitleBackdropView.isHidden {
+                return
+            }
+            if normalized != nil && !subtitleBackdropView.isHidden {
+                return
+            }
+        }
+        lastRenderedSubtitleText = normalized
+        if let text = normalized {
+            if subtitleLabel.text != text {
+                subtitleLabel.text = text
+            }
+            ensureSubtitleOverlayVisible()
+        } else {
+            let wasVisible = !subtitleBackdropView.isHidden
+            if !subtitleBackdropView.isHidden {
+                subtitleBackdropView.isHidden = true
+            }
+            if subtitleLabel.text != nil {
+                subtitleLabel.text = nil
+            }
+            if wasVisible && !clearLogoOverlayImageView.isHidden && clearLogoOverlayImageView.alpha > 0.01 {
+                scheduleDeferredClearLogoLayoutForSubtitleChange()
+            }
+        }
+    }
+
+    private func ensureSubtitleOverlayVisible() {
+        let wasHidden = subtitleBackdropView.isHidden
+        if subtitleBackdropView.alpha != 1.0 {
+            subtitleBackdropView.alpha = 1.0
+        }
+        if wasHidden {
+            subtitleBackdropView.isHidden = false
+        }
+        if isUsingPortraitHorizontalDeck || subtitleBackdropView.superview === portraitSubtitleDanmakuDeck {
+            if portraitSubtitleDanmakuDeck.alpha != 1.0 {
+                portraitSubtitleDanmakuDeck.alpha = 1.0
+            }
+            if portraitSubtitleDanmakuDeck.isHidden {
+                portraitSubtitleDanmakuDeck.isHidden = false
+            }
+        }
+        if wasHidden && !clearLogoOverlayImageView.isHidden && clearLogoOverlayImageView.alpha > 0.01 {
+            scheduleDeferredClearLogoLayoutForSubtitleChange()
         }
     }
 
@@ -7593,12 +7689,10 @@ public final class CinemaPlayerViewController: UIViewController,
             isSubtitleVisible = true
             subtitleBackdropView.alpha = 1.0
             portraitSubtitleDanmakuDeck.alpha = 1.0
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
+            applyRenderedSubtitleText(nil)
         } else {
             isSubtitleVisible = false
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
+            applyRenderedSubtitleText(nil)
         }
 
         if !subtitleTracks.isEmpty {
@@ -7732,9 +7826,16 @@ public final class CinemaPlayerViewController: UIViewController,
         if activeEngineMode == .avplayer {
             avEngine.selectSubtitleTrack(nil)
             avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
-        } else {
+            hasSuppressedAvNativeSubtitles = true
+            lastAvNativeAllowNonText = false
+        } else if cues.isEmpty {
             mpvMetalView.addExternalSubtitle(path: tempFileUrl.path, title: title, select: true)
             mpvMetalView.setSubtitleVisibility(true)
+        } else {
+            // Parsed text cues are rendered directly by UIKit `subtitleBackdropView`;
+            // deselect mpv's subtitle track so libass never parses/rasterizes CJK fonts unnecessarily.
+            mpvMetalView.selectSubtitleTrack(id: nil)
+            mpvMetalView.setSubtitleVisibility(false)
         }
         // Always render external text subtitles through native CoreText/UIKit `subtitleBackdropView`
         // across both MPV and AVPlayer (mpv text burn-in is transparent with sub-ass-override="strip").
@@ -7991,18 +8092,29 @@ public final class CinemaPlayerViewController: UIViewController,
                                 || (self.activeExternalSubtitleKey == nil
                                     && (item.track.isDefault || self.subtitleTracks.allSatisfy({ !$0.isSelected })))
                             let title = Self.externalSubtitleDisplayTitle(for: item.track, index: item.index)
-                            self.mpvMetalView.addExternalSubtitle(
-                                path: loaded.tempFileUrl.path,
-                                title: title,
-                                select: shouldSelectOnMpv
-                            )
                             if shouldSelectOnMpv {
                                 self.activeExternalSubtitleKey = loaded.key
                                 self.originalExternalSubtitleRaw = loaded.rawText
                                 self.originalSubtitleCues = loaded.cues
                                 self.activeSubtitleReport = report
-                                self.mpvMetalView.setSubtitleVisibility(true)
+                                if loaded.cues.isEmpty {
+                                    self.mpvMetalView.addExternalSubtitle(
+                                        path: loaded.tempFileUrl.path,
+                                        title: title,
+                                        select: true
+                                    )
+                                    self.mpvMetalView.setSubtitleVisibility(true)
+                                } else {
+                                    self.mpvMetalView.selectSubtitleTrack(id: nil)
+                                    self.mpvMetalView.setSubtitleVisibility(false)
+                                }
                                 self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
+                            } else if loaded.cues.isEmpty {
+                                self.mpvMetalView.addExternalSubtitle(
+                                    path: loaded.tempFileUrl.path,
+                                    title: title,
+                                    select: false
+                                )
                             }
                         } else if self.subtitleTracks.allSatisfy({ !$0.isSelected })
                             || self.activeExternalSubtitleKey == loaded.key
@@ -8012,6 +8124,8 @@ public final class CinemaPlayerViewController: UIViewController,
                             self.originalSubtitleCues = loaded.cues
                             self.activeSubtitleReport = report
                             self.avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
+                            self.hasSuppressedAvNativeSubtitles = true
+                            self.lastAvNativeAllowNonText = false
                             self.renderTimeSyncedExternalOrAiSubtitle(at: self.currentPositionMs)
                         }
 
@@ -8184,13 +8298,11 @@ public final class CinemaPlayerViewController: UIViewController,
         guard !lines.isEmpty else { return }
 
         if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
-            subtitleLabel.text = cached.joined(separator: "\n")
-            ensureSubtitleOverlayVisible()
+            applyRenderedSubtitleText(cached.joined(separator: "\n"))
             return
         }
 
-        subtitleLabel.text = trimmed
-        ensureSubtitleOverlayVisible()
+        applyRenderedSubtitleText(trimmed)
         let workTitle = context.video.title
         let style = aiSubtitleDisplayStyle
         let historySnap = recentLiveSubtitleLines
@@ -8217,8 +8329,7 @@ public final class CinemaPlayerViewController: UIViewController,
                     else { return }
                     let rendered = refined.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
                     if !rendered.isEmpty {
-                        self.subtitleLabel.text = rendered
-                        self.ensureSubtitleOverlayVisible()
+                        self.applyRenderedSubtitleText(rendered)
                     }
                 }
             } catch {
@@ -8244,8 +8355,7 @@ public final class CinemaPlayerViewController: UIViewController,
            isSubtitleVisible,
            !fallbackOriginalText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         {
-            subtitleLabel.text = fallbackOriginalText
-            ensureSubtitleOverlayVisible()
+            applyRenderedSubtitleText(fallbackOriginalText)
         }
 
         let redacted = AiService.redactSecret(error.localizedDescription)
@@ -8339,17 +8449,22 @@ public final class CinemaPlayerViewController: UIViewController,
                 mpvMetalView.setSubtitleVisibility(true)
             }
             if !activeMpvSubText.isEmpty {
-                subtitleLabel.text = activeMpvSubText
-                ensureSubtitleOverlayVisible()
+                applyRenderedSubtitleText(activeMpvSubText)
             }
         } else if activeEngineMode == .avplayer {
             if let savedId = lastSelectedSubtitleTrackId {
                 avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+                hasSuppressedAvNativeSubtitles = true
+                lastAvNativeAllowNonText = true
                 avEngine.selectSubtitleTrack(savedId)
             } else if !originalSubtitleCues.isEmpty {
                 avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: false)
+                hasSuppressedAvNativeSubtitles = true
+                lastAvNativeAllowNonText = false
             } else {
                 avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+                hasSuppressedAvNativeSubtitles = true
+                lastAvNativeAllowNonText = true
             }
         }
         refreshHudButtonLabelsOnly()
@@ -8378,39 +8493,52 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func renderTimeSyncedExternalOrAiSubtitle(at positionMs: Int64) {
         guard isSubtitleVisible else {
-            let wasVisible = !subtitleBackdropView.isHidden
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
-            if wasVisible && !clearLogoOverlayImageView.isHidden {
-                updatePlayerClearLogoLayout()
-            }
+            invalidateSubtitleCueRenderCache()
+            applyRenderedSubtitleText(nil)
             return
         }
         let activeCues: [SubtitleCueItem]
+        let sourceTag: Int
         if isUsingAiRefinedSubtitle && !aiRefinedSubtitleCues.isEmpty {
             activeCues = aiRefinedSubtitleCues
+            sourceTag = 1
         } else if activeExternalSubtitleKey != nil && !originalSubtitleCues.isEmpty {
             activeCues = originalSubtitleCues
+            sourceTag = 2
         } else if !originalSubtitleCues.isEmpty && subtitleTracks.allSatisfy({ !$0.isSelected }) {
             activeCues = originalSubtitleCues
+            sourceTag = 3
         } else {
             return
         }
         if let cue = SubtitleDocumentCodec.activeCue(in: activeCues, at: positionMs) {
-            let rawRendered = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
-            let cleaned = SubtitleDocumentCodec.stripMarkup(rawRendered)
-            if !cleaned.isEmpty {
-                subtitleLabel.text = cleaned
-                ensureSubtitleOverlayVisible()
+            if cachedSubtitleSourceTag == sourceTag
+                && !cachedSubtitleCueIsEmptyGap
+                && cachedSubtitleCueIndex == cue.index
+                && cachedSubtitleCueStartMs == cue.startMs
+                && cachedSubtitleCueEndMs == cue.endMs
+            {
                 return
             }
+            cachedSubtitleSourceTag = sourceTag
+            cachedSubtitleCueIsEmptyGap = false
+            cachedSubtitleCueIndex = cue.index
+            cachedSubtitleCueStartMs = cue.startMs
+            cachedSubtitleCueEndMs = cue.endMs
+            let rawRendered = isUsingAiRefinedSubtitle ? cue.renderedText(style: aiSubtitleDisplayStyle) : cue.text
+            let cleaned = SubtitleDocumentCodec.stripMarkup(rawRendered)
+            applyRenderedSubtitleText(cleaned.isEmpty ? nil : cleaned)
+            return
         }
-        let wasVisible = !subtitleBackdropView.isHidden
-        subtitleBackdropView.isHidden = true
-        subtitleLabel.text = nil
-        if wasVisible && !clearLogoOverlayImageView.isHidden {
-            updatePlayerClearLogoLayout()
+        if cachedSubtitleSourceTag == sourceTag && cachedSubtitleCueIsEmptyGap {
+            return
         }
+        cachedSubtitleSourceTag = sourceTag
+        cachedSubtitleCueIsEmptyGap = true
+        cachedSubtitleCueIndex = -1
+        cachedSubtitleCueStartMs = -1
+        cachedSubtitleCueEndMs = -1
+        applyRenderedSubtitleText(nil)
     }
 
     // MARK: - Floating AI Button Hub (Liquid Glass UIMenu), Strict 2-Layer Guided Flow & Plot Companion
@@ -10011,8 +10139,13 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - HUD Visibility & Visual Updates
 
-    private func applyHudVisibilityStateForCurrentPosture() {
+    @discardableResult
+    private func applyHudVisibilityStateForCurrentPosture(
+        hideFullyTransparentViews: Bool = true
+    ) -> Bool {
         if isReturningToMiniPortrait {
+            hudContainerView.isHidden = true
+            hudContainerView.alpha = 0.0
             lockToggleButton.isHidden = true
             lockToggleButton.alpha = 0.0
             aiFloatingButton.isHidden = true
@@ -10022,34 +10155,53 @@ public final class CinemaPlayerViewController: UIViewController,
             mergedTopRightMoreButton.alpha = 0.0
             clearLogoAdjustPanel.isHidden = true
             clearLogoAdjustPanel.alpha = 0.0
+            alwaysClockSurface.isHidden = true
+            alwaysClockSurface.alpha = 0.0
             isClearLogoAdjustPanelVisible = false
-            return
+            return false
         }
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
         let isTabletop = snapshot.isDuoTabletop
         let visible = isHudVisible
 
-        alwaysClockSurface.isHidden = !alwaysShowClock
+        var needsVisibleOverlayLayout = false
         let isPortraitHorizontalStage = shouldUsePortraitHorizontalDeck(
             snapshot: snapshot,
             effectiveSize: view.bounds.size
         )
         if !isPortraitHorizontalStage {
-            danmakuTopConstraint?.constant = isTabletop ? 12 : (visible ? 88 : 12)
+            let targetDanmakuTop: CGFloat = isTabletop ? 12 : (visible ? 88 : 12)
+            if let danmakuTop = danmakuTopConstraint, abs(danmakuTop.constant - targetDanmakuTop) > 0.5 {
+                danmakuTop.constant = targetDanmakuTop
+                if !danmakuView.isHidden {
+                    needsVisibleOverlayLayout = true
+                }
+            }
             let safeOffset = DuoPostureLayoutMath.subtitleSafeBottomOffset(
                 for: snapshot.metrics,
                 safeAreaBottom: Double(view.safeAreaInsets.bottom),
                 isHudVisible: visible
             )
-            subtitleBottomConstraint?.constant = -CGFloat(safeOffset)
+            let targetSubBottom = -CGFloat(safeOffset)
+            if let subBottom = subtitleBottomConstraint, abs(subBottom.constant - targetSubBottom) > 0.5 {
+                subBottom.constant = targetSubBottom
+                if !subtitleBackdropView.isHidden {
+                    needsVisibleOverlayLayout = true
+                }
+            }
         }
 
         let effectiveHudVisible = visible && !isClearLogoAdjustPanelVisible
+        let hudTargetAlpha: CGFloat
         if isTabletop {
             // Tabletop Cinema Mode: top screen stays 100% pure unobstructed video stage (`topHudContainer` hidden),
             // while the dedicated lower touch console (`duoTabletopDeckAccessoryBar` + transport + `bottomBarSurface`)
             // remains touch-accessible strictly below the horizontal fold crease!
-            hudContainerView.alpha = isClearLogoAdjustPanelVisible ? 0.0 : 1.0
+            hudTargetAlpha = isClearLogoAdjustPanelVisible ? 0.0 : 1.0
+            if hudTargetAlpha > 0.01 {
+                hudContainerView.isHidden = false
+            }
+            hudContainerView.alpha = hudTargetAlpha
             hudContainerView.isUserInteractionEnabled = !isClearLogoAdjustPanelVisible
             topHudContainer.isHidden = true
             topHudContainer.alpha = 0.0
@@ -10075,7 +10227,11 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitToLandscapeButton.alpha = 0.0
         } else {
             let usesMergedMore = (activeDuoHudMode == .duoOuterLandscapeTopLeftCamera)
-            hudContainerView.alpha = effectiveHudVisible ? 1.0 : 0.0
+            hudTargetAlpha = effectiveHudVisible ? 1.0 : 0.0
+            if hudTargetAlpha > 0.01 {
+                hudContainerView.isHidden = false
+            }
+            hudContainerView.alpha = hudTargetAlpha
             hudContainerView.isUserInteractionEnabled = effectiveHudVisible
             topHudContainer.isHidden = false
             topHudContainer.alpha = 1.0
@@ -10101,44 +10257,104 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitToLandscapeButton.alpha = (presentationMode == .portraitCinema) ? 1.0 : 0.0
         }
 
-        lockToggleButton.isHidden = isClearLogoAdjustPanelVisible
-        lockToggleButton.alpha = (!isClearLogoAdjustPanelVisible && (visible || isScreenLocked)) ? (isScreenLocked ? 0.65 : 1.0) : 0.0
+        let lockTargetAlpha: CGFloat = (!isClearLogoAdjustPanelVisible && (visible || isScreenLocked))
+            ? (isScreenLocked ? 0.65 : 1.0)
+            : 0.0
+        if lockTargetAlpha > 0.01 {
+            lockToggleButton.isHidden = false
+        }
+        lockToggleButton.alpha = lockTargetAlpha
+
         let showAiFloating = effectiveHudVisible && !isScreenLocked && !context.isLive
-        aiFloatingButton.isHidden = context.isLive
+        if showAiFloating {
+            aiFloatingButton.isHidden = false
+        } else if context.isLive {
+            aiFloatingButton.isHidden = true
+        }
         aiFloatingButton.alpha = showAiFloating ? 1.0 : 0.0
         aiFloatingButton.isUserInteractionEnabled = showAiFloating
+
         let showTvTimeClock = alwaysShowClock && !isClearLogoAdjustPanelVisible && (isTabletop || !visible)
+        if showTvTimeClock {
+            alwaysClockSurface.isHidden = false
+        }
         alwaysClockSurface.alpha = showTvTimeClock ? 1.0 : 0.0
 
         // Req #2: ClearLogo ALWAYS auto-hides when HUD is pulled up (never co-displayed with HUD!)
         if !context.isLive && playerClearLogoVisibilityMode != .hidden && resolvedPlayerClearLogoImage != nil {
-            clearLogoOverlayImageView.isHidden = false
-            clearLogoOverlayImageView.alpha = resolvedClearLogoTargetAlpha(
+            let clearLogoTargetAlpha = resolvedClearLogoTargetAlpha(
                 hudVisible: visible,
                 isTabletop: isTabletop
             )
+            if clearLogoTargetAlpha > 0.01 {
+                clearLogoOverlayImageView.isHidden = false
+            }
+            clearLogoOverlayImageView.alpha = clearLogoTargetAlpha
+        }
+
+        if hideFullyTransparentViews {
+            finalizeHiddenStatesAfterHudVisibilityTransition()
+        }
+        return needsVisibleOverlayLayout
+    }
+
+    private func finalizeHiddenStatesAfterHudVisibilityTransition() {
+        if hudContainerView.alpha < 0.01 {
+            hudContainerView.isHidden = true
+        }
+        if lockToggleButton.alpha < 0.01 {
+            lockToggleButton.isHidden = true
+        }
+        if aiFloatingButton.alpha < 0.01 {
+            aiFloatingButton.isHidden = true
+        }
+        if alwaysClockSurface.alpha < 0.01 {
+            alwaysClockSurface.isHidden = true
         }
     }
 
     private func setHudVisible(_ visible: Bool, animated: Bool) {
         let wasHudVisible = isHudVisible
         isHudVisible = visible
+        hudVisibilityAnimationGeneration += 1
+        let generation = hudVisibilityAnimationGeneration
         if visible {
             // Pulling up HUD hides ClearLogo immediately and cancels any pending fade timer.
             clearLogoAutoFadeWorkItem?.cancel()
             clearLogoAutoFadeWorkItem = nil
+            // Sync scrubber immediately before fading in since updates are paused while HUD is hidden.
+            if !isScrubbing {
+                updateScrubberUI(force: true)
+            }
         } else if wasHudVisible {
             // Hiding HUD gives `.fadeWithHud` ClearLogo a fresh brief unobstructed reveal window.
             isClearLogoTemporarilyFadedOut = false
         }
-        let changes = {
-            self.applyHudVisibilityStateForCurrentPosture()
-            self.view.layoutIfNeeded()
-        }
         if animated && !UIAccessibility.isReduceMotionEnabled {
-            UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState], animations: changes)
+            UIView.animate(
+                withDuration: 0.22,
+                delay: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: {
+                    let needsOverlayLayout = self.applyHudVisibilityStateForCurrentPosture(
+                        hideFullyTransparentViews: false
+                    )
+                    if needsOverlayLayout {
+                        self.view.layoutIfNeeded()
+                    }
+                },
+                completion: { [weak self] _ in
+                    guard let self = self, self.hudVisibilityAnimationGeneration == generation else { return }
+                    self.finalizeHiddenStatesAfterHudVisibilityTransition()
+                }
+            )
         } else {
-            changes()
+            let needsOverlayLayout = applyHudVisibilityStateForCurrentPosture(
+                hideFullyTransparentViews: true
+            )
+            if needsOverlayLayout {
+                view.layoutIfNeeded()
+            }
         }
         setNeedsUpdateOfHomeIndicatorAutoHidden()
         if visible {
@@ -10150,10 +10366,22 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func flashLockButton() {
+        lockToggleButton.isHidden = false
         lockToggleButton.alpha = 1.0
-        UIView.animate(withDuration: 0.25, delay: 1.6, options: [.allowUserInteraction], animations: {
-            self.lockToggleButton.alpha = self.isScreenLocked ? 0.35 : 0.0
-        })
+        UIView.animate(
+            withDuration: 0.25,
+            delay: 1.6,
+            options: [.allowUserInteraction, .beginFromCurrentState],
+            animations: {
+                self.lockToggleButton.alpha = self.isScreenLocked ? 0.35 : 0.0
+            },
+            completion: { [weak self] _ in
+                guard let self = self else { return }
+                if self.lockToggleButton.alpha < 0.01 {
+                    self.lockToggleButton.isHidden = true
+                }
+            }
+        )
     }
 
     private func scheduleHudAutoHide() {
@@ -10557,22 +10785,45 @@ public final class CinemaPlayerViewController: UIViewController,
         refreshDuoTabletopDeckAccessoryBar()
     }
 
-    private func updateScrubberUI() {
+    private func updateScrubberUI(force: Bool = false) {
         guard !context.isLive else { return }
-        elapsedTimeLabel.text = Self.formatTime(ms: currentPositionMs)
+        let elapsedText = Self.formatTime(ms: currentPositionMs)
+        if force || elapsedText != lastScrubberElapsedText {
+            lastScrubberElapsedText = elapsedText
+            elapsedTimeLabel.text = elapsedText
+        }
         if currentDurationMs > 0 {
             let fraction = Float(min(max(0, Double(currentPositionMs) / Double(currentDurationMs)), 1.0))
-            progressSlider.value = fraction
+            if force || abs(fraction - lastScrubberProgress) >= 0.001 {
+                lastScrubberProgress = fraction
+                progressSlider.value = fraction
+            }
             let bufFraction = Float(min(max(0, Double(currentBufferedMs) / Double(currentDurationMs)), 1.0))
-            bufferedProgressView.progress = bufFraction
+            if force || abs(bufFraction - lastScrubberBufferedProgress) >= 0.002 {
+                lastScrubberBufferedProgress = bufFraction
+                bufferedProgressView.progress = bufFraction
+            }
             let remMs = max(0, currentDurationMs - currentPositionMs)
-            remainingTimeLabel.text = showRemainingTime
+            let remainingText = showRemainingTime
                 ? "-\(Self.formatTime(ms: remMs))"
                 : Self.formatTime(ms: currentDurationMs)
+            if force || remainingText != lastScrubberRemainingText {
+                lastScrubberRemainingText = remainingText
+                remainingTimeLabel.text = remainingText
+            }
         } else {
-            progressSlider.value = 0
-            bufferedProgressView.progress = 0
-            remainingTimeLabel.text = "--:--"
+            if force || lastScrubberProgress != 0 {
+                lastScrubberProgress = 0
+                progressSlider.value = 0
+            }
+            if force || lastScrubberBufferedProgress != 0 {
+                lastScrubberBufferedProgress = 0
+                bufferedProgressView.progress = 0
+            }
+            if force || lastScrubberRemainingText != "--:--" {
+                lastScrubberRemainingText = "--:--"
+                remainingTimeLabel.text = "--:--"
+            }
         }
     }
 
@@ -10586,9 +10837,9 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer?.invalidate()
         clockUpdateTimer = nil
         alwaysShowClock = storage.preferences().playerAlwaysShowClock
-        alwaysClockSurface.isHidden = !alwaysShowClock
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
         let showNow = alwaysShowClock && !isClearLogoAdjustPanelVisible && (snapshot.isDuoTabletop || !isHudVisible)
+        alwaysClockSurface.isHidden = !showNow
         alwaysClockSurface.alpha = showNow ? 1.0 : 0.0
         guard alwaysShowClock else { return }
         lastAlwaysClockProgressKey = ""
@@ -10758,42 +11009,48 @@ public final class CinemaPlayerViewController: UIViewController,
         }
         if hasNativeSamples && !isUsingAiRefinedSubtitle {
             activeLiveCueRawKey = ""
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
+            applyRenderedSubtitleText(nil)
             return
         }
         if lines.isEmpty || !isSubtitleVisible {
             activeLiveCueRawKey = ""
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
+            applyRenderedSubtitleText(nil)
             return
         }
 
-        avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+        if !hasSuppressedAvNativeSubtitles || !lastAvNativeAllowNonText {
+            avEngine.setSuppressNativeSubtitleRendering(true, allowNonText: true)
+            hasSuppressedAvNativeSubtitles = true
+            lastAvNativeAllowNonText = true
+        }
         let rawJoined = lines.joined(separator: "\n")
+        if rawJoined == activeLiveCueRawKey && !subtitleBackdropView.isHidden {
+            return
+        }
         activeLiveCueRawKey = rawJoined
-        let aiCfg = storage.aiConfig()
-        let isCueIncomplete = AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined)
-            || !AiSubtitleRefinementService.containsCjkCharacters(rawJoined)
-        let shouldAutoOverwriteLive = !context.isLive && !context.isPrivate
-            && AppStateStore.shared.isAiLabUnlocked
-            && aiCfg.enabled && aiCfg.subtitleTranslateEnabled
-            && aiCfg.autoOverwriteIncompleteSubtitles && isCueIncomplete
-        let shouldRefineLive = !context.isLive && !context.isPrivate
-            && AppStateStore.shared.isAiLabUnlocked
-            && aiCfg.enabled && aiCfg.subtitleTranslateEnabled
-            && (isUsingAiRefinedSubtitle || shouldAutoOverwriteLive)
+        let shouldRefineLive: Bool
+        if !context.isLive && !context.isPrivate && AppStateStore.shared.isAiLabUnlocked {
+            let aiCfg = storage.aiConfig()
+            if aiCfg.enabled && aiCfg.subtitleTranslateEnabled {
+                let isCueIncomplete = AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined)
+                    || !AiSubtitleRefinementService.containsCjkCharacters(rawJoined)
+                shouldRefineLive = isUsingAiRefinedSubtitle
+                    || (aiCfg.autoOverwriteIncompleteSubtitles && isCueIncomplete)
+            } else {
+                shouldRefineLive = false
+            }
+        } else {
+            shouldRefineLive = false
+        }
 
         if shouldRefineLive {
             if let cached = aiSubtitleRefiner.cachedLiveRefinement(for: lines, style: aiSubtitleDisplayStyle) {
-                subtitleLabel.text = cached.joined(separator: "\n")
-                ensureSubtitleOverlayVisible()
+                applyRenderedSubtitleText(cached.joined(separator: "\n"))
                 return
             }
             // Show original immediately (unless corrupted/garbled) while async live AI 精译 overwrites in place
             if !AiSubtitleRefinementService.isCueCorruptedOrIncomplete(rawJoined) {
-                subtitleLabel.text = rawJoined
-                ensureSubtitleOverlayVisible()
+                applyRenderedSubtitleText(rawJoined)
             }
             let workTitle = context.video.title
             let style = aiSubtitleDisplayStyle
@@ -10816,13 +11073,7 @@ public final class CinemaPlayerViewController: UIViewController,
                         self.consecutiveLiveAiSubtitleErrors = 0
                         guard self.activeLiveCueRawKey == rawJoined, self.isSubtitleVisible else { return }
                         let rendered = refined.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !rendered.isEmpty {
-                            self.subtitleLabel.text = rendered
-                            self.ensureSubtitleOverlayVisible()
-                        } else {
-                            self.subtitleLabel.text = rawJoined
-                            self.ensureSubtitleOverlayVisible()
-                        }
+                        self.applyRenderedSubtitleText(rendered.isEmpty ? rawJoined : rendered)
                         self.recentLiveSubtitleLines.append(rawJoined)
                         if self.recentLiveSubtitleLines.count > 6 {
                             self.recentLiveSubtitleLines.removeFirst(self.recentLiveSubtitleLines.count - 6)
@@ -10840,8 +11091,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 }
             }
         } else {
-            subtitleLabel.text = rawJoined
-            ensureSubtitleOverlayVisible()
+            applyRenderedSubtitleText(rawJoined)
         }
     }
 
@@ -10970,10 +11220,10 @@ public final class CinemaPlayerViewController: UIViewController,
     public func mpvMetalView(_ view: MarcoMpvMetalView, onSubtitleTextChanged text: String) {
         guard activeEngineMode == .mpv else { return }
         let cleaned = SubtitleDocumentCodec.stripMarkup(text)
+        let textChanged = (cleaned != activeMpvSubText)
         activeMpvSubText = cleaned
         guard isSubtitleVisible else {
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
+            applyRenderedSubtitleText(nil)
             return
         }
         // When a parsed external or AI batch cue document owns the screen, keep time-synced cues
@@ -10984,11 +11234,13 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         if cleaned.isEmpty {
-            subtitleBackdropView.isHidden = true
-            subtitleLabel.text = nil
+            applyRenderedSubtitleText(nil)
             return
         }
         if isUsingAiRefinedSubtitle {
+            if !textChanged && !subtitleBackdropView.isHidden {
+                return
+            }
             if recentLiveSubtitleLines.last != cleaned {
                 recentLiveSubtitleLines.append(cleaned)
                 if recentLiveSubtitleLines.count > 6 {
@@ -10998,8 +11250,7 @@ public final class CinemaPlayerViewController: UIViewController,
             refineCurrentEmbeddedSubtitleImmediately(cleaned)
             return
         }
-        subtitleLabel.text = cleaned
-        ensureSubtitleOverlayVisible()
+        applyRenderedSubtitleText(cleaned)
     }
 
     public func mpvMetalView(_ view: MarcoMpvMetalView, onTrackSpecUpdated spec: MediaTrackSpec) {
@@ -11172,6 +11423,8 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
     private var currentSymbolName: String?
     private var currentPointSize: CGFloat = 0
     private var glassEffectView: UIVisualEffectView?
+    private var appliedGlassAccent: Bool?
+    private var appliedReduceTransparency: Bool?
     private var compactBadgeStack: UIStackView?
     private var compactBadgeIconView: UIImageView?
     private var compactBadgeCaptionLabel: UILabel?
@@ -11214,15 +11467,20 @@ private final class CinemaHudButton: UIButton, UIPointerInteractionDelegate {
 
     /// Applies circular Liquid Glass on iOS 26+ (`UIGlassEffect`) and crisp translucent glass chrome on iOS 14–25.
     func applyLiquidGlassCircleAppearance(isAccent: Bool = false) {
+        let reduceTransparency = UIAccessibility.isReduceTransparencyEnabled
+        if appliedGlassAccent == isAccent && appliedReduceTransparency == reduceTransparency {
+            return
+        }
+        appliedGlassAccent = isAccent
+        appliedReduceTransparency = reduceTransparency
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-            let glass = UIGlassEffect(style: .regular)
-            glass.isInteractive = true
+        if #available(iOS 26.0, *), !reduceTransparency {
             let effectView: UIVisualEffectView
             if let existing = glassEffectView {
                 effectView = existing
-                effectView.effect = glass
             } else {
+                let glass = UIGlassEffect(style: .regular)
+                glass.isInteractive = true
                 let created = UIVisualEffectView(effect: glass)
                 created.translatesAutoresizingMaskIntoConstraints = false
                 created.isUserInteractionEnabled = false
@@ -11472,6 +11730,7 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
 }
 
 private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate {
+    private let isEmbeddedInGlassSurface: Bool
     private var currentTitleText: String
     private var currentSymbolName: String?
     private var isAccent = false
@@ -11483,7 +11742,8 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
         imageView
     }
 
-    init(title: String, symbolName: String? = nil) {
+    init(title: String, symbolName: String? = nil, isEmbeddedInGlassSurface: Bool = true) {
+        self.isEmbeddedInGlassSurface = isEmbeddedInGlassSurface
         self.currentTitleText = title
         self.currentSymbolName = symbolName
         super.init(frame: .zero)
@@ -11549,7 +11809,7 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
     override func layoutSubviews() {
         super.layoutSubviews()
         #if compiler(>=6.2)
-        if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+        if !isEmbeddedInGlassSurface, #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
             return
         }
         #endif
@@ -11576,7 +11836,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             var attr = AttributedString(currentTitleText)
             attr.font = labelFont
             #if compiler(>=6.2)
-            if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            // Never stack nested `.glass()` pills inside `bottomBarSurface` (`UIGlassEffect`),
+            // which would trigger 12+ live backdrop refraction passes over active 4K/HDR video.
+            if !isEmbeddedInGlassSurface, #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
                 layer.borderWidth = 0
                 layer.borderColor = nil
                 var cfg = UIButton.Configuration.glass()

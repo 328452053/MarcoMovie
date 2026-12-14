@@ -2572,13 +2572,32 @@ public enum SubtitleDocumentCodec {
         return items.sorted { $0.startMs < $1.startMs }
     }
 
+    private static let assTagRegex = try? NSRegularExpression(pattern: #"\{[^}]*\}"#, options: [])
+    private static let htmlTagRegex = try? NSRegularExpression(pattern: #"<[^>]+>"#, options: [])
+
     public static func stripMarkup(_ raw: String) -> String {
+        if raw.isEmpty { return "" }
+        let hasBackslash = raw.contains("\\")
+        let hasBrace = raw.contains("{")
+        let hasAngle = raw.contains("<")
+        if !hasBackslash && !hasBrace && !hasAngle {
+            return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         var cleaned = raw
-            .replacingOccurrences(of: "\\N", with: "\n")
-            .replacingOccurrences(of: "\\n", with: "\n")
-            .replacingOccurrences(of: "\\h", with: " ")
-        cleaned = cleaned.replacingOccurrences(of: #"\{[^}]*\}"#, with: "", options: .regularExpression)
-        cleaned = cleaned.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        if hasBackslash {
+            cleaned = cleaned
+                .replacingOccurrences(of: "\\N", with: "\n")
+                .replacingOccurrences(of: "\\n", with: "\n")
+                .replacingOccurrences(of: "\\h", with: " ")
+        }
+        if hasBrace, let regex = assTagRegex {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = regex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "")
+        }
+        if hasAngle, let regex = htmlTagRegex {
+            let range = NSRange(cleaned.startIndex..<cleaned.endIndex, in: cleaned)
+            cleaned = regex.stringByReplacingMatches(in: cleaned, options: [], range: range, withTemplate: "")
+        }
         return cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

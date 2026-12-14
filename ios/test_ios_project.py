@@ -4616,8 +4616,161 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", new_test_src))
         self.assertIn(f"../{new_test_path.relative_to(IOS_DIR).as_posix()}", referenced_paths)
 
+    def test_v27_hud_perf_cjk_subtitles_secondary_categories_and_swipe_back_guardrails(self) -> None:
+        """Regression guardrails for HUD pull-up stutter, CJK subtitle stutter, Issue #279 secondary categories, and Issue #70 swipe-back gesture."""
+        pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
+        pbx = plistlib.loads(pbx_path.read_bytes())
+        referenced_paths = {
+            obj.get("path")
+            for obj in pbx["objects"].values()
+            if isinstance(obj, dict) and obj.get("isa") == "PBXFileReference"
+        }
+
+        # 1. libmpv CJK subtitle stall elimination + triple-buffered render ring + C++ event throttling
+        mpv_mm_src = (IOS_DIR / "Sources" / "MarcoNativeBridges" / "MMMpvNativeBridge.mm").read_text(encoding="utf-8")
+        for token in (
+            "static const int kMpvRingSlots = 3;",
+            "QOS_CLASS_USER_INTERACTIVE",
+            '"sub-font-provider", "none"',
+            '"embeddedfonts", "no"',
+            '"sub-visibility", "no"',
+            '"sub-fonts-dir", ""',
+            "lastTimePosEmit",
+            "lastSubText",
+        ):
+            self.assertIn(token, mpv_mm_src, f"MMMpvNativeBridge.mm missing {token}")
+
+        profiles_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "PlayerProfiles.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func isBitmapSubtitleCodec(",
+            "public static func shouldEnableMpvSubVisibility(",
+            '"sub-font-provider": "none"',
+            '"embeddedfonts": "no"',
+        ):
+            self.assertIn(token, profiles_src, f"PlayerProfiles.swift missing {token}")
+
+        metal_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoMpvMetalView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "lockedPendingMetalPixelBuffer",
+            "drainPendingMetalRenderOnMetalQueue()",
+            "syncEffectiveMpvSubVisibility(",
+            "IosMpvProfile.shouldEnableMpvSubVisibility(",
+            "IosMpvProfile.isBitmapSubtitleCodec(",
+            'setPropertyString("sub-font-provider", value: "none")',
+            'setPropertyString("embeddedfonts", value: "no")',
+            'setPropertyString("sub-visibility", value: "no")',
+        ):
+            self.assertIn(token, metal_src, f"MarcoMpvMetalView.swift missing {token}")
+
+        # 2. HUD pull-up compositing & UIKit subtitle hot-path optimizations
+        player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "hudContainerView.layer.allowsGroupOpacity = false",
+            "private let isEmbeddedInGlassSurface: Bool",
+            "if !isEmbeddedInGlassSurface, #available(iOS 26.0, *)",
+            "finalizeHiddenStatesAfterHudVisibilityTransition()",
+            "applyRenderedSubtitleText(",
+            "scheduleDeferredClearLogoLayoutForSubtitleChange()",
+            "invalidateSubtitleCueRenderCache()",
+            "updateScrubberUI(force: true)",
+        ):
+            self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn(
+            "subtitleBackdropView.superview?.layoutIfNeeded()",
+            player_src,
+            "CinemaPlayerViewController must not call root layoutIfNeeded on subtitle cue updates",
+        )
+        self.assertNotIn(
+            r"\(aspectMode.rawValue)|\(isHudVisible)|\(isScreenLocked)",
+            player_src,
+            "Stage layout signature must exclude transient isHudVisible/isScreenLocked flags",
+        )
+
+        ai_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private static let assTagRegex",
+            "private static let htmlTagRegex",
+            "if !hasBackslash && !hasBrace && !hasAngle",
+        ):
+            self.assertIn(token, ai_svc_src, f"AiService.swift missing {token}")
+
+        # 3. Issue #279: Secondary Categories (`二级分类`) in CmsParser, HomeViewController & CatalogFilterSheetViewController
+        parser_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Parser" / "CmsParser.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public enum CatalogCategoryHierarchy",
+            "public static func topLevelCategories(",
+            "public static func childCategories(",
+            "public static func activeTopLevelCategoryId(",
+            "public static func resolveFilterGroups(",
+            "public static func primaryInlineSubFilterGroup(",
+        ):
+            self.assertIn(token, parser_src, f"CmsParser.swift missing {token}")
+
+        home_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "HomeViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "case subCategoryFilterBar",
+            "case subCategoryChip(",
+            "case subFilterChip(",
+            "CatalogCategoryHierarchy.childCategories(",
+            "CatalogCategoryHierarchy.primaryInlineSubFilterGroup(",
+        ):
+            self.assertIn(token, home_src, f"HomeViewController.swift missing {token}")
+
+        filter_sheet_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Home" / "CatalogFilterSheetViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            'title: "二级分类"',
+            "case secondaryCategory",
+            "CatalogCategoryHierarchy.resolveFilterGroups(",
+        ):
+            self.assertIn(token, filter_sheet_src, f"CatalogFilterSheetViewController.swift missing {token}")
+
+        # 4. Issue #70: Reliable iOS interactive swipe-back gesture across hidden-nav-bar screens
+        root_nav_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "internal enum MarcoInteractivePopCoordinator",
+            "MarcoInteractivePopCoordinator.ensureActive(on: navigationController)",
+            "return x <= 44.0",
+            "return otherGestureRecognizer is UIPanGestureRecognizer",
+        ):
+            self.assertIn(token, root_nav_src, f"RootNavigationCoordinator.swift missing {token}")
+
+        for detail_rel in (
+            "Features/Detail/VideoDetailViewController.swift",
+            "Features/Detail/SplitMiniPlayerViewController.swift",
+        ):
+            detail_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / detail_rel).read_text(encoding="utf-8")
+            self.assertIn("MarcoInteractivePopCoordinator.hasInstalledDelegate(on: nav)", detail_src)
+            self.assertIn("shouldBeRequiredToFailBy otherGestureRecognizer", detail_src)
+            self.assertNotIn("if popGesture.delegate == nil {", detail_src)
+
+        # 5. UIKit-free Core unit test file exists and is registered in project.pbxproj
+        v27_test_path = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "PlayerHudSubtitlesAndSecondaryCategoryTests.swift"
+        )
+        self.assertTrue(v27_test_path.is_file())
+        v27_test_src = v27_test_path.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", v27_test_src))
+        self.assertIn(f"../{v27_test_path.relative_to(IOS_DIR).as_posix()}", referenced_paths)
+
 
 if __name__ == "__main__":
     unittest.main()
+
 
 
