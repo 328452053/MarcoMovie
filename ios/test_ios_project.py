@@ -4768,6 +4768,56 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", v27_test_src))
         self.assertIn(f"../{v27_test_path.relative_to(IOS_DIR).as_posix()}", referenced_paths)
 
+    def test_v28_update_summary_contrast_and_resumable_download_guardrails(self) -> None:
+        """Regression guardrails for concise update summary, Light/Dark high-contrast notes box, and resumable IPA timeout recovery."""
+        update_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AppUpdateService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func summarizeReleaseNotes(",
+            "public static func partialDownloadBytes(",
+            "releases?per_page=30",
+            "bytes=\\(existingBytes)-",
+            "willPerformHTTPRedirection",
+            "timedOutByWatchdog",
+            "URLSessionDownloadDelegate",
+            "public let retryAttempt: Int",
+        ):
+            self.assertIn(token, update_svc_src, f"AppUpdateService.swift missing {token}")
+
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        # Ensure the broken low-contrast translucent-alpha override is gone forever
+        self.assertNotIn(
+            "MarcoColors.subtleFill.withAlphaComponent(0.55)",
+            settings_src,
+            "SoftwareUpdateSummaryCell must not overwrite subtleFill alpha to 0.55 (causes unreadable grey-on-grey contrast)",
+        )
+        for token in (
+            "private static let notesSurfaceColor: UIColor",
+            "private static let notesBodyTextColor: UIColor",
+            "private static let metaTextColor: UIColor",
+            "AppUpdateService.summarizeReleaseNotes(",
+            "private func beginDownloadProtection()",
+            "MarcoScreenAwakeGuard.shared.setAwake(true",
+            "UIApplication.shared.beginBackgroundTask(",
+            "AppUpdateService.partialDownloadBytes(",
+            "private func formattedRemoteVersion(",
+        ):
+            self.assertIn(token, settings_src, f"SettingsDetailViewControllers.swift missing {token}")
+
+        update_test_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "PadAdaptationLineSelectionAndUpdateTests.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(?m)^\s*import\s+UIKit\b", update_test_src))
+        for token in (
+            "testSummarizeReleaseNotesCondensesVerboseMarkdownAndDropsBoilerplate",
+            "testResumableIpaDownloadRecoversFromMidStreamTimeoutAndDrops",
+            "testResumableIpaDownloadPreservesPartialProgressAndSelfHealsCorruptPart",
+        ):
+            self.assertIn(token, update_test_src, f"PadAdaptationLineSelectionAndUpdateTests.swift missing {token}")
+
 
 if __name__ == "__main__":
     unittest.main()

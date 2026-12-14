@@ -5447,6 +5447,38 @@ public final class PrivacySpaceSettingsViewController: MarcoBaseSettingsTableCon
 private final class SoftwareUpdateSummaryCell: UITableViewCell {
     static let reuseIdentifier = "SoftwareUpdateSummaryCell"
 
+    enum StatusTone {
+        case normal
+        case success
+        case error
+    }
+
+    // Calibrated opaque light/dark surface and ink pairs (> 9:1 WCAG AAA contrast in both modes).
+    private static let metaTextColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.239, green: 0.259, blue: 0.310, alpha: 1.0),
+        dark: UIColor(red: 0.780, green: 0.812, blue: 0.878, alpha: 1.0)
+    )
+    private static let notesSurfaceColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.945, green: 0.953, blue: 0.973, alpha: 1.0),
+        dark: UIColor(red: 0.118, green: 0.133, blue: 0.176, alpha: 1.0)
+    )
+    private static let notesBodyTextColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.141, green: 0.157, blue: 0.200, alpha: 1.0),
+        dark: UIColor(red: 0.890, green: 0.910, blue: 0.957, alpha: 1.0)
+    )
+    private static let channelPillTextColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.000, green: 0.349, blue: 0.722, alpha: 1.0),
+        dark: UIColor(red: 0.471, green: 0.722, blue: 1.000, alpha: 1.0)
+    )
+    private static let channelPillSurfaceColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.000, green: 0.443, blue: 0.890, alpha: 0.11),
+        dark: UIColor(red: 0.369, green: 0.659, blue: 1.000, alpha: 0.18)
+    )
+    private static let progressTrackColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.000, green: 0.000, blue: 0.000, alpha: 0.10),
+        dark: UIColor(red: 1.000, green: 1.000, blue: 1.000, alpha: 0.16)
+    )
+
     private let appIconContainer = UIView()
     private let appIconImageView = UIImageView()
     private let titleLabel = UILabel()
@@ -5471,6 +5503,19 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         fatalError("init(coder:) has not been implemented")
     }
 
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.hasDifferentColorAppearance(comparedTo: traitCollection) == true {
+            refreshDynamicBorders()
+        }
+    }
+
+    private func refreshDynamicBorders() {
+        let resolvedBorder = MarcoColors.hairlineBorder.resolvedColor(with: traitCollection)
+        appIconContainer.applyHairlineBorder(color: resolvedBorder)
+        notesContainer.applyHairlineBorder(color: resolvedBorder)
+    }
+
     private static func loadBundleAppIcon() -> UIImage? {
         if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
            let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
@@ -5485,13 +5530,13 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
 
     private func setupHierarchy() {
         backgroundColor = MarcoColors.cardSurface
+        contentView.backgroundColor = .clear
         selectionStyle = .none
         accessibilityIdentifier = "marco.settings.software_update.summary_card"
 
         appIconContainer.translatesAutoresizingMaskIntoConstraints = false
-        appIconContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.16)
+        appIconContainer.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
         appIconContainer.applyContinuousCorners(12, clipsToBounds: true)
-        appIconContainer.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.16))
 
         appIconImageView.translatesAutoresizingMaskIntoConstraints = false
         if let icon = Self.loadBundleAppIcon() {
@@ -5510,12 +5555,12 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         titleLabel.numberOfLines = 2
 
         metaLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .regular)
-        metaLabel.textColor = MarcoColors.secondaryText
+        metaLabel.textColor = Self.metaTextColor
         metaLabel.numberOfLines = 2
 
         channelPill.font = UIFont.systemFont(ofSize: 11, weight: .semibold)
-        channelPill.textColor = MarcoColors.accentTint
-        channelPill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        channelPill.textColor = Self.channelPillTextColor
+        channelPill.backgroundColor = Self.channelPillSurfaceColor
         channelPill.applyContinuousCorners(6, clipsToBounds: true)
         channelPill.isHidden = true
 
@@ -5528,6 +5573,7 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         statusIconView.contentMode = .scaleAspectFit
         spinner.translatesAutoresizingMaskIntoConstraints = false
         spinner.hidesWhenStopped = true
+        spinner.color = Self.metaTextColor
 
         let trailingStatusBox = UIView()
         trailingStatusBox.translatesAutoresizingMaskIntoConstraints = false
@@ -5540,18 +5586,18 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         headerRow.spacing = 14
 
         progressView.translatesAutoresizingMaskIntoConstraints = false
-        progressView.trackTintColor = MarcoColors.subtleFill
+        progressView.trackTintColor = Self.progressTrackColor
         progressView.progressTintColor = MarcoColors.accentTint
         progressView.layer.cornerRadius = 2
         progressView.clipsToBounds = true
         progressView.isHidden = true
 
-        statusLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
-        statusLabel.textColor = MarcoColors.secondaryText
+        statusLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        statusLabel.textColor = Self.metaTextColor
         statusLabel.numberOfLines = 0
         statusLabel.accessibilityIdentifier = "marco.settings.software_update.status"
 
-        notesContainer.backgroundColor = MarcoColors.subtleFill.withAlphaComponent(0.55)
+        notesContainer.backgroundColor = Self.notesSurfaceColor
         notesContainer.applyContinuousCorners(12, clipsToBounds: true)
         notesContainer.isHidden = true
 
@@ -5559,9 +5605,11 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         notesHeaderLabel.font = UIFont.systemFont(ofSize: 13, weight: .semibold)
         notesHeaderLabel.textColor = MarcoColors.primaryText
 
-        notesBodyLabel.font = UIFont.systemFont(ofSize: 13, weight: .regular)
-        notesBodyLabel.textColor = MarcoColors.secondaryText
-        notesBodyLabel.numberOfLines = 0
+        notesBodyLabel.font = UIFont.systemFont(ofSize: 13.5, weight: .regular)
+        notesBodyLabel.textColor = Self.notesBodyTextColor
+        notesBodyLabel.numberOfLines = 6
+        notesBodyLabel.lineBreakMode = .byTruncatingTail
+        notesBodyLabel.accessibilityIdentifier = "marco.settings.software_update.notes"
 
         let notesStack = UIStackView(arrangedSubviews: [notesHeaderLabel, notesBodyLabel])
         notesStack.translatesAutoresizingMaskIntoConstraints = false
@@ -5577,6 +5625,8 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         mainStack.addArrangedSubview(statusLabel)
         mainStack.addArrangedSubview(notesContainer)
         contentView.addSubview(mainStack)
+
+        refreshDynamicBorders()
 
         NSLayoutConstraint.activate([
             appIconContainer.widthAnchor.constraint(equalToConstant: 52),
@@ -5609,6 +5659,17 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         ])
     }
 
+    private func applyStatusTone(_ tone: StatusTone) {
+        switch tone {
+        case .normal:
+            statusLabel.textColor = Self.metaTextColor
+        case .success:
+            statusLabel.textColor = MarcoColors.success
+        case .error:
+            statusLabel.textColor = MarcoColors.destructive
+        }
+    }
+
     func configure(
         title: String,
         meta: String,
@@ -5618,6 +5679,7 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
         isUpToDate: Bool,
         progress: Float?,
         statusText: String,
+        statusTone: StatusTone = .normal,
         releaseNotes: String
     ) {
         titleLabel.text = title
@@ -5643,12 +5705,12 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
             } else if isUpToDate {
                 statusIconView.image = MarcoSymbols.image("checkmark.seal.fill", pointSize: 20, weight: .semibold)?
                     .withRenderingMode(.alwaysTemplate)
-                statusIconView.tintColor = .systemGreen
+                statusIconView.tintColor = MarcoColors.success
                 statusIconView.isHidden = false
             } else {
                 statusIconView.image = MarcoSymbols.image("info.circle.fill", pointSize: 20, weight: .medium)?
                     .withRenderingMode(.alwaysTemplate)
-                statusIconView.tintColor = MarcoColors.secondaryText
+                statusIconView.tintColor = Self.metaTextColor
                 statusIconView.isHidden = false
             }
         }
@@ -5660,21 +5722,35 @@ private final class SoftwareUpdateSummaryCell: UITableViewCell {
             progressView.isHidden = true
         }
 
+        applyStatusTone(statusTone)
         statusLabel.text = statusText
         statusLabel.isHidden = statusText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
 
-        let trimmedNotes = releaseNotes.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmedNotes.isEmpty {
-            notesBodyLabel.text = trimmedNotes
+        let condensedNotes = AppUpdateService.summarizeReleaseNotes(releaseNotes, maxItems: 4, maxLineLength: 44)
+        if !condensedNotes.isEmpty {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineSpacing = 4
+            paragraph.paragraphSpacing = 3
+            paragraph.lineBreakMode = .byTruncatingTail
+            notesBodyLabel.attributedText = NSAttributedString(
+                string: condensedNotes,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 13.5, weight: .regular),
+                    .foregroundColor: Self.notesBodyTextColor,
+                    .paragraphStyle: paragraph,
+                ]
+            )
             notesContainer.isHidden = false
         } else {
+            notesBodyLabel.attributedText = nil
             notesContainer.isHidden = true
         }
     }
 
-    func updateLiveDownloadProgress(_ progress: Float, statusText: String) {
+    func updateLiveDownloadProgress(_ progress: Float, statusText: String, statusTone: StatusTone = .normal) {
         progressView.isHidden = false
         progressView.setProgress(min(max(progress, 0.02), 1.0), animated: false)
+        applyStatusTone(statusTone)
         statusLabel.text = statusText
         statusLabel.isHidden = false
     }
@@ -5705,9 +5781,12 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     private var isChecking = false
     private var isDownloading = false
     private var downloadProgress: Float?
-    private var statusText = "自动匹配国内镜像与 GitHub Releases，支持校验后一键导入巨魔或轻松签。"
+    private var statusText = "自动匹配国内镜像与 GitHub Releases，支持断点续传与校验后一键导入巨魔或轻松签。"
+    private var statusTone: SoftwareUpdateSummaryCell.StatusTone = .normal
     private var hasAutoCheckedOnAppear = false
     private var lastProgressPaintTime: TimeInterval = 0
+    private var downloadBackgroundTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var didDisableIdleTimer = false
 
     public init(store: AppStateStore = .shared) {
         super.init(pageTitle: "软件更新与关于", store: store)
@@ -5735,7 +5814,40 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         if isMovingFromParent || isBeingDismissed {
             activeTask?.cancel()
             activeTask = nil
+            endDownloadProtection()
         }
+    }
+
+    private static let downloadAwakeOwner = "AboutAndUpdateIpaDownload"
+
+    private func beginDownloadProtection() {
+        if !didDisableIdleTimer {
+            MarcoScreenAwakeGuard.shared.setAwake(true, owner: Self.downloadAwakeOwner)
+            didDisableIdleTimer = true
+        }
+        if downloadBackgroundTaskId == .invalid {
+            downloadBackgroundTaskId = UIApplication.shared.beginBackgroundTask(withName: "MarcoMovieIpaUpdateDownload") { [weak self] in
+                Task { @MainActor [weak self] in
+                    self?.endBackgroundTaskOnly()
+                }
+            }
+        }
+    }
+
+    private func endBackgroundTaskOnly() {
+        if downloadBackgroundTaskId != .invalid {
+            let taskId = downloadBackgroundTaskId
+            downloadBackgroundTaskId = .invalid
+            UIApplication.shared.endBackgroundTask(taskId)
+        }
+    }
+
+    private func endDownloadProtection() {
+        if didDisableIdleTimer {
+            MarcoScreenAwakeGuard.shared.release(owner: Self.downloadAwakeOwner)
+            didDisableIdleTimer = false
+        }
+        endBackgroundTaskOnly()
     }
 
     private var currentVersionString: String {
@@ -5775,6 +5887,34 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         return rows
     }
 
+    private func formattedRemoteVersion(_ release: AppUpdateRelease) -> String {
+        if release.buildNumber > 0 {
+            return "v\(release.version) (\(release.buildNumber))"
+        }
+        return "v\(release.version)"
+    }
+
+    private func friendlyNetworkErrorDescription(_ error: Error) -> String {
+        let nsErr = error as NSError
+        if nsErr.domain == NSURLErrorDomain {
+            switch nsErr.code {
+            case NSURLErrorTimedOut:
+                return "请求超时（GitHub 下载线路较慢）"
+            case NSURLErrorNetworkConnectionLost:
+                return "网络连接意外中断"
+            case NSURLErrorNotConnectedToInternet:
+                return "当前无网络连接"
+            case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
+                return "域名解析失败"
+            case NSURLErrorCannotConnectToHost:
+                return "无法连接到下载服务器"
+            default:
+                break
+            }
+        }
+        return error.localizedDescription
+    }
+
     public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
@@ -5787,7 +5927,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
 
     public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         if section == 0 {
-            return "已下载并校验的 IPA 保存在「文件 → 我的 iPhone / iPad → Marco Movie → Updates」，可随时导入 TrollStore 巨魔商店、轻松签（ESign）或其他自签工具。"
+            return "已下载并校验的 IPA 保存在「文件 → 我的 iPhone / iPad → Marco Movie → Updates」，支持断点续传并可随时导入 TrollStore 巨魔商店、轻松签（ESign）或其他自签工具。"
         }
         return "免责与合规工具声明（GPL-3.0）：本应用为纯原生 UIKit 本地播放器与媒体库客户端，不内置、不提供、不托管任何影视内容或片源。"
     }
@@ -5855,7 +5995,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 return makeActionRowCell(
                     title: "取消",
                     symbolName: "xmark.circle",
-                    tintColor: .systemRed,
+                    tintColor: MarcoColors.destructive,
                     accessory: .none
                 )
 
@@ -5934,13 +6074,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             title = "正在检查软件更新…"
             meta = "当前版本 v\(curVer) (\(curBuild))"
         } else if let release = fetchedRelease {
+            let remoteLabel = formattedRemoteVersion(release)
             if isUpdateAvail {
                 title = "Marco Movie v\(release.version)"
                 let datePart = release.publishedAt.isEmpty ? "" : " · \(String(release.publishedAt.prefix(10)))"
-                meta = "当前 v\(curVer) (\(curBuild)) → 新版 v\(release.version) (\(release.buildNumber))\(datePart)"
+                meta = "当前 v\(curVer) (\(curBuild)) → 新版 \(remoteLabel)\(datePart)"
             } else {
                 title = "Marco Movie 已是最新版本"
-                meta = "当前版本 v\(curVer) (\(curBuild)) · 通道最新 v\(release.version) (\(release.buildNumber))"
+                meta = "当前版本 v\(curVer) (\(curBuild)) · 通道最新 \(remoteLabel)"
             }
         } else {
             title = "Marco Movie iOS / iPadOS"
@@ -5956,6 +6097,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             isUpToDate: isUpToDate,
             progress: isDownloading ? (downloadProgress ?? 0.05) : nil,
             statusText: statusText,
+            statusTone: statusTone,
             releaseNotes: fetchedRelease?.releaseNotes ?? ""
         )
     }
@@ -6011,12 +6153,28 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private func cancelActiveOperation() {
+        let wasDownloading = isDownloading
         activeTask?.cancel()
         activeTask = nil
         isChecking = false
         isDownloading = false
         downloadProgress = nil
-        statusText = "已取消当前操作，可重新检查或下载。"
+        endDownloadProtection()
+        statusTone = .normal
+        if wasDownloading,
+           let release = fetchedRelease,
+           let dir = try? updatesStorageDirectory()
+        {
+            let partial = AppUpdateService.partialDownloadBytes(for: release, in: dir)
+            if partial > 0 {
+                let mb = Double(partial) / 1_048_576.0
+                statusText = String(format: "已暂停下载（已保留 %.1f MB 进度），再次点击可继续断点续传。", mb)
+            } else {
+                statusText = "已取消当前操作，可重新检查或下载。"
+            }
+        } else {
+            statusText = "已取消当前操作，可重新检查或下载。"
+        }
         tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
     }
 
@@ -6026,6 +6184,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         isDownloading = false
         downloadProgress = nil
         savedIpaUrl = nil
+        statusTone = .normal
         statusText = "正在连接国内镜像与 GitHub Releases 检查更新…"
         tableView.reloadSections(IndexSet(integer: 0), with: .none)
 
@@ -6044,9 +6203,11 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 self.fetchedRelease = outcome.release
                 self.fetchedRelation = outcome.relation
                 self.isChecking = false
+                self.statusTone = .normal
                 switch outcome.relation {
                 case .updateAvailable:
-                    self.statusText = "发现新版本 v\(outcome.release.version)（Build \(outcome.release.buildNumber)），可直接一键下载并导入巨魔或轻松签。"
+                    let versionLabel = self.formattedRemoteVersion(outcome.release)
+                    self.statusText = "发现新版本 \(versionLabel)，可直接下载并导入巨魔或轻松签。"
                 case .upToDate, .aheadOfChannel:
                     self.statusText = "您的 Marco Movie 已是最新版本，也可随时重新下载安装包备份或覆盖安装。"
                 }
@@ -6056,7 +6217,8 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
             } catch {
                 guard !Task.isCancelled else { return }
                 self.isChecking = false
-                self.statusText = "暂时无法取得更新信息：\(error.localizedDescription)。请重试或前往官方下载站。"
+                self.statusTone = .error
+                self.statusText = "暂时无法取得更新信息：\(self.friendlyNetworkErrorDescription(error))。请重试或前往官方下载站。"
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
             }
         }
@@ -6085,12 +6247,24 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         isChecking = false
         downloadProgress = 0.02
         lastProgressPaintTime = 0
-        statusText = "正在连接已发布的 IPA 安装包…"
+        statusTone = .normal
+        if let dir = try? updatesStorageDirectory() {
+            let resumedBytes = AppUpdateService.partialDownloadBytes(for: release, in: dir)
+            if resumedBytes > 0 {
+                statusText = String(format: "正在从 %.1f MB 继续断点续传安装包…", Double(resumedBytes) / 1_048_576.0)
+            } else {
+                statusText = "正在连接已发布的 IPA 安装包…"
+            }
+        } else {
+            statusText = "正在连接已发布的 IPA 安装包…"
+        }
+        beginDownloadProtection()
         tableView.reloadSections(IndexSet(integer: 0), with: .none)
 
         let service = store.appUpdateService
         activeTask = Task { [weak self] in
             guard let self = self else { return }
+            defer { self.endDownloadProtection() }
             do {
                 let targetDir = try self.updatesStorageDirectory()
                 let verifiedUrl = try await service.downloadVerifiedIpa(
@@ -6106,6 +6280,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 self.isDownloading = false
                 self.downloadProgress = nil
                 self.savedIpaUrl = verifiedUrl
+                self.statusTone = .success
                 self.statusText = "IPA 已下载并通过 SHA-256 完整性校验，可一键导入巨魔（TrollStore）或轻松签等签名工具。"
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
 
@@ -6123,7 +6298,17 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
                 guard !Task.isCancelled else { return }
                 self.isDownloading = false
                 self.downloadProgress = nil
-                self.statusText = "下载或校验未完成：\(error.localizedDescription)。请重试或使用浏览器下载。"
+                self.statusTone = .error
+                let reason = self.friendlyNetworkErrorDescription(error)
+                let savedBytes = (try? self.updatesStorageDirectory()).map {
+                    AppUpdateService.partialDownloadBytes(for: release, in: $0)
+                } ?? 0
+                if savedBytes > 0 {
+                    let savedMbText = String(format: "%.1f", Double(savedBytes) / 1_048_576.0)
+                    self.statusText = "下载未完成（已保留 \(savedMbText) MB 进度）：\(reason)。点击上方按钮可继续断点续传，或使用浏览器下载。"
+                } else {
+                    self.statusText = "下载未完成：\(reason)。请重试或使用浏览器下载。"
+                }
                 self.tableView.reloadSections(IndexSet(integer: 0), with: .automatic)
             }
         }
@@ -6133,6 +6318,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         guard isDownloading else { return }
         let now = Date().timeIntervalSinceReferenceDate
         let isFinal = prog.isVerifyingSha256
+            || prog.retryAttempt > 0
             || (prog.totalBytesExpected > 0 && prog.bytesWritten >= prog.totalBytesExpected)
         if !isFinal && (now - lastProgressPaintTime) < 0.12 {
             return
@@ -6141,8 +6327,31 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
 
         let fraction = Float(prog.fractionCompleted ?? 0.05)
         downloadProgress = prog.isVerifyingSha256 ? 1.0 : fraction
+        statusTone = .normal
         if prog.isVerifyingSha256 {
             statusText = "下载完成，正在校验安装包 SHA-256 完整性…"
+        } else if prog.retryAttempt > 0 {
+            let recMb = Double(prog.bytesWritten) / 1_048_576.0
+            let totalRetries = max(1, prog.maxRetries)
+            if prog.totalBytesExpected > 0 {
+                let totMb = Double(prog.totalBytesExpected) / 1_048_576.0
+                statusText = String(
+                    format: "网络波动，正在自动断点续传（第 %d/%d 次 · %.1f / %.1f MB）…",
+                    prog.retryAttempt,
+                    totalRetries,
+                    recMb,
+                    totMb
+                )
+            } else if prog.bytesWritten > 0 {
+                statusText = String(
+                    format: "网络波动，正在自动断点续传（第 %d/%d 次 · 已下 %.1f MB）…",
+                    prog.retryAttempt,
+                    totalRetries,
+                    recMb
+                )
+            } else {
+                statusText = "连接超时，正在自动重连（第 \(prog.retryAttempt)/\(totalRetries) 次）…"
+            }
         } else if prog.totalBytesExpected > 0 {
             let recMb = Double(prog.bytesWritten) / 1_048_576.0
             let totMb = Double(prog.totalBytesExpected) / 1_048_576.0
@@ -6153,7 +6362,7 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
         }
 
         if let summaryCell = tableView.cellForRow(at: IndexPath(row: 0, section: 0)) as? SoftwareUpdateSummaryCell {
-            summaryCell.updateLiveDownloadProgress(downloadProgress ?? 0.05, statusText: statusText)
+            summaryCell.updateLiveDownloadProgress(downloadProgress ?? 0.05, statusText: statusText, statusTone: statusTone)
         }
     }
 
