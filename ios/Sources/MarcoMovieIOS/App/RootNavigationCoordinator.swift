@@ -103,6 +103,46 @@ public extension UIViewController {
 
 private var marcoInteractivePopDelegateKey: UInt8 = 0
 
+/// Shared coordinator that attaches and maintains `MarcoInteractivePopDelegate` on any `UINavigationController`
+/// so left-edge interactive swipe-back stays reliable even when navigation bars are hidden.
+internal enum MarcoInteractivePopCoordinator {
+    static func install(on nav: UINavigationController) {
+        let popDelegate: MarcoInteractivePopDelegate
+        if let existing = objc_getAssociatedObject(nav, &marcoInteractivePopDelegateKey) as? MarcoInteractivePopDelegate {
+            popDelegate = existing
+        } else {
+            let created = MarcoInteractivePopDelegate(navigationController: nav)
+            objc_setAssociatedObject(
+                nav,
+                &marcoInteractivePopDelegateKey,
+                created,
+                .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+            )
+            popDelegate = created
+        }
+        nav.interactivePopGestureRecognizer?.delegate = popDelegate
+        nav.interactivePopGestureRecognizer?.isEnabled = true
+    }
+
+    static func hasInstalledDelegate(on nav: UINavigationController) -> Bool {
+        guard let existing = objc_getAssociatedObject(nav, &marcoInteractivePopDelegateKey) as? MarcoInteractivePopDelegate,
+              let current = nav.interactivePopGestureRecognizer?.delegate
+        else { return false }
+        return current === existing
+    }
+
+    static func ensureActive(on nav: UINavigationController) {
+        if let existing = objc_getAssociatedObject(nav, &marcoInteractivePopDelegateKey) as? MarcoInteractivePopDelegate {
+            if nav.interactivePopGestureRecognizer?.delegate == nil
+                || nav.interactivePopGestureRecognizer?.delegate !== existing
+            {
+                nav.interactivePopGestureRecognizer?.delegate = existing
+            }
+        }
+        nav.interactivePopGestureRecognizer?.isEnabled = nav.viewControllers.count > 1
+    }
+}
+
 /// Enables reliable left-edge interactive swipe-back across every `UINavigationController`,
 /// including screens whose navigation bar is intentionally hidden (`VideoDetail`, `CuratedPosterWall`,
 /// `StudioRibbonHelix`) while yielding cleanly to horizontal carousels & 3D Ribbon Helix pans away from the edge.
@@ -119,6 +159,13 @@ private final class MarcoInteractivePopDelegate: NSObject, UIGestureRecognizerDe
               gestureRecognizer === nav.interactivePopGestureRecognizer
         else { return true }
         return nav.viewControllers.count > 1 && nav.transitionCoordinator == nil
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let nav = navigationController,
+              gestureRecognizer === nav.interactivePopGestureRecognizer
+        else { return true }
+        return nav.viewControllers.count > 1
     }
 
     func gestureRecognizer(
@@ -141,14 +188,13 @@ private final class MarcoInteractivePopDelegate: NSObject, UIGestureRecognizerDe
         }()
 
         if let x = edgeX {
-            if x <= 28.0 {
-                return true
-            }
-            if otherGestureRecognizer is UIPanGestureRecognizer, x <= 36.0 {
-                return true
-            }
+            // Prioritize left-edge swipe-back within Apple's 44pt edge band over every scroll/pan recognizer.
+            return x <= 44.0
         }
-        return false
+        // When UIKit evaluates failure dependencies before touch coordinates populate,
+        // require pan gestures (including UIScrollView carousels) to wait for the screen-edge pop recognizer;
+        // UIScreenEdgePanGestureRecognizer fails immediately for touches outside the left edge.
+        return otherGestureRecognizer is UIPanGestureRecognizer
     }
 
     func gestureRecognizer(
@@ -1926,7 +1972,7 @@ public final class RootNavigationCoordinator: UIViewController,
         didShow viewController: UIViewController,
         animated: Bool
     ) {
-        navigationController.interactivePopGestureRecognizer?.isEnabled = navigationController.viewControllers.count > 1
+        MarcoInteractivePopCoordinator.ensureActive(on: navigationController)
         if navigationController === currentActiveNavigationController() {
             reconcileNavigationChrome(for: navigationController, animated: animated)
             setNeedsStatusBarAppearanceUpdate()
@@ -1955,15 +2001,7 @@ public final class RootNavigationCoordinator: UIViewController,
         nav.navigationBar.prefersLargeTitles = prefersLargeTitles
         nav.navigationBar.tintColor = MarcoColors.accentTint
 
-        let popDelegate = MarcoInteractivePopDelegate(navigationController: nav)
-        objc_setAssociatedObject(
-            nav,
-            &marcoInteractivePopDelegateKey,
-            popDelegate,
-            .OBJC_ASSOCIATION_RETAIN_NONATOMIC
-        )
-        nav.interactivePopGestureRecognizer?.delegate = popDelegate
-        nav.interactivePopGestureRecognizer?.isEnabled = true
+        MarcoInteractivePopCoordinator.install(on: nav)
 
         let standard = UINavigationBarAppearance()
         standard.configureWithDefaultBackground()

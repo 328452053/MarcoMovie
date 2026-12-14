@@ -4059,8 +4059,18 @@ private final class HomeCategoryPillCell: UICollectionViewCell, UIPointerInterac
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(title: String, selected: Bool, symbolName: String? = nil, accentActive: Bool = false) {
+    func configure(
+        title: String,
+        selected: Bool,
+        symbolName: String? = nil,
+        accentActive: Bool = false,
+        isSecondary: Bool = false
+    ) {
         label.text = title
+        label.font = isSecondary
+            ? UIFont.systemFont(ofSize: 12.5, weight: selected ? .semibold : .medium)
+            : UIFont.systemFont(ofSize: 13.5, weight: .semibold)
+        pill.applyContinuousCorners(isSecondary ? 15 : 17)
         if let sym = symbolName {
             iconView.isHidden = false
             let fg: UIColor = (selected || accentActive) ? .white : MarcoColors.primaryText
@@ -4074,13 +4084,20 @@ private final class HomeCategoryPillCell: UICollectionViewCell, UIPointerInterac
             pill.backgroundColor = MarcoColors.accentTint
             label.textColor = .white
             pill.layer.borderWidth = 0
+        } else if selected && isSecondary {
+            pill.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.18)
+            label.textColor = MarcoColors.accentTint
+            pill.layer.borderColor = MarcoColors.accentTint.withAlphaComponent(0.55).cgColor
+            pill.layer.borderWidth = 1.0
         } else if selected {
             pill.backgroundColor = MarcoColors.primaryActionFill
             label.textColor = MarcoColors.primaryActionForeground
             pill.layer.borderWidth = 0
         } else {
-            pill.backgroundColor = MarcoColors.subtleFill
-            label.textColor = MarcoColors.primaryText
+            pill.backgroundColor = isSecondary
+                ? MarcoColors.subtleFill.withAlphaComponent(0.75)
+                : MarcoColors.subtleFill
+            label.textColor = isSecondary ? MarcoColors.secondaryText : MarcoColors.primaryText
             pill.applyHairlineBorder()
         }
     }
@@ -4363,6 +4380,7 @@ public final class HomeViewController: UIViewController,
         case curatedStudioGalleries
         case curatedPosterMosaics
         case categoryFilterBar
+        case subCategoryFilterBar
         case sourceUpdatesGrid
     }
 
@@ -4403,6 +4421,8 @@ public final class HomeViewController: UIViewController,
         case studioCard(CuratedCardSpec)
         case mosaicCard(CuratedCardSpec)
         case categoryChip(id: String, name: String, selected: Bool)
+        case subCategoryChip(id: String, name: String, selected: Bool)
+        case subFilterChip(key: String, value: String, name: String, selected: Bool)
         case filterTriggerChip(activeCount: Int)
         case gridVideo(CmsVideo)
         case gridSkeleton(Int)
@@ -4436,6 +4456,10 @@ public final class HomeViewController: UIViewController,
                 return a == b
             case let (.categoryChip(id1, n1, s1), .categoryChip(id2, n2, s2)):
                 return id1 == id2 && n1 == n2 && s1 == s2
+            case let (.subCategoryChip(id1, n1, s1), .subCategoryChip(id2, n2, s2)):
+                return id1 == id2 && n1 == n2 && s1 == s2
+            case let (.subFilterChip(k1, v1, n1, s1), .subFilterChip(k2, v2, n2, s2)):
+                return k1 == k2 && v1 == v2 && n1 == n2 && s1 == s2
             case let (.filterTriggerChip(a), .filterTriggerChip(b)):
                 return a == b
             case let (.gridVideo(a), .gridVideo(b)):
@@ -4505,6 +4529,17 @@ public final class HomeViewController: UIViewController,
                 hasher.combine(title)
                 hasher.combine(message)
                 hasher.combine(isError)
+            case let .subCategoryChip(id, name, selected):
+                hasher.combine(16)
+                hasher.combine(id)
+                hasher.combine(name)
+                hasher.combine(selected)
+            case let .subFilterChip(key, value, name, selected):
+                hasher.combine(17)
+                hasher.combine(key)
+                hasher.combine(value)
+                hasher.combine(name)
+                hasher.combine(selected)
             }
         }
     }
@@ -4582,6 +4617,7 @@ public final class HomeViewController: UIViewController,
     private var filtersByCategory: [String: [CmsFilterGroup]] = [:]
     private var selectedCategoryId: String = ""
     private var activeFilters: [String: String] = [:]
+    private var isShowingSubCategoryBar: Bool = false
     private var siteHeroSlides: [CmsVideo] = []
     private var heroSlides: [CmsVideo] = []
     private var heroSlidesAreCuratedFallback: Bool = false
@@ -7046,8 +7082,27 @@ public final class HomeViewController: UIViewController,
                 let sec = NSCollectionLayoutSection(group: group)
                 sec.orthogonalScrollingBehavior = .continuous
                 sec.interGroupSpacing = 8
-                sec.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: margin, bottom: 14, trailing: trailingMargin)
+                sec.contentInsets = NSDirectionalEdgeInsets(
+                    top: 4,
+                    leading: margin,
+                    bottom: self.isShowingSubCategoryBar ? 6 : 14,
+                    trailing: trailingMargin
+                )
                 sec.boundarySupplementaryItems = [Self.makeHeaderItem()]
+                return sec
+
+            case .subCategoryFilterBar:
+                let item = NSCollectionLayoutItem(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .estimated(68), heightDimension: .absolute(30))
+                )
+                let group = NSCollectionLayoutGroup.horizontal(
+                    layoutSize: NSCollectionLayoutSize(widthDimension: .estimated(68), heightDimension: .absolute(30)),
+                    subitems: [item]
+                )
+                let sec = NSCollectionLayoutSection(group: group)
+                sec.orthogonalScrollingBehavior = .continuous
+                sec.interGroupSpacing = 7
+                sec.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: margin, bottom: 14, trailing: trailingMargin)
                 return sec
 
             case .sourceUpdatesGrid:
@@ -7573,7 +7628,23 @@ public final class HomeViewController: UIViewController,
                     withReuseIdentifier: HomeCategoryPillCell.reuseIdentifier,
                     for: indexPath
                 ) as! HomeCategoryPillCell
-                cell.configure(title: name, selected: selected)
+                cell.configure(title: name, selected: selected, isSecondary: false)
+                return cell
+
+            case .subCategoryChip(_, let name, let selected):
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: HomeCategoryPillCell.reuseIdentifier,
+                    for: indexPath
+                ) as! HomeCategoryPillCell
+                cell.configure(title: name, selected: selected, isSecondary: true)
+                return cell
+
+            case .subFilterChip(_, _, let name, let selected):
+                let cell = collectionView.dequeueReusableCell(
+                    withReuseIdentifier: HomeCategoryPillCell.reuseIdentifier,
+                    for: indexPath
+                ) as! HomeCategoryPillCell
+                cell.configure(title: name, selected: selected, isSecondary: true)
                 return cell
 
             case .filterTriggerChip(let activeCount):
@@ -7771,8 +7842,24 @@ public final class HomeViewController: UIViewController,
                     )
                 }
             case .categoryFilterBar, .sourceUpdatesGrid:
-                let catName = self.categories.first(where: { $0.id == self.selectedCategoryId })?.name ?? "片源最新更新"
-                header.configure(title: catName, subtitle: self.store.activeSite?.name)
+                let sanitized = CatalogFilterSheetViewController.sanitizeCategories(self.categories)
+                let topId = CatalogCategoryHierarchy.activeTopLevelCategoryId(for: self.selectedCategoryId, in: sanitized)
+                let headerTitle: String
+                if !topId.isEmpty {
+                    let topName = sanitized.first(where: { $0.id == topId })?.name
+                        ?? self.categories.first(where: { $0.id == topId })?.name
+                        ?? "片源最新更新"
+                    if !self.selectedCategoryId.isEmpty && self.selectedCategoryId != topId,
+                       let childName = sanitized.first(where: { $0.id == self.selectedCategoryId })?.name
+                    {
+                        headerTitle = "\(topName) · \(childName)"
+                    } else {
+                        headerTitle = topName
+                    }
+                } else {
+                    headerTitle = "片源最新更新"
+                }
+                header.configure(title: headerTitle, subtitle: self.store.activeSite?.name)
             default:
                 header.configure(title: "")
             }
@@ -7891,7 +7978,7 @@ public final class HomeViewController: UIViewController,
                         isAnime: decision.isAnime
                     )
                 }
-            case .emptySource, .mountedLibrary, .addMountedLibraryTrigger, .categoryChip, .filterTriggerChip, .gridSkeleton, .gridStatusCard:
+            case .emptySource, .mountedLibrary, .addMountedLibraryTrigger, .categoryChip, .subCategoryChip, .subFilterChip, .filterTriggerChip, .gridSkeleton, .gridStatusCard:
                 break
             }
         }
@@ -9100,7 +9187,15 @@ public final class HomeViewController: UIViewController,
                 snapshot.appendItems(mosaics.map { .mosaicCard($0) }, toSection: .curatedPosterMosaics)
 
             case "source_updates":
+                isShowingSubCategoryBar = false
                 if !categories.isEmpty || !activeFilters.isEmpty {
+                    let sanitizedCats = CatalogFilterSheetViewController.sanitizeCategories(categories)
+                    let topLevelCats = CatalogCategoryHierarchy.topLevelCategories(from: sanitizedCats)
+                    let activeTopId = CatalogCategoryHierarchy.activeTopLevelCategoryId(
+                        for: selectedCategoryId,
+                        in: sanitizedCats
+                    )
+
                     snapshot.appendSections([.categoryFilterBar])
                     var seenCat = Set<String>([""])
                     var catItems: [HomeItem] = [
@@ -9111,14 +9206,81 @@ public final class HomeViewController: UIViewController,
                             selected: selectedCategoryId.isEmpty || selectedCategoryId == "all"
                         ),
                     ]
-                    for cat in categories where cat.id != "all" && seenCat.insert(cat.id).inserted {
+                    for cat in topLevelCats where cat.id != "all" && seenCat.insert(cat.id).inserted {
                         catItems.append(.categoryChip(
                             id: cat.id,
                             name: cat.name,
-                            selected: cat.id == selectedCategoryId
+                            selected: cat.id == activeTopId
                         ))
                     }
                     snapshot.appendItems(catItems, toSection: .categoryFilterBar)
+
+                    // Inline Secondary Category Bar (`二级分类`):
+                    // 1) Direct child categories (`type_pid` hierarchy) under the selected top-level category;
+                    // 2) Otherwise the primary secondary-classification filter dimension (e.g. `剧情`/`类型`/`分类`)
+                    //    from `filtersByCategory` for the active category or global wildcard filters.
+                    var subItems: [HomeItem] = []
+                    if !activeTopId.isEmpty {
+                        let childCats = CatalogCategoryHierarchy.childCategories(of: activeTopId, in: sanitizedCats)
+                        if !childCats.isEmpty {
+                            subItems.append(.subCategoryChip(
+                                id: activeTopId,
+                                name: "全部",
+                                selected: selectedCategoryId == activeTopId
+                            ))
+                            var seenChild = Set<String>([activeTopId])
+                            for child in childCats where child.id != "all" && seenChild.insert(child.id).inserted {
+                                subItems.append(.subCategoryChip(
+                                    id: child.id,
+                                    name: child.name,
+                                    selected: child.id == selectedCategoryId
+                                ))
+                            }
+                        }
+                    }
+
+                    if subItems.isEmpty {
+                        let resolvedGroups = CatalogCategoryHierarchy.resolveFilterGroups(
+                            forCategoryId: selectedCategoryId,
+                            categories: sanitizedCats,
+                            filtersByCategory: filtersByCategory,
+                            allowFirstCategoryFallback: false
+                        )
+                        if let primaryGroup = CatalogCategoryHierarchy.primaryInlineSubFilterGroup(from: resolvedGroups) {
+                            let activeVal = activeFilters[primaryGroup.key] ?? ""
+                            var seenOptVals = Set<String>([""])
+                            var dynamicSubItems: [HomeItem] = [
+                                .subFilterChip(
+                                    key: primaryGroup.key,
+                                    value: "",
+                                    name: "全部",
+                                    selected: activeVal.isEmpty
+                                ),
+                            ]
+                            for opt in primaryGroup.options {
+                                let cleanName = CatalogFilterSheetViewController.cleanLabel(opt.name)
+                                let cleanVal = opt.value.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !cleanName.isEmpty, cleanName != "全部", !cleanVal.isEmpty else { continue }
+                                if seenOptVals.insert(cleanVal).inserted {
+                                    dynamicSubItems.append(.subFilterChip(
+                                        key: primaryGroup.key,
+                                        value: cleanVal,
+                                        name: cleanName,
+                                        selected: activeVal == cleanVal
+                                    ))
+                                }
+                            }
+                            if dynamicSubItems.count > 1 {
+                                subItems = dynamicSubItems
+                            }
+                        }
+                    }
+
+                    if !subItems.isEmpty {
+                        isShowingSubCategoryBar = true
+                        snapshot.appendSections([.subCategoryFilterBar])
+                        snapshot.appendItems(subItems, toSection: .subCategoryFilterBar)
+                    }
                 }
                 let dedupedCatalog = Self.deduplicateVideos(catalogVideos)
                 if !dedupedCatalog.isEmpty {
@@ -9565,7 +9727,44 @@ public final class HomeViewController: UIViewController,
                 activeFilters.removeAll()
                 loadInitialData()
             } else {
-                loadCategory(categoryId: id, filters: activeFilters, page: 1)
+                // Switching top-level category resets stale secondary filters from the previous category
+                // so unrelated filter keys never produce empty listings.
+                let sanitized = CatalogFilterSheetViewController.sanitizeCategories(categories)
+                let previousTopId = CatalogCategoryHierarchy.activeTopLevelCategoryId(
+                    for: selectedCategoryId,
+                    in: sanitized
+                )
+                let nextFilters: [String: String] = (previousTopId == id && selectedCategoryId == id)
+                    ? activeFilters
+                    : [:]
+                loadCategory(categoryId: id, filters: nextFilters, page: 1)
+            }
+        case .subCategoryChip(let id, _, _):
+            MarcoHaptics.selection()
+            let sanitized = CatalogFilterSheetViewController.sanitizeCategories(categories)
+            let validKeys = Set(
+                CatalogCategoryHierarchy.resolveFilterGroups(
+                    forCategoryId: id,
+                    categories: sanitized,
+                    filtersByCategory: filtersByCategory,
+                    allowFirstCategoryFallback: false
+                ).map(\.key)
+            )
+            let prunedFilters = activeFilters.filter { validKeys.contains($0.key) && !$0.value.isEmpty }
+            loadCategory(categoryId: id, filters: prunedFilters, page: 1)
+        case .subFilterChip(let key, let value, _, _):
+            MarcoHaptics.selection()
+            var nextFilters = activeFilters
+            if value.isEmpty {
+                nextFilters.removeValue(forKey: key)
+            } else {
+                nextFilters[key] = value
+            }
+            if selectedCategoryId.isEmpty && nextFilters.isEmpty {
+                activeFilters.removeAll()
+                loadInitialData()
+            } else {
+                loadCategory(categoryId: selectedCategoryId, filters: nextFilters, page: 1)
             }
         case .gridVideo(let video):
             MarcoHaptics.selection()

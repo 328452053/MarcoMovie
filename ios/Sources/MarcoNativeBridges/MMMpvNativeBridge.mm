@@ -11,7 +11,9 @@
 #import <CoreVideo/CoreVideo.h>
 #import <dlfcn.h>
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -27,7 +29,9 @@
 #define GL_HALF_FLOAT 0x140B
 #endif
 
-static const int kMpvRingSlots = 2;
+// Triple-buffered IOSurface ring matching CAMetalLayer.maximumDrawableCount = 3
+// to prevent OpenGL ES / Metal surface contention during HUD animations and subtitles.
+static const int kMpvRingSlots = 3;
 static int kMpvRenderQueueKey = 0;
 
 static void *MMMpvGetGLProcAddress(void *ctx, const char *name) {
@@ -209,7 +213,12 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
             _cvTextures[i] = NULL;
             _fbos[i] = 0;
         }
-        _renderQueue = dispatch_queue_create("marco.mpv.native.render", DISPATCH_QUEUE_SERIAL);
+        dispatch_queue_attr_t renderAttr = dispatch_queue_attr_make_with_qos_class(
+            DISPATCH_QUEUE_SERIAL,
+            QOS_CLASS_USER_INTERACTIVE,
+            0
+        );
+        _renderQueue = dispatch_queue_create("marco.mpv.native.render", renderAttr);
         dispatch_queue_set_specific(_renderQueue, &kMpvRenderQueueKey, &kMpvRenderQueueKey, NULL);
         _eventThreadExited = dispatch_semaphore_create(0);
 
@@ -277,17 +286,21 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     mpv_set_option_string(_mpv, "audio-client-name", "Marco Movie");
     mpv_set_option_string(_mpv, "video-timing-offset", "0");
 
-    NSString *systemFontsDir = [MMMpvNativeBridge resolvedSystemSubtitleFontsDirectory];
-    if (systemFontsDir.length > 0 && systemFontsDir.UTF8String != NULL) {
-        const char *fontDirUtf8 = systemFontsDir.UTF8String;
-        mpv_set_option_string(_mpv, "sub-fonts-dir", fontDirUtf8);
-        mpv_set_option_string(_mpv, "osd-fonts-dir", fontDirUtf8);
-    }
-    mpv_set_option_string(_mpv, "sub-font", "PingFang SC");
+    // Text subtitles (SRT/ASS/SSA/VTT) are rendered natively via CoreText/UIKit using mpv's
+    // `sub-text` property (which emits regardless of `sub-visibility`). Do NOT point `sub-fonts-dir`
+    // at `/System/Library/Fonts/LanguageSupport`, which would cause libass `load_fonts_from_dir()`
+    // to read hundreds of MB of system CJK/multi-language `.ttc` files into RAM and trigger costly
+    // FreeType/CoreText CJK glyph rasterization stalls on `_renderQueue`.
+    // Keep `sub-visibility="no"` by default; MarcoMpvMetalView enables `"yes"` strictly for
+    // graphic bitmap tracks (PGS/VOBSUB/DVB) that bypass libass completely.
+    mpv_set_option_string(_mpv, "sub-fonts-dir", "");
+    mpv_set_option_string(_mpv, "osd-fonts-dir", "");
+    mpv_set_option_string(_mpv, "sub-font-provider", "none");
+    mpv_set_option_string(_mpv, "embeddedfonts", "no");
     mpv_set_option_string(_mpv, "sub-auto", "fuzzy");
     mpv_set_option_string(_mpv, "sub-ass", "yes");
     mpv_set_option_string(_mpv, "sub-ass-override", "strip");
-    mpv_set_option_string(_mpv, "sub-visibility", "yes");
+    mpv_set_option_string(_mpv, "sub-visibility", "no");
     mpv_set_option_string(_mpv, "sub-color", "#00000000");
     mpv_set_option_string(_mpv, "sub-border-color", "#00000000");
     mpv_set_option_string(_mpv, "sub-shadow-color", "#00000000");
@@ -601,6 +614,15 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (void)eventLoopMain {
     @autoreleasepool {
         @try {
+            using SteadyClock = std::chrono::steady_clock;
+            auto lastTimePosEmit = SteadyClock::time_point::min();
+            auto lastCacheDurEmit = SteadyClock::time_point::min();
+            auto lastVfFpsEmit = SteadyClock::time_point::min();
+            double lastTimePosSec = -1.0;
+            double lastVfFpsVal = -1.0;
+            std::string lastSubText;
+            bool hasLastSubText = false;
+
             while (!_destroyed.load()) {
                 mpv_handle *mpv = NULL;
                 {
@@ -620,15 +642,28 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                 @autoreleasepool {
                     switch (ev->event_id) {
                         case MPV_EVENT_START_FILE:
+                            lastTimePosEmit = SteadyClock::time_point::min();
+                            lastCacheDurEmit = SteadyClock::time_point::min();
+                            lastVfFpsEmit = SteadyClock::time_point::min();
+                            lastTimePosSec = -1.0;
+                            lastVfFpsVal = -1.0;
+                            lastSubText.clear();
+                            hasLastSubText = false;
                             [self emitEvent:@"start-file" payload:@{}];
                             break;
                         case MPV_EVENT_FILE_LOADED:
+                            lastTimePosEmit = SteadyClock::time_point::min();
+                            lastVfFpsEmit = SteadyClock::time_point::min();
                             [self emitEvent:@"file-loaded" payload:@{}];
                             break;
                         case MPV_EVENT_PLAYBACK_RESTART:
+                            lastTimePosEmit = SteadyClock::time_point::min();
                             [self emitEvent:@"playback-restart" payload:@{}];
                             break;
                         case MPV_EVENT_SEEK:
+                            lastTimePosEmit = SteadyClock::time_point::min();
+                            lastSubText.clear();
+                            hasLastSubText = false;
                             [self emitEvent:@"seek" payload:@{}];
                             break;
                         case MPV_EVENT_VIDEO_RECONFIG:
@@ -654,6 +689,63 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
                         case MPV_EVENT_PROPERTY_CHANGE: {
                             if (ev->data) {
                                 const mpv_event_property *prop = (const mpv_event_property *)ev->data;
+                                const char *rawPropName = prop->name ? prop->name : "";
+                                const uint64_t userdata = ev->reply_userdata;
+
+                                // Throttle high-frequency tick properties before ObjC allocation or main-queue dispatch.
+                                if (userdata == 1 || std::strcmp(rawPropName, "time-pos") == 0) {
+                                    if (prop->data && prop->format == MPV_FORMAT_DOUBLE) {
+                                        const double sec = *(const double *)prop->data;
+                                        const auto now = SteadyClock::now();
+                                        const bool jumped = (lastTimePosSec < 0.0) || (std::fabs(sec - lastTimePosSec) >= 0.6);
+                                        if (!jumped && lastTimePosEmit != SteadyClock::time_point::min()) {
+                                            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastTimePosEmit).count();
+                                            if (elapsedMs < 80) {
+                                                break;
+                                            }
+                                        }
+                                        lastTimePosEmit = now;
+                                        lastTimePosSec = sec;
+                                    }
+                                } else if (userdata == 10 || std::strcmp(rawPropName, "demuxer-cache-duration") == 0) {
+                                    if (prop->data && prop->format == MPV_FORMAT_DOUBLE) {
+                                        const auto now = SteadyClock::now();
+                                        if (lastCacheDurEmit != SteadyClock::time_point::min()) {
+                                            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastCacheDurEmit).count();
+                                            if (elapsedMs < 250) {
+                                                break;
+                                            }
+                                        }
+                                        lastCacheDurEmit = now;
+                                    }
+                                } else if (userdata == 21 || std::strcmp(rawPropName, "estimated-vf-fps") == 0) {
+                                    if (prop->data && prop->format == MPV_FORMAT_DOUBLE) {
+                                        const double fps = *(const double *)prop->data;
+                                        const auto now = SteadyClock::now();
+                                        if (lastVfFpsEmit != SteadyClock::time_point::min()) {
+                                            const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - lastVfFpsEmit).count();
+                                            if (elapsedMs < 1000 && std::fabs(fps - lastVfFpsVal) < 0.75) {
+                                                break;
+                                            }
+                                        }
+                                        lastVfFpsEmit = now;
+                                        lastVfFpsVal = fps;
+                                    }
+                                } else if (userdata == 32 || std::strcmp(rawPropName, "sub-text") == 0) {
+                                    const char *rawSub = NULL;
+                                    if (prop->data && (prop->format == MPV_FORMAT_STRING || prop->format == MPV_FORMAT_OSD_STRING)) {
+                                        rawSub = *(const char * const *)prop->data;
+                                    }
+                                    std::string nextSub = rawSub ? std::string(rawSub) : std::string();
+                                    if (hasLastSubText && nextSub == lastSubText) {
+                                        break;
+                                    }
+                                    lastSubText = std::move(nextSub);
+                                    hasLastSubText = true;
+                                } else if (userdata == 3 || std::strcmp(rawPropName, "pause") == 0) {
+                                    lastTimePosEmit = SteadyClock::time_point::min();
+                                }
+
                                 NSString *propName = prop->name ? [NSString stringWithUTF8String:prop->name] : @"";
                                 NSMutableDictionary<NSString *, id> *payload = [NSMutableDictionary dictionary];
                                 payload[@"name"] = propName;

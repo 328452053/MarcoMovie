@@ -48,8 +48,8 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
             let info = Bundle.main.infoDictionary
             let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedVer = (ver?.isEmpty == false) ? ver! : "0.8.11"
-            let resolvedBuild = (build?.isEmpty == false) ? build! : "118"
+            let resolvedVer = (ver?.isEmpty == false) ? ver! : "0.8.12"
+            let resolvedBuild = (build?.isEmpty == false) ? build! : "119"
             return "版本 \(resolvedVer) (\(resolvedBuild))、更新与数据迁移"
         }
     }
@@ -800,6 +800,7 @@ public final class SettingsSplitViewController: UIViewController,
         detailNavController.view.translatesAutoresizingMaskIntoConstraints = false
         detailNavController.navigationBar.prefersLargeTitles = false
         detailNavController.navigationBar.tintColor = MarcoColors.accentTint
+        MarcoInteractivePopCoordinator.install(on: detailNavController)
         detailContainerView.addSubview(detailNavController.view)
         NSLayoutConstraint.activate([
             detailNavController.view.topAnchor.constraint(equalTo: detailContainerView.topAnchor),
@@ -1224,7 +1225,7 @@ public final class SettingsSplitViewController: UIViewController,
         case .about:
             let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (ver?.isEmpty == false) ? ver! : "0.8.11"
+            return (ver?.isEmpty == false) ? ver! : "0.8.12"
         }
     }
 

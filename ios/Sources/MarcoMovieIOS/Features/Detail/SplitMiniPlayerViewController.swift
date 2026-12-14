@@ -888,9 +888,11 @@ public final class SplitMiniPlayerViewController: UIViewController,
             if nav.topViewController === self && !nav.isNavigationBarHidden {
                 nav.setNavigationBarHidden(true, animated: false)
             }
-            if let popGesture = nav.interactivePopGestureRecognizer {
-                if popGesture.delegate == nil {
-                    previousPopGestureDelegate = nil
+            if MarcoInteractivePopCoordinator.hasInstalledDelegate(on: nav) {
+                MarcoInteractivePopCoordinator.ensureActive(on: nav)
+            } else if let popGesture = nav.interactivePopGestureRecognizer {
+                if popGesture.delegate !== self {
+                    previousPopGestureDelegate = popGesture.delegate
                     popGesture.delegate = self
                 }
                 popGesture.isEnabled = nav.viewControllers.count > 1
@@ -1027,11 +1029,38 @@ public final class SplitMiniPlayerViewController: UIViewController,
     public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === navigationController?.interactivePopGestureRecognizer {
             return (navigationController?.viewControllers.count ?? 0) > 1
+                && navigationController?.transitionCoordinator == nil
         }
         return true
     }
 
+    public func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        guard let nav = navigationController,
+              gestureRecognizer === nav.interactivePopGestureRecognizer,
+              nav.viewControllers.count > 1
+        else { return false }
+        let edgeX: CGFloat? = {
+            if gestureRecognizer.numberOfTouches > 0 {
+                return gestureRecognizer.location(in: nav.view).x
+            }
+            if otherGestureRecognizer.numberOfTouches > 0 {
+                return otherGestureRecognizer.location(in: nav.view).x
+            }
+            return nil
+        }()
+        if let x = edgeX {
+            return x <= 44.0
+        }
+        return otherGestureRecognizer is UIPanGestureRecognizer
+    }
+
     public func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === navigationController?.interactivePopGestureRecognizer {
+            return (navigationController?.viewControllers.count ?? 0) > 1
+        }
         if let touchedView = touch.view {
             if touchedView is UIControl
                 || touchedView.isDescendant(of: floatingBackGlass)
