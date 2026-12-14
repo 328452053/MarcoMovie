@@ -60,6 +60,7 @@ private struct UpdateMockSegmentResponse: Sendable {
 
 private final class UpdateResumeMockURLProtocol: URLProtocol, @unchecked Sendable {
     private static let handlerBox = UpdateTestLockedBox<(@Sendable (URLRequest) -> UpdateMockSegmentResponse)?>(nil)
+    private let stoppedBox = UpdateTestLockedBox<Bool>(false)
 
     static func setHandler(_ handler: (@Sendable (URLRequest) -> UpdateMockSegmentResponse)?) {
         handlerBox.value = handler
@@ -85,17 +86,33 @@ private final class UpdateResumeMockURLProtocol: URLProtocol, @unchecked Sendabl
             headerFields: spec.headers
         )!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-        if !spec.body.isEmpty {
-            client?.urlProtocol(self, didLoad: spec.body)
-        }
+
         if let afterErr = spec.failAfterBody {
-            client?.urlProtocol(self, didFailWithError: afterErr)
+            // Deliver body chunk and subsequent stream drop asynchronously so URLSessionDataDelegate
+            // processes `didReceive(response:)` + `completionHandler(.allow)` and flushes `didReceive(data:)`
+            // to disk before CFNetwork aborts the stream with the simulated error.
+            let body = spec.body
+            DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                guard let self = self, !self.stoppedBox.value else { return }
+                if !body.isEmpty {
+                    self.client?.urlProtocol(self, didLoad: body)
+                }
+                DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    guard let self = self, !self.stoppedBox.value else { return }
+                    self.client?.urlProtocol(self, didFailWithError: afterErr)
+                }
+            }
         } else {
+            if !spec.body.isEmpty {
+                client?.urlProtocol(self, didLoad: spec.body)
+            }
             client?.urlProtocolDidFinishLoading(self)
         }
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stoppedBox.value = true
+    }
 }
 
 final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {

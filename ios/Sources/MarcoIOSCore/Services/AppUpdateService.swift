@@ -890,11 +890,13 @@ public final class AppUpdateService: @unchecked Sendable {
             var progressSnapshot: (Int64, Int64)?
             do {
                 let fm = FileManager.default
-                if code == 206 && existingBytes > 0 && fm.fileExists(atPath: partUrl.path) {
-                    guard let rangeInfo = AppUpdateService.parseContentRangeHeader(
-                        http.value(forHTTPHeaderField: "Content-Range")
-                    ),
-                        rangeInfo.start == existingBytes
+                if code == 206 {
+                    guard existingBytes > 0,
+                          fm.fileExists(atPath: partUrl.path),
+                          let rangeInfo = AppUpdateService.parseContentRangeHeader(
+                              http.value(forHTTPHeaderField: "Content-Range")
+                          ),
+                          rangeInfo.start == existingBytes
                     else {
                         lock.lock()
                         needsRestartFromZero = true
