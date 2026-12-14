@@ -1,3 +1,10 @@
+## 2026-12-14 iOS / iPadOS 0.8.12
+
+- 优化播放中拉起 HUD 掉帧卡顿：消除底栏玻璃容器内嵌的 12+ 个嵌套 `UIGlassEffect` 按钮叠层，移出 `isHudVisible`/`isScreenLocked` 引发的约 40 个约束重建，关闭全屏组透明度离屏缓冲并在淡出后隐藏玻璃采样层，升级 libmpv 三缓冲渲染环与 Metal 最新帧合并及 C++ 高频事件限频。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.12.md)
+- 修复开启中文字幕卡顿问题：默认关闭 libass 系统字体目录全盘扫描与文本字幕隐形光栅化（`sub-font-provider=none`、`embeddedfonts=no`、`sub-visibility=no`），仅对 PGS/DVD/DVB/VOBSUB 图形位图字幕启用 `sub-visibility=yes`；优化 UIKit 字幕热路径移除每 80ms 触发的根视图 `layoutIfNeeded()` 并增加正则快路径与 cue 级去重缓存。
+- 新增二级分类支持（#279）：增强 JSON/XML 分类树与多格式筛选组解析，首页大分类下方新增内联二级分类/子筛选条，筛选弹窗新增「二级分类」维度。
+- 修复 iOS 手机端左滑返回手势失效问题（#70）：将左缘返回手势优先区扩至 44pt 并修复触摸未绑定时的 `UIScrollView` 抢手势冲突，修复隐藏导航栏详情页/半屏页被系统默认代理拦截及左缘控件吞触摸的问题。
+
 ## 2026-12-12 macOS 0.7.4
 
 - 修复 MDK 播放关闭/错误页退出向底层传入空指针导致的 `SIGSEGV` 闪退（#201/#223/#265/#285），改为异步有序销毁并保活 Metal 渲染上下文。[macOS 更新说明](docs/releases/macos-v0.7.4.md)
