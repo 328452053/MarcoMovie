@@ -30,6 +30,7 @@ import 'series_scraper.dart';
 import 'spider_plugin_registry.dart';
 import 'storage_file_store.dart';
 import 'webdav_bind_crypto.dart';
+import 'artwork/hero_artwork_coordinator.dart';
 import 'windows_window_bounds.dart';
 
 export 'storage_file_store.dart';
@@ -302,6 +303,13 @@ class StorageService {
   static const String keyWindowsCloseAction = 'windows_close_action';
   static const String keyWindowsSearchLayout = 'windows_search_layout';
   static const String keyWindowsWindowBounds = WindowsWindowBounds.prefKey;
+  static const String keyWindowsNavExpanded = 'windows_nav_expanded_v2';
+  static const String keyWindowsEpisodeViewMode = 'windows_episode_view_mode_v1';
+  static const String keyWindowsCatalogViewMode = 'windows_catalog_view_mode_v1';
+  static const String keyTmdbEnabled = 'tmdb_artwork_enabled_v1';
+  static const String keyTmdbApiKey = 'tmdb_artwork_api_key_v1';
+  static const String keyTmdbApiBaseUrl = 'tmdb_artwork_api_base_url_v1';
+  static const String keyTmdbImageBaseUrl = 'tmdb_artwork_image_base_url_v1';
   static const String keySpiderGatewayEnabled = 'spider_gateway_enabled';
   static const String keySpiderGatewayUrl = 'spider_gateway_url';
   static const String keySpiderGatewayDeviceName = 'spider_gateway_device_name';
@@ -1164,6 +1172,75 @@ class StorageService {
   }
   WindowsWindowBounds? get windowsWindowBounds =>
       WindowsWindowBounds.tryParseJson(_prefs.getString(keyWindowsWindowBounds));
+  bool get windowsNavExpanded => _prefs.getBool(keyWindowsNavExpanded) ?? false;
+  Future<void> setWindowsNavExpanded(bool expanded) =>
+      _prefs.setBool(keyWindowsNavExpanded, expanded);
+
+  /// Windows Detail page episode list layout: `'grid'` (dense numbered chips),
+  /// `'cards'` (16:9 episode still gallery cards), or `'list'` (rich horizontal
+  /// rows with episode still + title + synopsis).
+  String get windowsEpisodeViewMode {
+    final saved = (_prefs.getString(keyWindowsEpisodeViewMode) ?? 'grid')
+        .trim()
+        .toLowerCase();
+    return switch (saved) {
+      'cards' || 'list' => saved,
+      _ => 'grid',
+    };
+  }
+
+  Future<void> setWindowsEpisodeViewMode(String mode) {
+    final normalized = switch (mode.trim().toLowerCase()) {
+      'cards' => 'cards',
+      'list' => 'list',
+      _ => 'grid',
+    };
+    return _prefs.setString(keyWindowsEpisodeViewMode, normalized);
+  }
+
+  /// Windows Home & Discover catalog layout: `'poster'` (2:3 vertical posters),
+  /// `'landscape'` (16:9 widescreen still gallery), or `'list'` (editorial rows).
+  String get windowsCatalogViewMode {
+    final saved = (_prefs.getString(keyWindowsCatalogViewMode) ?? 'poster')
+        .trim()
+        .toLowerCase();
+    return switch (saved) {
+      'landscape' || 'list' => saved,
+      _ => 'poster',
+    };
+  }
+
+  Future<void> setWindowsCatalogViewMode(String mode) {
+    final normalized = switch (mode.trim().toLowerCase()) {
+      'landscape' => 'landscape',
+      'list' => 'list',
+      _ => 'poster',
+    };
+    return _prefs.setString(keyWindowsCatalogViewMode, normalized);
+  }
+
+  TmdbUserConfig get tmdbConfig => TmdbUserConfig(
+        enabled: _prefs.getBool(keyTmdbEnabled) ?? true,
+        apiKey: (_prefs.getString(keyTmdbApiKey) ?? '').trim(),
+        apiBaseUrl: TmdbUserConfig.normalizeBaseUrl(
+          _prefs.getString(keyTmdbApiBaseUrl) ?? '',
+          fallback: TmdbUserConfig.defaultApiBaseUrl,
+        ),
+        imageBaseUrl: TmdbUserConfig.normalizeBaseUrl(
+          _prefs.getString(keyTmdbImageBaseUrl) ?? '',
+          fallback: TmdbUserConfig.defaultImageBaseUrl,
+        ),
+      );
+
+  Future<void> setTmdbConfig(TmdbUserConfig config) async {
+    await Future.wait(<Future<bool>>[
+      _prefs.setBool(keyTmdbEnabled, config.enabled),
+      _prefs.setString(keyTmdbApiKey, config.trimmedApiKey),
+      _prefs.setString(keyTmdbApiBaseUrl, config.normalizedApiBaseUrl),
+      _prefs.setString(keyTmdbImageBaseUrl, config.normalizedImageBaseUrl),
+    ]);
+    HeroArtworkCoordinator.instance.updateTmdbConfig(config);
+  }
   bool get hlsAdStripEnabled =>
       _prefs.getBool(keyHlsAdStripEnabled) ??
       _prefs.getBool(keyHlsAdRemovalEnabled) ??
@@ -5832,14 +5909,84 @@ class StorageService {
     await _writeSyncTombstones(tombs);
   }
 
+  static const String _jianguoyunDefaultSandbox = '我的坚果云';
+  static const String _propfindCollectionsXml =
+      '<?xml version="1.0" encoding="utf-8"?>'
+      '<d:propfind xmlns:d="DAV:">'
+      '<d:prop><d:resourcetype/></d:prop>'
+      '</d:propfind>';
+  static final RegExp _davResponsePattern = RegExp(
+    r'<(?:\w+:)?response\b[^>]*>([\s\S]*?)</(?:\w+:)?response>',
+    caseSensitive: false,
+  );
+  static final RegExp _davHrefPattern = RegExp(
+    r'<(?:\w+:)?href\b[^>]*>([\s\S]*?)</(?:\w+:)?href>',
+    caseSensitive: false,
+  );
+  static final RegExp _davCollectionPattern = RegExp(
+    r'<(?:\w+:)?collection\b[^>]*/?>',
+    caseSensitive: false,
+  );
+  static final RegExp _davResourceTypePattern = RegExp(
+    r'<(?:\w+:)?resourcetype\b',
+    caseSensitive: false,
+  );
+
+  @visibleForTesting
+  static String? testJianguoyunHostOverride;
+
+  static String _sanitizeWebdavUrl(String raw) {
+    return raw
+        .replaceAll('\r', '')
+        .replaceAll('\n', '')
+        .replaceAll('\t', '')
+        .replaceAll('\u200B', '')
+        .replaceAll('\uFEFF', '')
+        .trim();
+  }
+
+  static String _sanitizeWebdavCredential(
+    String raw, {
+    required bool trimSpaces,
+  }) {
+    final cleaned = raw
+        .replaceAll('\r', '')
+        .replaceAll('\n', '')
+        .replaceAll('\t', '')
+        .replaceAll('\u200B', '')
+        .replaceAll('\uFEFF', '');
+    return trimSpaces ? cleaned.trim() : cleaned;
+  }
+
+  static bool isJianguoyunHost(String host) {
+    final h = host.trim().toLowerCase();
+    if (h.isEmpty) return false;
+    final override = testJianguoyunHostOverride?.trim().toLowerCase();
+    if (override != null && override.isNotEmpty && h == override) {
+      return true;
+    }
+    return h == 'jianguoyun.com' || h.endsWith('.jianguoyun.com');
+  }
+
   static String resolveWebdavFileUrl(String rawUrl) {
-    var trimmed = rawUrl.trim();
+    var trimmed = _sanitizeWebdavUrl(rawUrl);
     if (trimmed.isEmpty) {
       throw const FormatException('请填写 WebDAV 服务器地址');
     }
     final lower = trimmed.toLowerCase();
     if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       trimmed = 'https://$trimmed';
+    }
+    final schemeEnd = trimmed.indexOf('://');
+    if (schemeEnd > 0) {
+      final pathStart = trimmed.indexOf('/', schemeEnd + 3);
+      if (pathStart >= 0) {
+        final head = trimmed.substring(0, pathStart);
+        final tail = trimmed
+            .substring(pathStart)
+            .replaceAll(RegExp(r'/{2,}'), '/');
+        trimmed = '$head$tail';
+      }
     }
     trimmed = trimmed.replaceAll(' ', '%20');
     final uri = Uri.tryParse(trimmed);
@@ -5850,18 +5997,17 @@ class StorageService {
       throw const FormatException('仅支持 HTTP 或 HTTPS WebDAV 地址');
     }
     final path = uri.path;
-    if (path.toLowerCase().endsWith('.json')) {
+    final lowerPath = path.toLowerCase();
+    if (lowerPath.endsWith('.json')) {
       return trimmed;
     }
-    final host = uri.host.toLowerCase();
-    final isJianguoyun =
-        host == 'jianguoyun.com' || host.endsWith('.jianguoyun.com');
+    final isJianguoyun = isJianguoyunHost(uri.host);
     if (isJianguoyun && (path.isEmpty || path == '/')) {
       return trimmed.endsWith('/')
           ? '${trimmed}dav/MarcoMovie/$defaultSyncFileName'
           : '$trimmed/dav/MarcoMovie/$defaultSyncFileName';
     }
-    if (isJianguoyun && (path == '/dav' || path == '/dav/')) {
+    if (isJianguoyun && (lowerPath == '/dav' || lowerPath == '/dav/')) {
       return trimmed.endsWith('/')
           ? '${trimmed}MarcoMovie/$defaultSyncFileName'
           : '$trimmed/MarcoMovie/$defaultSyncFileName';
@@ -5878,17 +6024,21 @@ class StorageService {
   static String resolveWebdavDanmuFileUrl(String rawUrl) {
     final mainUrl = resolveWebdavFileUrl(rawUrl);
     final uri = Uri.parse(mainUrl);
-    final path = uri.path;
-    final lowerPath = path.toLowerCase();
-    final String nextPath;
-    if (lowerPath.endsWith('.danmu.json')) {
-      nextPath = path;
-    } else if (lowerPath.endsWith('.json')) {
-      nextPath = '${path.substring(0, path.length - 5)}.danmu.json';
-    } else {
-      nextPath = '$path.danmu.json';
+    final segs = List<String>.of(uri.pathSegments);
+    if (segs.isNotEmpty) {
+      final last = segs.last;
+      final lowerLast = last.toLowerCase();
+      if (lowerLast.endsWith('.danmu.json')) {
+        // Keep exact path.
+      } else if (lowerLast.endsWith('.json')) {
+        segs[segs.length - 1] =
+            '${last.substring(0, last.length - 5)}.danmu.json';
+      } else {
+        segs[segs.length - 1] = '$last.danmu.json';
+      }
+      return uri.replace(pathSegments: segs).toString();
     }
-    return uri.replace(path: nextPath).toString();
+    return uri.replace(path: '/$defaultSyncFileName.danmu.json').toString();
   }
 
   static String resolveLanSyncEndpoint(String rawUrl) {
@@ -6729,8 +6879,10 @@ class StorageService {
 
   static bool _isIfNoneMatchRejectedStatus(int code) {
     return code == 400 ||
+        code == 403 ||
         code == 405 ||
         code == 406 ||
+        code == 409 ||
         code == 417 ||
         code == 428 ||
         code == 500 ||
@@ -6745,10 +6897,7 @@ class StorageService {
     final parentSegs = allSegs.sublist(0, allSegs.length - 1);
     final baseSegs = _extractBaseDirSegments(rawBaseUrl);
 
-    final host = fileUri.host.toLowerCase();
-    final isJianguoyun =
-        host == 'jianguoyun.com' || host.endsWith('.jianguoyun.com');
-    if (isJianguoyun && parentSegs.first.toLowerCase() == 'dav') {
+    if (isJianguoyunHost(fileUri.host) && parentSegs.first.toLowerCase() == 'dav') {
       var skip = 1;
       if (baseSegs.isNotEmpty &&
           baseSegs.length < parentSegs.length &&
@@ -6790,11 +6939,22 @@ class StorageService {
   }
 
   static List<String> _extractBaseDirSegments(String rawBaseUrl) {
-    var trimmed = rawBaseUrl.trim();
+    var trimmed = _sanitizeWebdavUrl(rawBaseUrl);
     if (trimmed.isEmpty) return const [];
     final lower = trimmed.toLowerCase();
     if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
       trimmed = 'https://$trimmed';
+    }
+    final schemeEnd = trimmed.indexOf('://');
+    if (schemeEnd > 0) {
+      final pathStart = trimmed.indexOf('/', schemeEnd + 3);
+      if (pathStart >= 0) {
+        final head = trimmed.substring(0, pathStart);
+        final tail = trimmed
+            .substring(pathStart)
+            .replaceAll(RegExp(r'/{2,}'), '/');
+        trimmed = '$head$tail';
+      }
     }
     trimmed = trimmed.replaceAll(' ', '%20');
     final u = Uri.tryParse(trimmed);
@@ -6813,24 +6973,147 @@ class StorageService {
     return true;
   }
 
+  static int _defaultPortForScheme(String scheme) {
+    switch (scheme.toLowerCase()) {
+      case 'https':
+        return 443;
+      case 'http':
+        return 80;
+      default:
+        return -1;
+    }
+  }
+
+  static bool _shouldForwardWebdavAuthOnRedirect(Uri from, Uri to) {
+    if (from.host.isEmpty ||
+        to.host.isEmpty ||
+        from.host.toLowerCase() != to.host.toLowerCase()) {
+      return false;
+    }
+    final fromScheme = from.scheme.toLowerCase();
+    final toScheme = to.scheme.toLowerCase();
+    final fromPort =
+        from.hasPort ? from.port : _defaultPortForScheme(fromScheme);
+    final toPort = to.hasPort ? to.port : _defaultPortForScheme(toScheme);
+    if (fromScheme == toScheme && fromPort == toPort) {
+      return true;
+    }
+    return fromScheme == 'http' &&
+        toScheme == 'https' &&
+        fromPort == 80 &&
+        toPort == 443;
+  }
+
   Map<String, String> _webdavHeaders({
     bool jsonContent = false,
+    String? contentType,
+    String accept = 'application/json',
     String? ifMatch,
     String? ifNoneMatch,
+    Map<String, String>? extra,
+    bool includeAuth = true,
   }) {
+    final resolvedContentType =
+        contentType ?? (jsonContent ? 'application/json; charset=utf-8' : null);
     final headers = <String, String>{
-      'Accept': 'application/json',
+      'User-Agent': 'MarcoMovie-Sync/2.0',
+      'Accept': accept,
       'Cache-Control': 'no-store',
-      if (jsonContent) 'Content-Type': 'application/json; charset=utf-8',
+      if (resolvedContentType != null && resolvedContentType.isNotEmpty)
+        'Content-Type': resolvedContentType,
       if (ifMatch != null && ifMatch.isNotEmpty) 'If-Match': ifMatch,
       if (ifNoneMatch != null && ifNoneMatch.isNotEmpty)
         'If-None-Match': ifNoneMatch,
+      if (extra != null) ...extra,
     };
-    if (webdavUser.isNotEmpty || webdavPass.isNotEmpty) {
-      final token = base64Encode(utf8.encode('$webdavUser:$webdavPass'));
-      headers['Authorization'] = 'Basic $token';
+    if (includeAuth) {
+      final user = _sanitizeWebdavCredential(webdavUser, trimSpaces: true);
+      final pass = _sanitizeWebdavCredential(webdavPass, trimSpaces: false);
+      if (user.isNotEmpty || pass.isNotEmpty) {
+        final token = base64Encode(utf8.encode('$user:$pass'));
+        headers['Authorization'] = 'Basic $token';
+      }
     }
     return headers;
+  }
+
+  Future<http.Response> _sendWebdavRequest(
+    http.Client client,
+    String method,
+    Uri targetUri, {
+    bool jsonContent = false,
+    String? contentType,
+    String accept = 'application/json',
+    String? ifMatch,
+    String? ifNoneMatch,
+    Map<String, String>? extraHeaders,
+    List<int>? bodyBytes,
+    Duration timeout = const Duration(seconds: 15),
+    bool drainOnly = false,
+  }) async {
+    var curUri = targetUri;
+    var curMethod = method;
+    var curBody = bodyBytes;
+    var includeAuth = true;
+
+    for (var hop = 0; hop <= 5; hop++) {
+      final req = http.Request(curMethod, curUri)
+        ..followRedirects = false
+        ..headers.addAll(
+          _webdavHeaders(
+            jsonContent: jsonContent && curBody != null,
+            contentType: curBody != null ? contentType : null,
+            accept: accept,
+            ifMatch: curMethod == 'PUT' ? ifMatch : null,
+            ifNoneMatch: curMethod == 'PUT' ? ifNoneMatch : null,
+            extra: extraHeaders,
+            includeAuth: includeAuth,
+          ),
+        );
+      if (curBody != null) {
+        req.bodyBytes = curBody;
+      }
+      final streamed = await client.send(req).timeout(timeout);
+      final status = streamed.statusCode;
+      if (status == 301 ||
+          status == 302 ||
+          status == 303 ||
+          status == 307 ||
+          status == 308) {
+        final location = streamed.headers['location']?.trim();
+        await streamed.stream.drain<void>();
+        if (location == null || location.isEmpty || hop == 5) {
+          return http.Response('', status, headers: streamed.headers);
+        }
+        final resolved = curUri.resolve(location.replaceAll(' ', '%20'));
+        if (!_shouldForwardWebdavAuthOnRedirect(curUri, resolved)) {
+          includeAuth = false;
+        }
+        if (status == 303 && curMethod.toUpperCase() != 'GET') {
+          curMethod = 'GET';
+          curBody = null;
+        }
+        curUri = resolved;
+        continue;
+      }
+      if (drainOnly) {
+        await streamed.stream.drain<void>();
+        return http.Response('', status, headers: streamed.headers);
+      }
+      return http.Response.fromStream(streamed);
+    }
+    throw const FormatException('WebDAV 重定向次数过多');
+  }
+
+  static String _formatWebdavAuthError(
+    int code,
+    Uri uri, {
+    String prefix = 'WebDAV 认证失败',
+  }) {
+    if (isJianguoyunHost(uri.host)) {
+      return '$prefix (HTTP $code)：坚果云请使用「账户信息 → 安全选项 → 第三方应用管理」生成的应用专用密码，勿填登录密码';
+    }
+    return '$prefix (HTTP $code)，请检查账号与应用密码';
   }
 
   static String _formatWebdavWriteError(int code) {
@@ -6838,7 +7121,7 @@ class StorageService {
       return 'WebDAV 写入冲突 (HTTP 412)：文件已被其他设备修改，重试后仍冲突';
     }
     if (code == 404 || code == 409) {
-      return 'WebDAV 写入失败 (HTTP $code)：目标文件夹不存在或不可写。坚果云请在地址后加一个文件夹名，例如 https://dav.jianguoyun.com/dav/MarcoMovie/';
+      return 'WebDAV 写入失败 (HTTP $code)：目标文件夹不存在或不可写。坚果云请在地址后加一个文件夹名，例如 https://dav.jianguoyun.com/dav/MarcoMovie/ 或 https://dav.jianguoyun.com/dav/我的坚果云/MarcoMovie/';
     }
     if (code == 405) {
       return 'WebDAV 写入失败 (HTTP 405)：服务器不允许写入';
@@ -6852,30 +7135,183 @@ class StorageService {
     return 'WebDAV 写入失败 (HTTP $code)';
   }
 
-  Future<void> _ensureWebdavCollections(
+  static String _safeUriDecode(String raw) {
+    try {
+      return Uri.decodeComponent(raw);
+    } on Object {
+      return raw;
+    }
+  }
+
+  static List<String> _parseJianguoyunRootSandboxes(String xmlBody) {
+    if (xmlBody.isEmpty) return const <String>[];
+    final found = <String>[];
+    void addHref(String rawHref, {required bool requireCollectionHint}) {
+      final unescaped = rawHref
+          .trim()
+          .replaceAll('&amp;', '&')
+          .replaceAll('&lt;', '<')
+          .replaceAll('&gt;', '>');
+      if (unescaped.isEmpty) return;
+      String pathPart = unescaped;
+      if (unescaped.contains('://')) {
+        final parsed = Uri.tryParse(unescaped.replaceAll(' ', '%20'));
+        if (parsed != null) {
+          pathPart = parsed.path;
+        }
+      }
+      final parts = pathPart
+          .split('/')
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false);
+      if (parts.length == 2 && parts[0].toLowerCase() == 'dav') {
+        final decoded = _safeUriDecode(parts[1]);
+        if (decoded.isEmpty) return;
+        if (requireCollectionHint &&
+            !unescaped.endsWith('/') &&
+            decoded.toLowerCase().endsWith('.json')) {
+          return;
+        }
+        if (!found.contains(decoded)) {
+          found.add(decoded);
+        }
+      }
+    }
+
+    final responseMatches = _davResponsePattern.allMatches(xmlBody).toList();
+    if (responseMatches.isNotEmpty) {
+      for (final m in responseMatches) {
+        final block = m.group(1) ?? '';
+        final href = _davHrefPattern.firstMatch(block)?.group(1);
+        if (href == null) continue;
+        final hasResourceType = _davResourceTypePattern.hasMatch(block);
+        if (hasResourceType && !_davCollectionPattern.hasMatch(block)) {
+          continue;
+        }
+        addHref(href, requireCollectionHint: !hasResourceType);
+      }
+      if (found.isNotEmpty) return found;
+    }
+
+    for (final m in _davHrefPattern.allMatches(xmlBody)) {
+      final href = m.group(1);
+      if (href != null) {
+        addHref(href, requireCollectionHint: true);
+      }
+    }
+    return found;
+  }
+
+  /// Discovers user-writable root sandbox folders under `/dav/` on Jianguoyun
+  /// (e.g. `/dav/我的坚果云/`) via `PROPFIND Depth: 1` when direct `/dav/<Top>/`
+  /// cannot be found or created, rewriting `/dav/<Rest>` to
+  /// `/dav/<Sandbox>/<Rest>` so Windows/HarmonyOS matches Android Mobile and
+  /// avoids Jianguoyun's top-level MKCOL HTTP 403/409 restriction.
+  Future<({Uri fileUri, String baseUrl})?> _discoverJianguoyunWritableFileUrl(
+    http.Client client,
+    Uri fileUri, {
+    void Function()? ensureEnabled,
+  }) async {
+    if (!isJianguoyunHost(fileUri.host)) return null;
+    final segs =
+        fileUri.pathSegments.where((s) => s.isNotEmpty).toList(growable: false);
+    if (segs.isEmpty) return null;
+
+    final hasDavPrefix = segs.first.toLowerCase() == 'dav';
+    if (hasDavPrefix && segs.length < 2) return null;
+
+    final davRootUri = fileUri.replace(pathSegments: const <String>['dav', '']);
+    ensureEnabled?.call();
+    http.Response propResp;
+    try {
+      propResp = await _sendWebdavRequest(
+        client,
+        'PROPFIND',
+        davRootUri,
+        contentType: 'application/xml; charset=utf-8',
+        accept: 'application/xml, text/xml',
+        extraHeaders: const <String, String>{'Depth': '1'},
+        bodyBytes: utf8.encode(_propfindCollectionsXml),
+        timeout: const Duration(seconds: 10),
+      );
+    } on FormatException {
+      rethrow;
+    } on Object catch (e) {
+      debugPrint('StorageService: Jianguoyun PROPFIND discovery skipped: $e');
+      return null;
+    }
+    ensureEnabled?.call();
+    if (propResp.statusCode == 401 || propResp.statusCode == 403) {
+      throw FormatException(
+        _formatWebdavAuthError(propResp.statusCode, fileUri),
+      );
+    }
+    if (propResp.statusCode < 200 ||
+        propResp.statusCode >= 300 ||
+        propResp.bodyBytes.isEmpty) {
+      return null;
+    }
+
+    final xmlBody = utf8.decode(propResp.bodyBytes, allowMalformed: true);
+    final sandboxes = _parseJianguoyunRootSandboxes(xmlBody);
+    if (sandboxes.isEmpty) return null;
+
+    final topSeg = hasDavPrefix ? segs[1] : segs[0];
+    if (hasDavPrefix) {
+      for (final existing in sandboxes) {
+        if (existing.toLowerCase() == topSeg.toLowerCase()) {
+          // User already pointed into a valid top-level sandbox; keep exact path.
+          return null;
+        }
+      }
+    }
+
+    var chosen = sandboxes.first;
+    for (final s in sandboxes) {
+      if (s == _jianguoyunDefaultSandbox) {
+        chosen = s;
+        break;
+      }
+    }
+
+    final remainder = hasDavPrefix ? segs.sublist(1) : segs;
+    final relocatedUri = fileUri.replace(
+      pathSegments: <String>['dav', chosen, ...remainder],
+    );
+    final sandboxBaseUrl = fileUri
+        .replace(pathSegments: <String>['dav', chosen, ''])
+        .toString();
+    return (fileUri: relocatedUri, baseUrl: sandboxBaseUrl);
+  }
+
+  Future<int> _ensureWebdavCollections(
     http.Client client,
     String rawBaseUrl,
     Uri fileUri, {
     void Function()? ensureEnabled,
   }) async {
+    var lastStatus = 0;
     final segments =
         fileUri.pathSegments.where((s) => s.isNotEmpty).toList(growable: false);
-    if (segments.length <= 1) return;
+    if (segments.length <= 1) return 0;
     final skipSegments = baseCollectionDepth(rawBaseUrl, fileUri);
     for (var i = skipSegments; i < segments.length - 1; i++) {
       ensureEnabled?.call();
       final collUri = fileUri.replace(
         pathSegments: <String>[...segments.sublist(0, i + 1), ''],
       );
-      final req = http.Request('MKCOL', collUri)
-        ..headers.addAll(_webdavHeaders());
       try {
-        final streamed =
-            await client.send(req).timeout(const Duration(seconds: 10));
-        final status = streamed.statusCode;
-        await streamed.stream.drain<void>();
+        final resp = await _sendWebdavRequest(
+          client,
+          'MKCOL',
+          collUri,
+          accept: '*/*',
+          timeout: const Duration(seconds: 10),
+          drainOnly: true,
+        );
+        lastStatus = resp.statusCode;
         ensureEnabled?.call();
-        if (status == 401) {
+        if (lastStatus == 401) {
           break;
         }
       } on FormatException {
@@ -6884,6 +7320,7 @@ class StorageService {
         debugPrint('StorageService: MKCOL failed for $collUri: $e');
       }
     }
+    return lastStatus;
   }
 
   String _formatSyncSuccessSummary(
@@ -6910,29 +7347,33 @@ class StorageService {
     return '$prefix $hh:$mm（历史 $historyCount · 收藏 $favoriteCount$subSegment$danmuSegment）';
   }
 
-  Future<http.Response> _putWebdavWithMkcolRetry(
+  Future<({http.Response response, bool ensuredParent})>
+  _putWebdavWithMkcolRetry(
     http.Client httpClient,
     String rawBaseUrl,
     Uri uri,
     List<int> encodedPayload, {
     String? ifMatch,
     String? ifNoneMatch,
+    bool parentAlreadyEnsured = false,
     void Function()? ensureEnabled,
   }) async {
     ensureEnabled?.call();
-    var putResp = await httpClient
-        .put(
-          uri,
-          headers: _webdavHeaders(
-            jsonContent: true,
-            ifMatch: ifMatch,
-            ifNoneMatch: ifNoneMatch,
-          ),
-          body: encodedPayload,
-        )
-        .timeout(const Duration(seconds: 15));
-    if (putResp.statusCode == 404 || putResp.statusCode == 409) {
+    var ensured = parentAlreadyEnsured;
+    var putResp = await _sendWebdavRequest(
+      httpClient,
+      'PUT',
+      uri,
+      jsonContent: true,
+      accept: '*/*',
+      ifMatch: ifMatch,
+      ifNoneMatch: ifNoneMatch,
+      bodyBytes: encodedPayload,
+      timeout: const Duration(seconds: 15),
+    );
+    if ((putResp.statusCode == 404 || putResp.statusCode == 409) && !ensured) {
       ensureEnabled?.call();
+      ensured = true;
       await _ensureWebdavCollections(
         httpClient,
         rawBaseUrl,
@@ -6940,19 +7381,19 @@ class StorageService {
         ensureEnabled: ensureEnabled,
       );
       ensureEnabled?.call();
-      putResp = await httpClient
-          .put(
-            uri,
-            headers: _webdavHeaders(
-              jsonContent: true,
-              ifMatch: ifMatch,
-              ifNoneMatch: ifNoneMatch,
-            ),
-            body: encodedPayload,
-          )
-          .timeout(const Duration(seconds: 15));
+      putResp = await _sendWebdavRequest(
+        httpClient,
+        'PUT',
+        uri,
+        jsonContent: true,
+        accept: '*/*',
+        ifMatch: ifMatch,
+        ifNoneMatch: ifNoneMatch,
+        bodyBytes: encodedPayload,
+        timeout: const Duration(seconds: 15),
+      );
     }
-    return putResp;
+    return (response: putResp, ensuredParent: ensured);
   }
 
   Future<
@@ -6967,14 +7408,18 @@ class StorageService {
   _syncDanmuSidecarWithClient(
     http.Client effectiveClient,
     String rawBaseUrl, {
+    String? baseCollectionUrl,
     int? nowMs,
   }) async {
-    final targetUrl = resolveWebdavDanmuFileUrl(rawBaseUrl);
-    final uri = Uri.parse(targetUrl);
-    final hostKey = _extractHostKey(uri);
+    var effectiveBaseUrl = baseCollectionUrl ?? rawBaseUrl;
+    var targetUrl = resolveWebdavDanmuFileUrl(rawBaseUrl);
+    var uri = Uri.parse(targetUrl);
+    var hostKey = _extractHostKey(uri);
     const maxRetries = 4;
     var attempt = 0;
     var sawAbsent412 = false;
+    var triedJianguoyunDiscovery = baseCollectionUrl != null;
+    var transientWriteRetried = false;
     final rand = Random();
     final syncGen = _danmuSyncGeneration;
 
@@ -7028,10 +7473,14 @@ class StorageService {
       DanmuSourceSyncDocument? remoteDoc;
       String? remoteEtag;
       var fileAbsent = false;
+      var parentEnsuredThisTurn = false;
 
-      final getResp = await effectiveClient
-          .get(uri, headers: _webdavHeaders())
-          .timeout(const Duration(seconds: 15));
+      final getResp = await _sendWebdavRequest(
+        effectiveClient,
+        'GET',
+        uri,
+        timeout: const Duration(seconds: 15),
+      );
       ensureDanmuSyncEnabled();
       if (getResp.statusCode >= 200 && getResp.statusCode < 300) {
         if (getResp.bodyBytes.length > maxSyncPayloadBytes) {
@@ -7049,11 +7498,98 @@ class StorageService {
           remoteEtag = h;
         }
       } else if (getResp.statusCode == 404) {
+        if (!triedJianguoyunDiscovery && isJianguoyunHost(uri.host)) {
+          triedJianguoyunDiscovery = true;
+          final relocated = await _discoverJianguoyunWritableFileUrl(
+            effectiveClient,
+            uri,
+            ensureEnabled: ensureDanmuSyncEnabled,
+          );
+          if (relocated != null && relocated.fileUri != uri) {
+            uri = relocated.fileUri;
+            targetUrl = uri.toString();
+            effectiveBaseUrl = relocated.baseUrl;
+            hostKey = _extractHostKey(uri);
+            continue;
+          }
+        }
         remoteDoc = null;
         fileAbsent = true;
+      } else if (getResp.statusCode == 409) {
+        if (!triedJianguoyunDiscovery && isJianguoyunHost(uri.host)) {
+          triedJianguoyunDiscovery = true;
+          final relocated = await _discoverJianguoyunWritableFileUrl(
+            effectiveClient,
+            uri,
+            ensureEnabled: ensureDanmuSyncEnabled,
+          );
+          if (relocated != null && relocated.fileUri != uri) {
+            uri = relocated.fileUri;
+            targetUrl = uri.toString();
+            effectiveBaseUrl = relocated.baseUrl;
+            hostKey = _extractHostKey(uri);
+            continue;
+          }
+        }
+        parentEnsuredThisTurn = true;
+        final mkStatus = await _ensureWebdavCollections(
+          effectiveClient,
+          effectiveBaseUrl,
+          uri,
+          ensureEnabled: ensureDanmuSyncEnabled,
+        );
+        if (mkStatus == 401) {
+          throw FormatException(
+            _formatWebdavAuthError(
+              mkStatus,
+              uri,
+              prefix: 'WebDAV 弹幕源认证失败',
+            ),
+          );
+        }
+        final retryGet = await _sendWebdavRequest(
+          effectiveClient,
+          'GET',
+          uri,
+          timeout: const Duration(seconds: 15),
+        );
+        ensureDanmuSyncEnabled();
+        if (retryGet.statusCode >= 200 && retryGet.statusCode < 300) {
+          if (retryGet.bodyBytes.length > maxSyncPayloadBytes) {
+            throw const FormatException('远端弹幕源同步文件超过 8 MB 大小限制');
+          }
+          remoteDoc = DanmuSourceSyncDocument.tryParseJson(
+            utf8.decode(retryGet.bodyBytes),
+            treatAsRemote: true,
+          );
+          if (remoteDoc == null) {
+            throw const FormatException('远端弹幕源同步文件格式无效或缺少有效清空记录');
+          }
+          final h = retryGet.headers['etag']?.trim();
+          if (h != null && h.isNotEmpty && !isWeakEtag(h)) {
+            remoteEtag = h;
+          }
+        } else if (retryGet.statusCode == 401 || retryGet.statusCode == 403) {
+          throw FormatException(
+            _formatWebdavAuthError(
+              retryGet.statusCode,
+              uri,
+              prefix: 'WebDAV 弹幕源认证失败',
+            ),
+          );
+        } else if (retryGet.statusCode == 404 || retryGet.statusCode == 409) {
+          remoteDoc = null;
+          fileAbsent = true;
+        } else {
+          throw FormatException('WebDAV 弹幕源读取失败 (HTTP ${retryGet.statusCode})');
+        }
       } else if (getResp.statusCode == 401 || getResp.statusCode == 403) {
         throw FormatException(
-          'WebDAV 弹幕源认证失败 (HTTP ${getResp.statusCode})，请检查账号与应用密码',
+          _formatWebdavAuthError(
+            getResp.statusCode,
+            uri,
+            prefix: 'WebDAV 弹幕源认证失败',
+          ),
         );
       } else {
         throw FormatException('WebDAV 弹幕源读取失败 (HTTP ${getResp.statusCode})');
@@ -7145,27 +7681,51 @@ class StorageService {
       }
 
       ensureDanmuSyncEnabled();
-      var putResp = await _putWebdavWithMkcolRetry(
+      var putRes = await _putWebdavWithMkcolRetry(
         effectiveClient,
-        rawBaseUrl,
+        effectiveBaseUrl,
         uri,
         encodedPayload,
         ifMatch: ifMatch,
         ifNoneMatch: ifNoneMatch,
+        parentAlreadyEnsured: parentEnsuredThisTurn,
         ensureEnabled: ensureDanmuSyncEnabled,
       );
+      var putResp = putRes.response;
+      parentEnsuredThisTurn = putRes.ensuredParent;
       ensureDanmuSyncEnabled();
+
+      if ((putResp.statusCode == 404 || putResp.statusCode == 409) &&
+          !triedJianguoyunDiscovery &&
+          isJianguoyunHost(uri.host)) {
+        triedJianguoyunDiscovery = true;
+        final relocated = await _discoverJianguoyunWritableFileUrl(
+          effectiveClient,
+          uri,
+          ensureEnabled: ensureDanmuSyncEnabled,
+        );
+        if (relocated != null && relocated.fileUri != uri) {
+          uri = relocated.fileUri;
+          targetUrl = uri.toString();
+          effectiveBaseUrl = relocated.baseUrl;
+          hostKey = _extractHostKey(uri);
+          continue;
+        }
+      }
 
       if (ifNoneMatch != null &&
           _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
         ensureDanmuSyncEnabled();
-        final retryResp = await _putWebdavWithMkcolRetry(
+        final retryRes = await _putWebdavWithMkcolRetry(
           effectiveClient,
-          rawBaseUrl,
+          effectiveBaseUrl,
           uri,
           encodedPayload,
+          parentAlreadyEnsured: parentEnsuredThisTurn,
           ensureEnabled: ensureDanmuSyncEnabled,
         );
+        parentEnsuredThisTurn = retryRes.ensuredParent;
+        final retryResp = retryRes.response;
         ensureDanmuSyncEnabled();
         if (retryResp.statusCode >= 200 &&
             retryResp.statusCode < 300 &&
@@ -7175,7 +7735,8 @@ class StorageService {
         putResp = retryResp;
       }
 
-      if (putResp.statusCode == 412) {
+      if (putResp.statusCode == 412 ||
+          (ifMatch != null && putResp.statusCode == 409)) {
         if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
           if (ifNoneMatch != null) {
             sawAbsent412 = true;
@@ -7192,13 +7753,16 @@ class StorageService {
         // peer writes — preserve both server data and local pending edits.
         if (ifNoneMatch != null && fileAbsent) {
           ensureDanmuSyncEnabled();
-          final fallbackResp = await _putWebdavWithMkcolRetry(
+          final fallbackRes = await _putWebdavWithMkcolRetry(
             effectiveClient,
-            rawBaseUrl,
+            effectiveBaseUrl,
             uri,
             encodedPayload,
+            parentAlreadyEnsured: parentEnsuredThisTurn,
             ensureEnabled: ensureDanmuSyncEnabled,
           );
+          parentEnsuredThisTurn = fallbackRes.ensuredParent;
+          final fallbackResp = fallbackRes.response;
           ensureDanmuSyncEnabled();
           if (fallbackResp.statusCode >= 200 &&
               fallbackResp.statusCode < 300 &&
@@ -7206,7 +7770,7 @@ class StorageService {
             _noConditionalWriteHosts.add(hostKey);
           }
           putResp = fallbackResp;
-        } else {
+        } else if (putResp.statusCode == 412) {
           const conflictMsg =
               '弹幕源同步持续发生并发冲突（HTTP 412），已保留本机待同步修改与云端最新配置，请重试';
           await _prefs.setString(keySyncDanmuLastStatus, conflictMsg);
@@ -7214,8 +7778,32 @@ class StorageService {
         }
       }
 
+      if (putResp.statusCode == 423 && !transientWriteRetried) {
+        transientWriteRetried = true;
+        await Future<void>.delayed(Duration(milliseconds: 120 + rand.nextInt(120)));
+        ensureDanmuSyncEnabled();
+        final retryResp = await _sendWebdavRequest(
+          effectiveClient,
+          'PUT',
+          uri,
+          jsonContent: true,
+          accept: '*/*',
+          ifMatch: ifMatch,
+          bodyBytes: encodedPayload,
+          timeout: const Duration(seconds: 15),
+        );
+        ensureDanmuSyncEnabled();
+        putResp = retryResp;
+      }
+
       if (putResp.statusCode == 401 || putResp.statusCode == 403) {
-        throw FormatException('WebDAV 弹幕源写入被拒绝 (HTTP ${putResp.statusCode})');
+        throw FormatException(
+          _formatWebdavAuthError(
+            putResp.statusCode,
+            uri,
+            prefix: 'WebDAV 弹幕源写入被拒绝',
+          ),
+        );
       }
       if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
         throw FormatException(
@@ -7386,22 +7974,32 @@ class StorageService {
       var subscriptionsChanged = false;
       var now = DateTime.now().millisecondsSinceEpoch;
 
+      String? relocatedMainFileUrl;
+      String? relocatedMainBaseUrl;
+
       if (shouldSyncMain) {
-        final uri = Uri.parse(targetUrl);
-        final hostKey = _extractHostKey(uri);
+        var effectiveBaseUrl = rawBaseUrl;
+        var uri = Uri.parse(targetUrl);
+        var hostKey = _extractHostKey(uri);
         const maxRetries = 2;
         var attempt = 0;
         var sawAbsent412 = false;
+        var triedJianguoyunDiscovery = false;
+        var transientWriteRetried = false;
         final rand = Random();
 
         while (true) {
           String? remoteBody;
           String? remoteEtag;
           var fileAbsent = false;
+          var parentEnsuredThisTurn = false;
 
-          final getResp = await effectiveClient
-              .get(uri, headers: _webdavHeaders())
-              .timeout(const Duration(seconds: 15));
+          final getResp = await _sendWebdavRequest(
+            effectiveClient,
+            'GET',
+            uri,
+            timeout: const Duration(seconds: 15),
+          );
           if (getResp.statusCode >= 200 && getResp.statusCode < 300) {
             if (getResp.bodyBytes.length > maxSyncPayloadBytes) {
               throw const FormatException('远端同步文件超过 8 MB 大小限制');
@@ -7412,11 +8010,86 @@ class StorageService {
               remoteEtag = h;
             }
           } else if (getResp.statusCode == 404) {
+            if (!triedJianguoyunDiscovery && isJianguoyunHost(uri.host)) {
+              triedJianguoyunDiscovery = true;
+              final relocated = await _discoverJianguoyunWritableFileUrl(
+                effectiveClient,
+                uri,
+              );
+              if (relocated != null && relocated.fileUri != uri) {
+                debugPrint(
+                  'StorageService: Jianguoyun relocated WebDAV sync target to ${relocated.fileUri}',
+                );
+                uri = relocated.fileUri;
+                effectiveBaseUrl = relocated.baseUrl;
+                relocatedMainFileUrl = uri.toString();
+                relocatedMainBaseUrl = effectiveBaseUrl;
+                hostKey = _extractHostKey(uri);
+                continue;
+              }
+            }
             remoteBody = null;
             fileAbsent = true;
+          } else if (getResp.statusCode == 409) {
+            if (!triedJianguoyunDiscovery && isJianguoyunHost(uri.host)) {
+              triedJianguoyunDiscovery = true;
+              final relocated = await _discoverJianguoyunWritableFileUrl(
+                effectiveClient,
+                uri,
+              );
+              if (relocated != null && relocated.fileUri != uri) {
+                debugPrint(
+                  'StorageService: Jianguoyun relocated WebDAV sync target to ${relocated.fileUri}',
+                );
+                uri = relocated.fileUri;
+                effectiveBaseUrl = relocated.baseUrl;
+                relocatedMainFileUrl = uri.toString();
+                relocatedMainBaseUrl = effectiveBaseUrl;
+                hostKey = _extractHostKey(uri);
+                continue;
+              }
+            }
+            parentEnsuredThisTurn = true;
+            final mkStatus = await _ensureWebdavCollections(
+              effectiveClient,
+              effectiveBaseUrl,
+              uri,
+            );
+            if (mkStatus == 401) {
+              throw FormatException(_formatWebdavAuthError(mkStatus, uri));
+            }
+            final retryGet = await _sendWebdavRequest(
+              effectiveClient,
+              'GET',
+              uri,
+              timeout: const Duration(seconds: 15),
+            );
+            if (retryGet.statusCode >= 200 && retryGet.statusCode < 300) {
+              if (retryGet.bodyBytes.length > maxSyncPayloadBytes) {
+                throw const FormatException('远端同步文件超过 8 MB 大小限制');
+              }
+              remoteBody = utf8.decode(retryGet.bodyBytes);
+              final h = retryGet.headers['etag']?.trim();
+              if (h != null && h.isNotEmpty && !isWeakEtag(h)) {
+                remoteEtag = h;
+              }
+            } else if (retryGet.statusCode == 401 ||
+                retryGet.statusCode == 403) {
+              throw FormatException(
+                _formatWebdavAuthError(retryGet.statusCode, uri),
+              );
+            } else if (retryGet.statusCode == 404 ||
+                retryGet.statusCode == 409) {
+              remoteBody = null;
+              fileAbsent = true;
+            } else {
+              throw FormatException(
+                'WebDAV 读取失败 (HTTP ${retryGet.statusCode})',
+              );
+            }
           } else if (getResp.statusCode == 401 || getResp.statusCode == 403) {
             throw FormatException(
-              'WebDAV 认证失败 (HTTP ${getResp.statusCode})，请检查账号与应用密码',
+              _formatWebdavAuthError(getResp.statusCode, uri),
             );
           } else {
             throw FormatException('WebDAV 读取失败 (HTTP ${getResp.statusCode})');
@@ -7445,32 +8118,58 @@ class StorageService {
           }
           final usedConditional = ifMatch != null || ifNoneMatch != null;
 
-          var putResp = await _putWebdavWithMkcolRetry(
+          var putRes = await _putWebdavWithMkcolRetry(
             effectiveClient,
-            rawBaseUrl,
+            effectiveBaseUrl,
             uri,
             encodedPayload,
             ifMatch: ifMatch,
             ifNoneMatch: ifNoneMatch,
+            parentAlreadyEnsured: parentEnsuredThisTurn,
           );
+          var putResp = putRes.response;
+          parentEnsuredThisTurn = putRes.ensuredParent;
 
-          if (ifNoneMatch != null &&
-              _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
-            final retryResp = await _putWebdavWithMkcolRetry(
+          if ((putResp.statusCode == 404 || putResp.statusCode == 409) &&
+              !triedJianguoyunDiscovery &&
+              isJianguoyunHost(uri.host)) {
+            triedJianguoyunDiscovery = true;
+            final relocated = await _discoverJianguoyunWritableFileUrl(
               effectiveClient,
-              rawBaseUrl,
               uri,
-              encodedPayload,
             );
-            if (retryResp.statusCode >= 200 && retryResp.statusCode < 300) {
-              if (hostKey.isNotEmpty) _noConditionalWriteHosts.add(hostKey);
-              putResp = retryResp;
-            } else {
-              putResp = retryResp;
+            if (relocated != null && relocated.fileUri != uri) {
+              debugPrint(
+                'StorageService: Jianguoyun relocated WebDAV sync target to ${relocated.fileUri}',
+              );
+              uri = relocated.fileUri;
+              effectiveBaseUrl = relocated.baseUrl;
+              relocatedMainFileUrl = uri.toString();
+              relocatedMainBaseUrl = effectiveBaseUrl;
+              hostKey = _extractHostKey(uri);
+              continue;
             }
           }
 
-          if (putResp.statusCode == 412) {
+          if (ifNoneMatch != null &&
+              _isIfNoneMatchRejectedStatus(putResp.statusCode)) {
+            final retryRes = await _putWebdavWithMkcolRetry(
+              effectiveClient,
+              effectiveBaseUrl,
+              uri,
+              encodedPayload,
+              parentAlreadyEnsured: parentEnsuredThisTurn,
+            );
+            parentEnsuredThisTurn = retryRes.ensuredParent;
+            final retryResp = retryRes.response;
+            if (retryResp.statusCode >= 200 && retryResp.statusCode < 300) {
+              if (hostKey.isNotEmpty) _noConditionalWriteHosts.add(hostKey);
+            }
+            putResp = retryResp;
+          }
+
+          if (putResp.statusCode == 412 ||
+              (ifMatch != null && putResp.statusCode == 409)) {
             if (attempt < maxRetries && !(fileAbsent && sawAbsent412)) {
               if (ifNoneMatch != null) {
                 sawAbsent412 = true;
@@ -7481,12 +8180,15 @@ class StorageService {
               continue;
             }
             if (usedConditional) {
-              final fallbackResp = await _putWebdavWithMkcolRetry(
+              final fallbackRes = await _putWebdavWithMkcolRetry(
                 effectiveClient,
-                rawBaseUrl,
+                effectiveBaseUrl,
                 uri,
                 encodedPayload,
+                parentAlreadyEnsured: parentEnsuredThisTurn,
               );
+              parentEnsuredThisTurn = fallbackRes.ensuredParent;
+              final fallbackResp = fallbackRes.response;
               if (fallbackResp.statusCode >= 200 &&
                   fallbackResp.statusCode < 300 &&
                   hostKey.isNotEmpty) {
@@ -7496,8 +8198,30 @@ class StorageService {
             }
           }
 
+          if (putResp.statusCode == 423 && !transientWriteRetried) {
+            transientWriteRetried = true;
+            await Future<void>.delayed(
+              Duration(milliseconds: 120 + rand.nextInt(120)),
+            );
+            putResp = await _sendWebdavRequest(
+              effectiveClient,
+              'PUT',
+              uri,
+              jsonContent: true,
+              accept: '*/*',
+              bodyBytes: encodedPayload,
+              timeout: const Duration(seconds: 15),
+            );
+          }
+
           if (putResp.statusCode == 401 || putResp.statusCode == 403) {
-            throw FormatException('WebDAV 写入被拒绝 (HTTP ${putResp.statusCode})');
+            throw FormatException(
+              _formatWebdavAuthError(
+                putResp.statusCode,
+                uri,
+                prefix: 'WebDAV 写入被拒绝',
+              ),
+            );
           }
           if (putResp.statusCode < 200 || putResp.statusCode >= 300) {
             throw FormatException(_formatWebdavWriteError(putResp.statusCode));
@@ -7526,7 +8250,8 @@ class StorageService {
         try {
           final dRes = await _syncDanmuSidecarWithClient(
             effectiveClient,
-            rawBaseUrl,
+            relocatedMainFileUrl ?? rawBaseUrl,
+            baseCollectionUrl: relocatedMainBaseUrl,
             nowMs: now,
           );
           danmuSynced = true;

@@ -1,9 +1,9 @@
 part of 'detail_screen.dart';
 
 extension _WindowsDetail on _DetailScreenState {
-  static const Color _cinemaCanvas = Color(0xFF0A0D13);
-  static const Color _cinemaBorder = Color(0x1EFFFFFF);
-  static const Color _cinemaMuted = Color(0xB3FFFFFF);
+  static const Color _cinemaCanvas = Color(0xFF0E0D0C);
+  static const Color _cinemaBorder = Color(0x1CFFF7EB);
+  static const Color _cinemaMuted = Color(0xB8E6DFD5);
 
   String _cleanWindowsSynopsis(String raw) {
     var text = raw.replaceAll(RegExp('<[^>]+>'), '').trim();
@@ -46,53 +46,63 @@ extension _WindowsDetail on _DetailScreenState {
             final pad = box.maxWidth >= 1100 ? 40.0 : (box.maxWidth >= 820 ? 28.0 : 20.0);
             final compact = box.maxWidth < 820;
             final topInset = MediaQuery.paddingOf(context).top;
-            final double maxHeroH = math.max(300.0, box.maxHeight - 88.0);
+            final double maxHeroH = math.max(280.0, box.maxHeight - 130.0);
             final double heroHeight = compact
-                ? (box.maxHeight * 0.64).clamp(290.0, maxHeroH).toDouble()
-                : (box.maxHeight * 0.75)
-                    .clamp(math.min(430.0, maxHeroH), maxHeroH)
+                ? (box.maxHeight * 0.56).clamp(270.0, maxHeroH).toDouble()
+                : (box.maxHeight * 0.64)
+                    .clamp(math.min(390.0, maxHeroH), maxHeroH)
                     .toDouble();
 
             return Stack(
               children: [
                 // Full-bleed scrollable cinema detail page starting at y = 0
-                ListView(
-                  padding: const EdgeInsets.only(bottom: 48),
-                  children: [
-                    _windowsImmersiveHero(
-                      context,
-                      box: box,
-                      pad: pad,
-                      topInset: topInset,
-                      heroHeight: heroHeight,
-                      compact: compact,
-                      bookmark: bookmark,
-                    ),
-                    Padding(
-                      padding: EdgeInsets.fromLTRB(pad, 14, pad, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _windowsCollapsibleControlsPanel(bookmark),
-                          if (hasCastSection)
-                            CastAvatarSection(
-                              title: _effectiveLookupTitle.isNotEmpty
-                                  ? _effectiveLookupTitle
-                                  : _video.title,
-                              actorRaw: _video.actor,
-                              year: _effectiveLookupYear,
-                              doubanId: _effectiveDoubanId,
-                              wantMotionComic: _effectiveWantMotionComic,
-                              forceDark: true,
-                              allowExternalLookup:
-                                  !_activeSite.isEffectivelyPrivate,
-                              padding: EdgeInsets.zero,
-                              containerMargin: const EdgeInsets.only(top: 28),
-                            ),
-                        ],
+                NotificationListener<ScrollNotification>(
+                  onNotification: (notification) {
+                    if (notification.metrics.axis == Axis.vertical) {
+                      WindowsImmersiveFrame.updateScrollOffset(
+                        notification.metrics.pixels,
+                      );
+                    }
+                    return false;
+                  },
+                  child: ListView(
+                    padding: const EdgeInsets.only(bottom: 48),
+                    children: [
+                      _windowsImmersiveHero(
+                        context,
+                        box: box,
+                        pad: pad,
+                        topInset: topInset,
+                        heroHeight: heroHeight,
+                        compact: compact,
+                        bookmark: bookmark,
                       ),
-                    ),
-                  ],
+                      Padding(
+                        padding: EdgeInsets.fromLTRB(pad, 14, pad, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _windowsCollapsibleControlsPanel(bookmark),
+                            if (hasCastSection)
+                              CastAvatarSection(
+                                title: _effectiveLookupTitle.isNotEmpty
+                                    ? _effectiveLookupTitle
+                                    : _video.title,
+                                actorRaw: _video.actor,
+                                year: _effectiveLookupYear,
+                                doubanId: _effectiveDoubanId,
+                                wantMotionComic: _effectiveWantMotionComic,
+                                forceDark: true,
+                                allowExternalLookup:
+                                    !_activeSite.isEffectivelyPrivate,
+                                padding: EdgeInsets.zero,
+                                containerMargin: const EdgeInsets.only(top: 28),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 // Floating translucent top navigation overlay over the full-bleed poster
                 Positioned(
@@ -143,10 +153,10 @@ extension _WindowsDetail on _DetailScreenState {
     return TextButton.icon(
       onPressed: onPressed,
       style: TextButton.styleFrom(
-        foregroundColor: Colors.white,
-        backgroundColor: const Color(0x990D1119),
-        overlayColor: Colors.white.withValues(alpha: .16),
-        side: const BorderSide(color: Color(0x33FFFFFF)),
+        foregroundColor: const Color(0xFFFAF6F0),
+        backgroundColor: const Color(0xA6141210),
+        overlayColor: const Color(0x22FFF7EB),
+        side: const BorderSide(color: Color(0x2EFFF7EB)),
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
         shape: const StadiumBorder(),
         minimumSize: const Size(0, 38),
@@ -184,16 +194,8 @@ extension _WindowsDetail on _DetailScreenState {
     final metaLine = [_effectiveLookupYear, _video.area, _video.remarks]
         .where((s) => s.isNotEmpty)
         .join(' · ');
-    final bool hasAnyPosterArt =
-        _effectivePosterUrl.trim().isNotEmpty || _loadedPosterBytes != null;
-    final bool showFramedPortraitCard =
-        !_windowsHeroHasLandscape && hasAnyPosterArt && box.maxWidth >= 660;
-    final double framedPosterHeight = showFramedPortraitCard
-        ? (heroHeight * (compact ? 0.56 : 0.68))
-            .clamp(compact ? 156.0 : 250.0, 456.0)
-            .toDouble()
-        : 0.0;
-    final double framedPosterWidth = framedPosterHeight * (2.0 / 3.0);
+    final detailArtwork =
+        _activeSite.isEffectivelyPrivate ? null : _windowsDetailArtwork;
 
     final actionButtons = Wrap(
       spacing: 10,
@@ -201,9 +203,9 @@ extension _WindowsDetail on _DetailScreenState {
       children: [
         FilledButton.icon(
           style: FilledButton.styleFrom(
-            backgroundColor: Colors.white,
-            foregroundColor: const Color(0xFF0E131D),
-            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
+            backgroundColor: const Color(0xFFF5F0E8),
+            foregroundColor: const Color(0xFF141210),
+            padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 13),
             shape: const StadiumBorder(),
           ),
           onPressed: hasLines
@@ -222,7 +224,7 @@ extension _WindowsDetail on _DetailScreenState {
                     ? '继续观看'
                     : '立即播放')
                 : (_loading ? '加载片源中…' : '搜索其他片源'),
-            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700),
+            style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
           ),
         ),
         _windowsHeroPillAction(
@@ -233,6 +235,12 @@ extension _WindowsDetail on _DetailScreenState {
             final value = await widget.storage.toggleFavorite(_activeSite, _video);
             if (mounted) _updateWindowsState(() => _isFavorite = value);
           },
+        ),
+        _windowsHeroPillAction(
+          key: const ValueKey('win-detail-cross-source-btn'),
+          label: '全源换源',
+          icon: CupertinoIcons.arrow_2_squarepath,
+          onPressed: _searchOtherSources,
         ),
         _windowsHeroPillAction(
           label: '下载',
@@ -257,24 +265,16 @@ extension _WindowsDetail on _DetailScreenState {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text(
-          _video.title,
+        WindowsCinemaTitleArt(
+          title: _video.title,
+          semanticsKeySuffix: 'detail-${_video.id}',
+          clearLogoPngBytes: detailArtwork?.clearLogoPngBytes,
+          clearLogoDarkInk: detailArtwork?.clearLogoDarkInk ?? false,
+          clearLogoIsLocalized: detailArtwork?.clearLogoIsLocalized ?? true,
+          maxLogoHeight: compact ? 74.0 : 112.0,
+          maxLogoWidth: compact ? 320.0 : 520.0,
+          fontSize: compact ? 30.0 : 44.0,
           maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            color: Colors.white,
-            fontSize: compact ? 26 : 38,
-            height: 1.15,
-            letterSpacing: -0.5,
-            fontWeight: FontWeight.w800,
-            shadows: const [
-              Shadow(
-                color: Color(0x99000000),
-                blurRadius: 18,
-                offset: Offset(0, 3),
-              ),
-            ],
-          ),
         ),
         if (metaLine.isNotEmpty) ...[
           const SizedBox(height: 8),
@@ -405,17 +405,9 @@ extension _WindowsDetail on _DetailScreenState {
       ],
     );
 
-    final double editorialMaxWidth = showFramedPortraitCard
-        ? math.max(
-            240.0,
-            math.min(
-              620.0,
-              box.maxWidth - pad * 2 - framedPosterWidth - (compact ? 24.0 : 48.0),
-            ),
-          )
-        : (compact
-            ? math.max(260.0, box.maxWidth - pad * 2)
-            : math.min(640.0, box.maxWidth * 0.62));
+    final double editorialMaxWidth = compact
+        ? math.max(260.0, box.maxWidth - pad * 2)
+        : math.min(680.0, box.maxWidth * 0.64);
 
     return SizedBox(
       width: double.infinity,
@@ -423,167 +415,99 @@ extension _WindowsDetail on _DetailScreenState {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // Orientation-aware full-bleed hero stage:
-          // - True HD landscape still -> crisp unobstructed widescreen cinema hero
-          // - Portrait-only fallback -> deep poster-matched ambient blur canvas
-          //   (paired with an uncropped framed 2:3 key-art card on the right).
+          // Seamless GPU alpha-dissolve mask (BlendMode.dstIn, zero blur)
+          // melting the Detail Hero effortlessly into the canvas below.
           Positioned.fill(
-            key: _transitionPosterKey,
-            child: LandscapePosterImage(
-              key: const ValueKey('windows-detail-poster'),
-              url: _effectivePosterUrl,
-              title: _effectiveLookupTitle,
-              year: _effectiveLookupYear,
-              preferredBackdropUrl: _effectiveBackdropUrl,
-              preferredDoubanId: _effectiveDoubanId,
-              preferredDoubanIsTv: _effectiveDoubanIsTv,
-              wantMotionComic: _effectiveWantMotionComic,
-              allowExternalLookup: !_activeSite.isEffectivelyPrivate,
-              fit: BoxFit.cover,
-              alignment: Alignment.topCenter,
-              blurPortraitFallback: true,
-              onBytesLoaded: (bytes) {
-                if (mounted && !identical(_loadedPosterBytes, bytes)) {
-                  _updateWindowsState(() {
-                    _loadedPosterBytes = bytes;
-                    _loadedPosterIdentity = _currentPosterIdentity;
-                  });
-                }
-              },
-              onLandscapeStatusChanged: (hasLandscape) {
-                if (mounted && _windowsHeroHasLandscape != hasLandscape) {
-                  _updateWindowsState(
-                    () => _windowsHeroHasLandscape = hasLandscape,
-                  );
-                }
-              },
-              placeholder: const ColoredBox(
-                color: Color(0xFF141923),
-                child: Center(
-                  child: Icon(
-                    CupertinoIcons.film,
-                    color: Color(0x55FFFFFF),
-                    size: 56,
-                  ),
-                ),
-              ),
-            ),
-          ),
-          // Feather-light top gradient solely for floating back/source pills
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
+            child: ShaderMask(
+              key: const ValueKey('windows-detail-hero-seamless-mask'),
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (Rect bounds) => const LinearGradient(
                 begin: Alignment.topCenter,
                 end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x5E0A0D13),
-                  Color(0x140A0D13),
-                  Color(0x000A0D13),
+                colors: <Color>[
+                  Color(0xFFFFFFFF),
+                  Color(0xFFFFFFFF),
+                  Color(0xE8FFFFFF),
+                  Color(0x9EFFFFFF),
+                  Color(0x40FFFFFF),
+                  Color(0x00FFFFFF),
                 ],
-                stops: [0.0, 0.10, 0.22],
-              ),
-            ),
-          ),
-          // Localized lower-zone gradient fade ONLY where title, intro & action
-          // buttons sit — keeping the entire upper HD poster bright & intact.
-          const DecoratedBox(
-            decoration: BoxDecoration(
-              gradient: LinearGradient(
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-                colors: [
-                  Color(0x000A0D13),
-                  Color(0x000A0D13),
-                  Color(0x6E0A0D13),
-                  Color(0xD60A0D13),
-                  _cinemaCanvas,
-                ],
-                stops: [0.0, 0.46, 0.64, 0.84, 1.0],
-              ),
-            ),
-          ),
-          // Subtle localized bottom-left radial cushion behind text for legibility
-          // without dimming the upper or right portions of the poster.
-          if (!compact)
-            const DecoratedBox(
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: Alignment(-0.85, 0.95),
-                  radius: 0.95,
-                  colors: [
-                    Color(0xA60A0D13),
-                    Color(0x400A0D13),
-                    Color(0x000A0D13),
-                  ],
-                  stops: [0.0, 0.48, 1.0],
-                ),
-              ),
-            ),
-          // When only a portrait 2:3 poster is available (no authentic landscape
-          // still exists), showcase the complete uncropped key-art poster in a
-          // crisp museum-framed floating card on the right over the ambient blur.
-          if (showFramedPortraitCard)
-            Positioned(
-              right: pad,
-              bottom: compact ? 18 : 28,
-              width: framedPosterWidth,
-              height: framedPosterHeight,
-              child: Container(
-                key: const ValueKey('windows-detail-framed-poster'),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(16),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x99000000),
-                      blurRadius: 38,
-                      spreadRadius: 2,
-                      offset: Offset(0, 18),
+                stops: <double>[0.0, 0.54, 0.70, 0.83, 0.93, 1.0],
+              ).createShader(bounds),
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Positioned.fill(
+                    key: _transitionPosterKey,
+                    child: _WindowsDetailHeroBackdrop(
+                      key: const ValueKey('windows-detail-poster'),
+                      title: _effectiveLookupTitle,
+                      year: _effectiveLookupYear,
+                      preferTv: _scrapeOverride?.isTv ??
+                          HeroArtworkCoordinator.inferPreferTv(
+                            title: _video.title,
+                            remarks: _video.remarks,
+                            tag: _video.tag,
+                          ),
+                      manualBackdropUrl: _effectiveBackdropUrl,
+                      fallbackPosterUrl: _effectivePosterUrl,
+                      isPrivate: _activeSite.isEffectivelyPrivate,
+                      onLandscapeStatusChanged: (hasLandscape) {
+                        if (mounted && _windowsHeroHasLandscape != hasLandscape) {
+                          _updateWindowsState(
+                            () => _windowsHeroHasLandscape = hasLandscape,
+                          );
+                        }
+                      },
+                      onArtworkResolved: (bundle) {
+                        if (mounted && !identical(_windowsDetailArtwork, bundle)) {
+                          _updateWindowsState(
+                              () => _windowsDetailArtwork = bundle);
+                        }
+                      },
                     ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      PosterImage(
-                        url: _effectivePosterUrl,
-                        title: _effectiveLookupTitle,
-                        year: _effectiveLookupYear,
-                        fit: BoxFit.cover,
-                        highRes: true,
-                        placeholder: const ColoredBox(
-                          color: Color(0xFF18202D),
-                          child: Center(
-                            child: Icon(
-                              CupertinoIcons.film,
-                              color: Color(0x55FFFFFF),
-                              size: 36,
-                            ),
-                          ),
-                        ),
-                      ),
-                      DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
-                          border: Border.all(
-                            color: const Color(0x3DFFFFFF),
-                            width: 1,
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
-                ),
+                  // Feather-light top gradient solely for floating back/source pills
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0x520E0D0C),
+                          Color(0x140E0D0C),
+                          Color(0x000E0D0C),
+                        ],
+                        stops: [0.0, 0.11, 0.22],
+                      ),
+                    ),
+                  ),
+                  // Soft localized bottom-left radial cushion behind text/ClearLogo
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: Alignment(-0.78, 0.86),
+                        radius: 0.94,
+                        colors: [
+                          Color(0xA80E0D0C),
+                          Color(0x4E0E0D0C),
+                          Color(0x000E0D0C),
+                        ],
+                        stops: [0.0, 0.50, 1.0],
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
+          ),
           // Editorial metadata & CTA lowered into the bottom content band
           Padding(
             padding: EdgeInsets.fromLTRB(
               pad,
               topInset + 64,
               pad,
-              compact ? 14 : 22,
+              compact ? 22 : 34,
             ),
             child: Align(
               alignment: Alignment.bottomLeft,
@@ -603,28 +527,157 @@ extension _WindowsDetail on _DetailScreenState {
     );
   }
 
+  Widget _windowsDetailErrorCard() {
+    final err = _error ?? '读取详情失败';
+    final isSoOrPluginLimited = _activeSite.isAndroidNativeRuntimeLimited ||
+        err.contains('.so') ||
+        err.contains('JAR') ||
+        err.contains('蜘蛛网关') ||
+        err.contains('扩展包');
+    return Column(
+      key: const ValueKey('windows-detail-error-card'),
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        _buildDetailError(),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 10,
+          runSpacing: 8,
+          alignment: WrapAlignment.center,
+          children: [
+            _windowsCinemaActionPill(
+              '重试加载',
+              icon: CupertinoIcons.refresh,
+              onPressed: _loadDetail,
+            ),
+            _windowsCinemaActionPill(
+              '全源换源',
+              icon: CupertinoIcons.arrow_2_squarepath,
+              onPressed: _searchOtherSources,
+            ),
+            if (isSoOrPluginLimited)
+              _windowsCinemaActionPill(
+                '配置 .so 网关 / 扩展',
+                key: const ValueKey('windows-detail-open-spider-gateway-btn'),
+                icon: CupertinoIcons.antenna_radiowaves_left_right,
+                selected: true,
+                onPressed: _openWindowsSpiderGatewayDialog,
+              ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openWindowsSpiderGatewayDialog() async {
+    var changed = false;
+    await showDialog<void>(
+      context: context,
+      builder: (dlgCtx) => Dialog(
+        backgroundColor: const Color(0xFF171512),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: _cinemaBorder),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 680, maxHeight: 760),
+          child: Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(22, 16, 14, 12),
+                child: Row(
+                  children: [
+                    const Icon(
+                      CupertinoIcons.antenna_radiowaves_left_right,
+                      size: 18,
+                      color: Color(0xFFE2BD82),
+                    ),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        '蜘蛛扩展与 .so 网关',
+                        style: TextStyle(
+                          color: Color(0xFFFAF6F0),
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: '关闭',
+                      icon: const Icon(
+                        CupertinoIcons.xmark,
+                        size: 17,
+                        color: _cinemaMuted,
+                      ),
+                      onPressed: () => Navigator.of(dlgCtx).pop(),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: _cinemaBorder),
+              Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(20),
+                  child: Theme(
+                    data: Theme.of(dlgCtx).copyWith(brightness: Brightness.dark),
+                    child: CupertinoTheme(
+                      data: CupertinoTheme.of(dlgCtx)
+                          .copyWith(brightness: Brightness.dark),
+                      child: SpiderExtensionsPanel(
+                        storage: widget.storage,
+                        client: widget.client,
+                        sites: [_activeSite],
+                        onChanged: () => changed = true,
+                        onNotice: (title, msg) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              behavior: SnackBarBehavior.floating,
+                              content: Text('$title：$msg'),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    if (changed && mounted) {
+      unawaited(_loadDetail());
+    }
+  }
+
   Widget _windowsHeroPillAction({
+    Key? key,
     required String label,
     required IconData icon,
     required VoidCallback onPressed,
     bool active = false,
   }) {
     return TextButton.icon(
+      key: key,
       onPressed: onPressed,
       style: TextButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor:
+            active ? const Color(0xFFE8C892) : const Color(0xFFF5F0E8),
         backgroundColor: active
-            ? const Color(0x4A4C9AFF)
-            : const Color(0x52121722),
-        overlayColor: Colors.white.withValues(alpha: .16),
+            ? const Color(0x28E2BD82)
+            : const Color(0x1EFFF7EB),
+        overlayColor: const Color(0x24FFF7EB),
         side: BorderSide(
           color: active
-              ? const Color(0x994C9AFF)
-              : Colors.white.withValues(alpha: .22),
+              ? const Color(0x66E2BD82)
+              : const Color(0x22FFF7EB),
         ),
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
         shape: const StadiumBorder(),
-        minimumSize: const Size(0, 42),
+        minimumSize: const Size(0, 40),
       ),
       icon: Icon(icon, size: 15),
       label: Text(
@@ -645,13 +698,14 @@ extension _WindowsDetail on _DetailScreenState {
       key: key,
       onPressed: onPressed,
       style: TextButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor:
+            selected ? const Color(0xFFF3DEC0) : const Color(0xFFEAE3D9),
         backgroundColor: selected
-            ? const Color(0xFF2B6EF2)
-            : Colors.white.withValues(alpha: .07),
-        overlayColor: Colors.white.withValues(alpha: .12),
+            ? const Color(0x2AE2BD82)
+            : const Color(0x12FFF7EB),
+        overlayColor: const Color(0x1CFFF7EB),
         side: BorderSide(
-          color: selected ? const Color(0x6680B8FF) : _cinemaBorder,
+          color: selected ? const Color(0x66E2BD82) : _cinemaBorder,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
         shape: const StadiumBorder(),
@@ -749,12 +803,14 @@ extension _WindowsDetail on _DetailScreenState {
                     widget.storage.setEpisodesDescending(_descending);
                   },
                 ),
-                if (hasAnyPlayable)
+                if (hasAnyPlayable) ...[
+                  _windowsEpisodeViewSwitcher(autoExpand: true),
                   _windowsCinemaActionPill(
                     '全部剧集',
                     icon: CupertinoIcons.list_bullet,
                     onPressed: () => _showAllEpisodesGridSheet(bookmark),
                   ),
+                ],
               ],
               _windowsCinemaActionPill(
                 _aggregatedSources.length > 1
@@ -817,14 +873,14 @@ extension _WindowsDetail on _DetailScreenState {
               padding: EdgeInsets.only(top: 14),
               child: LinearProgressIndicator(
                 minHeight: 2,
-                color: Color(0xFF4C9AFF),
+                color: Color(0xFFE2BD82),
                 backgroundColor: Color(0x22FFFFFF),
               ),
             ),
           if (_error != null)
             Padding(
               padding: const EdgeInsets.only(top: 14),
-              child: WinPanel(dark: true, child: _buildDetailError()),
+              child: WinPanel(dark: true, child: _windowsDetailErrorCard()),
             ),
           if (_video.sourceWarnings.isNotEmpty)
             Padding(
@@ -1148,13 +1204,14 @@ extension _WindowsDetail on _DetailScreenState {
       key: key,
       onPressed: onPressed,
       style: TextButton.styleFrom(
-        foregroundColor: Colors.white,
+        foregroundColor:
+            expanded ? const Color(0xFFF3DEC0) : const Color(0xFFF5F0E8),
         backgroundColor: expanded
-            ? const Color(0xFF2B6EF2)
-            : Colors.white.withValues(alpha: .08),
-        overlayColor: Colors.white.withValues(alpha: .14),
+            ? const Color(0x2AE2BD82)
+            : const Color(0x12FFF7EB),
+        overlayColor: const Color(0x1CFFF7EB),
         side: BorderSide(
-          color: expanded ? const Color(0x8880B8FF) : _cinemaBorder,
+          color: expanded ? const Color(0x66E2BD82) : _cinemaBorder,
         ),
         padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 10),
         shape: const StadiumBorder(),
@@ -1182,6 +1239,424 @@ extension _WindowsDetail on _DetailScreenState {
             size: 13,
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _windowsEpisodeViewSwitcher({
+    String keyPrefix = 'bar',
+    bool autoExpand = true,
+  }) {
+    final mode = widget.storage.windowsEpisodeViewMode;
+    const modes = <({String id, String label, IconData icon})>[
+      (id: 'grid', label: '网格', icon: CupertinoIcons.square_grid_2x2),
+      (id: 'cards', label: '剧照', icon: CupertinoIcons.photo_on_rectangle),
+      (id: 'list', label: '列表', icon: CupertinoIcons.list_bullet),
+    ];
+    return Container(
+      key: ValueKey('windows-episode-view-switcher-$keyPrefix'),
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: const Color(0x14FFF7EB),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: _cinemaBorder),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final item in modes)
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: ValueKey('win-ep-view-$keyPrefix-${item.id}'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  unawaited(widget.storage.setWindowsEpisodeViewMode(item.id));
+                  _updateWindowsState(() {
+                    if (autoExpand && !_windowsEpisodesExpanded) {
+                      _windowsEpisodesExpanded = true;
+                    }
+                  });
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: mode == item.id
+                        ? const Color(0x34E2BD82)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(
+                      color: mode == item.id
+                          ? const Color(0x70E2BD82)
+                          : Colors.transparent,
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        item.icon,
+                        size: 13,
+                        color: mode == item.id
+                            ? const Color(0xFFF3DEC0)
+                            : _cinemaMuted,
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        item.label,
+                        style: TextStyle(
+                          color: mode == item.id
+                              ? const Color(0xFFFAF6F0)
+                              : _cinemaMuted,
+                          fontSize: 12,
+                          fontWeight: mode == item.id
+                              ? FontWeight.w600
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _windowsEpisodeRichItem({
+    required Key cardKey,
+    required String primaryLabel,
+    required String rawSubtitle,
+    required int episodeIndex,
+    required int? realEpisodeNumber,
+    required bool isBookmarked,
+    required bool isSpecial,
+    required String badgeText,
+    required String tooltipMessage,
+    required VoidCallback onTap,
+    required String viewMode,
+  }) {
+    final lookupTitle = _effectiveLookupTitle.isNotEmpty
+        ? _effectiveLookupTitle
+        : _video.title;
+    final epNum = realEpisodeNumber ?? (episodeIndex + 1);
+    final meta = _activeSite.isEffectivelyPrivate
+        ? null
+        : PosterLoader.peekEpisodeMeta(
+            lookupTitle,
+            epNum,
+            wantMotionComic: _effectiveWantMotionComic,
+          );
+    final metaTitle = meta?.cleanSubtitle ?? '';
+    final metaSummary = meta?.summary.trim() ?? '';
+    final headline = metaTitle.isNotEmpty && !primaryLabel.contains(metaTitle)
+        ? '$primaryLabel · $metaTitle'
+        : primaryLabel;
+    final richTooltip = <String>[
+      headline,
+      if (metaSummary.isNotEmpty) metaSummary,
+      if (tooltipMessage.isNotEmpty && tooltipMessage != headline)
+        tooltipMessage,
+    ].join('\n');
+    final stillWidget = EpisodeStillImage(
+      seriesTitle: lookupTitle,
+      year: _effectiveLookupYear,
+      episodeIndex: episodeIndex,
+      realEpisodeNumber: realEpisodeNumber,
+      wantMotionComic: _effectiveWantMotionComic,
+      fallbackPosterUrl: _effectivePosterUrl,
+      isPrivate: _activeSite.isEffectivelyPrivate,
+      placeholder: const ColoredBox(
+        color: Color(0xFF1A1714),
+        child: Center(
+          child: Icon(
+            CupertinoIcons.film,
+            color: Color(0x38FFF7EB),
+            size: 22,
+          ),
+        ),
+      ),
+    );
+
+    if (viewMode == 'cards') {
+      return Tooltip(
+        message: richTooltip,
+        waitDuration: const Duration(milliseconds: 350),
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            key: cardKey,
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(14),
+            child: Container(
+              decoration: BoxDecoration(
+                borderRadius: BorderRadius.circular(14),
+                color: isBookmarked
+                    ? const Color(0x28E2BD82)
+                    : const Color(0x10FFF7EB),
+                border: Border.all(
+                  color: isBookmarked
+                      ? const Color(0xAAE2BD82)
+                      : _cinemaBorder,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  AspectRatio(
+                    aspectRatio: 16 / 9,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        stillWidget,
+                        const DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                Color(0x000E0D0C),
+                                Color(0x8C0E0D0C),
+                              ],
+                              stops: [0.55, 1.0],
+                            ),
+                          ),
+                        ),
+                        Positioned(
+                          left: 8,
+                          bottom: 7,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 7,
+                              vertical: 2.5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: isBookmarked
+                                  ? const Color(0xDDE2BD82)
+                                  : const Color(0xB80E0D0C),
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: Text(
+                              primaryLabel,
+                              style: TextStyle(
+                                color: isBookmarked
+                                    ? const Color(0xFF141210)
+                                    : const Color(0xFFFAF6F0),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (badgeText.isNotEmpty)
+                          Positioned(
+                            right: 8,
+                            top: 8,
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isSpecial
+                                    ? const Color(0xCC5C3A10)
+                                    : const Color(0xB80E0D0C),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                badgeText,
+                                style: const TextStyle(
+                                  color: Color(0xFFF3DEC0),
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  SizedBox(
+                    height: 104.0,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            metaTitle.isNotEmpty ? metaTitle : primaryLabel,
+                            key: ValueKey<String>('win-ep-title-$epNum'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xFFFAF6F0),
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                              height: 1.3,
+                            ),
+                          ),
+                          if (metaSummary.isNotEmpty) ...[
+                            const SizedBox(height: 5),
+                            Expanded(
+                              child: Text(
+                                metaSummary,
+                                key: ValueKey<String>('win-ep-synopsis-$epNum'),
+                                maxLines: 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Color(0xCFD6CFC5),
+                                  fontSize: 12,
+                                  height: 1.48,
+                                ),
+                              ),
+                            ),
+                          ] else if (rawSubtitle.isNotEmpty &&
+                              rawSubtitle != primaryLabel) ...[
+                            const SizedBox(height: 4),
+                            Expanded(
+                              child: Text(
+                                rawSubtitle,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: _cinemaMuted,
+                                  fontSize: 11.5,
+                                  height: 1.4,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    // List view mode: wide horizontal row with 16:9 still + full title & synopsis
+    return Tooltip(
+      message: richTooltip,
+      waitDuration: const Duration(milliseconds: 350),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          key: cardKey,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(14),
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              color: isBookmarked
+                  ? const Color(0x28E2BD82)
+                  : const Color(0x0EFFF7EB),
+              border: Border.all(
+                color: isBookmarked ? const Color(0xAAE2BD82) : _cinemaBorder,
+              ),
+            ),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: SizedBox(
+                    width: 144,
+                    height: 81,
+                    child: stillWidget,
+                  ),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              headline,
+                              key: ValueKey<String>('win-ep-list-title-$epNum'),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFFFAF6F0),
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                          if (badgeText.isNotEmpty) ...[
+                            const SizedBox(width: 8),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: isSpecial
+                                    ? const Color(0x33FF9F0A)
+                                    : const Color(0x22E2BD82),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                badgeText,
+                                style: const TextStyle(
+                                  color: Color(0xFFF3DEC0),
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        metaSummary.isNotEmpty
+                            ? metaSummary
+                            : (rawSubtitle.isNotEmpty &&
+                                    rawSubtitle != primaryLabel
+                                ? rawSubtitle
+                                : '点击立即播放该集'),
+                        key: metaSummary.isNotEmpty
+                            ? ValueKey<String>('win-ep-synopsis-$epNum')
+                            : null,
+                        maxLines: metaSummary.isNotEmpty ? 3 : 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Color(0xCFD6CFC5),
+                          fontSize: 12,
+                          height: 1.48,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Icon(
+                  isBookmarked
+                      ? CupertinoIcons.play_circle_fill
+                      : CupertinoIcons.play_circle,
+                  size: 22,
+                  color: isBookmarked
+                      ? const Color(0xFFE2BD82)
+                      : const Color(0x88FFF7EB),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -1245,8 +1720,93 @@ extension _WindowsDetail on _DetailScreenState {
           ),
         ),
       LayoutBuilder(builder: (context, box) {
+        final viewMode = widget.storage.windowsEpisodeViewMode;
+        if (viewMode == 'list') {
+          return Column(
+            key: const ValueKey('windows-episodes-view-list'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final index in visible)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 10),
+                  child: Builder(builder: (_) {
+                    final ep = line.episodes[index];
+                    final info = scrape.byOriginalIndex[index];
+                    final aiCleaned = _windowsAiCleanedEpisodes[ep.name];
+                    final aiLabel = _formatWindowsAiEpisodeLabel(aiCleaned);
+                    final primaryLabel =
+                        aiLabel.isNotEmpty ? aiLabel : info.displayLabel;
+                    final isBookmarked =
+                        bookmark?.line == line.name && bookmark?.index == index;
+                    final badge = info.isSpecial
+                        ? '特别篇'
+                        : (info.qualityTag.isNotEmpty ? info.qualityTag : '');
+                    return _windowsEpisodeRichItem(
+                      cardKey: ValueKey('ep_card_${lineIndex}_$index'),
+                      primaryLabel: primaryLabel,
+                      rawSubtitle: ep.name,
+                      episodeIndex: index,
+                      realEpisodeNumber: info.resolvedEpisodeNumber,
+                      isBookmarked: isBookmarked,
+                      isSpecial: info.isSpecial,
+                      badgeText: badge,
+                      tooltipMessage: ep.name,
+                      onTap: () => _openPlayer(lineIndex, index),
+                      viewMode: 'list',
+                    );
+                  }),
+                ),
+            ],
+          );
+        }
+        if (viewMode == 'cards') {
+          final columns = (box.maxWidth / 252).floor().clamp(1, 5);
+          const gap = 14.0;
+          final cardW = (box.maxWidth - (columns - 1) * gap) / columns;
+          return Wrap(
+            key: const ValueKey('windows-episodes-view-cards'),
+            spacing: gap,
+            runSpacing: 14,
+            children: [
+              for (final index in visible)
+                SizedBox(
+                  width: cardW,
+                  child: Builder(builder: (_) {
+                    final ep = line.episodes[index];
+                    final info = scrape.byOriginalIndex[index];
+                    final aiCleaned = _windowsAiCleanedEpisodes[ep.name];
+                    final aiLabel = _formatWindowsAiEpisodeLabel(aiCleaned);
+                    final primaryLabel =
+                        aiLabel.isNotEmpty ? aiLabel : info.displayLabel;
+                    final isBookmarked =
+                        bookmark?.line == line.name && bookmark?.index == index;
+                    final badge = info.isSpecial
+                        ? '特'
+                        : (info.qualityTag.isNotEmpty ? info.qualityTag : '');
+                    return _windowsEpisodeRichItem(
+                      cardKey: ValueKey('ep_card_${lineIndex}_$index'),
+                      primaryLabel: primaryLabel,
+                      rawSubtitle: ep.name,
+                      episodeIndex: index,
+                      realEpisodeNumber: info.resolvedEpisodeNumber,
+                      isBookmarked: isBookmarked,
+                      isSpecial: info.isSpecial,
+                      badgeText: badge,
+                      tooltipMessage: ep.name,
+                      onTap: () => _openPlayer(lineIndex, index),
+                      viewMode: 'cards',
+                    );
+                  }),
+                ),
+            ],
+          );
+        }
         final columns = (box.maxWidth / 136).floor().clamp(2, 10);
-        return Wrap(spacing: 10, runSpacing: 10, children: [
+        return Wrap(
+            key: const ValueKey('windows-episodes-view-grid'),
+            spacing: 10,
+            runSpacing: 10,
+            children: [
           for (final index in visible)
             Builder(builder: (_) {
               final ep = line.episodes[index];
@@ -1291,11 +1851,11 @@ extension _WindowsDetail on _DetailScreenState {
                         decoration: BoxDecoration(
                           borderRadius: BorderRadius.circular(12),
                           color: isBookmarked
-                              ? const Color(0x334C9AFF)
-                              : Colors.white.withValues(alpha: .06),
+                              ? const Color(0x2CE2BD82)
+                              : const Color(0x0EFFF7EB),
                           border: Border.all(
                             color: isBookmarked
-                                ? const Color(0xFF4C9AFF)
+                                ? const Color(0xAAE2BD82)
                                 : _cinemaBorder,
                           ),
                         ),
@@ -1451,8 +2011,64 @@ extension _WindowsDetail on _DetailScreenState {
             ),
           ),
         LayoutBuilder(builder: (context, box) {
+          final viewMode = widget.storage.windowsEpisodeViewMode;
+          if (viewMode == 'list' || viewMode == 'cards') {
+            final isList = viewMode == 'list';
+            final columns = isList ? 1 : (box.maxWidth / 252).floor().clamp(1, 5);
+            const gap = 14.0;
+            final cardW = isList
+                ? box.maxWidth
+                : (box.maxWidth - (columns - 1) * gap) / columns;
+            return Wrap(
+              key: ValueKey('windows-episodes-view-$viewMode'),
+              spacing: gap,
+              runSpacing: isList ? 10 : 14,
+              children: [
+                for (var i = 0; i < visible.length; i++)
+                  Builder(builder: (_) {
+                    final slot = visible.elementAt(i);
+                    final hasCurrentSite = slot.hasSiteKey(_activeSite.key);
+                    final isBookmarked = bookmark != null &&
+                        slot.offers.any(
+                          (o) =>
+                              o.source.site.key == bookmark.site &&
+                              (o.lineName == bookmark.line &&
+                                      o.episodeIndex == bookmark.index ||
+                                  o.episode.name == bookmark.episode),
+                        );
+                    final sourceBadge = slot.distinctSiteCount > 1
+                        ? '${slot.distinctSiteCount} 源'
+                        : (!hasCurrentSite
+                            ? '仅 ${slot.offers.first.source.site.name}'
+                            : (slot.offers.length > 1
+                                ? '${slot.offers.length} 线'
+                                : slot.offers.first.lineName));
+                    return SizedBox(
+                      width: cardW,
+                      child: _windowsEpisodeRichItem(
+                        cardKey: ValueKey('unified_ep_card_${slot.slotKey}'),
+                        primaryLabel: slot.label,
+                        rawSubtitle:
+                            slot.offers.map((o) => o.siteAndLineLabel).join(' / '),
+                        episodeIndex: slot.offers.first.episodeIndex,
+                        realEpisodeNumber: slot.episodeNumber,
+                        isBookmarked: isBookmarked,
+                        isSpecial: slot.isSpecial,
+                        badgeText:
+                            slot.isSpecial ? '特 · $sourceBadge' : sourceBadge,
+                        tooltipMessage:
+                            '${slot.label} · ${slot.offers.map((o) => o.siteAndLineLabel).join(' / ')}',
+                        onTap: () => _onUnifiedEpisodeSlotTap(slot, bookmark),
+                        viewMode: viewMode,
+                      ),
+                    );
+                  }),
+              ],
+            );
+          }
           final columns = (box.maxWidth / 152).floor().clamp(2, 9);
           return Wrap(
+            key: const ValueKey('windows-episodes-view-grid'),
             spacing: 10,
             runSpacing: 10,
             children: [
@@ -1497,13 +2113,13 @@ extension _WindowsDetail on _DetailScreenState {
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(12),
                               color: isBookmarked
-                                  ? const Color(0x334C9AFF)
-                                  : Colors.white.withValues(alpha: .06),
+                                  ? const Color(0x2CE2BD82)
+                                  : const Color(0x0EFFF7EB),
                               border: Border.all(
                                 color: isBookmarked
-                                    ? const Color(0xFF4C9AFF)
+                                    ? const Color(0xAAE2BD82)
                                     : (!hasCurrentSite
-                                        ? const Color(0x558AB8FF)
+                                        ? const Color(0x55E2BD82)
                                         : _cinemaBorder),
                               ),
                             ),
@@ -1531,8 +2147,8 @@ extension _WindowsDetail on _DetailScreenState {
                                     color: slot.isSpecial
                                         ? const Color(0x33FF9F0A)
                                         : (slot.distinctSiteCount > 1
-                                            ? const Color(0x334C9AFF)
-                                            : const Color(0x22FFFFFF)),
+                                            ? const Color(0x28E2BD82)
+                                            : const Color(0x1CFFF7EB)),
                                     borderRadius: BorderRadius.circular(6),
                                   ),
                                   child: Text(
@@ -1542,7 +2158,7 @@ extension _WindowsDetail on _DetailScreenState {
                                     style: TextStyle(
                                       color: slot.isSpecial
                                           ? const Color(0xFFFFD080)
-                                          : const Color(0xFFB8D4FF),
+                                          : const Color(0xFFF3DEC0),
                                       fontSize: 10,
                                       fontWeight: FontWeight.w600,
                                     ),
@@ -1622,5 +2238,395 @@ extension _WindowsDetail on _DetailScreenState {
         _updateWindowsState(() => _windowsAiCleaningEpisodes = false);
       }
     }
+  }
+}
+
+/// Zero-blur full-bleed Detail Hero backdrop powered by [HeroArtworkCoordinator]
+/// (sharing exact verified `artwork_v2` cache with Home Immersive Hero), a
+/// user-scraped manual backdrop URL, and an immediate full-HD poster fallback
+/// underneath so every detail page opens lush and full-bleed with zero small
+/// framed portrait cards.
+class _WindowsDetailHeroBackdrop extends StatefulWidget {
+  final String title;
+  final String year;
+  final bool preferTv;
+  final String manualBackdropUrl;
+  final String fallbackPosterUrl;
+  final bool isPrivate;
+  final ValueChanged<bool> onLandscapeStatusChanged;
+  final ValueChanged<HeroArtworkBundle?>? onArtworkResolved;
+
+  const _WindowsDetailHeroBackdrop({
+    super.key,
+    required this.title,
+    required this.year,
+    required this.preferTv,
+    required this.manualBackdropUrl,
+    this.fallbackPosterUrl = '',
+    required this.isPrivate,
+    required this.onLandscapeStatusChanged,
+    this.onArtworkResolved,
+  });
+
+  @override
+  State<_WindowsDetailHeroBackdrop> createState() =>
+      _WindowsDetailHeroBackdropState();
+}
+
+class _WindowsDetailHeroBackdropState
+    extends State<_WindowsDetailHeroBackdrop> {
+  HeroArtworkBundle? _bundle;
+  bool? _lastNotified;
+  HeroArtworkBundle? _lastNotifiedBundle;
+  final Set<String> _failedUrls = <String>{};
+
+  static String _normalizeBackdropUrl(String raw) {
+    var u = raw.trim();
+    if (u.isEmpty) return '';
+    if (u.startsWith('//')) u = 'https:$u';
+    if (u.contains('img9.doubanio.com')) {
+      u = u.replaceFirst('img9.doubanio.com', 'img3.doubanio.com');
+    }
+    // Upgrade legacy 720p TMDB / Metahub hero URLs to full native 1080p/4K
+    // master resolution so desktop full-bleed Heroes never look soft.
+    if (u.contains('/t/p/w1280/')) {
+      u = u.replaceFirst('/t/p/w1280/', '/t/p/original/');
+    } else if (u.contains('/t/p/w780/')) {
+      u = u.replaceFirst('/t/p/w780/', '/t/p/original/');
+    }
+    return u;
+  }
+
+  static Map<String, String> _headersForBackdropUrl(
+    String url,
+    Map<String, String> existing,
+  ) {
+    if (existing.isNotEmpty) return existing;
+    final lower = url.toLowerCase();
+    if (lower.contains('doubanio.com')) {
+      return const <String, String>{
+        'Referer': 'https://m.douban.com/',
+        'User-Agent':
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15',
+      };
+    }
+    if (lower.contains('hdslb.com') || lower.contains('biliimg.com')) {
+      return const <String, String>{
+        'Referer': 'https://www.bilibili.com/',
+      };
+    }
+    return const <String, String>{};
+  }
+
+  void _markUrlFailed(String url) {
+    if (url.isEmpty || _failedUrls.contains(url)) return;
+    _failedUrls.add(url);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    HeroArtworkCoordinator.instance.revision.addListener(_onRevision);
+    _syncArtwork();
+  }
+
+  @override
+  void didUpdateWidget(covariant _WindowsDetailHeroBackdrop oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.title != widget.title ||
+        oldWidget.year != widget.year ||
+        oldWidget.preferTv != widget.preferTv ||
+        oldWidget.manualBackdropUrl != widget.manualBackdropUrl ||
+        oldWidget.isPrivate != widget.isPrivate) {
+      _failedUrls.clear();
+      _syncArtwork();
+    }
+  }
+
+  @override
+  void dispose() {
+    HeroArtworkCoordinator.instance.revision.removeListener(_onRevision);
+    super.dispose();
+  }
+
+  void _notifyLandscape(bool hasLandscape) {
+    if (_lastNotified == hasLandscape) return;
+    _lastNotified = hasLandscape;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) widget.onLandscapeStatusChanged(hasLandscape);
+    });
+  }
+
+  void _notifyArtwork(HeroArtworkBundle? bundle) {
+    if (identical(_lastNotifiedBundle, bundle)) return;
+    _lastNotifiedBundle = bundle;
+    final cb = widget.onArtworkResolved;
+    if (cb == null) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) cb(bundle);
+    });
+  }
+
+  void _onRevision() {
+    if (!mounted || widget.isPrivate) return;
+    final hit = HeroArtworkCoordinator.instance.peekCached(
+      title: widget.title,
+      year: widget.year,
+      preferTv: widget.preferTv,
+    );
+    if (hit != null && !identical(_bundle, hit)) {
+      setState(() => _bundle = hit);
+      _notifyArtwork(hit);
+      _notifyLandscape(
+        widget.manualBackdropUrl.trim().isNotEmpty || hit.hasVerifiedBackdrop,
+      );
+    }
+  }
+
+  void _syncArtwork() {
+    if (widget.isPrivate) {
+      _bundle = null;
+      _notifyArtwork(null);
+      _notifyLandscape(false);
+      return;
+    }
+    final hasManual = widget.manualBackdropUrl.trim().isNotEmpty;
+    final cached = HeroArtworkCoordinator.instance.peekCached(
+      title: widget.title,
+      year: widget.year,
+      preferTv: widget.preferTv,
+    );
+    _bundle = cached;
+    _notifyArtwork(cached);
+    _notifyLandscape(hasManual || (cached?.hasVerifiedBackdrop ?? false));
+    if (cached != null ||
+        widget.title.trim().isEmpty ||
+        Platform.environment.containsKey('FLUTTER_TEST')) {
+      return;
+    }
+    final reqTitle = widget.title;
+    final reqYear = widget.year;
+    final reqPreferTv = widget.preferTv;
+    unawaited(
+      HeroArtworkCoordinator.instance
+          .resolve(
+            title: reqTitle,
+            year: reqYear,
+            preferTv: reqPreferTv,
+            isPrivate: widget.isPrivate,
+          )
+          .then((resolved) {
+            if (!mounted ||
+                widget.title != reqTitle ||
+                widget.year != reqYear ||
+                resolved == null) {
+              return;
+            }
+            setState(() => _bundle = resolved);
+            _notifyArtwork(resolved);
+            _notifyLandscape(
+              widget.manualBackdropUrl.trim().isNotEmpty ||
+                  resolved.hasVerifiedBackdrop,
+            );
+          })
+          .catchError((Object _) {}),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final manual = _normalizeBackdropUrl(widget.manualBackdropUrl);
+    final fallbackPoster = widget.fallbackPosterUrl.trim();
+    final viewportSize = MediaQuery.sizeOf(context);
+
+    return LayoutBuilder(
+      builder: (context, box) {
+        final usePortraitArt = WindowsHeroOrientation.shouldUsePortrait(
+          containerWidth: box.maxWidth,
+          containerHeight: box.maxHeight,
+          viewportSize: viewportSize,
+        );
+        final hasVerifiedLandscape =
+            !widget.isPrivate && (_bundle?.hasVerifiedBackdrop ?? false);
+        final hasVerifiedPortrait =
+            !widget.isPrivate && (_bundle?.hasVerifiedPortraitPoster ?? false);
+        final bundleBgUrl =
+            hasVerifiedLandscape ? _normalizeBackdropUrl(_bundle!.backdropUrl) : '';
+        final bundleVtUrl = hasVerifiedPortrait
+            ? _normalizeBackdropUrl(_bundle!.portraitPosterUrl)
+            : '';
+
+        Uint8List? primaryMem;
+        String primaryUrl = '';
+        Map<String, String> primaryHeaders = const <String, String>{};
+        Alignment primaryAlign = const Alignment(0.0, -0.22);
+
+        if (usePortraitArt) {
+          primaryAlign = const Alignment(0.0, -0.35);
+          if (hasVerifiedPortrait &&
+              _bundle!.portraitPosterMemoryBytes != null &&
+              _bundle!.portraitPosterMemoryBytes!.isNotEmpty) {
+            primaryMem = _bundle!.portraitPosterMemoryBytes;
+          } else if (bundleVtUrl.isNotEmpty && !_failedUrls.contains(bundleVtUrl)) {
+            primaryUrl = bundleVtUrl;
+            primaryHeaders = _headersForBackdropUrl(
+              bundleVtUrl,
+              _bundle!.portraitPosterHeaders,
+            );
+          } else if (manual.isNotEmpty && !_failedUrls.contains(manual)) {
+            primaryUrl = manual;
+            primaryHeaders = _headersForBackdropUrl(manual, const {});
+          } else if (hasVerifiedLandscape &&
+              _bundle!.backdropMemoryBytes != null &&
+              _bundle!.backdropMemoryBytes!.isNotEmpty) {
+            primaryMem = _bundle!.backdropMemoryBytes;
+          } else if (bundleBgUrl.isNotEmpty && !_failedUrls.contains(bundleBgUrl)) {
+            primaryUrl = bundleBgUrl;
+            primaryHeaders = _headersForBackdropUrl(
+              bundleBgUrl,
+              _bundle!.backdropHeaders,
+            );
+          }
+        } else {
+          // Ordered resilient landscape chain: manual scraped backdrop ->
+          // verified coordinator backdrop (automatically skipping any URL that
+          // failed to load so a broken/403 backdrop NEVER leaves a blank Hero).
+          if (manual.isNotEmpty && !_failedUrls.contains(manual)) {
+            primaryUrl = manual;
+            primaryHeaders = _headersForBackdropUrl(manual, const {});
+          } else if (hasVerifiedLandscape &&
+              _bundle!.backdropMemoryBytes != null &&
+              _bundle!.backdropMemoryBytes!.isNotEmpty) {
+            primaryMem = _bundle!.backdropMemoryBytes;
+          } else if (bundleBgUrl.isNotEmpty && !_failedUrls.contains(bundleBgUrl)) {
+            primaryUrl = bundleBgUrl;
+            primaryHeaders = _headersForBackdropUrl(
+              bundleBgUrl,
+              _bundle!.backdropHeaders,
+            );
+          }
+        }
+
+        final hasDecodedPrimaryMem =
+            primaryMem != null && primaryMem.isNotEmpty;
+        // Always keep portrait fallback data available underneath network-loaded
+        // backdrops (Layer 2) so wide windows show crisp key art immediately
+        // during load and NEVER go blank if a landscape CDN URL fails!
+        final fallbackPortraitMem = !usePortraitArt && hasVerifiedPortrait
+            ? _bundle!.portraitPosterMemoryBytes
+            : null;
+        final fallbackPortraitUrl = !usePortraitArt &&
+                bundleVtUrl.isNotEmpty &&
+                !_failedUrls.contains(bundleVtUrl)
+            ? bundleVtUrl
+            : '';
+        final fallbackPortraitHeaders = !usePortraitArt && hasVerifiedPortrait
+            ? _headersForBackdropUrl(bundleVtUrl, _bundle!.portraitPosterHeaders)
+            : const <String, String>{};
+
+        return Stack(
+          key: ValueKey<String>(
+            'win-detail-orientation-${usePortraitArt ? 'portrait' : 'landscape'}',
+          ),
+          fit: StackFit.expand,
+          children: [
+            // Layer 1: Warm obsidian ambient base (zero flash)
+            _fallbackGradient(),
+            // Layer 2: Resilient poster fallback underneath network-loaded Layer 3
+            // (hidden only once synchronous in-memory bytes are already painted).
+            if (!hasDecodedPrimaryMem)
+              if (usePortraitArt)
+                if (fallbackPoster.isNotEmpty ||
+                    (!widget.isPrivate && widget.title.trim().isNotEmpty))
+                  PosterImage(
+                    url: fallbackPoster,
+                    title: widget.isPrivate ? '' : widget.title,
+                    year: widget.isPrivate ? '' : widget.year,
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0.0, -0.35),
+                    highRes: true,
+                    strictHighRes: false,
+                    isPrivate: widget.isPrivate,
+                    placeholder: const SizedBox.shrink(),
+                  )
+                else
+                  const SizedBox.shrink()
+              else
+                WindowsLandscapePortraitFallback(
+                  key: const ValueKey('windows-detail-landscape-fallback'),
+                  memBytes: fallbackPortraitMem,
+                  verifiedUrl: fallbackPortraitUrl,
+                  verifiedHeaders: fallbackPortraitHeaders,
+                  cmsPosterUrl: fallbackPoster,
+                  title: widget.isPrivate ? '' : widget.title,
+                  year: widget.isPrivate ? '' : widget.year,
+                  isPrivate: widget.isPrivate,
+                ),
+            // Layer 3: Verified orientation-matched HD artwork (opaque cover
+            // fades cleanly over Layer 2 once first frame decodes)
+            if (hasDecodedPrimaryMem)
+              Image.memory(
+                primaryMem,
+                fit: BoxFit.cover,
+                alignment: primaryAlign,
+                filterQuality: FilterQuality.high,
+                gaplessPlayback: true,
+              )
+            else if (primaryUrl.isNotEmpty)
+              Image.network(
+                primaryUrl,
+                key: ValueKey<String>('win-detail-net-$primaryUrl'),
+                headers: primaryHeaders.isEmpty ? null : primaryHeaders,
+                fit: BoxFit.cover,
+                alignment: primaryAlign,
+                filterQuality: FilterQuality.high,
+                gaplessPlayback: true,
+                frameBuilder: (context, child, frame, wasSync) {
+                  if (wasSync) return child;
+                  return AnimatedOpacity(
+                    opacity: frame == null ? 0.0 : 1.0,
+                    duration: const Duration(milliseconds: 240),
+                    curve: Curves.easeOutCubic,
+                    child: child,
+                  );
+                },
+                errorBuilder: (_, __, ___) {
+                  _markUrlFailed(primaryUrl);
+                  _notifyLandscape(false);
+                  return const SizedBox.shrink();
+                },
+              ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _fallbackGradient() {
+    const accents = <Color>[
+      Color(0xFF5A252C),
+      Color(0xFF5A3B1E),
+      Color(0xFF1F4238),
+      Color(0xFF42284D),
+      Color(0xFF5B3120),
+    ];
+    final accent = accents[widget.title.hashCode.abs() % accents.length];
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: const Alignment(0.68, -0.26),
+          radius: 1.25,
+          colors: <Color>[
+            accent,
+            const Color(0xFF1A1512),
+            const Color(0xFF0E0D0C),
+          ],
+          stops: const <double>[0.0, 0.50, 1.0],
+        ),
+      ),
+    );
   }
 }

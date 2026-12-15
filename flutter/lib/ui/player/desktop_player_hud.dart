@@ -18,6 +18,74 @@ import '../apple_theme.dart';
 import '../ios_liquid_glass.dart';
 import '../windows_appearance.dart';
 
+/// Pure Euclidean pointer-displacement deadzone guard for the desktop HUD (#50).
+///
+/// Rejects desk vibrations and `< 14px` back-and-forth mouse micro-jitter while
+/// waking the hidden HUD immediately once the cursor genuinely travels at least
+/// [wakeDistancePx] logical pixels from its resting anchor.
+class DesktopHudPointerGuard {
+  static const double wakeDistancePx = 12.0;
+  static const double visibleActivityDistancePx = 2.0;
+
+  Offset? _hiddenAnchor;
+  Offset? _visibleAnchor;
+  Offset _deltaAccumulator = Offset.zero;
+
+  void onHudHidden({Offset? lastPosition}) {
+    _hiddenAnchor = lastPosition;
+    _visibleAnchor = null;
+    _deltaAccumulator = Offset.zero;
+  }
+
+  void onHudShown({Offset? position}) {
+    _hiddenAnchor = null;
+    _visibleAnchor = position;
+    _deltaAccumulator = Offset.zero;
+  }
+
+  /// Returns `true` when pointer movement should wake a hidden HUD.
+  bool shouldWakeOnHover({Offset? position, Offset delta = Offset.zero}) {
+    if (position != null) {
+      final anchor = _hiddenAnchor;
+      if (anchor == null) {
+        _hiddenAnchor = position;
+        return delta.distance >= wakeDistancePx;
+      }
+      if ((position - anchor).distance >= wakeDistancePx) {
+        _hiddenAnchor = null;
+        _visibleAnchor = position;
+        _deltaAccumulator = Offset.zero;
+        return true;
+      }
+      return false;
+    }
+    _deltaAccumulator += delta;
+    if (_deltaAccumulator.distance >= wakeDistancePx) {
+      _deltaAccumulator = Offset.zero;
+      return true;
+    }
+    return false;
+  }
+
+  /// Returns `true` when pointer movement while HUD is visible should reset the
+  /// auto-hide timer.
+  bool shouldKeepAliveOnHover({Offset? position, Offset delta = Offset.zero}) {
+    if (position != null) {
+      final anchor = _visibleAnchor;
+      if (anchor == null) {
+        _visibleAnchor = position;
+        return delta.distance >= visibleActivityDistancePx;
+      }
+      if ((position - anchor).distance >= visibleActivityDistancePx) {
+        _visibleAnchor = position;
+        return true;
+      }
+      return false;
+    }
+    return delta.distance >= visibleActivityDistancePx;
+  }
+}
+
 /// Desktop keyboard arrow hold fast-forward / rewind preview capsule.
 class DesktopScrubPreviewCapsule extends StatelessWidget {
   final int direction;

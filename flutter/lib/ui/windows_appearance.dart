@@ -20,66 +20,66 @@ class WindowsBackdropPreset {
 const windowsBackdropPresets = [
   WindowsBackdropPreset(
     'obsidian',
-    '静谧曜石',
+    '暗影剧场',
     [
-      Color(0xFF0C0F14),
-      Color(0xFF171E2B),
-      Color(0xFF10141B),
-      Color(0xFF121720),
+      Color(0xFF0E0D0C),
+      Color(0xFF281F17),
+      Color(0xFF12100E),
+      Color(0xFF171411),
     ],
     dark: true,
   ),
   WindowsBackdropPreset(
     'slate',
-    '冷岩青灰',
+    '焦糖影厅',
     [
-      Color(0xFF131820),
-      Color(0xFF1E2736),
-      Color(0xFF171D27),
-      Color(0xFF161C26),
+      Color(0xFF14100E),
+      Color(0xFF332318),
+      Color(0xFF181310),
+      Color(0xFF1D1713),
     ],
     dark: true,
   ),
   WindowsBackdropPreset(
     'midnight',
-    '深海墨蓝',
+    '胶片暮蓝',
     [
-      Color(0xFF0A111D),
-      Color(0xFF14243A),
-      Color(0xFF0E1726),
-      Color(0xFF0D1624),
+      Color(0xFF0C1018),
+      Color(0xFF1E2B42),
+      Color(0xFF101520),
+      Color(0xFF131926),
     ],
     dark: true,
   ),
   WindowsBackdropPreset(
     'ink',
-    '松墨暗灰',
+    '松烟墨绿',
     [
-      Color(0xFF0F1413),
-      Color(0xFF1A2523),
-      Color(0xFF121918),
-      Color(0xFF131A19),
+      Color(0xFF0E1311),
+      Color(0xFF1D2E28),
+      Color(0xFF111815),
+      Color(0xFF141C19),
     ],
     dark: true,
   ),
   WindowsBackdropPreset(
     'paper',
-    '素净宣白',
+    '宣纸画廊',
     [
-      Color(0xFFF5F6F8),
-      Color(0xFFE9ECF2),
-      Color(0xFFEFF1F5),
-      Color(0xFFECEFF4),
+      Color(0xFFF6F3EC),
+      Color(0xFFEAE1D2),
+      Color(0xFFF3EFE7),
+      Color(0xFFEFEAE0),
     ],
   ),
   WindowsBackdropPreset(
     'mist',
-    '晨雾暖灰',
+    '晨雾米砂',
     [
-      Color(0xFFF4F2EE),
-      Color(0xFFE9E5DD),
-      Color(0xFFEEEBE5),
-      Color(0xFFEBE8E2),
+      Color(0xFFF3EFEA),
+      Color(0xFFE5DDD3),
+      Color(0xFFEEE9E2),
+      Color(0xFFEAE4DC),
     ],
   ),
 ];
@@ -458,8 +458,8 @@ class _WindowsAppearanceHostState extends State<WindowsAppearanceHost> {
           final dark = controller.dark;
           final scheme = ColorScheme.fromSeed(
               seedColor: dark
-                  ? const Color(0xFF4C9AFF)
-                  : const Color(0xFF2563EB),
+                  ? const Color(0xFFE2BD82)
+                  : const Color(0xFF9A6B2F),
               brightness: dark ? Brightness.dark : Brightness.light);
           final theme = Theme.of(context).copyWith(
             brightness: dark ? Brightness.dark : Brightness.light,
@@ -492,17 +492,17 @@ bool winDark(BuildContext context) =>
     WindowsAppearanceScope.of(context).dark;
 
 Color winInk(BuildContext context) => winDark(context)
-    ? const Color(0xFFF3F5F8)
-    : const Color(0xFF18212F);
+    ? const Color(0xFFF5F1EB)
+    : const Color(0xFF1E1A17);
 Color winMuted(BuildContext context) => winDark(context)
-    ? const Color(0xFFA2AEBF)
-    : const Color(0xFF536073);
+    ? const Color(0xFFA89F94)
+    : const Color(0xFF635A50);
 Color winAccent(BuildContext context) => winDark(context)
-    ? const Color(0xFF4C9AFF)
-    : const Color(0xFF2563EB);
+    ? const Color(0xFFE2BD82)
+    : const Color(0xFF9A6B2F);
 Color winSurfaceBorder(BuildContext context) => winDark(context)
-    ? const Color(0x18FFFFFF)
-    : const Color(0x160F172A);
+    ? const Color(0x0EFFF7EB)
+    : const Color(0x121F1914);
 
 class WindowsBackdrop extends StatelessWidget {
   final Widget child;
@@ -597,8 +597,8 @@ class WinPanel extends StatelessWidget {
   const WinPanel(
       {super.key,
       required this.child,
-      this.padding = const EdgeInsets.all(20),
-      this.radius = 18,
+      this.padding = const EdgeInsets.all(16),
+      this.radius = 16,
       this.dark = false});
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
@@ -621,20 +621,20 @@ class WinPanel extends StatelessWidget {
               decoration: BoxDecoration(
                 color: opaque
                     ? (isDark
-                        ? const Color(0xFF171B22)
-                        : const Color(0xFFFFFFFF))
+                        ? const Color(0xFF181614)
+                        : const Color(0xFFFDFBF8))
                     : isDark
-                        ? const Color(0xFF151921).withValues(
+                        ? const Color(0xFF171513).withValues(
                             alpha:
-                                .86 + .08 * GlassworkBackdrop.intensity.value)
-                        : Colors.white.withValues(
+                                .92 + .06 * GlassworkBackdrop.intensity.value)
+                        : const Color(0xFFFDFBF8).withValues(
                             alpha:
-                                .80 + .12 * GlassworkBackdrop.intensity.value),
+                                .94 + .05 * GlassworkBackdrop.intensity.value),
                 borderRadius: BorderRadius.circular(radius),
                 border: Border.all(
                   color: isDark
-                      ? Colors.white.withValues(alpha: .09)
-                      : const Color(0x160F172A),
+                      ? const Color(0x0EFFF7EB)
+                      : const Color(0x121F1914),
                 ),
               ),
               child: Material(type: MaterialType.transparency, child: child)),
@@ -648,57 +648,95 @@ class WinButton extends StatelessWidget {
   final IconData? icon;
   final bool selected;
   final Color? foregroundColor;
+  final bool alignLeft;
+  final double? fontSize;
+  final double? iconSize;
+  final EdgeInsetsGeometry? padding;
+  final double borderRadius;
+  final bool showLeadingIndicator;
   const WinButton(this.label,
-      {super.key, required this.onPressed, this.icon, this.selected = false, this.foregroundColor});
+      {super.key,
+      required this.onPressed,
+      this.icon,
+      this.selected = false,
+      this.foregroundColor,
+      this.alignLeft = false,
+      this.fontSize,
+      this.iconSize,
+      this.padding,
+      this.borderRadius = 10,
+      this.showLeadingIndicator = false});
   @override
   Widget build(BuildContext context) => ValueListenableBuilder<bool>(
       valueListenable: GlassworkBackdrop.reduceTransparency,
       builder: (context, opaque, _) {
         final isDark = winDark(context);
         final activeBg = isDark
-            ? (opaque
-                ? const Color(0xFF283244)
-                : const Color(0xFF253042).withValues(alpha: .94))
-            : (opaque
-                ? const Color(0xFF18212F)
-                : const Color(0xFF18212F).withValues(alpha: .92));
-        const activeFg = Colors.white;
+            ? const Color(0x28E2BD82)
+            : const Color(0x1E9A6B2F);
+        final activeBorder = isDark
+            ? const Color(0x45E2BD82)
+            : const Color(0x369A6B2F);
+        final activeFg = isDark
+            ? const Color(0xFFF5E3C7)
+            : const Color(0xFF7D521B);
+        final effectiveFontSize = fontSize ?? 13.0;
+        final effectiveIconSize = iconSize ?? 15.0;
+        final effectivePadding =
+            padding ?? const EdgeInsets.symmetric(horizontal: 14, vertical: 9);
+        final effectiveIconGap =
+            ((effectiveFontSize - 13.0) * 1.4 + 9.0).clamp(9.0, 14.0);
         return TextButton(
           onPressed: onPressed,
           style: TextButton.styleFrom(
+              alignment: alignLeft ? Alignment.centerLeft : Alignment.center,
               foregroundColor:
                   foregroundColor ?? (selected ? activeFg : winInk(context)),
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              padding: effectivePadding,
               backgroundColor: selected ? activeBg : Colors.transparent,
               overlayColor: isDark
-                  ? Colors.white.withValues(alpha: .08)
-                  : const Color(0x0E0F172A),
-              side: selected
+                  ? const Color(0x14FFF7EB)
+                  : const Color(0x0E1F1914),
+              side: showLeadingIndicator
                   ? BorderSide(
-                      color: isDark
-                          ? Colors.white.withValues(alpha: .14)
-                          : Colors.transparent,
+                      color: selected ? activeBorder : Colors.transparent,
+                      width: 1,
                     )
                   : BorderSide.none,
-              shape: const StadiumBorder(),
-              minimumSize: const Size(40, 40)),
-          child: Row(mainAxisSize: MainAxisSize.min, children: [
-            if (icon != null) ...[
-              Icon(icon, size: 16),
-              const SizedBox(width: 7)
-            ],
-            Flexible(
-              child: Text(
-                label,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(borderRadius),
               ),
-            )
-          ]),
+              minimumSize: Size(36, (effectiveFontSize + 21).clamp(34.0, 54.0))),
+          child: Row(
+              mainAxisSize: alignLeft ? MainAxisSize.max : MainAxisSize.min,
+              children: [
+                if (showLeadingIndicator)
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    width: 3,
+                    height: selected ? effectiveFontSize + 2 : 0,
+                    margin: EdgeInsets.only(right: selected ? 9 : 0),
+                    decoration: BoxDecoration(
+                      color: activeFg,
+                      borderRadius: BorderRadius.circular(2),
+                    ),
+                  ),
+                if (icon != null) ...[
+                  Icon(icon, size: effectiveIconSize),
+                  SizedBox(width: effectiveIconGap),
+                ],
+                Flexible(
+                  child: Text(
+                    label,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: effectiveFontSize,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      letterSpacing: showLeadingIndicator ? 0.15 : 0.0,
+                    ),
+                  ),
+                )
+              ]),
         );
       });
 }
@@ -744,15 +782,15 @@ class WinSettingsGroup extends StatelessWidget {
                         fontSize: 15,
                         fontWeight: FontWeight.w600))),
           WinPanel(
-              radius: 20,
+              radius: 10,
               padding: EdgeInsets.zero,
               child: Column(children: [
                 for (var i = 0; i < children.length; i++) ...[
                   if (i > 0)
                     Divider(
                         height: 1,
-                        indent: 18,
-                        endIndent: 18,
+                        indent: 16,
+                        endIndent: 16,
                         color: winMuted(context).withValues(alpha: .12)),
                   children[i],
                 ],
@@ -789,9 +827,9 @@ class WinSettingsRow extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(8),
         child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 13),
             child: LayoutBuilder(builder: (context, box) {
               final narrow = box.maxWidth < 520;
               return Row(children: [
@@ -929,34 +967,79 @@ class WindowsAppearanceSettings extends StatelessWidget {
       final chooser =
           Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         SizedBox(
-            height: 260,
+            height: 236,
             child: ClipRRect(
-                borderRadius: BorderRadius.circular(24),
+                borderRadius: BorderRadius.circular(20),
                 child: WindowsBackdrop(
-                    child: Center(
-                        child: WinPanel(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 32, vertical: 24),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    Text('Marco Movie',
+                    child: Container(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(20),
+                    border: Border.all(color: winSurfaceBorder(context)),
+                  ),
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 3,
+                            height: 12,
+                            decoration: BoxDecoration(
+                              color: winAccent(context),
+                              borderRadius: BorderRadius.circular(2),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'ATELIER CINEMA · ${a.label}',
+                            style: TextStyle(
+                              color: winAccent(context),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 1.1,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Text(
+                        'Marco Movie',
                         style: TextStyle(
-                            color: winInk(context),
-                            fontSize: 26,
-                            fontWeight: FontWeight.w600)),
-                    const SizedBox(height: 22),
-                    Wrap(
-                        spacing: 12,
+                          color: winInk(context),
+                          fontSize: 28,
+                          letterSpacing: -0.4,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        '暗夜影院画廊材质预览 · 零模糊高帧率渲染',
+                        style: TextStyle(
+                          color: winMuted(context),
+                          fontSize: 12.5,
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
                         children: ['首页', '发现', '直播', '我的']
-                            .map((s) => IgnorePointer(
-                                  child: WinButton(
-                                    s,
-                                    selected: s == '首页',
-                                    onPressed: () {},
-                                  ),
-                                ))
-                            .toList()),
-                  ]),
-                ))))),
+                            .map(
+                              (s) => IgnorePointer(
+                                child: WinButton(
+                                  s,
+                                  selected: s == '首页',
+                                  onPressed: () {},
+                                ),
+                              ),
+                            )
+                            .toList(),
+                      ),
+                    ],
+                  ),
+                )))),
         const SizedBox(height: 26),
         Text('沉静主题',
             style: TextStyle(

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:marco_movie/core/artwork/hero_artwork_coordinator.dart';
 import 'package:marco_movie/core/cast_avatar_service.dart';
 import 'package:marco_movie/core/cms_client.dart';
 import 'package:marco_movie/core/cms_parser.dart';
@@ -26,6 +27,7 @@ import 'package:marco_movie/ui/detail_screen.dart';
 import 'package:marco_movie/ui/player/player_hud_prefs.dart';
 import 'package:marco_movie/ui/player_screen.dart';
 import 'package:marco_movie/ui/poster_image.dart';
+import 'package:marco_movie/ui/windows/windows_nav_rail.dart';
 import 'package:marco_movie/ui/windows_appearance.dart';
 import 'package:marco_movie/ui/windows_title_bar.dart';
 import 'package:media_kit/media_kit.dart';
@@ -607,13 +609,18 @@ void main() {
 
     for (final width in [720.0, 1024.0, 1280.0, 1680.0, 2100.0]) {
       testWidgets(
-        'top nav pill is adaptively centered at width $width',
+        'Fluent left NavigationView adapts cleanly at width $width',
         variant: TargetPlatformVariant.only(TargetPlatform.windows),
         (tester) async {
           await mountHome(tester, Size(width, 820));
-          final pillRect =
-              tester.getRect(find.byKey(const ValueKey('windows-top-nav-pill')));
-          expect((pillRect.center.dx - width / 2).abs(), lessThanOrEqualTo(1.5));
+          final railRect = tester.getRect(
+            find.byKey(const ValueKey('windows-fluent-nav-rail')),
+          );
+          expect(
+            railRect.left,
+            closeTo(WindowsFluentNavRail.islandLeftMargin, 1.0),
+          );
+          expect(railRect.width, closeTo(WindowsFluentNavRail.compactWidth, 1.0));
           expect(tester.takeException(), isNull);
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pumpAndSettle();
@@ -622,43 +629,33 @@ void main() {
     }
 
     testWidgets(
-      'hero recommendations match history height and scale card count as window widens',
+      'Full-width Atelier Cinema Hero and horizontal Continue Watching shelf scale cleanly across desktop widths',
       variant: TargetPlatformVariant.only(TargetPlatform.windows),
       (tester) async {
-        // 1280px -> 2 hero cards side by side + equal-height history panel.
-        await mountHome(tester, const Size(1280, 820));
-        final card0At1280 =
-            tester.getRect(find.byKey(const ValueKey('windows-hero-card-0')));
-        final histAt1280 = tester.getRect(
-          find.byKey(const ValueKey('windows-continue-watching-card')),
-        );
-        expect(card0At1280.height, closeTo(histAt1280.height, 0.5));
-        expect(card0At1280.top, closeTo(histAt1280.top, 0.5));
-        expect(card0At1280.bottom, closeTo(histAt1280.bottom, 0.5));
-        expect(find.byKey(const ValueKey('windows-hero-card-1')), findsOneWidget);
-        expect(find.byKey(const ValueKey('windows-hero-card-2')), findsNothing);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-
-        // 1680px -> 3 hero cards side by side + equal-height history panel.
-        await mountHome(tester, const Size(1680, 900));
-        final card0At1680 =
-            tester.getRect(find.byKey(const ValueKey('windows-hero-card-0')));
-        final histAt1680 = tester.getRect(
-          find.byKey(const ValueKey('windows-continue-watching-card')),
-        );
-        expect(card0At1680.height, closeTo(histAt1680.height, 0.5));
-        expect(find.byKey(const ValueKey('windows-hero-card-2')), findsOneWidget);
-        expect(find.byKey(const ValueKey('windows-hero-card-3')), findsNothing);
-        await _maybeCapture(tester, 'home-wide-1680');
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
-
-        // 2100px -> 4 hero cards side by side instead of stretching 1 card.
-        await mountHome(tester, const Size(2100, 960));
-        expect(find.byKey(const ValueKey('windows-hero-card-3')), findsOneWidget);
-        await tester.pumpWidget(const SizedBox.shrink());
-        await tester.pumpAndSettle();
+        for (final size in const [
+          Size(1280, 820),
+          Size(1680, 900),
+          Size(2100, 960),
+        ]) {
+          await mountHome(tester, size);
+          final heroRect = tester.getRect(
+            find.byKey(const ValueKey('windows-hero-card-0')),
+          );
+          final histRect = tester.getRect(
+            find.byKey(const ValueKey('windows-continue-watching-card')),
+          );
+          // Full-bleed edge-to-edge hero spans the full stage width above the padded Continue Watching shelf
+          expect(heroRect.width, greaterThan(size.width * 0.72));
+          expect(histRect.top, greaterThanOrEqualTo(heroRect.bottom));
+          expect(histRect.left, greaterThan(heroRect.left));
+          expect(heroRect.right, greaterThan(histRect.right));
+          expect(tester.takeException(), isNull);
+          if (size.width == 1680) {
+            await _maybeCapture(tester, 'home-wide-1680');
+          }
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pumpAndSettle();
+        }
       },
     );
 
@@ -932,7 +929,7 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        await tester.tap(find.text('发现'));
+        await tester.tap(find.byKey(const ValueKey('win-nav-discover')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('筛选'));
         await tester.pumpAndSettle();
@@ -1352,6 +1349,24 @@ http://iptv.test/live.php?id=hunan
           landscapePng!,
           year: '2025',
         );
+        HeroArtworkCoordinator.instance.debugSeedBundleForTest(
+          title: '光阴之外测试',
+          year: '2025',
+          preferTv: true,
+          bundle: HeroArtworkBundle(
+            cacheKey: HeroArtworkCoordinator.buildCacheKey(
+              title: '光阴之外测试',
+              year: '2025',
+              preferTv: true,
+            ),
+            title: '光阴之外测试',
+            year: '2025',
+            backdropMemoryBytes: landscapePng,
+            backdropSource: 'tmdb',
+            resolvedAt: DateTime.now(),
+          ),
+        );
+        addTearDown(() => HeroArtworkCoordinator.instance.clearCache());
 
         final storage = await initTestStorage();
         final appearance = WindowsAppearance(Directory.systemTemp);
@@ -1409,15 +1424,18 @@ http://iptv.test/live.php?id=hunan
         expect(bgRect.left, closeTo(0, 1.0));
         expect(bgRect.width, closeTo(size.width, 1.0));
 
-        // Framed vertical poster sits cleanly on the right without overlapping title
-        final framedFinder =
-            find.byKey(const ValueKey('windows-detail-framed-poster'));
-        expect(framedFinder, findsOneWidget);
-        final framedRect = tester.getRect(framedFinder);
-        final titleRect = tester.getRect(find.text('欲望的陷阱测试'));
-        expect(framedRect.width, lessThan(framedRect.height));
-        expect(framedRect.left, greaterThan(titleRect.right));
-        expect(framedRect.right, lessThanOrEqualTo(size.width - 36));
+        // Full-bleed cinema detail hero renders NO small framed portrait card box
+        expect(
+          find.byKey(const ValueKey('windows-detail-framed-poster')),
+          findsNothing,
+        );
+        expect(
+          find.descendant(
+            of: find.byType(ShaderMask),
+            matching: find.text('欲望的陷阱测试'),
+          ),
+          findsOneWidget,
+        );
 
         // Synopsis cleaned of [展开全部] and 【玩偶哥哥】
         expect(find.textContaining('展开全部'), findsNothing);

@@ -810,6 +810,7 @@ class DownloadService extends ChangeNotifier {
     _initEpoch++;
     _saveTimer?.cancel();
     _saveTimer = null;
+    _saveChain = Future<void>.value();
     _tasks.clear();
     _running.clear();
     _stopRequested.clear();

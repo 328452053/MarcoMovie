@@ -1,7 +1,41 @@
 part of 'adaptive_shell.dart';
 
 extension _WindowsShell on _AdaptiveShellState {
+  List<CmsSite> _windowsAuditableSites() {
+    final raw = _visibleSupportedSites;
+    final hasReal = raw.any((s) => !CspBridge.isPickerHiddenUtilitySite(s));
+    if (!hasReal) return List<CmsSite>.of(raw);
+    return raw
+        .where(
+          (s) =>
+              !CspBridge.isPickerHiddenUtilitySite(s) ||
+              s.key == _activeSite?.key,
+        )
+        .toList();
+  }
+
+  Future<void> _showWindowsSourceHealthDialog() async {
+    await showWinFluentDialog<void>(
+      context: context,
+      title: _privateSessionUnlocked ? '隐私片源体检与测速' : '片源体检与一键测速',
+      subtitle: '并发检测各片源连通性与延迟，安全隐藏失联源并支持随时恢复',
+      maxWidth: 720,
+      maxHeight: 620,
+      builder: (_) => SingleChildScrollView(
+        child: WindowsSourceHealthPanel(
+          sitesProvider: _windowsAuditableSites,
+          storage: widget.storage,
+          isPrivate: _privateSessionUnlocked,
+          onSitesMutated: () {
+            if (mounted) _reloadSavedConfig();
+          },
+        ),
+      ),
+    );
+  }
+
   void _windowsNavigate(String page) {
+    WindowsImmersiveFrame.scrollProgress.value = 0.0;
     _updateWindowsState(() => _windowsPage = page);
     if (page == 'live' &&
         _liveGroups.isEmpty &&
@@ -11,161 +45,265 @@ extension _WindowsShell on _AdaptiveShellState {
     }
   }
 
+  void _syncWindowsTitleBarSlot() {
+    final overHomeHero = _windowsPage == 'home' &&
+        widget.storage.showHeroBanner &&
+        _windowsRecommendedVideos.isNotEmpty &&
+        _homeError == null;
+    final next = WindowsTitleBarConfig(
+      showBack: false,
+      showBrand: true,
+      onBrandTap: _handleHomeLogoTap,
+      showSearchBox: true,
+      searchQuery: _searchController.text,
+      onOpenSearch: () => _windowsNavigate('search'),
+      privacyUnlocked: _privateSessionUnlocked,
+      onLockPrivacy: _exitPrivacySpace,
+      transparentOnTop: true,
+      lightInkOnTop: overHomeHero,
+    );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      WindowsImmersiveFrame.titleBarConfig.value = next;
+    });
+  }
+
   Widget _buildWindowsShell(BuildContext context) {
     final appearance = WindowsAppearanceScope.of(context);
+    final t = WinFluentTokens.of(context);
     final width = MediaQuery.sizeOf(context).width;
-    final pad = width > 1100 ? 32.0 : 22.0;
+    final hasImmersiveFrame =
+        context.findAncestorWidgetOfExactType<WindowsImmersiveFrame>() != null;
+    if (hasImmersiveFrame) {
+      _syncWindowsTitleBarSlot();
+    }
+
+    final prefExpanded =
+        _windowsNavExpandedOverride ?? widget.storage.windowsNavExpanded;
+    final railExpanded = prefExpanded && width >= 1040;
+    final islandClearance = WindowsFluentNavRail.contentLeftClearance(
+      expanded: railExpanded,
+    );
+    final topBarClearance =
+        hasImmersiveFrame ? WindowsImmersiveFrame.titleBarHeight : 0.0;
+    final stageWidth = math.max(320.0, width - islandClearance);
+    final pad = WinFluentTokens.stagePadding(stageWidth);
+    final depots = _config?.depots ?? const <CmsDepot>[];
+    final overHomeHero = _windowsPage == 'home' &&
+        widget.storage.showHeroBanner &&
+        _windowsRecommendedVideos.isNotEmpty &&
+        _homeError == null;
+
+    Widget buildActiveStage() {
+      if (_windowsPage == 'home') {
+        return _windowsHome(
+          pad,
+          islandClearance: islandClearance,
+          topBarClearance: topBarClearance,
+        );
+      }
+      final subPage = switch (_windowsPage) {
+        'discover' => _windowsDiscover(pad),
+        'live' => _windowsLive(pad),
+        'search' => _windowsSearch(pad),
+        'library' => _windowsLibrary(pad),
+        'settings' => _windowsSettingsPage(pad),
+        _ => _windowsHome(
+            pad,
+            islandClearance: islandClearance,
+            topBarClearance: topBarClearance,
+          ),
+      };
+      return Padding(
+        padding: EdgeInsets.only(
+          top: topBarClearance,
+          left: islandClearance,
+        ),
+        child: subPage,
+      );
+    }
+
     return CallbackShortcuts(
-        bindings: {
-          const SingleActivator(LogicalKeyboardKey.keyK, control: true):
-              _showGlobalSearchSheet,
-          const SingleActivator(LogicalKeyboardKey.keyF, control: true):
-              _showGlobalSearchSheet,
-        },
-        child: Focus(
-            autofocus: true,
-            child: Scaffold(
-              backgroundColor: Colors.transparent,
-              body: WindowsBackdrop(
-                  child: SafeArea(
-                      bottom: false,
-                      child: Column(children: [
-                        Padding(
-                            padding: EdgeInsets.fromLTRB(pad, 10, pad, 14),
-                            child: LayoutBuilder(builder: (context, navBox) {
-                              final showWordmark = navBox.maxWidth >= 860;
-                              final brand = GestureDetector(
-                                  key: const ValueKey('home-brand-logo'),
-                                  onTap: _handleHomeLogoTap,
-                                  child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Image.asset('assets/logo_mark.png',
-                                            width: 34, height: 34),
-                                        if (showWordmark) ...[
-                                          const SizedBox(width: 9),
-                                          Text('MarcoMovie',
-                                              style: TextStyle(
-                                                  color: winInk(context),
-                                                  fontSize: 17.5,
-                                                  letterSpacing: -0.2,
-                                                  fontWeight: FontWeight.w600))
-                                        ]
-                                      ]));
-                              final navPill = WinPanel(
-                                  key: const ValueKey('windows-top-nav-pill'),
-                                  radius: 999,
-                                  padding: const EdgeInsets.all(4),
-                                  child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        for (final item in [
-                                          ('home', '首页'),
-                                          ('discover', '发现'),
-                                          ('live', '直播'),
-                                          ('library', '我的')
-                                        ])
-                                          WinButton(item.$2,
-                                              selected: _windowsPage == item.$1,
-                                              onPressed: () =>
-                                                  _windowsNavigate(item.$1)),
-                                      ]));
-                              final actions = Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    IconButton(
-                                        tooltip: '搜索影片 · Ctrl+K',
-                                        icon: Icon(CupertinoIcons.search,
-                                            color: winInk(context), size: 20),
-                                        onPressed: _showGlobalSearchSheet),
-                                    const SizedBox(width: 4),
-                                    IconButton(
-                                        tooltip: '背景与外观 · ${appearance.label}',
-                                        icon: Icon(CupertinoIcons.paintbrush,
-                                            color: winInk(context), size: 19),
-                                        onPressed: () => _updateWindowsState(() {
-                                              _windowsSettings = '背景与外观';
-                                              _windowsPage = 'settings';
-                                            })),
-                                    IconButton(
-                                        tooltip: '设置',
-                                        icon: Icon(CupertinoIcons.gear_alt,
-                                            color: winInk(context), size: 20),
-                                        onPressed: () =>
-                                            _windowsNavigate('settings')),
-                                  ]);
-                              if (navBox.maxWidth < 620) {
-                                return Row(children: [
-                                  brand,
-                                  const Spacer(),
-                                  navPill,
-                                  const Spacer(),
-                                  actions,
-                                ]);
-                              }
-                              return SizedBox(
-                                height: 50,
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  children: [
-                                    Align(
-                                      alignment: Alignment.centerLeft,
-                                      child: brand,
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true): () =>
+            _windowsNavigate('search'),
+        const SingleActivator(LogicalKeyboardKey.keyF, control: true): () =>
+            _windowsNavigate('search'),
+        const SingleActivator(LogicalKeyboardKey.f11): () => unawaited(
+              WindowsImmersiveFrame.toggleFullScreenWindow(),
+            ),
+        const SingleActivator(LogicalKeyboardKey.digit1, alt: true): () =>
+            _windowsNavigate('home'),
+        const SingleActivator(LogicalKeyboardKey.digit2, alt: true): () =>
+            _windowsNavigate('discover'),
+        const SingleActivator(LogicalKeyboardKey.digit3, alt: true): () =>
+            _windowsNavigate('live'),
+        const SingleActivator(LogicalKeyboardKey.digit4, alt: true): () =>
+            _windowsNavigate('search'),
+        const SingleActivator(LogicalKeyboardKey.digit5, alt: true): () =>
+            _windowsNavigate('library'),
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          backgroundColor: Colors.transparent,
+          body: WindowsBackdrop(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Full-bleed edge-to-edge stage starting directly at (0, 0)
+                // behind both the transparent y=0 title bar and the floating
+                // vertical glass island (Concept D).
+                Positioned.fill(
+                  child: Container(
+                    key: const ValueKey('windows-fluent-stage'),
+                    color: appearance.hasImage
+                        ? t.stageCanvas.withValues(alpha: 0.78)
+                        : Colors.transparent,
+                    child: NotificationListener<ScrollNotification>(
+                      onNotification: (notification) {
+                        if (notification.metrics.axis == Axis.vertical) {
+                          WindowsImmersiveFrame.updateScrollOffset(
+                            notification.metrics.pixels,
+                          );
+                        }
+                        return false;
+                      },
+                      child: Column(
+                        children: [
+                          if (_privateSessionUnlocked)
+                            Padding(
+                              padding: EdgeInsets.only(
+                                top: topBarClearance,
+                                left: islandClearance,
+                              ),
+                              child: Container(
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: pad,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: t.dark
+                                      ? const Color(0x248B5CF6)
+                                      : const Color(0x147C3AED),
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: const Color(0x408B5CF6),
                                     ),
-                                    Align(
-                                      alignment: Alignment.center,
-                                      child: navPill,
+                                  ),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      CupertinoIcons.lock_shield,
+                                      color: t.inkPrimary,
+                                      size: 16,
                                     ),
-                                    Align(
-                                      alignment: Alignment.centerRight,
-                                      child: actions,
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      '隐私空间已解锁 · 历史与缓存已隔离',
+                                      style: TextStyle(
+                                        color: t.inkPrimary,
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w500,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    WinButton(
+                                      '退出隐私空间',
+                                      onPressed: _exitPrivacySpace,
                                     ),
                                   ],
                                 ),
-                              );
-                            })),
-                        if (_privateSessionUnlocked)
-                          Padding(
-                              padding: EdgeInsets.symmetric(horizontal: pad),
-                              child: Row(children: [
-                                Icon(CupertinoIcons.lock_shield,
-                                    color: winMuted(context), size: 17),
-                                const SizedBox(width: 8),
-                                Text('隐私空间',
-                                    style: TextStyle(color: winMuted(context))),
-                                const Spacer(),
-                                WinButton('退出隐私空间',
-                                    onPressed: _exitPrivacySpace)
-                              ])),
-                        Expanded(
-                            child: switch (_windowsPage) {
-                          'discover' => _windowsDiscover(pad),
-                          'live' => _windowsLive(pad),
-                          'search' => _windowsSearch(pad),
-                          'library' => _windowsLibrary(pad),
-                          'settings' => _windowsSettingsPage(pad),
-                          _ => _windowsHome(pad),
-                        }),
-                      ]))),
-            )));
+                              ),
+                            ),
+                          Expanded(
+                            child: KeyedSubtree(
+                              key: ValueKey<String>(
+                                'win-stage-$_windowsPage',
+                              ),
+                              child: buildActiveStage(),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+                // Concept D: Detached Floating Twin Smoked-Glass Vertical Islands
+                Positioned(
+                  left: WindowsFluentNavRail.islandLeftMargin,
+                  top: topBarClearance + 14,
+                  bottom: 18,
+                  child: Align(
+                    alignment: Alignment.centerLeft,
+                    child: AnimatedBuilder(
+                      animation: DownloadService.instance,
+                      builder: (context, _) => WindowsFluentNavRail(
+                        activePage: _windowsPage,
+                        expanded: railExpanded,
+                        floatingOverDarkHero: overHomeHero,
+                        showStandaloneBrand: !hasImmersiveFrame,
+                        onBrandTap: _handleHomeLogoTap,
+                        onToggleExpanded: () {
+                          final next = !railExpanded;
+                          _updateWindowsState(
+                            () => _windowsNavExpandedOverride = next,
+                          );
+                          unawaited(widget.storage.setWindowsNavExpanded(next));
+                        },
+                        onSelectPage: _windowsNavigate,
+                        activeSiteName: _activeSite?.name ?? '',
+                        activeSiteHealthy: _homeError == null,
+                        hasDepots: !_privateSessionUnlocked && depots.isNotEmpty,
+                        activeDownloadCount: DownloadService.instance.activeCount,
+                        onOpenSourcePicker: _showSitePickerDialog,
+                        onOpenDepotPicker:
+                            !_privateSessionUnlocked && depots.isNotEmpty
+                                ? _showDepotPickerDialog
+                                : null,
+                        onOpenSourceHealth: () =>
+                            unawaited(_showWindowsSourceHealthDialog()),
+                        onOpenAppearance: () {
+                          WindowsImmersiveFrame.scrollProgress.value = 0.0;
+                          _updateWindowsState(() {
+                            _windowsSettings = '背景与外观';
+                            _windowsPage = 'settings';
+                          });
+                        },
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _windowsHeading(String title, {List<Widget> actions = const []}) =>
       Padding(
-        padding: const EdgeInsets.only(bottom: 24),
+        padding: const EdgeInsets.only(bottom: 18),
         child: LayoutBuilder(
             builder: (context, constraints) => Row(children: [
                   Expanded(
                       child: Text(title,
                           style: TextStyle(
                               color: winInk(context),
-                              fontSize: 30,
+                              fontSize: 24,
                               fontWeight: FontWeight.w600))),
                   ConstrainedBox(
                       constraints:
-                          BoxConstraints(maxWidth: constraints.maxWidth * .58),
-                      child:
-                          Wrap(alignment: WrapAlignment.end, children: actions))
+                          BoxConstraints(maxWidth: constraints.maxWidth * .62),
+                      child: Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        alignment: WrapAlignment.end,
+                        children: actions,
+                      ))
                 ])),
       );
 
@@ -199,408 +337,514 @@ extension _WindowsShell on _AdaptiveShellState {
                     ]))),
       )));
 
-  Widget _windowsHome(double pad) {
-    if (_homeError != null && _windowsRecommendedVideos.isEmpty)
-      return _windowsHomeError();
-    if (_config == null && !_privateSessionUnlocked) return _windowsWelcome();
-    if (_homeLoading && _windowsRecommendedVideos.isEmpty)
-      return const Center(child: CircularProgressIndicator());
-    if (_windowsRecommendedVideos.isEmpty)
-      return _windowsEmpty(
-        _homeError == null ? '从一部影片开始' : '暂时无法加载影片',
-        _homeError ?? '选择内容来源，或搜索想看的影片。',
-        action: _homeError == null
-            ? _showSitePickerDialog
-            : _refreshCurrentHomeView,
-        button: _homeError == null ? '选择片源' : '重新加载',
+  Widget _windowsHome(
+    double pad, {
+    double islandClearance = 0.0,
+    double topBarClearance = 0.0,
+  }) {
+    if (_homeError != null && _windowsRecommendedVideos.isEmpty) {
+      return Padding(
+        padding: EdgeInsets.only(top: topBarClearance, left: islandClearance),
+        child: _windowsHomeError(),
       );
+    }
+    if (_config == null && !_privateSessionUnlocked) {
+      return Padding(
+        padding: EdgeInsets.only(top: topBarClearance, left: islandClearance),
+        child: _windowsWelcome(),
+      );
+    }
+    if (_homeLoading && _windowsRecommendedVideos.isEmpty) {
+      return Padding(
+        padding: EdgeInsets.only(top: topBarClearance, left: islandClearance),
+        child: const Center(child: CircularProgressIndicator()),
+      );
+    }
+    if (_windowsRecommendedVideos.isEmpty) {
+      return Padding(
+        padding: EdgeInsets.only(top: topBarClearance, left: islandClearance),
+        child: _windowsEmpty(
+          _homeError == null ? '从一部影片开始' : '暂时无法加载影片',
+          _homeError ?? '选择内容来源，或搜索想看的影片。',
+          action: _homeError == null
+              ? _showSitePickerDialog
+              : _refreshCurrentHomeView,
+          button: _homeError == null ? '选择片源' : '重新加载',
+        ),
+      );
+    }
     final history =
         _privateSessionUnlocked || !widget.storage.showContinueWatching
             ? <WatchHistoryEntry>[]
-            : _cachedWatchHistory.take(3).toList();
+            : _cachedWatchHistory.take(8).toList();
     final showHero = widget.storage.showHeroBanner;
     return LayoutBuilder(builder: (context, box) {
-      final contentWidth = (box.maxWidth - pad * 2).clamp(320.0, 4096.0);
-      final sideHistory =
-          contentWidth >= 1020 && showHero && history.isNotEmpty;
-      final historyWidth = contentWidth >= 1520 ? 344.0 : 316.0;
-      final heroHeight = contentWidth >= 1520
-          ? 292.0
-          : (contentWidth >= 960 ? 276.0 : 252.0);
-      final heroAreaWidth = sideHistory
-          ? (contentWidth - historyWidth - 18.0)
-          : contentWidth;
-      final maxHeroSlots = (heroAreaWidth / 380.0).floor().clamp(1, 4);
-      final heroCount = !showHero || _windowsRecommendedVideos.isEmpty
-          ? 0
-          : _windowsRecommendedVideos.length <= 1
-              ? 1
-              : math.min(
-                  maxHeroSlots,
-                  math.max(1, _windowsRecommendedVideos.length - 1),
-                );
-      final heroVideos = _windowsRecommendedVideos.take(heroCount).toList();
-      final gridVideos =
-          heroCount > 0 && _windowsRecommendedVideos.length > heroCount
-              ? _windowsRecommendedVideos.skip(heroCount).toList()
-              : _windowsRecommendedVideos;
-      return ListView(padding: EdgeInsets.fromLTRB(pad, 0, pad, 24), children: [
-        if (showHero && heroVideos.isNotEmpty)
-          SizedBox(
-            key: const ValueKey('windows-home-hero-row'),
-            height: heroHeight,
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      for (var i = 0; i < heroVideos.length; i++) ...[
-                        if (i > 0) const SizedBox(width: 14),
-                        Expanded(
-                          child: _windowsHeroCard(
-                            heroVideos[i],
-                            index: i,
-                            primary: i == 0,
-                            compact: heroVideos.length >= 3 ||
-                                heroAreaWidth / heroVideos.length < 430,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-                if (sideHistory) ...[
-                  const SizedBox(width: 18),
-                  SizedBox(
-                    width: historyWidth,
-                    child: _windowsContinueWatching(
-                      history,
-                      fillHeight: true,
-                    ),
-                  ),
-                ],
-              ],
+      final viewportSize = MediaQuery.sizeOf(context);
+      final tightHeight = box.maxHeight < 620;
+      final isPortraitViewport =
+          box.maxWidth < 700 || (viewportSize.width / math.max(1.0, viewportSize.height)) < 1.02;
+      final heroHeight = tightHeight
+          ? 256.0 + topBarClearance
+          : (isPortraitViewport
+              ? (box.maxHeight * 0.64).clamp(380.0, 580.0)
+              : (box.maxHeight * 0.66).clamp(470.0, 660.0));
+
+      final spotlightEntries = <WindowsHeroEntry>[
+        if (showHero && _activeSite != null)
+          for (var i = 0; i < math.min(5, _windowsRecommendedVideos.length); i++)
+            WindowsHeroEntry(
+              id: '${_activeSite!.key}:${_windowsRecommendedVideos[i].id}:$i',
+              site: _activeSite!,
+              video: _windowsRecommendedVideos[i],
+              badge: i == 0 ? '今日焦点' : '精选推荐',
             ),
+      ];
+      final gridVideos = _windowsRecommendedVideos;
+      final hasEdgeHero = showHero && spotlightEntries.isNotEmpty;
+
+      return ListView(
+          padding: EdgeInsets.only(
+            top: hasEdgeHero ? 0 : topBarClearance + 14,
+            bottom: 36,
           ),
-        if (history.isNotEmpty && !sideHistory) ...[
-          if (showHero) const SizedBox(height: 18),
-          _windowsContinueWatching(history),
-        ],
-        if (showHero || history.isNotEmpty) const SizedBox(height: 22),
-        Row(children: [
-          Expanded(
-              child: Text('为你呈现',
-                  style: TextStyle(
-                      color: winInk(context),
-                      fontSize: 20,
-                      fontWeight: FontWeight.w600))),
-          WinButton('浏览全部',
-              icon: CupertinoIcons.chevron_right,
-              onPressed: () => _windowsNavigate('discover')),
-        ]),
-        const SizedBox(height: 12),
-        LayoutBuilder(builder: (context, grid) {
-          final targetWidth = switch (widget.storage.gridDensity) {
-            'comfortable' => 210.0,
-            'compact' => 135.0,
-            _ => 170.0,
-          };
-          final columns = (grid.maxWidth / targetWidth).floor().clamp(3, 12);
-          return Wrap(spacing: 18, runSpacing: 20, children: [
-            for (final video in gridVideos)
-              SizedBox(
-                  width: (grid.maxWidth - (columns - 1) * 18) / columns,
-                  child: _windowsVideoCard(video, _activeSite!)),
+          children: [
+            if (hasEdgeHero)
+              WindowsSplitCinemaHero(
+                entries: spotlightEntries,
+                height: heroHeight,
+                edgeToEdge: true,
+                leftOverlayClearance: islandClearance,
+                topOverlayClearance: topBarClearance,
+                isPrivate: _privateSessionUnlocked,
+                storage: widget.storage,
+                onPrefetchEntry: (entry) {
+                  if (!Platform.environment.containsKey('FLUTTER_TEST')) {
+                    unawaited(
+                      widget.client.prefetchDetail(entry.site, entry.video),
+                    );
+                  }
+                },
+                onPlay: (entry) => _openVideoDetail(entry.site, entry.video),
+                onOpenDetail: (entry) =>
+                    _openVideoDetail(entry.site, entry.video),
+                onToggleFavorite: (entry) async {
+                  await widget.storage.toggleFavorite(entry.site, entry.video);
+                  if (mounted) _updateWindowsState(() {});
+                },
+              ),
+            Padding(
+              padding: EdgeInsets.fromLTRB(
+                pad + islandClearance,
+                0,
+                pad,
+                0,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (history.isNotEmpty) ...[
+                    SizedBox(height: hasEdgeHero ? (tightHeight ? 4 : 8) : 6),
+                    _windowsContinueWatching(history, compact: tightHeight),
+                  ],
+                  if (hasEdgeHero || history.isNotEmpty)
+                    SizedBox(
+                      height: history.isEmpty && hasEdgeHero
+                          ? (tightHeight ? 6 : 12)
+                          : (tightHeight ? 14 : 26),
+                    ),
+                  Row(children: [
+                    Container(
+                      width: 3,
+                      height: 18,
+                      decoration: BoxDecoration(
+                        color: winAccent(context),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: Text('为你呈现',
+                            style: TextStyle(
+                                color: winInk(context),
+                                fontSize: 19,
+                                letterSpacing: -0.2,
+                                fontWeight: FontWeight.w600))),
+                    _windowsCatalogViewSwitcher(scope: 'home'),
+                    const SizedBox(width: 10),
+                    WinButton('浏览全部',
+                        icon: CupertinoIcons.chevron_right,
+                        onPressed: () => _windowsNavigate('discover')),
+                  ]),
+                  const SizedBox(height: 16),
+                  LayoutBuilder(builder: (context, grid) {
+                    return _windowsCatalogVideoCollection(
+                      videos: gridVideos,
+                      site: _activeSite!,
+                      maxWidth: grid.maxWidth,
+                    );
+                  }),
+                ],
+              ),
+            ),
           ]);
-        }),
-      ]);
     });
   }
 
   Widget _windowsContinueWatching(
     List<WatchHistoryEntry> history, {
-    bool fillHeight = false,
+    bool compact = false,
   }) {
-    Widget buildRow(WatchHistoryEntry entry) => Material(
-          color: Colors.transparent,
-          child: InkWell(
-            borderRadius: BorderRadius.circular(12),
-            onTap: () => _openSyncedMediaEntry(
-              siteKey: entry.site,
-              videoId: entry.id,
-              title: entry.title,
-              poster: _resolveHistoryPoster(entry),
+    return Column(
+      key: const ValueKey('windows-continue-watching-card'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(children: [
+          Container(
+            width: 3,
+            height: 16,
+            decoration: BoxDecoration(
+              color: winAccent(context),
+              borderRadius: BorderRadius.circular(2),
             ),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
-              child: Row(children: [
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: SizedBox(
-                    width: 72,
-                    height: 46,
-                    child: LandscapePosterImage(
-                      url: _resolveHistoryPoster(entry),
-                      title: _privateSessionUnlocked ? '' : entry.title,
-                      allowExternalLookup: !_privateSessionUnlocked,
-                      placeholder: ColoredBox(
-                        color: winMuted(context).withValues(alpha: .12),
-                      ),
-                    ),
+          ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Text(
+              '最近在看',
+              style: TextStyle(
+                color: winInk(context),
+                fontSize: compact ? 16.5 : 18,
+                letterSpacing: -0.2,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          WinButton(
+            '全部记录',
+            icon: CupertinoIcons.chevron_right,
+            onPressed: () => _updateWindowsState(() {
+              _windowsPage = 'library';
+              _librarySegment = 1;
+            }),
+          ),
+        ]),
+        SizedBox(height: compact ? 8 : 12),
+        SizedBox(
+          height: compact ? 136 : 174,
+          child: DesktopHorizontalScroller(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: history.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 14),
+              itemBuilder: (context, idx) {
+                final entry = history[idx];
+                return _WinContinueWatchingCard(
+                  entry: entry,
+                  posterUrl: _resolveHistoryPoster(entry),
+                  isPrivate: _privateSessionUnlocked,
+                  compact: compact,
+                  onTap: () => _openSyncedMediaEntry(
+                    siteKey: entry.site,
+                    videoId: entry.id,
+                    title: entry.title,
+                    poster: _resolveHistoryPoster(entry),
                   ),
-                ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
+                );
+              },
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _windowsHomeError() {
+    final activeSite = _activeSite;
+    final errText = _homeError ?? '加载失败';
+    final isSoOrPluginLimited = (activeSite != null &&
+            activeSite.isAndroidNativeRuntimeLimited) ||
+        errText.contains('.so') ||
+        errText.contains('JAR') ||
+        errText.contains('蜘蛛网关') ||
+        errText.contains('扩展包');
+    return Center(
+      child: WinPanel(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 520),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                errText,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: winInk(context), height: 1.5),
+              ),
+              const SizedBox(height: 16),
+              Wrap(
+                spacing: 10,
+                runSpacing: 10,
+                alignment: WrapAlignment.center,
+                children: [
+                  WinButton('重试', onPressed: _retryHomeError ?? _loadSiteHome),
+                  if (activeSite != null &&
+                      CmsClient.needsSourceVerification(
+                          activeSite, _homeErrorCause))
+                    SourceVerificationButton(
+                        client: widget.client,
+                        site: activeSite,
+                        onVerified: _retryHomeError ?? _loadSiteHome),
+                  if (isSoOrPluginLimited)
+                    WinButton(
+                      '配置 .so 网关 / 扩展',
+                      key: const ValueKey('windows-home-open-spider-gateway-btn'),
+                      icon: CupertinoIcons.antenna_radiowaves_left_right,
+                      selected: true,
+                      onPressed: () => _updateWindowsState(() {
+                        _windowsPage = 'settings';
+                        _windowsSettings = '蜘蛛扩展与网关';
+                      }),
+                    ),
+                  WinButton('切换片源', onPressed: _showSitePickerDialog),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _windowsCatalogViewSwitcher({required String scope}) {
+    final mode = widget.storage.windowsCatalogViewMode;
+    final t = WinFluentTokens.of(context);
+    const items = <({String id, String label, IconData icon})>[
+      (id: 'poster', label: '海报', icon: CupertinoIcons.rectangle_grid_2x2),
+      (id: 'landscape', label: '宽屏', icon: CupertinoIcons.photo),
+      (id: 'list', label: '列表', icon: CupertinoIcons.list_bullet),
+    ];
+    return Container(
+      key: ValueKey('windows-catalog-view-switcher-$scope'),
+      padding: const EdgeInsets.all(2.5),
+      decoration: BoxDecoration(
+        color: t.cardSurface,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: t.strokeSubtle),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final item in items)
+            Material(
+              color: Colors.transparent,
+              child: InkWell(
+                key: ValueKey('win-cat-view-$scope-${item.id}'),
+                borderRadius: BorderRadius.circular(999),
+                onTap: () {
+                  unawaited(widget.storage.setWindowsCatalogViewMode(item.id));
+                  _updateWindowsState(() {});
+                },
+                child: AnimatedContainer(
+                  duration: WinFluentTokens.fastMotion,
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: mode == item.id
+                        ? t.accent.withValues(alpha: t.dark ? 0.22 : 0.16)
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      Icon(
+                        item.icon,
+                        size: 12.5,
+                        color: mode == item.id ? t.accent : t.inkSecondary,
+                      ),
+                      const SizedBox(width: 4),
                       Text(
-                        entry.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                        item.label,
                         style: TextStyle(
-                          color: winInk(context),
-                          fontWeight: FontWeight.w600,
-                          fontSize: 13,
+                          color: mode == item.id ? t.inkPrimary : t.inkSecondary,
+                          fontSize: 11.5,
+                          fontWeight: mode == item.id
+                              ? FontWeight.w600
+                              : FontWeight.w500,
                         ),
                       ),
-                      const SizedBox(height: 3),
-                      Text(
-                        entry.episode,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: winMuted(context),
-                          fontSize: 11,
-                        ),
-                      ),
-                      if (entry.progressFraction > 0.01) ...[
-                        const SizedBox(height: 5),
-                        ClipRRect(
-                          borderRadius: BorderRadius.circular(2),
-                          child: LinearProgressIndicator(
-                            value: entry.progressFraction,
-                            minHeight: 2.5,
-                            color: winAccent(context),
-                            backgroundColor:
-                                winMuted(context).withValues(alpha: .18),
-                          ),
-                        ),
-                      ],
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
-                Icon(
-                  CupertinoIcons.play_circle,
-                  size: 22,
-                  color: winMuted(context),
-                ),
-              ]),
-            ),
-          ),
-        );
-
-    final items = [for (final entry in history) buildRow(entry)];
-    return WinPanel(
-      key: const ValueKey('windows-continue-watching-card'),
-      padding: const EdgeInsets.fromLTRB(16, 10, 14, 12),
-      radius: 22,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(children: [
-            Expanded(
-              child: Text(
-                '最近在看',
-                style: TextStyle(
-                  color: winInk(context),
-                  fontSize: 15.5,
-                  fontWeight: FontWeight.w600,
-                ),
               ),
             ),
-            WinButton(
-              '记录',
-              onPressed: () => _updateWindowsState(() {
-                _windowsPage = 'library';
-                _librarySegment = 1;
-              }),
-            ),
-          ]),
-          const SizedBox(height: 4),
-          if (fillHeight)
-            Expanded(
-              child: Column(
-                mainAxisAlignment: items.length >= 3
-                    ? MainAxisAlignment.spaceEvenly
-                    : MainAxisAlignment.start,
-                children: items,
-              ),
-            )
-          else
-            ...items,
         ],
       ),
     );
   }
 
-  Widget _windowsHomeError() => Center(
-          child: WinPanel(
-              child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Text(_homeError ?? '加载失败', style: TextStyle(color: winInk(context))),
-          const SizedBox(height: 16),
-          Wrap(spacing: 10, children: [
-            WinButton('重试', onPressed: _retryHomeError ?? _loadSiteHome),
-            if (_activeSite != null &&
-                CmsClient.needsSourceVerification(
-                    _activeSite!, _homeErrorCause))
-              SourceVerificationButton(
-                  client: widget.client,
-                  site: _activeSite!,
-                  onVerified: _retryHomeError ?? _loadSiteHome),
-            WinButton('切换片源', onPressed: _showSitePickerDialog),
-          ]),
-        ],
-      )));
-
-  Widget _windowsHeroCard(
-    CmsVideo video, {
-    required int index,
-    required bool primary,
-    required bool compact,
+  Widget _windowsCatalogVideoCollection({
+    required List<CmsVideo> videos,
+    required CmsSite site,
+    required double maxWidth,
   }) {
-    final subtitle = [video.year, video.area, video.remarks]
-        .where((s) => s.isNotEmpty)
-        .join(' · ');
-    return ClipRRect(
-      key: ValueKey('windows-hero-card-$index'),
-      borderRadius: BorderRadius.circular(22),
-      child: Material(
-        color: const Color(0xFF141821),
-        child: InkWell(
-          onTap: () => _openVideoDetail(_activeSite!, video),
-          child: Stack(
-            fit: StackFit.expand,
+    final mode = widget.storage.windowsCatalogViewMode;
+    if (mode == 'list') {
+      return Column(
+        key: const ValueKey('windows-catalog-view-list'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (final video in videos)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: _windowsVideoListRow(video, site),
+            ),
+        ],
+      );
+    }
+    if (mode == 'landscape') {
+      final targetWidth = switch (widget.storage.gridDensity) {
+        'comfortable' => 310.0,
+        'compact' => 220.0,
+        _ => 260.0,
+      };
+      final columns = (maxWidth / targetWidth).floor().clamp(2, 6);
+      const spacing = 18.0;
+      final cardW = (maxWidth - (columns - 1) * spacing) / columns;
+      return Wrap(
+        key: const ValueKey('windows-catalog-view-landscape'),
+        spacing: spacing,
+        runSpacing: 20,
+        children: [
+          for (final video in videos)
+            SizedBox(
+              width: cardW,
+              child: _windowsVideoCard(video, site, landscape: true),
+            ),
+        ],
+      );
+    }
+    final targetWidth = switch (widget.storage.gridDensity) {
+      'comfortable' => 206.0,
+      'compact' => 140.0,
+      _ => 170.0,
+    };
+    final columns = (maxWidth / targetWidth).floor().clamp(3, 12);
+    const spacing = 16.0;
+    final cardW = (maxWidth - (columns - 1) * spacing) / columns;
+    return Wrap(
+      key: const ValueKey('windows-catalog-view-poster'),
+      spacing: spacing,
+      runSpacing: 22,
+      children: [
+        for (final video in videos)
+          SizedBox(
+            width: cardW,
+            child: _windowsVideoCard(video, site),
+          ),
+      ],
+    );
+  }
+
+  Widget _windowsVideoListRow(CmsVideo video, CmsSite site) {
+    final t = WinFluentTokens.of(context);
+    final meta = <String>[
+      if (video.year.trim().isNotEmpty) video.year.trim(),
+      if (video.area.trim().isNotEmpty) video.area.trim(),
+      if (video.tag.trim().isNotEmpty) video.tag.trim(),
+      if (video.remarks.trim().isNotEmpty) video.remarks.trim(),
+    ].join(' · ');
+    final desc = video.description
+        .replaceAll(RegExp(r'<[^>]+>'), '')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () => _openVideoDetail(site, video),
+        borderRadius: BorderRadius.circular(14),
+        child: Container(
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: t.cardSurface,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: t.strokeSubtle),
+          ),
+          child: Row(
             children: [
-              LandscapePosterImage(
-                url: video.poster,
-                title: _privateSessionUnlocked ? '' : video.title,
-                year: video.year,
-                allowExternalLookup: !_privateSessionUnlocked,
-                blurPortraitFallback: true,
-                showRightFramedPortraitFallback: true,
-                placeholder: const ColoredBox(color: Color(0xFF161C27)),
-              ),
-              const DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.bottomLeft,
-                    end: Alignment.topRight,
-                    colors: [
-                      Color(0xE80A0D12),
-                      Color(0xA80D1118),
-                      Color(0x180D1118),
-                    ],
-                    stops: [0.0, 0.52, 1.0],
-                  ),
-                ),
-              ),
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(22),
-                  border: Border.all(
-                    color: Colors.white.withValues(alpha: .10),
-                  ),
-                ),
-              ),
-              Padding(
-                padding: EdgeInsets.all(compact ? 18 : 24),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisAlignment: MainAxisAlignment.end,
-                  children: [
-                    if ((_activeSite?.name ?? '').isNotEmpty)
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 9,
-                          vertical: 3.5,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: .42),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: .14),
-                          ),
-                        ),
-                        child: Text(
-                          _activeSite!.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            color: Color(0xD8FFFFFF),
-                            fontSize: 11,
-                            fontWeight: FontWeight.w500,
-                          ),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(9),
+                child: SizedBox(
+                  width: 66,
+                  height: 94,
+                  child: PosterImage(
+                    url: video.poster,
+                    title: _privateSessionUnlocked ? '' : video.title,
+                    year: _privateSessionUnlocked ? '' : video.year,
+                    isPrivate: _privateSessionUnlocked,
+                    fit: BoxFit.cover,
+                    placeholder: ColoredBox(
+                      color: t.stageCanvas,
+                      child: Center(
+                        child: Icon(
+                          CupertinoIcons.film,
+                          size: 18,
+                          color: t.inkSecondary.withValues(alpha: 0.45),
                         ),
                       ),
-                    const SizedBox(height: 10),
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
                     Text(
                       video.title,
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        color: Colors.white,
-                        fontSize: compact ? 21 : 26,
-                        height: 1.2,
-                        letterSpacing: -0.3,
+                        color: t.inkPrimary,
+                        fontSize: 15,
                         fontWeight: FontWeight.w600,
                       ),
                     ),
-                    if (subtitle.isNotEmpty) ...[
-                      const SizedBox(height: 6),
+                    if (meta.isNotEmpty) ...[
+                      const SizedBox(height: 4),
                       Text(
-                        subtitle,
+                        meta,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          color: Color(0xCCFFFFFF),
-                          fontSize: 12.5,
+                        style: TextStyle(
+                          color: t.accent,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w500,
                         ),
                       ),
                     ],
-                    const SizedBox(height: 14),
-                    FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                        backgroundColor: primary
-                            ? Colors.white
-                            : Colors.white.withValues(alpha: .18),
-                        foregroundColor: primary
-                            ? const Color(0xFF141B26)
-                            : Colors.white,
-                        padding: EdgeInsets.symmetric(
-                          horizontal: compact ? 14 : 18,
-                          vertical: compact ? 9 : 11,
-                        ),
-                        minimumSize: const Size(0, 36),
-                      ),
-                      onPressed: () => _openVideoDetail(_activeSite!, video),
-                      icon: const Icon(CupertinoIcons.play_fill, size: 14),
-                      label: Text(
-                        primary ? '影片详情' : '查看详情',
-                        style: const TextStyle(
+                    if (desc.isNotEmpty) ...[
+                      const SizedBox(height: 5),
+                      Text(
+                        desc,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: t.inkSecondary,
                           fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
+                          height: 1.45,
                         ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
+              ),
+              const SizedBox(width: 12),
+              Icon(
+                CupertinoIcons.chevron_right,
+                size: 16,
+                color: t.inkSecondary,
               ),
             ],
           ),
@@ -611,45 +855,31 @@ extension _WindowsShell on _AdaptiveShellState {
 
   Widget _windowsVideoCard(CmsVideo video, CmsSite site,
           {bool landscape = false}) =>
-      InkWell(
+      _WinFluentPosterCard(
+        video: video,
+        site: site,
+        landscape: landscape,
+        isPrivate: _privateSessionUnlocked,
+        subtitleMode: widget.storage.cardSubtitleMode,
+        onHoverPrefetch: () {
+          if (Platform.environment.containsKey('FLUTTER_TEST')) return;
+          unawaited(widget.client.prefetchDetail(site, video));
+          if (!_privateSessionUnlocked) {
+            unawaited(
+              HeroArtworkCoordinator.instance.resolve(
+                title: video.title,
+                year: video.year,
+                preferTv: HeroArtworkCoordinator.inferPreferTv(
+                  title: video.title,
+                  remarks: video.remarks,
+                  tag: video.tag,
+                ),
+                isPrivate: false,
+              ),
+            );
+          }
+        },
         onTap: () => _openVideoDetail(site, video),
-        borderRadius: BorderRadius.circular(20),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          AspectRatio(
-              aspectRatio: landscape ? 16 / 9 : 2 / 3,
-              child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
-                  child: PosterImage(
-                      url: video.poster,
-                      title: _privateSessionUnlocked ? '' : video.title,
-                      year: video.year,
-                      placeholder: ColoredBox(
-                          color: Colors.white.withValues(alpha: .13),
-                          child: Center(
-                              child: Icon(CupertinoIcons.film,
-                                  color: winMuted(context), size: 35)))))),
-          const SizedBox(height: 13),
-          Text(video.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                  color: winInk(context),
-                  fontWeight: FontWeight.w600,
-                  fontSize: 15)),
-          const SizedBox(height: 5),
-          if (widget.storage.cardSubtitleMode != 'none')
-            Text(
-                switch (widget.storage.cardSubtitleMode) {
-                  'site' => site.name,
-                  'year_area' => [video.year, video.area, video.tag]
-                      .where((s) => s.isNotEmpty)
-                      .join(' · '),
-                  _ => video.remarks.isEmpty ? site.name : video.remarks,
-                },
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(color: winMuted(context), fontSize: 11)),
-        ]),
       );
 
   Widget _windowsHistoryCard(
@@ -1015,7 +1245,8 @@ extension _WindowsShell on _AdaptiveShellState {
                               () => _filterExpanded = !_filterExpanded)),
                       WinButton('刷新',
                           icon: CupertinoIcons.refresh,
-                          onPressed: _refreshCurrentHomeView)
+                          onPressed: _refreshCurrentHomeView),
+                      _windowsCatalogViewSwitcher(scope: 'discover'),
                     ]),
                     AnimatedSize(
                       duration: const Duration(milliseconds: 200),
@@ -1064,16 +1295,43 @@ extension _WindowsShell on _AdaptiveShellState {
               SliverPadding(
                 padding: EdgeInsets.symmetric(horizontal: pad),
                 sliver: SliverLayoutBuilder(builder: (_, constraints) {
-                  final extent = switch (widget.storage.gridDensity) {
-                    'compact' => 150.0,
-                    'comfortable' => 245.0,
-                    _ => 195.0
-                  };
-                  final count =
-                      (constraints.crossAxisExtent / extent).floor().clamp(2, 9);
+                  final catMode = widget.storage.windowsCatalogViewMode;
+                  if (catMode == 'list') {
+                    return SliverIgnorePointer(
+                      ignoring: _homeLoading,
+                      sliver: SliverAnimatedOpacity(
+                        duration: const Duration(milliseconds: 160),
+                        opacity: _homeLoading ? 0.38 : 1.0,
+                        sliver: SliverList.builder(
+                          itemCount: _homeVideos.length,
+                          itemBuilder: (_, idx) => Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _windowsVideoListRow(
+                                _homeVideos[idx], _activeSite!),
+                          ),
+                        ),
+                      ),
+                    );
+                  }
+                  final isLandscape = catMode == 'landscape';
+                  final extent = isLandscape
+                      ? switch (widget.storage.gridDensity) {
+                          'compact' => 220.0,
+                          'comfortable' => 320.0,
+                          _ => 270.0,
+                        }
+                      : switch (widget.storage.gridDensity) {
+                          'compact' => 150.0,
+                          'comfortable' => 245.0,
+                          _ => 195.0,
+                        };
+                  final count = isLandscape
+                      ? (constraints.crossAxisExtent / extent).floor().clamp(2, 6)
+                      : (constraints.crossAxisExtent / extent).floor().clamp(2, 9);
+                  final gap = isLandscape ? 18.0 : 23.0;
                   final cardWidth = math.max(
                     0.0,
-                    (constraints.crossAxisExtent - (count - 1) * 23) / count,
+                    (constraints.crossAxisExtent - (count - 1) * gap) / count,
                   );
                   final rowCount = (_homeVideos.length + count - 1) ~/ count;
                   return SliverIgnorePointer(
@@ -1089,16 +1347,19 @@ extension _WindowsShell on _AdaptiveShellState {
                               math.min(start + count, _homeVideos.length);
                           return Padding(
                             padding: EdgeInsets.only(
-                                bottom: rowIndex < rowCount - 1 ? 28 : 0),
+                                bottom: rowIndex < rowCount - 1 ? 24 : 0),
                             child: Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 for (var i = start; i < end; i++) ...[
-                                  if (i > start) const SizedBox(width: 23),
+                                  if (i > start) SizedBox(width: gap),
                                   SizedBox(
                                     width: cardWidth,
                                     child: _windowsVideoCard(
-                                        _homeVideos[i], _activeSite!),
+                                      _homeVideos[i],
+                                      _activeSite!,
+                                      landscape: isLandscape,
+                                    ),
                                   ),
                                 ],
                               ],
@@ -1534,8 +1795,25 @@ extension _WindowsShell on _AdaptiveShellState {
         historyPosterByTitle[v.title] = p;
       }
     }
+    final pivotItems = <({String id, String label, IconData? icon, int? badge})>[
+      (id: '1', label: '继续观看', icon: CupertinoIcons.clock, badge: null),
+      (id: '0', label: '收藏', icon: CupertinoIcons.heart, badge: null),
+      if (!_privateSessionUnlocked)
+        (
+          id: '2',
+          label: '下载',
+          icon: CupertinoIcons.arrow_down_circle,
+          badge: DownloadService.instance.activeCount,
+        ),
+      (
+        id: '4',
+        label: '片源体检',
+        icon: CupertinoIcons.waveform_path_ecg,
+        badge: null,
+      ),
+    ];
     return Padding(
-        padding: EdgeInsets.fromLTRB(pad, 8, pad, 20),
+        padding: EdgeInsets.fromLTRB(pad, 14, pad, 20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _windowsHeading('我的', actions: [
             if (!_privateSessionUnlocked &&
@@ -1546,29 +1824,35 @@ extension _WindowsShell on _AdaptiveShellState {
                   onPressed: _openWindowsAiPicksDialog),
             if (!_privateSessionUnlocked)
               WinButton('多端同步',
-                  icon: CupertinoIcons.cloud, onPressed: _openCloudSyncCenter)
-          ]),
-          Wrap(spacing: 7, children: [
-            for (final entry in [
-              (1, '继续观看'),
-              (0, '收藏'),
-              if (!_privateSessionUnlocked) (2, '下载')
-            ])
-              WinButton(entry.$2,
-                  selected: segment == entry.$1,
-                  onPressed: () =>
-                      _updateWindowsState(() => _librarySegment = entry.$1)),
+                  icon: CupertinoIcons.cloud, onPressed: _openCloudSyncCenter),
             if (segment == 1 && history.isNotEmpty)
               WinButton('管理记录', onPressed: _showWatchHistorySheet),
             if (segment == 2 && DownloadService.instance.canOpenFolder)
               WinButton('打开文件夹',
                   onPressed: DownloadService.instance.openFolder),
           ]),
-          const SizedBox(height: 26),
+          WinFluentPivotBar(
+            items: pivotItems,
+            selectedId: '$segment',
+            onSelect: (id) =>
+                _updateWindowsState(() => _librarySegment = int.parse(id)),
+          ),
+          const SizedBox(height: 18),
           Expanded(
               child: segment == 2
                   ? _windowsDownloads()
-                  : LayoutBuilder(builder: (ctx, box) {
+                  : segment == 4
+                      ? SingleChildScrollView(
+                          child: WindowsSourceHealthPanel(
+                            sitesProvider: _windowsAuditableSites,
+                            storage: widget.storage,
+                            isPrivate: _privateSessionUnlocked,
+                            onSitesMutated: () {
+                              if (mounted) _reloadSavedConfig();
+                            },
+                          ),
+                        )
+                      : LayoutBuilder(builder: (ctx, box) {
                       final isHistory = segment == 1;
                       final itemCount =
                           isHistory ? history.length : favorites.length;
@@ -2027,19 +2311,44 @@ extension _WindowsShell on _AdaptiveShellState {
   }
 
   Widget _windowsSettingsPage(double pad) {
-    const tabs = [
-      '背景与外观',
-      '首页与排版',
-      '播放',
-      '内容来源',
-      '账号',
-      '同步与备份',
-      '更多设置',
-      'AI 实验室',
+    const tabs = <({String label, IconData icon, int group})>[
+      (label: '背景与外观', icon: CupertinoIcons.paintbrush, group: 0),
+      (label: 'TMDB 与海报', icon: CupertinoIcons.photo_on_rectangle, group: 0),
+      (label: '首页与排版', icon: CupertinoIcons.rectangle_grid_2x2, group: 0),
+      (label: '播放', icon: CupertinoIcons.play_circle, group: 1),
+      (label: '内容来源', icon: CupertinoIcons.layers_alt, group: 1),
+      (
+        label: '蜘蛛扩展与网关',
+        icon: CupertinoIcons.antenna_radiowaves_left_right,
+        group: 1
+      ),
+      (label: '账号', icon: CupertinoIcons.person_crop_circle, group: 2),
+      (label: '同步与备份', icon: CupertinoIcons.arrow_2_circlepath, group: 2),
+      (label: '更多设置', icon: CupertinoIcons.slider_horizontal_3, group: 2),
+      (label: 'AI 实验室', icon: CupertinoIcons.sparkles, group: 2),
     ];
     return Padding(
-        padding: EdgeInsets.fromLTRB(pad, 8, pad, 24),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      padding: EdgeInsets.fromLTRB(pad, 14, pad, 24),
+      child: LayoutBuilder(builder: (context, pageBox) {
+        final wScale = ((pageBox.maxWidth - 620.0) / 860.0).clamp(0.0, 1.0);
+        final hScale = ((pageBox.maxHeight - 440.0) / 480.0).clamp(0.0, 1.0);
+        final scale = (wScale * 0.62 + hScale * 0.38).clamp(0.0, 1.0);
+
+        final double navWidth = pageBox.maxWidth < 740
+            ? 178.0
+            : (196.0 + 76.0 * wScale).clamp(196.0, 272.0);
+        final double navFontSize = 13.5 + 3.0 * scale; // 13.5 -> 16.5
+        final double navIconSize = 16.0 + 4.5 * scale; // 16.0 -> 20.5
+        final double navVertPad = 6.0 + 8.0 * scale; // 6.0 -> 14.0
+        final double navHorizPad = 12.0 + 6.0 * scale; // 12.0 -> 18.0
+        final double navItemGap = 3.0 + 9.0 * hScale; // 3.0 -> 12.0
+        final double navGroupGap = 6.0 + 16.0 * hScale; // 6.0 -> 22.0
+        final double splitGap = 20.0 + 24.0 * wScale; // 20.0 -> 44.0
+        final double sectionGap = 18.0 + 16.0 * scale; // 18.0 -> 34.0
+        final double rowGap = 13.0 + 9.0 * scale; // 13.0 -> 22.0
+        final dividerColor = winMuted(context).withValues(alpha: 0.14);
+
+        return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _windowsHeading('设置', actions: [
             WinButton('联系与反馈',
                 key: const ValueKey('windows-settings-contact-header-btn'),
@@ -2050,31 +2359,88 @@ extension _WindowsShell on _AdaptiveShellState {
                 onPressed: _showUpdateCheckSheet),
           ]),
           Expanded(
-              child:
-                  Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            SizedBox(
-                width: 160,
-                child: LayoutBuilder(builder: (_, navBox) {
-                  final gap = navBox.maxHeight < 410 ? 4.0 : 8.0;
-                  return ListView(children: [
-                    for (final label in tabs)
-                      Padding(
-                          padding: EdgeInsets.only(bottom: gap),
-                          child: WinButton(label,
-                              selected: label == _windowsSettings,
-                              onPressed: () => _updateWindowsState(
-                                  () => _windowsSettings = label)))
-                  ]);
-                })),
-            const SizedBox(width: 30),
-            Expanded(
-                child: SingleChildScrollView(child: WindowsSettingsRegion(child: _windowsSettingsContent()))),
-          ])),
-        ]));
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  key: const ValueKey('windows-settings-nav-pane'),
+                  width: navWidth,
+                  child: ListView(
+                    padding: EdgeInsets.only(bottom: navGroupGap),
+                    children: [
+                      for (var i = 0; i < tabs.length; i++) ...[
+                        if (i > 0 && tabs[i].group != tabs[i - 1].group)
+                          Padding(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: navHorizPad * 0.5,
+                              vertical: navGroupGap * 0.5,
+                            ),
+                            child: Divider(
+                              height: 1,
+                              thickness: 1,
+                              color: dividerColor,
+                            ),
+                          ),
+                        Padding(
+                          padding: EdgeInsets.only(bottom: navItemGap),
+                          child: WinButton(
+                            tabs[i].label,
+                            key: ValueKey<String>(
+                              'win-settings-nav-${tabs[i].label}',
+                            ),
+                            icon: tabs[i].icon,
+                            alignLeft: true,
+                            selected: tabs[i].label == _windowsSettings,
+                            fontSize: navFontSize,
+                            iconSize: navIconSize,
+                            borderRadius: 12,
+                            showLeadingIndicator: true,
+                            padding: EdgeInsets.symmetric(
+                              horizontal: navHorizPad,
+                              vertical: navVertPad,
+                            ),
+                            onPressed: () => _updateWindowsState(
+                              () => _windowsSettings = tabs[i].label,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                SizedBox(width: splitGap),
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: EdgeInsets.only(bottom: sectionGap),
+                    child: WindowsSettingsRegion(
+                      child: _windowsSettingsContent(
+                        sectionGap: sectionGap,
+                        rowGap: rowGap,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ]);
+      }),
+    );
   }
 
-  Widget _windowsSettingsContent() {
+  Widget _windowsSettingsContent({
+    double sectionGap = 24.0,
+    double rowGap = 16.0,
+  }) {
     if (_windowsSettings == '背景与外观') return const WindowsAppearanceSettings();
+    if (_windowsSettings == 'TMDB 与海报') {
+      return WindowsTmdbSettingsCard(
+        storage: widget.storage,
+        onChanged: () {
+          if (mounted) _updateWindowsState(() {});
+        },
+      );
+    }
     if (_windowsSettings == 'AI 实验室') {
       return WindowsAiLabPanel(
         urlOpener: widget.onOpenExternalUrlForTest,
@@ -2092,7 +2458,7 @@ extension _WindowsShell on _AdaptiveShellState {
           storage: widget.storage,
           onChanged: () => _updateWindowsState(() {}),
         ),
-        const SizedBox(height: 22),
+        SizedBox(height: sectionGap),
         _buildPlaybackSettingsSection(
             context, () => _updateWindowsState(() {})),
       ]);
@@ -2142,18 +2508,18 @@ extension _WindowsShell on _AdaptiveShellState {
             ),
           ],
         ),
-        const SizedBox(height: 22),
+        SizedBox(height: sectionGap),
         _buildAppearanceSettingsSection(
             context, () => _updateWindowsState(() {})),
-        const SizedBox(height: 22),
+        SizedBox(height: sectionGap),
         _buildCloudAndDataSettingsSection(
             context, () => _updateWindowsState(() {})),
-        const SizedBox(height: 22),
+        SizedBox(height: sectionGap),
         _WindowsMediaCacheAndRuntimeSection(
           storage: widget.storage,
           onChanged: () => _updateWindowsState(() {}),
         ),
-        const SizedBox(height: 22),
+        SizedBox(height: sectionGap),
         WinSettingsGroup(header: '版本与诊断', children: [
           WinSettingsRow(
               title: '软件更新与版本',
@@ -2172,7 +2538,7 @@ extension _WindowsShell on _AdaptiveShellState {
                 icon: CupertinoIcons.sparkles,
                 onTap: () => _openOnboardingRoute(isReplay: true)),
         ]),
-        const SizedBox(height: 22),
+        SizedBox(height: sectionGap),
         WinSettingsGroup(
           header: '联系反馈与官方交流',
           footer: OfficialChannelInfo.antiTamperWarning,
@@ -2223,11 +2589,59 @@ extension _WindowsShell on _AdaptiveShellState {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _windowsHeading('内容来源'),
         _windowsSettingRow(
-            '订阅管理', '导入、切换、排序与移除订阅', _showSubscriptionManagerSheet),
-        _windowsSettingRow('片源管理', '管理各个来源的启用状态与显示顺序', _showSitePickerDialog),
-        _windowsSettingRow('仓库管理', '切换多仓配置', _showDepotPickerDialog),
-        _windowsSettingRow('添加来源', '粘贴地址或导入配置文件', _showImportConfigDialog),
+            '订阅管理', '导入、切换、排序与移除订阅', _showSubscriptionManagerSheet,
+            bottomGap: rowGap),
+        _windowsSettingRow('片源管理', '管理各个来源的启用状态与显示顺序', _showSitePickerDialog,
+            bottomGap: rowGap),
+        _windowsSettingRow(
+          '蜘蛛扩展与 .so 网关',
+          '热插拔脚本扩展包、局域网 Android / Docker 原生 .so 网关配对与教程',
+          () => _updateWindowsState(() => _windowsSettings = '蜘蛛扩展与网关'),
+          bottomGap: rowGap,
+        ),
+        _windowsSettingRow('仓库管理', '切换多仓配置', _showDepotPickerDialog,
+            bottomGap: rowGap),
+        _windowsSettingRow('添加来源', '粘贴地址或导入配置文件', _showImportConfigDialog,
+            bottomGap: rowGap),
       ]);
+    if (_windowsSettings == '蜘蛛扩展与网关') {
+      final isDark = winDark(context);
+      final gatewaySites = _config?.sites ?? const <CmsSite>[];
+      return Column(
+        key: const ValueKey('windows-spider-extensions-panel'),
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _windowsHeading('蜘蛛扩展与 .so 网关'),
+          Theme(
+            data: Theme.of(context).copyWith(
+              brightness: isDark ? Brightness.dark : Brightness.light,
+            ),
+            child: CupertinoTheme(
+              data: CupertinoTheme.of(context).copyWith(
+                brightness: isDark ? Brightness.dark : Brightness.light,
+              ),
+              child: SpiderExtensionsPanel(
+                storage: widget.storage,
+                client: widget.client,
+                sites: gatewaySites,
+                onChanged: () {
+                  if (mounted) _reloadSavedConfig();
+                },
+                onNotice: (title, msg) {
+                  if (!mounted) return;
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      behavior: SnackBarBehavior.floating,
+                      content: Text('$title：$msg'),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      );
+    }
     if (_windowsSettings == '账号')
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _windowsHeading('账号'),
@@ -2238,20 +2652,25 @@ extension _WindowsShell on _AdaptiveShellState {
               () => showNetdiskAccountSheet(context, widget.storage,
                       initialDriveKey: drive.key, onChanged: () {
                     if (mounted) _updateWindowsState(() {});
-                  })),
+                  }),
+              bottomGap: rowGap),
       ]);
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       _windowsHeading('同步与备份'),
-      _windowsSettingRow('多端网络同步', '同步收藏、观看进度与内容来源', _openCloudSyncCenter),
-      _windowsSettingRow('导出与恢复备份', '保存或恢复应用配置', _showBackupRestoreDialog),
-      _windowsSettingRow('隐私空间', '访问独立的私密收藏和内容来源', _openPrivateSpaceWithAuth),
+      _windowsSettingRow('多端网络同步', '同步收藏、观看进度与内容来源', _openCloudSyncCenter,
+          bottomGap: rowGap),
+      _windowsSettingRow('导出与恢复备份', '保存或恢复应用配置', _showBackupRestoreDialog,
+          bottomGap: rowGap),
+      _windowsSettingRow('隐私空间', '访问独立的私密收藏和内容来源', _openPrivateSpaceWithAuth,
+          bottomGap: rowGap),
     ]);
   }
 
   Widget _windowsSettingRow(
-          String title, String description, VoidCallback action) =>
+          String title, String description, VoidCallback action,
+          {double bottomGap = 16.0}) =>
       Padding(
-          padding: const EdgeInsets.only(bottom: 15),
+          padding: EdgeInsets.only(bottom: bottomGap),
           child: WinPanel(
               child: Row(children: [
             Expanded(
@@ -2392,22 +2811,34 @@ extension _WindowsShell on _AdaptiveShellState {
                     })
                 ])),
           SizedBox(
-              height: 48,
-              child: ListView(scrollDirection: Axis.horizontal, children: [
-                WinButton('全部片源',
-                    selected: _searchSiteFilterKey.isEmpty,
-                    onPressed: () =>
-                        _updateWindowsState(() => _searchSiteFilterKey = '')),
-                for (final entry in entries.entries)
-                  SizedBox(
-                      width: 170,
-                      child: Tooltip(
+              key: const ValueKey('win-search-source-rail'),
+              height: 44,
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: WinButton('全部片源',
+                        selected: _searchSiteFilterKey.isEmpty,
+                        onPressed: () =>
+                            _updateWindowsState(() => _searchSiteFilterKey = '')),
+                  ),
+                  for (final entry in entries.entries)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 168),
+                        child: Tooltip(
                           message: entry.value.name,
                           child: WinButton(entry.value.name,
                               selected: entry.key == _searchSiteFilterKey,
                               onPressed: () => _updateWindowsState(
-                                  () => _searchSiteFilterKey = entry.key)))),
-              ])),
+                                  () => _searchSiteFilterKey = entry.key)),
+                        ),
+                      ),
+                    ),
+                ],
+              )),
           if (_searching) const LinearProgressIndicator(minHeight: 2),
           if (_searchNotices.isNotEmpty)
             ConstrainedBox(
@@ -2823,6 +3254,7 @@ class _WindowsPlaybackEnhancementGroupState
   late WindowsPlaybackEngine _windowsEngine;
   WindowsQualityPreset _qualityPreset = WindowsQualityPreset.balancedHq;
   AudioLoudnessPreset _loudnessPreset = AudioLoudnessPreset.off;
+  late final PlayerHudPrefs _hudPrefs = PlayerHudPrefs(isDesktop: true);
 
   @override
   void initState() {
@@ -2830,7 +3262,13 @@ class _WindowsPlaybackEnhancementGroupState
     _windowsEngine = WindowsPlaybackEngine.fromId(
       widget.storage.windowsPlaybackEngine,
     );
+    _hudPrefs.addListener(_onHudPrefsChanged);
+    unawaited(_hudPrefs.load());
     unawaited(_loadPresets());
+  }
+
+  void _onHudPrefsChanged() {
+    if (mounted) setState(() {});
   }
 
   Future<void> _loadPresets() async {
@@ -2846,6 +3284,8 @@ class _WindowsPlaybackEnhancementGroupState
 
   @override
   void dispose() {
+    _hudPrefs.removeListener(_onHudPrefsChanged);
+    _hudPrefs.dispose();
     _qualityController.dispose();
     super.dispose();
   }
@@ -3052,6 +3492,61 @@ class _WindowsPlaybackEnhancementGroupState
             },
           ),
         ),
+        Padding(
+          key: const ValueKey('windows-settings-hud-autohide'),
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Icon(CupertinoIcons.timer, size: 20, color: winMuted(context)),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '播放控制栏自动隐藏延迟',
+                          style: TextStyle(
+                            color: winInk(context),
+                            fontSize: 14,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '配合 12px 欧氏位移鼠标防误触死区，避免桌面轻微震动唤醒控制栏',
+                          style: TextStyle(
+                            color: winMuted(context),
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final ms in PlayerHudPrefs.desktopHudAutoHidePresetsMs)
+                    WinButton(
+                      PlayerHudPrefs.formatDesktopHudAutoHideLabel(ms),
+                      key: ValueKey('win-setting-hud-hide-$ms'),
+                      selected: _hudPrefs.data.desktopHudAutoHideMs == ms,
+                      onPressed: () async {
+                        await _hudPrefs.setDesktopHudAutoHideMs(ms);
+                        widget.onChanged();
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
       ],
     );
   }
@@ -3076,19 +3571,41 @@ class _WindowsMediaCacheAndRuntimeSectionState
   int _cacheBytes = 0;
   bool _clearingCache = false;
   late PythonRuntimeStatus _pythonStatus;
+  bool _catPawNodeReady = false;
+  String _catPawNodePath = '';
   Map<String, dynamic>? _webview2Status;
+
+  static (bool, String) _probeCatPawNodeRuntime() {
+    if (!Platform.isWindows) return (false, '');
+    try {
+      final appDir = File(Platform.resolvedExecutable).parent;
+      final candidate = File('${appDir.path}\\data\\node\\node.exe');
+      if (candidate.existsSync()) {
+        return (true, candidate.path);
+      }
+    } catch (_) {}
+    return (false, '');
+  }
 
   @override
   void initState() {
     super.initState();
     _pythonStatus = PythonSourceHost.desktopRuntimeStatus();
+    final (nodeReady, nodePath) = _probeCatPawNodeRuntime();
+    _catPawNodeReady = nodeReady;
+    _catPawNodePath = nodePath;
     unawaited(_refreshStatus());
   }
 
   Future<void> _refreshStatus() async {
     final pyStatus = PythonSourceHost.desktopRuntimeStatus();
+    final (nodeReady, nodePath) = _probeCatPawNodeRuntime();
     if (mounted) {
-      setState(() => _pythonStatus = pyStatus);
+      setState(() {
+        _pythonStatus = pyStatus;
+        _catPawNodeReady = nodeReady;
+        _catPawNodePath = nodePath;
+      });
     }
     final webviewFuture = DesktopWebViewJsBridge.instance.getStatus().then((wv) {
       if (!mounted) return;
@@ -3226,8 +3743,27 @@ class _WindowsMediaCacheAndRuntimeSectionState
         const SizedBox(height: 22),
         WinSettingsGroup(
           header: '运行环境状态',
-          footer: 'Python 3.11 原生引擎用于本地运行社区 .py 片源；Edge WebView2 引擎负责 Stage-3 动态网页嗅探与异步 JS 源兜底。',
+          footer: 'CatPaw / DRPY Node.js 引擎用于本地运行猫源与 JS/本地规则包；Python 3.11 原生引擎用于社区 .py 片源；Edge WebView2 负责 Stage-3 动态网页嗅探。',
           children: [
+            WinSettingsRow(
+              key: const ValueKey('windows-runtime-catpaw-status'),
+              title: 'CatPaw / DRPY 本机运行引擎 (Node.js)',
+              subtitle: _catPawNodePath.isNotEmpty
+                  ? _catPawNodePath
+                  : '随包隔离 Node.js 运行时（兼容猫源、DRPY JS 与本地规则包）',
+              value: _catPawNodeReady ? '已就绪 · 内置 Node' : '未检测到组件',
+              icon: CupertinoIcons.cube_box,
+              trailing: Icon(
+                _catPawNodeReady
+                    ? CupertinoIcons.checkmark_circle_fill
+                    : CupertinoIcons.exclamationmark_circle,
+                size: 18,
+                color: _catPawNodeReady
+                    ? AppleColors.systemGreen
+                    : winMuted(context),
+              ),
+              onTap: _refreshStatus,
+            ),
             WinSettingsRow(
               key: const ValueKey('windows-runtime-python-status'),
               title: 'Python 3.11 原生引擎',
@@ -3267,6 +3803,439 @@ class _WindowsMediaCacheAndRuntimeSectionState
           ],
         ),
       ],
+    );
+  }
+}
+
+/// Sleek 16:9 horizontal Continue-Watching filmstrip card with hover play badge
+/// and warm champagne-gold watch progress rail.
+class _WinContinueWatchingCard extends StatefulWidget {
+  final WatchHistoryEntry entry;
+  final String posterUrl;
+  final bool isPrivate;
+  final bool compact;
+  final VoidCallback onTap;
+
+  const _WinContinueWatchingCard({
+    required this.entry,
+    required this.posterUrl,
+    required this.isPrivate,
+    this.compact = false,
+    required this.onTap,
+  });
+
+  @override
+  State<_WinContinueWatchingCard> createState() =>
+      _WinContinueWatchingCardState();
+}
+
+class _WinContinueWatchingCardState extends State<_WinContinueWatchingCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = WinFluentTokens.of(context);
+    final e = widget.entry;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: SizedBox(
+          width: widget.compact ? 176 : 224,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              AnimatedScale(
+                scale: _hovered ? 1.022 : 1.0,
+                duration: WinFluentTokens.standardMotion,
+                curve: WinFluentTokens.crispCurve,
+                child: AnimatedContainer(
+                  duration: WinFluentTokens.fastMotion,
+                  height: widget.compact ? 86 : 122,
+                  decoration: BoxDecoration(
+                    color: t.cardSurface,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(
+                      color: _hovered
+                          ? t.accent.withValues(alpha: 0.55)
+                          : t.strokeSubtle,
+                      width: 1,
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: _hovered ? 0.42 : (t.dark ? 0.24 : 0.08),
+                        ),
+                        blurRadius: _hovered ? 20 : 10,
+                        offset: Offset(0, _hovered ? 8 : 4),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      LandscapePosterImage(
+                        url: widget.posterUrl,
+                        title: widget.isPrivate ? '' : e.title,
+                        allowExternalLookup: !widget.isPrivate,
+                        placeholder: ColoredBox(
+                          color: t.controlFill,
+                          child: Center(
+                            child: Icon(
+                              CupertinoIcons.film,
+                              color: t.inkTertiary,
+                              size: 24,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                              colors: <Color>[
+                                Color(0xBB0D0C0A),
+                                Color(0x180D0C0A),
+                                Color(0x000D0C0A),
+                              ],
+                              stops: <double>[0.0, 0.42, 0.8],
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Subtle play emblem on hover
+                      Center(
+                        child: AnimatedOpacity(
+                          opacity: _hovered ? 1.0 : 0.0,
+                          duration: WinFluentTokens.fastMotion,
+                          child: Container(
+                            width: 38,
+                            height: 38,
+                            alignment: Alignment.center,
+                            decoration: const BoxDecoration(
+                              color: Color(0xE8F5F0E8),
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.only(left: 2),
+                              child: Icon(
+                                CupertinoIcons.play_fill,
+                                size: 16,
+                                color: Color(0xFF141210),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (e.episode.trim().isNotEmpty)
+                        Positioned(
+                          left: 9,
+                          bottom: 9,
+                          right: 9,
+                          child: Text(
+                            e.episode.trim(),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xE8F5F0E8),
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                        ),
+                      if (e.progressFraction > 0.01)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          bottom: 0,
+                          child: LinearProgressIndicator(
+                            value: e.progressFraction,
+                            minHeight: 3,
+                            color: t.accent,
+                            backgroundColor: const Color(0x38FFFFFF),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                e.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: _hovered ? t.accent : t.inkPrimary,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13.5,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                e.progressFraction > 0.01
+                    ? '已观看 ${(e.progressFraction * 100).round()}%'
+                    : '继续播放',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: t.inkTertiary,
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Gallery-grade artwork-first poster card with zero outer wireframe chrome,
+/// GPU-only hover scale lift, warm champagne rim glow, and translucent play cue.
+class _WinFluentPosterCard extends StatefulWidget {
+  final CmsVideo video;
+  final CmsSite site;
+  final bool landscape;
+  final bool isPrivate;
+  final String subtitleMode;
+  final VoidCallback? onHoverPrefetch;
+  final VoidCallback onTap;
+
+  const _WinFluentPosterCard({
+    required this.video,
+    required this.site,
+    required this.landscape,
+    required this.isPrivate,
+    required this.subtitleMode,
+    this.onHoverPrefetch,
+    required this.onTap,
+  });
+
+  @override
+  State<_WinFluentPosterCard> createState() => _WinFluentPosterCardState();
+}
+
+class _WinFluentPosterCardState extends State<_WinFluentPosterCard> {
+  bool _hovered = false;
+  bool _prefetched = false;
+  Timer? _hoverPrefetchTimer;
+
+  @override
+  void dispose() {
+    _hoverPrefetchTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onHoverEnter() {
+    setState(() => _hovered = true);
+    if (_prefetched || widget.onHoverPrefetch == null) return;
+    _hoverPrefetchTimer?.cancel();
+    _hoverPrefetchTimer = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted || !_hovered || _prefetched) return;
+      _prefetched = true;
+      widget.onHoverPrefetch?.call();
+    });
+  }
+
+  void _onHoverExit() {
+    _hoverPrefetchTimer?.cancel();
+    setState(() => _hovered = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = WinFluentTokens.of(context);
+    final v = widget.video;
+    final sub = switch (widget.subtitleMode) {
+      'none' => '',
+      'site' => widget.site.name,
+      'year_area' => [v.year, v.area, v.tag]
+          .where((s) => s.isNotEmpty)
+          .join(' · '),
+      _ => v.remarks.isEmpty ? widget.site.name : v.remarks,
+    };
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => _onHoverEnter(),
+      onExit: (_) => _onHoverExit(),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: widget.landscape ? 16 / 9 : 2 / 3,
+              child: AnimatedScale(
+                scale: _hovered ? 1.028 : 1.0,
+                duration: WinFluentTokens.standardMotion,
+                curve: WinFluentTokens.crispCurve,
+                child: AnimatedContainer(
+                  duration: WinFluentTokens.fastMotion,
+                  curve: WinFluentTokens.crispCurve,
+                  decoration: BoxDecoration(
+                    color: t.cardSurface,
+                    borderRadius:
+                        BorderRadius.circular(WinFluentTokens.radiusPoster),
+                    border: Border.all(
+                      color: _hovered
+                          ? t.accent.withValues(alpha: 0.65)
+                          : t.strokeSubtle,
+                      width: 1.0,
+                    ),
+                    boxShadow: <BoxShadow>[
+                      BoxShadow(
+                        color: Colors.black.withValues(
+                          alpha: _hovered ? 0.45 : (t.dark ? 0.24 : 0.08),
+                        ),
+                        blurRadius: _hovered ? 24 : 10,
+                        offset: Offset(0, _hovered ? 10 : 4),
+                      ),
+                    ],
+                  ),
+                  clipBehavior: Clip.antiAlias,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      PosterImage(
+                        url: v.poster,
+                        title: widget.isPrivate ? '' : v.title,
+                        year: v.year,
+                        isPrivate: widget.isPrivate,
+                        placeholder: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: t.dark
+                                  ? const <Color>[
+                                      Color(0xFF211E1A),
+                                      Color(0xFF151311),
+                                    ]
+                                  : const <Color>[
+                                      Color(0xFFEEE8DF),
+                                      Color(0xFFE3DBD0),
+                                    ],
+                            ),
+                          ),
+                          child: Center(
+                            child: Icon(
+                              CupertinoIcons.film,
+                              color: t.inkTertiary.withValues(alpha: 0.55),
+                              size: 28,
+                            ),
+                          ),
+                        ),
+                      ),
+                      // Subtle bottom vignette for crisp remarks readability
+                      const Positioned(
+                        left: 0,
+                        right: 0,
+                        bottom: 0,
+                        height: 54,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.bottomCenter,
+                              end: Alignment.topCenter,
+                              colors: <Color>[
+                                Color(0xB80E0C0A),
+                                Color(0x000E0C0A),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      if (v.remarks.trim().isNotEmpty)
+                        Positioned(
+                          right: 8,
+                          bottom: 7,
+                          left: 8,
+                          child: Text(
+                            v.remarks.trim(),
+                            maxLines: 1,
+                            textAlign: TextAlign.right,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Color(0xF0FAF6F0),
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              shadows: <Shadow>[
+                                Shadow(color: Color(0xAA000000), blurRadius: 4),
+                              ],
+                            ),
+                          ),
+                        ),
+                      // Hover warm ivory circular play cue
+                      Center(
+                        child: AnimatedOpacity(
+                          opacity: _hovered ? 1.0 : 0.0,
+                          duration: WinFluentTokens.fastMotion,
+                          child: Container(
+                            width: 40,
+                            height: 40,
+                            alignment: Alignment.center,
+                            decoration: BoxDecoration(
+                              color: const Color(0xEAF5F0E8),
+                              shape: BoxShape.circle,
+                              boxShadow: <BoxShadow>[
+                                BoxShadow(
+                                  color: Colors.black.withValues(alpha: 0.38),
+                                  blurRadius: 14,
+                                  offset: const Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: const Padding(
+                              padding: EdgeInsets.only(left: 2),
+                              child: Icon(
+                                CupertinoIcons.play_fill,
+                                size: 17,
+                                color: Color(0xFF141210),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 9),
+            Text(
+              v.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: _hovered ? t.accent : t.inkPrimary,
+                fontWeight: FontWeight.w600,
+                fontSize: 13.5,
+                letterSpacing: -0.1,
+              ),
+            ),
+            if (sub.isNotEmpty) ...[
+              const SizedBox(height: 3),
+              Text(
+                sub,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: t.inkTertiary,
+                  fontSize: 11.5,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
     );
   }
 }

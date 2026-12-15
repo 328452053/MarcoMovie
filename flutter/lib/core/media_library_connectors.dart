@@ -992,10 +992,35 @@ class WebDavMediaLibrary {
 
   const WebDavMediaLibrary._(this.base, this.username, this.password);
 
+  static bool _isJianguoyunHost(String host) {
+    final h = host.trim().toLowerCase();
+    return h == 'jianguoyun.com' || h.endsWith('.jianguoyun.com');
+  }
+
+  static String _sanitizeCred(String raw, {required bool trimSpaces}) {
+    final cleaned = raw
+        .replaceAll('\r', '')
+        .replaceAll('\n', '')
+        .replaceAll('\t', '')
+        .replaceAll('\u200B', '')
+        .replaceAll('\uFEFF', '');
+    return trimSpaces ? cleaned.trim() : cleaned;
+  }
+
   Map<String, String> get _authHeaders {
-    if (username.isEmpty && password.isEmpty) return const <String, String>{};
-    final encoded = base64Encode(utf8.encode('$username:$password'));
+    final user = _sanitizeCred(username, trimSpaces: true);
+    final pass = _sanitizeCred(password, trimSpaces: false);
+    if (user.isEmpty && pass.isEmpty) return const <String, String>{};
+    final encoded = base64Encode(utf8.encode('$user:$pass'));
     return {'Authorization': 'Basic $encoded'};
+  }
+
+  static Uri _normalizeMediaLibraryBase(Uri rawBase) {
+    if (_isJianguoyunHost(rawBase.host) &&
+        (rawBase.path.isEmpty || rawBase.path == '/')) {
+      return rawBase.replace(path: '/dav/');
+    }
+    return rawBase;
   }
 
   static Future<SubscriptionEntry> login(
@@ -1006,11 +1031,15 @@ class WebDavMediaLibrary {
     required String group,
     required bool isPrivate,
   }) async {
-    final base = ExternalMediaLibrary._validateHttpBase(address, 'WebDAV');
-    final lib = WebDavMediaLibrary._(base, username.trim(), password);
+    final base = _normalizeMediaLibraryBase(
+      ExternalMediaLibrary._validateHttpBase(address, 'WebDAV'),
+    );
+    final cleanUser = _sanitizeCred(username, trimSpaces: true);
+    final cleanPass = _sanitizeCred(password, trimSpaces: false);
+    final lib = WebDavMediaLibrary._(base, cleanUser, cleanPass);
     await lib._propfind(base);
     final key = sha256
-        .convert(utf8.encode('webdavlib|$base|${username.trim()}'))
+        .convert(utf8.encode('webdavlib|$base|$cleanUser'))
         .toString();
     final name = label.trim().isNotEmpty
         ? 'WebDAV · ${label.trim()}'
@@ -1020,8 +1049,8 @@ class WebDavMediaLibrary {
       'webdavlib.account.$key',
       jsonEncode({
         'base': base.toString(),
-        'user': username.trim(),
-        'pass': password,
+        'user': cleanUser,
+        'pass': cleanPass,
       }),
     );
     final api = '${ExternalMediaLibrary.webdavPrefix}$key';
@@ -1125,17 +1154,42 @@ class WebDavMediaLibrary {
     final deadline =
         Timer(const Duration(seconds: 15), () => client.close(force: true));
     try {
-      final target =
-          uri.path.endsWith('/') ? uri : uri.replace(path: '${uri.path}/');
+      final target = uri.path.endsWith('/')
+          ? uri
+          : uri.replace(
+              pathSegments: <String>[
+                ...uri.pathSegments.where((s) => s.isNotEmpty),
+                '',
+              ],
+            );
       final req = await client.openUrl('PROPFIND', target);
       req.followRedirects = false;
       req.headers.set('User-Agent', 'MarcoMovie/1.0');
       req.headers.set('Depth', '1');
       req.headers.set('Accept', 'application/xml, text/xml');
+      req.headers.set('Content-Type', 'application/xml; charset=utf-8');
       _authHeaders.forEach((k, v) => req.headers.set(k, v));
+      req.add(
+        utf8.encode(
+          '<?xml version="1.0" encoding="utf-8"?>'
+          '<d:propfind xmlns:d="DAV:">'
+          '<d:prop><d:resourcetype/><d:displayname/><d:getcontentlength/></d:prop>'
+          '</d:propfind>',
+        ),
+      );
       final resp = await req.close();
       if (resp.statusCode == 401 || resp.statusCode == 403) {
+        if (_isJianguoyunHost(target.host)) {
+          throw StateError(
+            'WebDAV 认证失败 (HTTP ${resp.statusCode})：坚果云请使用「第三方应用管理」生成的应用专用密码',
+          );
+        }
         throw StateError('WebDAV 认证失败，请检查账号和密码');
+      }
+      if (resp.statusCode == 409) {
+        throw const FormatException(
+          'WebDAV 目录访问冲突（HTTP 409）：目标文件夹不存在或不可访问。坚果云请填写 https://dav.jianguoyun.com/dav/ 或具体同步文件夹地址',
+        );
       }
       if (resp.statusCode == 405) {
         throw const FormatException('该地址不支持 WebDAV PROPFIND 协议（HTTP 405），请确认 WebDAV 路径');

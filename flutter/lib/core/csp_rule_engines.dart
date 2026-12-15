@@ -25,7 +25,20 @@ class CspRuleEngines {
 
   static bool isXyqSite(CmsSite site) {
     final api = site.api.trim().toLowerCase();
-    return api == 'csp_xyq' || api == 'csp_xyqguard';
+    return api == 'csp_xyq' ||
+        api == 'csp_xyqguard' ||
+        api == 'csp_xyqhiker' ||
+        api == 'csp_xyqhikerguard';
+  }
+
+  static bool isAppYsV2Site(CmsSite site) {
+    final api = site.api.trim().toLowerCase();
+    return api == 'csp_appysv2' ||
+        api == 'csp_appysv2guard' ||
+        api == 'csp_appv2' ||
+        api == 'csp_appv2guard' ||
+        api == 'csp_appys' ||
+        api == 'csp_appysguard';
   }
 
   static bool isXpathSite(CmsSite site) {
@@ -40,7 +53,10 @@ class CspRuleEngines {
 
   static bool supports(CmsSite site) {
     if (site.ext.trim().isEmpty) return false;
-    return isXbpqSite(site) || isXyqSite(site) || isXpathSite(site);
+    return isXbpqSite(site) ||
+        isXyqSite(site) ||
+        isXpathSite(site) ||
+        isAppYsV2Site(site);
   }
 
   static String _cacheKey(CmsSite site) => jsonEncode([
@@ -333,6 +349,7 @@ class CspRuleEngines {
     CmsSite site,
     CspHttpTextFetcher fetchText,
   ) async {
+    if (isAppYsV2Site(site)) return _appYsV2Home(site, fetchText);
     final rule = await _loadRule(site, fetchText);
     if (isXbpqSite(site)) return _xbpqHome(site, rule, fetchText);
     if (isXyqSite(site)) return _xyqHome(site, rule, fetchText);
@@ -347,6 +364,9 @@ class CspRuleEngines {
     CspHttpTextFetcher fetchText, {
     CmsFilter? filter,
   }) async {
+    if (isAppYsV2Site(site)) {
+      return _appYsV2Category(site, categoryId, page, fetchText, filter: filter);
+    }
     final rule = await _loadRule(site, fetchText);
     if (isXbpqSite(site)) {
       return _xbpqCategory(site, rule, categoryId, page, fetchText, filter: filter);
@@ -368,6 +388,7 @@ class CspRuleEngines {
   ) async {
     final kw = keyword.trim();
     if (kw.isEmpty) return const CmsListing();
+    if (isAppYsV2Site(site)) return _appYsV2Search(site, kw, page, fetchText);
     final rule = await _loadRule(site, fetchText);
     if (isXbpqSite(site)) return _xbpqSearch(site, rule, kw, page, fetchText);
     if (isXyqSite(site)) return _xyqSearch(site, rule, kw, page, fetchText);
@@ -380,6 +401,7 @@ class CspRuleEngines {
     CmsVideo fallback,
     CspHttpTextFetcher fetchText,
   ) async {
+    if (isAppYsV2Site(site)) return _appYsV2Detail(site, fallback, fetchText);
     final rule = await _loadRule(site, fetchText);
     if (isXbpqSite(site)) return _xbpqDetail(site, rule, fallback, fetchText);
     if (isXyqSite(site)) return _xyqDetail(site, rule, fallback, fetchText);
@@ -399,6 +421,9 @@ class CspRuleEngines {
       return episode;
     }
     if (!rawUrl.startsWith('http://') && !rawUrl.startsWith('https://')) {
+      return episode;
+    }
+    if (isAppYsV2Site(site)) {
       return episode;
     }
     try {
@@ -976,8 +1001,12 @@ class CspRuleEngines {
     bool isSearch = false,
   }) {
     final listSel = (isSearch
-            ? (rule['搜索列表数组规则'] ?? rule['列表数组规则'] ?? '')
-            : (rule['列表数组规则'] ?? ''))
+            ? (rule['搜索片单列表数组规则'] ??
+                rule['搜索列表数组规则'] ??
+                rule['分类片单列表数组规则'] ??
+                rule['列表数组规则'] ??
+                '')
+            : (rule['分类片单列表数组规则'] ?? rule['列表数组规则'] ?? ''))
         .toString()
         .trim();
     if (listSel.isEmpty) return const [];
@@ -987,28 +1016,33 @@ class CspRuleEngines {
 
     final nodes = _jsoupSelectAll(body, listSel);
     final titleR = (isSearch
-            ? (rule['搜索片单标题'] ?? rule['标题规则'] ?? 'a&&title||a&&Text')
-            : (rule['标题规则'] ?? 'a&&title||a&&Text'))
+            ? (rule['搜索片单标题'] ?? rule['分类片单标题'] ?? rule['标题规则'] ?? 'a&&title||a&&Text')
+            : (rule['分类片单标题'] ?? rule['标题规则'] ?? 'a&&title||a&&Text'))
         .toString();
     final picR = (isSearch
-            ? (rule['搜索片单图片'] ?? rule['图片规则'] ?? 'img&&data-original||img&&data-src||img&&src')
-            : (rule['图片规则'] ?? 'img&&data-original||img&&data-src||img&&src'))
+            ? (rule['搜索片单图片'] ??
+                rule['分类片单图片'] ??
+                rule['图片规则'] ??
+                'img&&data-original||img&&data-src||img&&src')
+            : (rule['分类片单图片'] ??
+                rule['图片规则'] ??
+                'img&&data-original||img&&data-src||img&&src'))
         .toString();
     final remR = (isSearch
-            ? (rule['搜索片单副标题'] ?? rule['集数规则'] ?? '')
-            : (rule['集数规则'] ?? ''))
+            ? (rule['搜索片单副标题'] ?? rule['分类片单副标题'] ?? rule['集数规则'] ?? '')
+            : (rule['分类片单副标题'] ?? rule['集数规则'] ?? ''))
         .toString();
     final linkR = (isSearch
-            ? (rule['搜索片单链接'] ?? rule['链接规则'] ?? 'a&&href')
-            : (rule['链接规则'] ?? 'a&&href'))
+            ? (rule['搜索片单链接'] ?? rule['分类片单链接'] ?? rule['链接规则'] ?? 'a&&href')
+            : (rule['分类片单链接'] ?? rule['链接规则'] ?? 'a&&href'))
         .toString();
     final pre = (isSearch
-            ? (rule['搜索片单链接加前缀'] ?? rule['链接前缀'] ?? '')
-            : (rule['链接前缀'] ?? ''))
+            ? (rule['搜索片单链接加前缀'] ?? rule['分类片单链接加前缀'] ?? rule['链接前缀'] ?? '')
+            : (rule['分类片单链接加前缀'] ?? rule['链接前缀'] ?? ''))
         .toString();
     final suf = (isSearch
-            ? (rule['搜索片单链接加后缀'] ?? rule['链接后缀'] ?? '')
-            : (rule['链接后缀'] ?? ''))
+            ? (rule['搜索片单链接加后缀'] ?? rule['分类片单链接加后缀'] ?? rule['链接后缀'] ?? '')
+            : (rule['分类片单链接加后缀'] ?? rule['链接后缀'] ?? ''))
         .toString();
 
     final out = <CmsVideo>[];
@@ -1034,8 +1068,11 @@ class CspRuleEngines {
     final origin = _originOf(rule);
     final headers = _headersForRule(site, rule, refererOrigin: origin);
     final cats = <CmsCategory>[];
-    final names = (rule['分类名称'] ?? '').toString().trim().split('&');
-    final vals = (rule['分类值'] ?? '').toString().trim().split('&');
+    final namesRaw = (rule['分类名称'] ?? '').toString().trim();
+    final valsRaw = (rule['分类值'] ?? '').toString().trim();
+    final sep = namesRaw.contains(r'$') ? r'$' : '&';
+    final names = namesRaw.split(sep);
+    final vals = valsRaw.split(valsRaw.contains(r'$') ? r'$' : '&');
     for (var i = 0; i < names.length && i < vals.length; i++) {
       if (names[i].trim().isNotEmpty && vals[i].trim().isNotEmpty) {
         cats.add(CmsCategory(id: vals[i].trim(), name: names[i].trim()));
@@ -1056,10 +1093,21 @@ class CspRuleEngines {
       try {
         final html = await fetchText(homeUrl, headers: headers);
         _checkChallenge(html);
+        final homeListSel = (rule['首页片单列表数组规则'] ?? rule['首页列表数组规则'] ?? '')
+            .toString()
+            .trim();
         final homeRule = {
           ...rule,
-          if ((rule['首页列表数组规则'] ?? '').toString().trim().isNotEmpty)
-            '列表数组规则': rule['首页列表数组规则'],
+          if (homeListSel.isNotEmpty) '分类片单列表数组规则': homeListSel,
+          if (homeListSel.isNotEmpty) '列表数组规则': homeListSel,
+          if ((rule['首页片单标题'] ?? '').toString().trim().isNotEmpty)
+            '分类片单标题': rule['首页片单标题'],
+          if ((rule['首页片单图片'] ?? '').toString().trim().isNotEmpty)
+            '分类片单图片': rule['首页片单图片'],
+          if ((rule['首页片单副标题'] ?? '').toString().trim().isNotEmpty)
+            '分类片单副标题': rule['首页片单副标题'],
+          if ((rule['首页片单链接'] ?? '').toString().trim().isNotEmpty)
+            '分类片单链接': rule['首页片单链接'],
         };
         videos = _xyqParseVideos(html, homeRule, origin);
       } catch (e) {
@@ -1499,5 +1547,340 @@ class CspRuleEngines {
       tag: fallback.tag,
       lines: lines,
     );
+  }
+
+  // ===========================================================================
+  // 4. AppYsV2 Engine (Pure HTTP JSON API: nav / video / video_detail / search)
+  // ===========================================================================
+
+  static ({String baseUrl, Map<String, String> headers}) _parseAppYsV2Config(
+    CmsSite site,
+  ) {
+    var ext = site.ext.trim();
+    var baseUrl = '';
+    final headers = <String, String>{
+      'User-Agent': 'okhttp/3.15',
+      'Accept': 'application/json, text/plain, */*',
+      ...site.headers,
+    };
+    if (ext.startsWith('{')) {
+      try {
+        final obj = parseLenientJsonObject(ext);
+        baseUrl = (obj['url'] ?? obj['api'] ?? obj['host'] ?? '').toString().trim();
+        final ua = (obj['ua'] ?? obj['User-Agent'] ?? '').toString().trim();
+        if (ua.isNotEmpty) headers['User-Agent'] = ua;
+      } catch (_) {}
+    } else if (ext.startsWith('http://') || ext.startsWith('https://')) {
+      baseUrl = ext.split(RegExp(r'[\s#]')).first.trim();
+    }
+    if (baseUrl.isEmpty ||
+        (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://'))) {
+      throw const FormatException('AppYsV2 缺少有效的 HTTP(S) 接口地址');
+    }
+    return (baseUrl: baseUrl, headers: headers);
+  }
+
+  static String _appYsEndpoint(String baseUrl, String suffix) {
+    final trimmed = baseUrl.trim();
+    if (trimmed.contains('v1.vod')) {
+      final sep = trimmed.contains('?') ? '&' : '?';
+      return switch (suffix) {
+        'nav' => trimmed.replaceFirst('v1.vod', 'v1.vod/types'),
+        'video' => '$trimmed${sep}limit=20',
+        'detail' => trimmed.replaceFirst('v1.vod', 'v1.vod/detail'),
+        'search' => '$trimmed${sep}limit=20',
+        _ => trimmed,
+      };
+    }
+    final cleanBase = trimmed.endsWith('/') ? trimmed : '$trimmed/';
+    return '$cleanBase$suffix';
+  }
+
+  static List<CmsVideo> _parseAppYsVideoList(dynamic rawList) {
+    if (rawList is! List) return const [];
+    final out = <CmsVideo>[];
+    for (final item in rawList.whereType<Map>()) {
+      final id = (item['vod_id'] ?? item['id'] ?? '').toString().trim();
+      final title = (item['vod_name'] ?? item['name'] ?? '').toString().trim();
+      if (id.isEmpty || title.isEmpty) continue;
+      final pic = (item['vod_pic'] ?? item['pic'] ?? '').toString().trim();
+      final remarks = (item['vod_remarks'] ?? item['remarks'] ?? '').toString().trim();
+      final year = (item['vod_year'] ?? item['year'] ?? '').toString().trim();
+      final area = (item['vod_area'] ?? item['area'] ?? '').toString().trim();
+      final actor = (item['vod_actor'] ?? item['actor'] ?? '').toString().trim();
+      final desc = (item['vod_content'] ?? item['vod_blurb'] ?? '').toString().trim();
+      final tag = (item['type_name'] ?? item['vod_class'] ?? '').toString().trim();
+      out.add(CmsVideo(
+        id: id,
+        title: title,
+        poster: pic.startsWith('http') ? pic : '',
+        remarks: remarks,
+        year: year,
+        area: area,
+        actor: actor,
+        description: desc,
+        tag: tag,
+      ));
+    }
+    return out;
+  }
+
+  static Future<(List<CmsCategory>, CmsListing)> _appYsV2Home(
+    CmsSite site,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final cfg = _parseAppYsV2Config(site);
+    final navUrl = _appYsEndpoint(cfg.baseUrl, 'nav');
+    final raw = await fetchText(navUrl, headers: cfg.headers);
+    final decoded = jsonDecode(raw);
+    final cats = <CmsCategory>[];
+    final list = decoded is Map
+        ? (decoded['list'] ??
+            (decoded['data'] is Map ? (decoded['data'] as Map)['typelist'] : decoded['data']))
+        : null;
+    if (list is List) {
+      for (final item in list.whereType<Map>()) {
+        final id = (item['type_id'] ?? item['id'] ?? '').toString().trim();
+        final name = (item['type_name'] ?? item['name'] ?? '').toString().trim();
+        if (id.isNotEmpty && name.isNotEmpty) {
+          cats.add(CmsCategory(id: id, name: name));
+        }
+      }
+    }
+    var listing = const CmsListing();
+    if (cats.isNotEmpty) {
+      try {
+        listing = await _appYsV2Category(site, cats.first.id, 1, fetchText);
+      } catch (_) {}
+    }
+    return (cats, listing);
+  }
+
+  static Future<CmsListing> _appYsV2Category(
+    CmsSite site,
+    String categoryId,
+    int page,
+    CspHttpTextFetcher fetchText, {
+    CmsFilter? filter,
+  }) async {
+    final cfg = _parseAppYsV2Config(site);
+    final base = _appYsEndpoint(cfg.baseUrl, 'video');
+    final uri = Uri.parse(base);
+    final qp = <String, String>{
+      ...uri.queryParameters,
+      'tid': categoryId,
+      if (cfg.baseUrl.contains('v1.vod')) 'type': categoryId,
+      'pg': '${page < 1 ? 1 : page}',
+      if (cfg.baseUrl.contains('v1.vod')) 'page': '${page < 1 ? 1 : page}',
+      if (filter != null && filter.area != '全部' && filter.area.isNotEmpty)
+        'area': filter.area,
+      if (filter != null && filter.year != '全部' && filter.year.isNotEmpty)
+        'year': filter.year,
+      if (filter != null && filter.genreLabel != '全部' && filter.genreLabel.isNotEmpty)
+        'class': filter.genreLabel,
+    };
+    final raw = await fetchText(
+      uri.replace(queryParameters: qp).toString(),
+      headers: cfg.headers,
+    );
+    final decoded = jsonDecode(raw);
+    final rawList = decoded is Map
+        ? (decoded['list'] ??
+            (decoded['data'] is Map ? (decoded['data'] as Map)['list'] : decoded['data']))
+        : null;
+    final videos = _parseAppYsVideoList(rawList);
+    final p = page < 1 ? 1 : page;
+    final pageCount = decoded is Map
+        ? (int.tryParse('${decoded['pagecount'] ?? ''}') ??
+            (videos.isNotEmpty ? p + 1 : p))
+        : (videos.isNotEmpty ? p + 1 : p);
+    return CmsListing(page: p, pageCount: pageCount, videos: videos);
+  }
+
+  static Future<CmsListing> _appYsV2Search(
+    CmsSite site,
+    String keyword,
+    int page,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final cfg = _parseAppYsV2Config(site);
+    final base = _appYsEndpoint(cfg.baseUrl, 'search');
+    final uri = Uri.parse(base);
+    final qp = <String, String>{
+      ...uri.queryParameters,
+      'text': keyword,
+      'wd': keyword,
+      'pg': '${page < 1 ? 1 : page}',
+    };
+    final raw = await fetchText(
+      uri.replace(queryParameters: qp).toString(),
+      headers: cfg.headers,
+    );
+    final decoded = jsonDecode(raw);
+    final rawList = decoded is Map
+        ? (decoded['list'] ??
+            (decoded['data'] is Map ? (decoded['data'] as Map)['list'] : decoded['data']))
+        : null;
+    final videos = _parseAppYsVideoList(rawList);
+    return CmsListing(page: page < 1 ? 1 : page, pageCount: 1, videos: videos);
+  }
+
+  static Future<CmsVideo> _appYsV2Detail(
+    CmsSite site,
+    CmsVideo fallback,
+    CspHttpTextFetcher fetchText,
+  ) async {
+    final cfg = _parseAppYsV2Config(site);
+    final isV1Vod = cfg.baseUrl.contains('v1.vod');
+    final base = _appYsEndpoint(cfg.baseUrl, isV1Vod ? 'detail' : 'video_detail');
+    final uri = Uri.parse(base);
+    final qp = <String, String>{
+      ...uri.queryParameters,
+      'id': fallback.id,
+      if (isV1Vod) 'vod_id': fallback.id,
+    };
+    final raw = await fetchText(
+      uri.replace(queryParameters: qp).toString(),
+      headers: cfg.headers,
+    );
+    final decoded = jsonDecode(raw);
+    Map? data;
+    if (decoded is Map) {
+      if (decoded['data'] is Map) {
+        data = decoded['data'] as Map;
+      } else if (decoded['list'] is List && (decoded['list'] as List).isNotEmpty && (decoded['list'] as List).first is Map) {
+        data = (decoded['list'] as List).first as Map;
+      } else {
+        data = decoded;
+      }
+    }
+    if (data == null) return fallback;
+
+    final lines = <CmsLine>[];
+    final withPlayer = data['vod_url_with_player'];
+    if (withPlayer is List) {
+      for (var i = 0; i < withPlayer.length; i++) {
+        final entry = withPlayer[i];
+        if (entry is! Map) continue;
+        final lineName = (entry['name'] ?? entry['code'] ?? '线路 ${i + 1}')
+            .toString()
+            .trim();
+        final urlStr = (entry['url'] ?? '').toString().trim();
+        final episodes = _parsePlayUrlEpisodes(urlStr, cfg.headers);
+        if (episodes.isNotEmpty) {
+          lines.add(CmsLine(name: lineName, episodes: episodes));
+        }
+      }
+    }
+    if (lines.isEmpty) {
+      final playList = data['vod_play_list'];
+      final Iterable<MapEntry<String, dynamic>> entries = playList is Map
+          ? playList.entries.map((e) => MapEntry(e.key.toString(), e.value))
+          : playList is List
+              ? playList.asMap().entries.map(
+                    (e) => MapEntry('线路 ${e.key + 1}', e.value),
+                  )
+              : const Iterable<MapEntry<String, dynamic>>.empty();
+      var idx = 0;
+      for (final item in entries) {
+        idx++;
+        final entry = item.value;
+        if (entry is! Map) continue;
+        final playerInfo = entry['player_info'];
+        final showName = playerInfo is Map
+            ? (playerInfo['show'] ?? playerInfo['from'] ?? '').toString().trim()
+            : '';
+        final lineName = showName.isNotEmpty
+            ? showName
+            : (entry['name'] ?? entry['from'] ?? item.key).toString().trim();
+        final episodes = <CmsEpisode>[];
+        final rawUrls = entry['urls'];
+        if (rawUrls is List) {
+          for (var j = 0; j < rawUrls.length; j++) {
+            final ep = rawUrls[j];
+            if (ep is! Map) continue;
+            final epUrl = (ep['url'] ?? '').toString().trim();
+            if (epUrl.isEmpty) continue;
+            final epName = (ep['name'] ?? '第${j + 1}集').toString().trim();
+            episodes.add(CmsEpisode(
+              name: epName.isEmpty ? '第${j + 1}集' : epName,
+              url: epUrl,
+              headers: cfg.headers,
+            ));
+          }
+        }
+        if (episodes.isEmpty) {
+          final urlStr = (entry['url'] ?? '').toString().trim();
+          if (urlStr.isNotEmpty) {
+            episodes.addAll(_parsePlayUrlEpisodes(urlStr, cfg.headers));
+          }
+        }
+        if (episodes.isNotEmpty) {
+          lines.add(CmsLine(
+            name: lineName.isNotEmpty ? lineName : '线路 $idx',
+            episodes: episodes,
+          ));
+        }
+      }
+    }
+    if (lines.isEmpty) {
+      final fromStr = (data['vod_play_from'] ?? '').toString();
+      final urlStr = (data['vod_play_url'] ?? '').toString();
+      if (urlStr.trim().isNotEmpty) {
+        final fromParts = fromStr.split(r'$$$');
+        final urlParts = urlStr.split(r'$$$');
+        for (var i = 0; i < urlParts.length; i++) {
+          final episodes = _parsePlayUrlEpisodes(urlParts[i], cfg.headers);
+          if (episodes.isEmpty) continue;
+          final name = i < fromParts.length && fromParts[i].trim().isNotEmpty
+              ? fromParts[i].trim()
+              : '线路 ${i + 1}';
+          lines.add(CmsLine(name: name, episodes: episodes));
+        }
+      }
+    }
+
+    final title = (data['vod_name'] ?? '').toString().trim();
+    final pic = (data['vod_pic'] ?? '').toString().trim();
+    final year = (data['vod_year'] ?? '').toString().trim();
+    final area = (data['vod_area'] ?? '').toString().trim();
+    final actor = (data['vod_actor'] ?? '').toString().trim();
+    final desc = _stripHtml((data['vod_content'] ?? data['vod_blurb'] ?? '').toString());
+    final remarks = (data['vod_remarks'] ?? '').toString().trim();
+    return CmsVideo(
+      id: fallback.id,
+      title: title.isNotEmpty ? title : fallback.title,
+      poster: pic.startsWith('http') ? pic : fallback.poster,
+      remarks: remarks.isNotEmpty ? remarks : fallback.remarks,
+      year: year.isNotEmpty ? year : fallback.year,
+      area: area.isNotEmpty ? area : fallback.area,
+      actor: actor.isNotEmpty ? actor : fallback.actor,
+      description: desc.isNotEmpty ? desc : fallback.description,
+      tag: fallback.tag,
+      lines: lines,
+    );
+  }
+
+  static List<CmsEpisode> _parsePlayUrlEpisodes(
+    String raw,
+    Map<String, String> headers,
+  ) {
+    final out = <CmsEpisode>[];
+    var idx = 0;
+    for (final seg in raw.split('#')) {
+      final s = seg.trim();
+      if (s.isEmpty) continue;
+      idx++;
+      final sep = s.indexOf(r'$');
+      final name = sep > 0 ? s.substring(0, sep).trim() : '第$idx集';
+      final url = sep > 0 ? s.substring(sep + 1).trim() : s;
+      if (url.isEmpty) continue;
+      out.add(CmsEpisode(
+        name: name.isEmpty ? '第$idx集' : name,
+        url: url,
+        headers: headers,
+      ));
+    }
+    return out;
   }
 }

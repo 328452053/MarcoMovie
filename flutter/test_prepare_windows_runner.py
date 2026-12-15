@@ -275,8 +275,17 @@ class PrepareWindowsRunnerTests(unittest.TestCase):
                 self.assertIn("window_bounds_channel_->SetMethodCallHandler(nullptr);", first_cpp)
                 self.assertIn("window_bounds_channel_.reset();", first_cpp)
                 self.assertIn("kWindowPlacementRegPath", first_cpp)
+                self.assertIn("dwm_channel_", first_h)
+                self.assertIn("ResolveNonClientHitTest", first_h)
+                self.assertIn("marco_movie/windows_dwm", first_cpp)
+                self.assertIn("case WM_NCHITTEST:", first_cpp)
+                self.assertIn("return HTMAXBUTTON;", first_cpp)
+                self.assertIn("InstallChildHitTestSubclass(", first_cpp)
+                self.assertIn("RemoveChildHitTestSubclass();", first_cpp)
+                self.assertIn("dwm_channel_->SetMethodCallHandler(nullptr);", first_cpp)
                 self.assertIn('"advapi32.lib"', first_cmake)
                 self.assertIn('"shell32.lib"', first_cmake)
+                self.assertIn('"comctl32.lib"', first_cmake)
             finally:
                 prepare_platform.ROOT = orig_root
 

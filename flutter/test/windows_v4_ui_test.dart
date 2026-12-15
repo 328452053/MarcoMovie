@@ -370,7 +370,7 @@ void main() {
           reason: 'History and recommendations must coexist on home');
       await captureWindowsPage(tester, 'home-${size.width.toInt()}');
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('发现').first);
+      await tester.tap(find.byKey(const ValueKey('win-nav-discover')));
       await tester.pumpAndSettle();
       await tester.tap(find.text('电影').first);
       await tester.pumpAndSettle();
@@ -378,7 +378,7 @@ void main() {
       await tester.tap(find.text('筛选'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
-      await tester.tap(find.text('首页').first);
+      await tester.tap(find.byKey(const ValueKey('win-nav-home')));
       await tester.pumpAndSettle();
       await tester.scrollUntilVisible(find.text('山间来信'), 200,
           scrollable: find.byType(Scrollable).last);
@@ -410,14 +410,14 @@ void main() {
       await tester.tap(find.text('返回'));
       await tester.pumpAndSettle();
       expect(find.text('海边'), findsOneWidget);
-      await tester.tap(find.text('我的').first);
+      await tester.tap(find.byKey(const ValueKey('win-nav-library')));
       await tester.pumpAndSettle();
       for (final segment in ['继续观看', '收藏', '下载']) {
         await tester.tap(find.text(segment).first);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
       }
-      await tester.tap(find.text('直播').first);
+      await tester.tap(find.byKey(const ValueKey('win-nav-live')));
       await tester.pumpAndSettle();
       final liveSearch = find.widgetWithText(TextField, '搜索全部频道');
       await tester.ensureVisible(liveSearch);
@@ -566,8 +566,12 @@ void main() {
     await tester.tap(find.text('收藏'));
     await tester.pumpAndSettle();
     expect(storage.getFavorites().length, 1);
-    // Lines and episodes are collapsible button drawers by default.
+    // Lines start collapsed; episodes open expanded by default so users can pick
+    // an episode immediately without hunting for a drawer toggle.
     expect(find.byKey(const ValueKey('windows-detail-lines-panel')), findsNothing);
+    expect(find.byKey(const ValueKey('windows-detail-episodes-panel')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('windows-detail-episode-toggle')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('windows-detail-episodes-panel')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('windows-detail-line-toggle')));
     await tester.pumpAndSettle();
@@ -639,12 +643,7 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('备用线路'));
       await tester.pumpAndSettle();
-      await tester.ensureVisible(
-          find.byKey(const ValueKey('windows-detail-episode-toggle')));
-      await tester.pumpAndSettle();
-      await tester.tap(
-          find.byKey(const ValueKey('windows-detail-episode-toggle')));
-      await tester.pumpAndSettle();
+      // Episodes are already expanded by default.
       await tester.ensureVisible(find.byKey(const ValueKey('ep_card_1_0')));
       await tester.pumpAndSettle();
       expect(find.byKey(const ValueKey('ep_card_1_0')).hitTestable(),

@@ -100,6 +100,13 @@ TEST_AUTHORITIES = {
     'shared/conformance/case_06_base64/meta.json': {'example.com'},
     'shared/conformance/case_06_base64/expected.json': {'base64.example.com'},
     'ios/Tests/MarcoIOSCoreTests/EcosystemAndPrivacyTests.swift': {'10.0.2.15:18652'},
+    'flutter/test/windows_fluent_overhaul_test.dart': {
+        'images.metahub.space',
+        'p0.pipi.cn',
+        'pic0.iqiyipic.com',
+        'img9.doubanio.com',
+        'img-proxy.example.com',
+    },
 }
 
 # Exact SHA-256 hashes of reviewed binary/text conformance inputs under shared/conformance/.
@@ -193,6 +200,14 @@ CLOUD_SHARE_HOSTS = {
     'flutter/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},
     'flutter/lib/core/cloud_share.dart': {'fast.uc.cn'},
     'flutter/lib/core/doh_resolver.dart': {'dns.alidns.com', 'cloudflare-dns.com', 'dns.google'},
+    # Windows Hero artwork coordinator's read-only public metadata/artwork endpoints (zero API keys).
+    'flutter/lib/core/artwork/hero_artwork_coordinator.dart': {
+        'm.maoyan.com',
+        'search.video.iqiyi.com',
+        'images.metahub.space',
+        'v3.sg.media-imdb.com',
+        'v3-cinemeta.strem.io',
+    },
     'macos/lib/core/ali_share.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'macos/lib/core/personal_netdisk_library.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'macos/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},

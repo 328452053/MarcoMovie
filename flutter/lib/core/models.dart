@@ -443,15 +443,28 @@ class CmsSite {
   static String capabilityReason(String status) {
     return switch (status) {
       statusOk => '正常可用',
-      statusNeedsJar => '此来源需要 Spider / JS / JAR 运行环境，基础版尚未支持',
+      statusNeedsJar =>
+        '此来源依赖 Android 原生组件（.jar / .so），可在「设置 → 蜘蛛扩展与网关」配对网关或导入脚本扩展包',
       statusUnsupportedType => '暂不支持此类型来源，已保留在列表中',
-      statusAdapterMissing => '此网盘源的原始插件尚未适配当前设备，无法读取原始网盘线路',
+      statusAdapterMissing =>
+        '此网盘源的原始插件尚未内置适配，可在「设置 → 蜘蛛扩展与网关」导入脚本扩展包或配对局域网 Android 网关',
       statusExtTooLarge => '扩展参数超过大小上限，无法加载',
       statusCustomSiteUrl => '此来源不是可直接请求的 HTTP(S) CMS',
       statusParserRequired => '需要解析器，当前环境缺少可用解析配置',
       _ => '此来源暂不可用',
     };
   }
+
+  /// True when this site cannot run locally only because it depends on an
+  /// Android native `.jar`/`.so` spider or unadapted native plugin, meaning
+  /// pairing a LAN Android/Docker Spider Gateway or importing an Adapter Pack
+  /// can unlock it.
+  bool get isAndroidNativeRuntimeLimited =>
+      !supported &&
+      (capabilityStatus == statusNeedsJar ||
+          capabilityStatus == statusAdapterMissing ||
+          isAndroidBinaryUrl(api) ||
+          needsAndroidCatPaw);
 
   String get limitation => unsupportedReason;
 
@@ -515,7 +528,7 @@ class CmsSite {
         lowerApi.startsWith('csp_musicai') ||
         lowerApi.startsWith('csp_sportai') ||
         lowerApi.startsWith('csp_liveaibili')) {
-      return '该线路依赖 Android 原生加密组件（.so），iOS 与桌面端暂不支持';
+      return '该线路依赖 Android 原生加密组件（.so），请在「设置 → 蜘蛛扩展与网关」配对局域网 Android / Docker 网关或导入脚本扩展包';
     }
     return capabilityReason(capabilityStatus);
   }

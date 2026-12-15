@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' show ImageFilter;
@@ -14,6 +15,8 @@ import '../core/ai_lab_features.dart';
 import '../core/ai_lab_passcode.dart';
 import '../core/ai_service.dart';
 import '../core/ai_title_cleaner.dart';
+import '../core/artwork/canonical_artwork_matcher.dart';
+import '../core/artwork/hero_artwork_coordinator.dart';
 import '../core/cms_client.dart';
 import '../core/cms_parser.dart';
 import '../core/csp_bridge.dart';
@@ -47,8 +50,10 @@ import 'poster_expand_route.dart';
 import 'player/ohos_playback_sheet.dart';
 import 'series_scrape_sheet.dart';
 import 'source_verification_dialog.dart';
+import 'spider_extensions_panel.dart';
 import 'windows_appearance.dart';
 import 'windows_title_bar.dart';
+import 'windows/windows_hero_stage.dart';
 part 'windows_detail.dart';
 
 /// Apple TV+ / Infuse inspired responsive video detail page for iPhone, iPad, Mac, and Windows.
@@ -265,10 +270,11 @@ class _DetailScreenState extends State<DetailScreen> {
   bool _synopsisExpanded = false;
   bool _sourceWarningsExpanded = false;
   bool _windowsLinesExpanded = false;
-  bool _windowsEpisodesExpanded = false;
+  bool _windowsEpisodesExpanded = true;
   bool _windowsManualLineFilter = false;
   bool _windowsSynopsisExpanded = false;
   bool _windowsHeroHasLandscape = false;
+  HeroArtworkBundle? _windowsDetailArtwork;
   bool _macHeroHasLandscape = false;
   bool get _isMacosDetail =>
       !kIsWeb &&
@@ -495,12 +501,24 @@ class _DetailScreenState extends State<DetailScreen> {
             ) !=
             null;
     _windowsHeroHasLandscape = hasCachedLandscape;
+    _windowsDetailArtwork = _activeSite.isEffectivelyPrivate
+        ? null
+        : HeroArtworkCoordinator.instance.peekCached(
+            title: _effectiveLookupTitle,
+            year: _effectiveLookupYear,
+            preferTv: _scrapeOverride?.isTv ??
+                HeroArtworkCoordinator.inferPreferTv(
+                  title: _video.title,
+                  remarks: _video.remarks,
+                  tag: _video.tag,
+                ),
+          );
     _macHeroHasLandscape = hasCachedLandscape;
     setState(() {
       _selectedPage = 0;
     });
     _warmRatings(_effectiveLookupTitle, year: _effectiveLookupYear);
-    _warmExternalMetadata(_effectiveLookupTitle);
+    _warmExternalMetadata(_effectiveLookupTitle, forceEpisodeRefresh: true);
   }
 
   static bool _canShowInitialLinesImmediately(CmsSite site, CmsVideo video) {
@@ -621,6 +639,7 @@ class _DetailScreenState extends State<DetailScreen> {
         if (!mounted || _windowsDarkSurfaceApplied) return;
         _windowsDarkSurfaceApplied = true;
         WindowsImmersiveFrame.darkSurfaceDepth.value += 1;
+        WindowsImmersiveFrame.scrollProgress.value = 0.0;
       });
     }
     _activeSite = widget.site;
@@ -674,6 +693,18 @@ class _DetailScreenState extends State<DetailScreen> {
             ) !=
             null;
     _macHeroHasLandscape = _windowsHeroHasLandscape;
+    _windowsDetailArtwork = _activeSite.isEffectivelyPrivate
+        ? null
+        : HeroArtworkCoordinator.instance.peekCached(
+            title: _effectiveLookupTitle,
+            year: _effectiveLookupYear,
+            preferTv: _scrapeOverride?.isTv ??
+                HeroArtworkCoordinator.inferPreferTv(
+                  title: _video.title,
+                  remarks: _video.remarks,
+                  tag: _video.tag,
+                ),
+          );
     PosterLoader.metadataRevision.addListener(_onExternalMetadataRevision);
     widget.storage.watchHistoryRevision.addListener(_onWatchHistoryChanged);
     widget.storage.seriesScrapeRevision.addListener(_onSeriesScrapeRevision);
@@ -802,6 +833,7 @@ class _DetailScreenState extends State<DetailScreen> {
       scheduleMicrotask(() {
         final next = WindowsImmersiveFrame.darkSurfaceDepth.value - 1;
         WindowsImmersiveFrame.darkSurfaceDepth.value = next < 0 ? 0 : next;
+        WindowsImmersiveFrame.scrollProgress.value = 0.0;
       });
     }
     _cancelDetailWork();
@@ -1242,10 +1274,18 @@ class _DetailScreenState extends State<DetailScreen> {
       year: lookupYear,
       wantMotionComic: wantMc,
     );
-    final epMetaLen = PosterLoader.peekAllEpisodeMeta(
+    final epMetaMap = PosterLoader.peekAllEpisodeMeta(
       lookupTitle,
       wantMotionComic: wantMc,
-    ).length;
+    );
+    var epTitleCount = 0;
+    var epSummaryCount = 0;
+    var epCoverCount = 0;
+    for (final m in epMetaMap.values) {
+      if (m.cleanSubtitle.isNotEmpty) epTitleCount++;
+      if (m.summary.trim().isNotEmpty) epSummaryCount++;
+      if (m.coverUrl.trim().isNotEmpty) epCoverCount++;
+    }
     final capLen = PosterLoader.peekSeriesEpisodeCaptions(
       lookupTitle,
       wantMotionComic: wantMc,
@@ -1257,7 +1297,10 @@ class _DetailScreenState extends State<DetailScreen> {
     );
     final sig = Object.hash(
       syn,
-      epMetaLen,
+      epMetaMap.length,
+      epTitleCount,
+      epSummaryCount,
+      epCoverCount,
       capLen,
       ratings?.douban,
       ratings?.rt,
@@ -1344,7 +1387,10 @@ class _DetailScreenState extends State<DetailScreen> {
     }
   }
 
-  Future<void> _warmExternalMetadata(String title) async {
+  Future<void> _warmExternalMetadata(
+    String title, {
+    bool forceEpisodeRefresh = false,
+  }) async {
     if (_activeSite.isEmby || _activeSite.isEffectivelyPrivate) return;
     final lookupTitle = _effectiveLookupTitle.trim().isNotEmpty
         ? _effectiveLookupTitle.trim()
@@ -1352,6 +1398,15 @@ class _DetailScreenState extends State<DetailScreen> {
     if (lookupTitle.isEmpty) return;
     final lookupYear = _effectiveLookupYear;
     final wantMc = _effectiveWantMotionComic;
+    final preferredTmdbId =
+        _scrapeOverride?.source == 'tmdb' ? _scrapeOverride!.subjectId.trim() : '';
+    final preferredBangumiId = _scrapeOverride?.source == 'bangumi'
+        ? _scrapeOverride!.subjectId.trim()
+        : '';
+    final activeSeason = _selectedInLineSeason ??
+        CanonicalArtworkMatcher.extractSeasonNumber(lookupTitle) ??
+        CanonicalArtworkMatcher.extractSeasonNumber(_video.title) ??
+        1;
     unawaited(
       PosterLoader.fetchSeriesSynopsis(
         lookupTitle,
@@ -1372,8 +1427,12 @@ class _DetailScreenState extends State<DetailScreen> {
       unawaited(
         PosterLoader.fetchSeriesEpisodeMetadata(
           lookupTitle,
+          forceRefresh: forceEpisodeRefresh,
           year: lookupYear,
           wantMotionComic: wantMc,
+          preferredTmdbId: preferredTmdbId,
+          preferredBangumiId: preferredBangumiId,
+          seasonNumber: activeSeason,
         ),
       );
     }
@@ -1383,6 +1442,9 @@ class _DetailScreenState extends State<DetailScreen> {
           lookupTitle,
           year: lookupYear,
           wantMotionComic: wantMc,
+          preferredDoubanId: _effectiveDoubanId,
+          preferredDoubanIsTv: _effectiveDoubanIsTv,
+          forceRefresh: forceEpisodeRefresh,
         ),
       );
     }
@@ -1973,6 +2035,43 @@ class _DetailScreenState extends State<DetailScreen> {
           forceRefresh: forceRefresh,
         ),
         cancellation: abort,
+        onPartialDetail: (partialOwner, partialVideo) {
+          if (!mounted ||
+              abort.isCompleted ||
+              epoch != _detailEpoch ||
+              partialOwner.key != _activeSite.key ||
+              !partialVideo.lines.any((l) => l.episodes.isNotEmpty)) {
+            return;
+          }
+          // Stream the first playable cloud-share line onto the Detail page
+          // immediately (< 1s) instead of stalling until all 10 shares finish!
+          final partialBookmark = _findBookmark(partialVideo);
+          final pickedLine = partialBookmark != null
+              ? (_matchPlayableLineByName(
+                    partialVideo.lines,
+                    partialBookmark.line,
+                    siteOverride: partialOwner,
+                  ) ??
+                  _pickRecommendedPlayableLineIndex(
+                    partialVideo.lines,
+                    siteOverride: partialOwner,
+                  ))
+              : _pickRecommendedPlayableLineIndex(
+                  partialVideo.lines,
+                  siteOverride: partialOwner,
+                );
+          setState(() {
+            _video = partialVideo;
+            _loading = false;
+            _error = null;
+            if (_manualLineSelection == null) {
+              _selectedLine = pickedLine.clamp(
+                0,
+                math.max(0, partialVideo.lines.length - 1),
+              );
+            }
+          });
+        },
       );
       if (!mounted ||
           abort.isCompleted ||

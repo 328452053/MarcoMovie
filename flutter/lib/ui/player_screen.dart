@@ -1672,10 +1672,7 @@ class _PlayerScreenState extends State<PlayerScreen>
   final List<int> _midPlaybackStallEpochsMs = <int>[];
   Timer? _midPlaybackStallTimer;
   int _lastPointerScheduleMs = 0;
-  double _pointerWakeAccumulatedPx = 0;
-  int _pointerWakeWindowStartMs = 0;
-  int _pointerWakeLastEventMs = 0;
-  double _pointerVisibleAccumulatedPx = 0;
+  final DesktopHudPointerGuard _desktopPointerGuard = DesktopHudPointerGuard();
   final Set<int> _failedLinesForEpisode = <int>{};
   final Set<int> _failedLiveEpisodes = <int>{};
   final Set<String> _failedQualityUrls = <String>{};
@@ -5560,7 +5557,7 @@ class _PlayerScreenState extends State<PlayerScreen>
       return;
     }
     final hideDelay = _desktop
-        ? const Duration(milliseconds: 2200)
+        ? Duration(milliseconds: _hudPrefs.data.desktopHudAutoHideMs)
         : const Duration(milliseconds: 3500);
     _hideTimer = Timer(hideDelay, () {
       if (mounted &&
@@ -5571,6 +5568,7 @@ class _PlayerScreenState extends State<PlayerScreen>
           !_loading &&
           !_buffering &&
           _playbackError.isEmpty) {
+        _desktopPointerGuard.onHudHidden();
         setState(() => _hudFadingOut = true);
         _hudUnmountTimer?.cancel();
         _hudUnmountTimer = Timer(const Duration(milliseconds: 190), () {
@@ -5756,30 +5754,26 @@ class _PlayerScreenState extends State<PlayerScreen>
     if (_controlsVisible) _scheduleHide();
   }
 
-  void _onPointerMove(Offset delta) {
-    final dist = delta.distance;
-    if (!_desktop || dist <= 0.001) return;
+  void _onPointerMove(Offset delta, {Offset? position}) {
+    if (!_desktop || delta.distance <= 0.001) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final hidden = _screenLocked
         ? !_lockButtonVisible
         : (!_controlsVisible || _hudFadingOut);
     if (hidden) {
-      if (_pointerWakeWindowStartMs == 0 ||
-          now - _pointerWakeLastEventMs > 350 ||
-          now - _pointerWakeWindowStartMs > 350) {
-        _pointerWakeWindowStartMs = now;
-        _pointerWakeAccumulatedPx = 0;
+      if (!_desktopPointerGuard.shouldWakeOnHover(
+        position: position,
+        delta: delta,
+      )) {
+        return;
       }
-      _pointerWakeLastEventMs = now;
-      _pointerWakeAccumulatedPx += dist;
-      if (_pointerWakeAccumulatedPx < 12.0) return;
-      _pointerWakeAccumulatedPx = 0;
-      _pointerWakeWindowStartMs = 0;
-      _pointerWakeLastEventMs = 0;
     } else {
-      _pointerVisibleAccumulatedPx += dist;
-      if (_pointerVisibleAccumulatedPx < 2.0) return;
-      _pointerVisibleAccumulatedPx = 0;
+      if (!_desktopPointerGuard.shouldKeepAliveOnHover(
+        position: position,
+        delta: delta,
+      )) {
+        return;
+      }
     }
     if (_screenLocked) {
       if (!_lockButtonVisible) {
@@ -9587,7 +9581,8 @@ class _PlayerScreenState extends State<PlayerScreen>
                   _playing
               ? SystemMouseCursors.none
               : SystemMouseCursors.basic,
-          onHover: (event) => _onPointerMove(event.delta),
+          onHover: (event) =>
+              _onPointerMove(event.delta, position: event.position),
           child: Listener(
             behavior: HitTestBehavior.translucent,
             onPointerDown: _onGlobalPointerDown,
@@ -9595,7 +9590,9 @@ class _PlayerScreenState extends State<PlayerScreen>
             onPointerCancel: _onGlobalPointerCancel,
             onPointerSignal: _handleDesktopPointerSignal,
             onPointerMove: (event) {
-              if (event.down) _onPointerMove(event.delta);
+              if (event.down) {
+                _onPointerMove(event.delta, position: event.position);
+              }
             },
             child: Column(
               children: [

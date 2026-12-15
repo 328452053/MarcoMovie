@@ -1,16 +1,67 @@
+// Copyright (C) 2026 Pilipala. SPDX-License-Identifier: GPL-3.0-only
 import 'dart:async';
 import 'dart:math' as math;
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
+
+import '../core/windows_chrome_bridge.dart';
 import 'apple_theme.dart';
 import 'windows_appearance.dart';
 
-/// Immersive Windows 11 caption overlay that hides the legacy Win32 gray title
-/// bar while letting full-bleed ambient backgrounds, hero posters, and video
-/// surfaces extend seamlessly to `y = 0`.
+/// Declarative per-route slot configuration for the unified 38px Windows
+/// Fluent title bar. Replaces dual-titlebar depth races with a single source
+/// of truth.
+@immutable
+class WindowsTitleBarConfig {
+  final bool showBack;
+  final VoidCallback? onBack;
+  final bool showBrand;
+  final VoidCallback? onBrandTap;
+  final bool showSearchBox;
+  final String searchPlaceholder;
+  final String searchQuery;
+  final VoidCallback? onOpenSearch;
+  final bool privacyUnlocked;
+  final VoidCallback? onLockPrivacy;
+
+  /// When true, the 38px title bar floats transparently at `y = 0` directly
+  /// over the Hero / page canvas and smoothly fades in a subtle translucent
+  /// backdrop only as [WindowsImmersiveFrame.scrollProgress] increases.
+  final bool transparentOnTop;
+
+  /// Forces high-contrast light ivory caption/brand ink while floating at the
+  /// top of a dark full-bleed Hero stage (even when Light Theme is active).
+  final bool lightInkOnTop;
+
+  const WindowsTitleBarConfig({
+    this.showBack = false,
+    this.onBack,
+    this.showBrand = true,
+    this.onBrandTap,
+    this.showSearchBox = false,
+    this.searchPlaceholder = '搜索影片、演员或剧集…',
+    this.searchQuery = '',
+    this.onOpenSearch,
+    this.privacyUnlocked = false,
+    this.onLockPrivacy,
+    this.transparentOnTop = true,
+    this.lightInkOnTop = false,
+  });
+
+  static const WindowsTitleBarConfig standard = WindowsTitleBarConfig();
+}
+
+/// Unified Windows 11 Fluent desktop frame owning a single 38px native-style
+/// title bar across the entire app lifecycle (hidden cleanly in fullscreen and
+/// restored reliably when exiting fullscreen from maximized state — #86).
+///
+/// Zero `BackdropFilter`: uses crisp Fluent 2 elevation fills + native Win32
+/// DWM (`syncAppearance`) and reports exact Maximize button bounds for native
+/// Windows 11 Snap Layouts (`HTMAXBUTTON`).
 class WindowsImmersiveFrame extends StatefulWidget {
-  static const double titleBarHeight = 32.0;
+  static const double titleBarHeight = 38.0;
 
   /// True while [PlayerScreen] has screen-lock active so window caption buttons
   /// and drag-to-move regions cannot be triggered accidentally.
@@ -18,29 +69,146 @@ class WindowsImmersiveFrame extends StatefulWidget {
     false,
   );
 
-  /// Reference count of mounted full-bleed dark immersive pages (e.g. Windows
-  /// Detail / Player) so caption icons stay light even when a light desktop
-  /// theme is active on the main shell.
+  /// Reference count of mounted dark immersive pages (e.g. Player) so caption
+  /// icons stay high-contrast light even when a light desktop theme is active.
   static final ValueNotifier<int> darkSurfaceDepth = ValueNotifier<int>(0);
 
-  /// Authoritative fullscreen flag synchronized from [DesktopPlayerWindow].
-  /// On Windows, `window_manager` 0.5.1 omits `enter-full-screen` for normal
-  /// windows and omits `leave-full-screen` when restoring a maximized window,
-  /// so relying only on [WindowListener] can hide the caption bar permanently
-  /// after exiting fullscreen playback.
+  /// Active title-bar slot configuration pushed by the Windows Fluent shell.
+  static final ValueNotifier<WindowsTitleBarConfig> titleBarConfig =
+      ValueNotifier<WindowsTitleBarConfig>(WindowsTitleBarConfig.standard);
+
+  /// Normalized vertical scroll progress (`0.0` at top -> `1.0` scrolled past
+  /// top Hero band) driving the seamless fade-in of the floating top chrome.
+  static final ValueNotifier<double> scrollProgress = ValueNotifier<double>(0.0);
+
+  static void updateScrollOffset(double pixels) {
+    final next = (pixels / 110.0).clamp(0.0, 1.0);
+    if ((scrollProgress.value - next).abs() >= 0.015 ||
+        (next == 0.0 && scrollProgress.value != 0.0) ||
+        (next == 1.0 && scrollProgress.value != 1.0)) {
+      scrollProgress.value = next;
+    }
+  }
+
+  /// Live maximized state synchronized from [windowManager].
+  static final ValueNotifier<bool> maximized = ValueNotifier<bool>(false);
+
+  /// Live window focus state synchronized from [windowManager].
+  static final ValueNotifier<bool> focused = ValueNotifier<bool>(true);
+
+  /// Authoritative fullscreen flag synchronized from [DesktopPlayerWindow] and
+  /// [toggleFullScreenWindow].
   static final ValueNotifier<bool> fullScreen = ValueNotifier<bool>(false);
   static final ValueNotifier<int> _fullScreenSyncRevision = ValueNotifier<int>(
     0,
   );
 
+  static Future<void> _windowActionQueue = Future<void>.value();
+
+  static Future<T> _enqueueWindowAction<T>(Future<T> Function() action) {
+    final result = _windowActionQueue.then((_) => action());
+    _windowActionQueue =
+        result.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+    return result;
+  }
+
   /// Pushes the authoritative fullscreen state and forces mounted frames to
-  /// reconcile even if local [_WindowsImmersiveFrameState._isFullScreen] had
-  /// drifted via a missed native [WindowListener] callback.
+  /// reconcile even if local state drifted via a missed native callback.
   static void notifyFullScreen(bool value) {
     if (fullScreen.value != value) {
       fullScreen.value = value;
     } else {
       _fullScreenSyncRevision.value += 1;
+    }
+  }
+
+  /// Minimizes the Windows desktop window cleanly.
+  static Future<void> minimizeWindow() => _enqueueWindowAction(() async {
+        try {
+          await windowManager.minimize();
+        } catch (_) {}
+      });
+
+  /// Toggles window maximize/restore state (leaving fullscreen first if active).
+  static Future<void> toggleMaximizeWindow() => _enqueueWindowAction(() async {
+        try {
+          if (await windowManager.isFullScreen()) {
+            await _setFullScreenInternal(false);
+            return;
+          }
+          if (await windowManager.isMaximized()) {
+            await windowManager.unmaximize();
+            maximized.value = false;
+          } else {
+            await windowManager.maximize();
+            maximized.value = true;
+          }
+        } catch (_) {}
+      });
+
+  /// Closes the Windows desktop window cleanly.
+  static Future<void> closeWindow() => _enqueueWindowAction(() async {
+        try {
+          await windowManager.close();
+        } catch (_) {}
+      });
+
+  /// Toggles native fullscreen on Windows with the maximized-exit bounce fix
+  /// (#86) so exiting fullscreen while maximized never strands window controls.
+  static Future<void> toggleFullScreenWindow() =>
+      _enqueueWindowAction(() async {
+        try {
+          final current = await windowManager.isFullScreen();
+          await _setFullScreenInternal(!current);
+        } catch (_) {}
+      });
+
+  static Future<bool> _safeIsMaximized() async {
+    try {
+      return await windowManager.isMaximized();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> _repairWindowsMaximizedExit() async {
+    if (!await _safeIsMaximized()) return;
+    try {
+      await windowManager.unmaximize();
+      for (var i = 0; i < 12; i++) {
+        if (!await _safeIsMaximized()) break;
+        await Future<void>.delayed(const Duration(milliseconds: 16));
+      }
+      if (!await _safeIsMaximized()) {
+        await windowManager.maximize();
+        for (var i = 0; i < 12; i++) {
+          if (await _safeIsMaximized()) break;
+          await Future<void>.delayed(const Duration(milliseconds: 16));
+        }
+      }
+    } catch (_) {}
+  }
+
+  static Future<void> _setFullScreenInternal(bool target) async {
+    var wasFull = false;
+    try {
+      wasFull = await windowManager.isFullScreen();
+      if (wasFull != target) {
+        await windowManager.setFullScreen(target);
+      }
+    } finally {
+      final actual = await windowManager.isFullScreen().catchError((_) => false);
+      if (wasFull && !actual) {
+        await _repairWindowsMaximizedExit();
+      }
+      try {
+        await windowManager.setTitleBarStyle(
+          TitleBarStyle.hidden,
+          windowButtonVisibility: false,
+        );
+      } catch (_) {}
+      maximized.value = await _safeIsMaximized();
+      notifyFullScreen(actual);
     }
   }
 
@@ -64,18 +232,75 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
   bool _isFocused = true;
   bool _syncInFlight = false;
   bool _syncPending = false;
+  WindowsAppearance? _appearance;
 
   @override
   void initState() {
     super.initState();
+    WindowsChromeBridge.ensureInitialized();
     _isFullScreen = WindowsImmersiveFrame.fullScreen.value;
+    _isMaximized = WindowsImmersiveFrame.maximized.value;
+    _isFocused = WindowsImmersiveFrame.focused.value;
     WindowsImmersiveFrame.fullScreen.addListener(_onFullScreenNotifierChanged);
     WindowsImmersiveFrame._fullScreenSyncRevision
         .addListener(_onFullScreenNotifierChanged);
+    WindowsImmersiveFrame.darkSurfaceDepth.addListener(_pushDwmState);
+    WindowsImmersiveFrame.maximized.addListener(_onMaximizedNotifierChanged);
+    WindowsImmersiveFrame.interactionLocked.addListener(_onLockChanged);
+    GlassworkBackdrop.reduceTransparency.addListener(_pushDwmState);
     if (widget.attachWindowListener) {
       windowManager.addListener(this);
       unawaited(_syncWindowState());
     }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final next = WindowsAppearanceScope.maybeOf(context);
+    if (!identical(_appearance, next)) {
+      _appearance?.removeListener(_pushDwmState);
+      _appearance = next;
+      _appearance?.addListener(_pushDwmState);
+    }
+    _pushDwmState();
+  }
+
+  void _onMaximizedNotifierChanged() {
+    final next = WindowsImmersiveFrame.maximized.value;
+    if (mounted && _isMaximized != next) {
+      setState(() => _isMaximized = next);
+    }
+  }
+
+  void _onLockChanged() {
+    if (WindowsImmersiveFrame.interactionLocked.value) {
+      unawaited(
+        WindowsChromeBridge.setTitleBarHitZones(
+          titleBarHeight: 0.0,
+          maximizeButtonRect: null,
+          locked: true,
+        ),
+      );
+    }
+  }
+
+  void _pushDwmState() {
+    if (!mounted) return;
+    final appearance = _appearance;
+    final dark = WindowsImmersiveFrame.darkSurfaceDepth.value > 0 ||
+        (appearance?.dark ?? true);
+    final opaque = GlassworkBackdrop.reduceTransparency.value ||
+        (appearance?.hasImage ?? false);
+    // Use solid DWM frame (1) or native Win11 Mica (2) when appearance allows.
+    final backdrop = opaque ? 1 : 2;
+    unawaited(
+      WindowsChromeBridge.syncAppearance(
+        dark: dark,
+        fullscreen: _isFullScreen,
+        backdrop: backdrop,
+      ),
+    );
   }
 
   void _onFullScreenNotifierChanged() {
@@ -83,7 +308,16 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
     if (mounted && _isFullScreen != full) {
       setState(() => _isFullScreen = full);
     }
-    if (!full && widget.attachWindowListener) {
+    _pushDwmState();
+    if (full) {
+      unawaited(
+        WindowsChromeBridge.setTitleBarHitZones(
+          titleBarHeight: 0.0,
+          maximizeButtonRect: null,
+          locked: false,
+        ),
+      );
+    } else if (widget.attachWindowListener) {
       unawaited(_syncWindowState());
     }
   }
@@ -100,6 +334,7 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
         final full = await windowManager.isFullScreen();
         final max = await windowManager.isMaximized();
         if (!mounted) return;
+        WindowsImmersiveFrame.maximized.value = max;
         if (full != _isFullScreen || max != _isMaximized) {
           setState(() {
             _isFullScreen = full;
@@ -115,10 +350,15 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
 
   @override
   void dispose() {
+    _appearance?.removeListener(_pushDwmState);
     WindowsImmersiveFrame.fullScreen
         .removeListener(_onFullScreenNotifierChanged);
     WindowsImmersiveFrame._fullScreenSyncRevision
         .removeListener(_onFullScreenNotifierChanged);
+    WindowsImmersiveFrame.darkSurfaceDepth.removeListener(_pushDwmState);
+    WindowsImmersiveFrame.maximized.removeListener(_onMaximizedNotifierChanged);
+    WindowsImmersiveFrame.interactionLocked.removeListener(_onLockChanged);
+    GlassworkBackdrop.reduceTransparency.removeListener(_pushDwmState);
     if (widget.attachWindowListener) {
       windowManager.removeListener(this);
     }
@@ -128,22 +368,26 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
   @override
   void onWindowEnterFullScreen() {
     if (mounted && !_isFullScreen) setState(() => _isFullScreen = true);
+    _pushDwmState();
   }
 
   @override
   void onWindowLeaveFullScreen() {
     if (mounted && _isFullScreen) setState(() => _isFullScreen = false);
+    _pushDwmState();
     unawaited(_syncWindowState());
   }
 
   @override
   void onWindowMaximize() {
+    WindowsImmersiveFrame.maximized.value = true;
     if (mounted && !_isMaximized) setState(() => _isMaximized = true);
     unawaited(_syncWindowState());
   }
 
   @override
   void onWindowUnmaximize() {
+    WindowsImmersiveFrame.maximized.value = false;
     if (mounted && _isMaximized) setState(() => _isMaximized = false);
     unawaited(_syncWindowState());
   }
@@ -160,25 +404,22 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
 
   @override
   void onWindowFocus() {
+    WindowsImmersiveFrame.focused.value = true;
     if (mounted && !_isFocused) setState(() => _isFocused = true);
     unawaited(_syncWindowState());
   }
 
   @override
   void onWindowBlur() {
+    WindowsImmersiveFrame.focused.value = false;
     if (mounted && _isFocused) setState(() => _isFocused = false);
   }
 
   Future<void> _toggleMaximize() async {
-    try {
-      if (await windowManager.isMaximized()) {
-        await windowManager.unmaximize();
-        if (mounted) setState(() => _isMaximized = false);
-      } else {
-        await windowManager.maximize();
-        if (mounted) setState(() => _isMaximized = true);
-      }
-    } catch (_) {}
+    await WindowsImmersiveFrame.toggleMaximizeWindow();
+    if (mounted) {
+      setState(() => _isMaximized = WindowsImmersiveFrame.maximized.value);
+    }
   }
 
   @override
@@ -213,16 +454,28 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
                 ignoring: locked,
                 child: AnimatedOpacity(
                   opacity: locked ? 0.0 : 1.0,
-                  duration: const Duration(milliseconds: 160),
+                  duration: const Duration(milliseconds: 140),
                   child: titleBar,
                 ),
               ),
-              child: WindowsTitleBar(
-                isMaximized: _isMaximized,
-                isFocused: _isFocused,
-                onMinimize: () => unawaited(windowManager.minimize()),
-                onToggleMaximize: _toggleMaximize,
-                onClose: () => unawaited(windowManager.close()),
+              child: ValueListenableBuilder<WindowsTitleBarConfig>(
+                valueListenable: WindowsImmersiveFrame.titleBarConfig,
+                builder: (context, cfg, _) => WindowsTitleBar(
+                  isMaximized: _isMaximized,
+                  isFocused: _isFocused,
+                  isFullScreen: _isFullScreen,
+                  config: cfg,
+                  onToggleFullScreen: () => unawaited(
+                    WindowsImmersiveFrame.toggleFullScreenWindow(),
+                  ),
+                  onMinimize: () => unawaited(
+                    WindowsImmersiveFrame.minimizeWindow(),
+                  ),
+                  onToggleMaximize: _toggleMaximize,
+                  onClose: () => unawaited(
+                    WindowsImmersiveFrame.closeWindow(),
+                  ),
+                ),
               ),
             ),
           ),
@@ -231,9 +484,15 @@ class _WindowsImmersiveFrameState extends State<WindowsImmersiveFrame>
   }
 }
 
-class WindowsTitleBar extends StatelessWidget {
+/// Compact 38px Windows 11 Fluent title bar with optional back arrow, brand
+/// mark, integrated `Ctrl+K` global search bar, and standard Win11 caption
+/// controls (with live `HTMAXBUTTON` hit-zone reporting for Snap Layouts).
+class WindowsTitleBar extends StatefulWidget {
   final bool isMaximized;
   final bool isFocused;
+  final bool isFullScreen;
+  final WindowsTitleBarConfig config;
+  final VoidCallback? onToggleFullScreen;
   final VoidCallback onMinimize;
   final VoidCallback onToggleMaximize;
   final VoidCallback onClose;
@@ -242,10 +501,42 @@ class WindowsTitleBar extends StatelessWidget {
     super.key,
     required this.isMaximized,
     required this.isFocused,
+    this.isFullScreen = false,
+    this.config = WindowsTitleBarConfig.standard,
+    this.onToggleFullScreen,
     required this.onMinimize,
     required this.onToggleMaximize,
     required this.onClose,
   });
+
+  @override
+  State<WindowsTitleBar> createState() => _WindowsTitleBarState();
+}
+
+class _WindowsTitleBarState extends State<WindowsTitleBar> {
+  final GlobalKey _maximizeKey = GlobalKey();
+  bool _hitZoneScheduled = false;
+
+  void _scheduleHitZoneSync() {
+    if (_hitZoneScheduled) return;
+    _hitZoneScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _hitZoneScheduled = false;
+      if (!mounted) return;
+      final ro = _maximizeKey.currentContext?.findRenderObject();
+      if (ro is RenderBox && ro.hasSize && ro.attached) {
+        final topLeft = ro.localToGlobal(Offset.zero);
+        final rect = topLeft & ro.size;
+        unawaited(
+          WindowsChromeBridge.setTitleBarHitZones(
+            titleBarHeight: WindowsImmersiveFrame.titleBarHeight,
+            maximizeButtonRect: rect,
+            locked: WindowsImmersiveFrame.interactionLocked.value,
+          ),
+        );
+      }
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -253,8 +544,27 @@ class WindowsTitleBar extends StatelessWidget {
     return ValueListenableBuilder<int>(
       valueListenable: WindowsImmersiveFrame.darkSurfaceDepth,
       builder: (context, darkDepth, _) {
-        final isDark = darkDepth > 0 || (winAppearance?.dark ?? true);
-        return _buildBar(context, winAppearance: winAppearance, isDark: isDark);
+        return ValueListenableBuilder<double>(
+          valueListenable: WindowsImmersiveFrame.scrollProgress,
+          builder: (context, scrollT, _) {
+            final baseDark = darkDepth > 0 || (winAppearance?.dark ?? true);
+            final clampedScroll = scrollT.clamp(0.0, 1.0);
+            final floatingOverHero = widget.config.transparentOnTop &&
+                clampedScroll < 0.45;
+            final effectiveDark =
+                baseDark || (floatingOverHero && widget.config.lightInkOnTop);
+            _scheduleHitZoneSync();
+            return _buildBar(
+              context,
+              winAppearance: winAppearance,
+              isDark: effectiveDark,
+              themeDark: baseDark,
+              darkDepth: darkDepth,
+              scrollT: clampedScroll,
+              floatingOverHero: floatingOverHero,
+            );
+          },
+        );
       },
     );
   }
@@ -263,107 +573,466 @@ class WindowsTitleBar extends StatelessWidget {
     BuildContext context, {
     required WindowsAppearance? winAppearance,
     required bool isDark,
+    required bool themeDark,
+    required int darkDepth,
+    required double scrollT,
+    required bool floatingOverHero,
   }) {
+    final cfg = widget.config;
+    final ink = isDark ? const Color(0xFFFAF6F0) : const Color(0xFF1E1A17);
+    final muted = isDark ? const Color(0xC8EDE5DA) : const Color(0xFF635A50);
+    final Color solidBg = darkDepth > 0
+        ? const Color(0xE80C0B0A)
+        : (themeDark ? const Color(0xEB0E0D0C) : const Color(0xEFF3EFE8));
+    final Color barBg = !cfg.transparentOnTop
+        ? solidBg
+        : solidBg.withValues(alpha: solidBg.a * scrollT);
+    final Color bottomHairline = !cfg.transparentOnTop
+        ? Colors.transparent
+        : (themeDark
+            ? const Color(0x1CFFF7EB).withValues(alpha: 0.12 * scrollT)
+            : const Color(0x1A1E1A17).withValues(alpha: 0.12 * scrollT));
+
     return Material(
       type: MaterialType.transparency,
-      child: DecoratedBox(
-        key: const ValueKey('windows-immersive-title-bar'),
-        decoration: BoxDecoration(
-          gradient: winAppearance != null
-              ? null
-              : const LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color(0x5806070A),
-                    Color(0x0006070A),
-                  ],
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final showCenterSearch = cfg.showSearchBox &&
+              cfg.onOpenSearch != null &&
+              darkDepth == 0 &&
+              box.maxWidth >= 680;
+          final searchWidth = (box.maxWidth * 0.34).clamp(220.0, 410.0);
+
+          return DecoratedBox(
+            key: const ValueKey('windows-immersive-title-bar'),
+            decoration: BoxDecoration(
+              color: barBg,
+              border: bottomHairline.a > 0
+                  ? Border(bottom: BorderSide(color: bottomHairline, width: 1))
+                  : null,
+            ),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // Base full-width native drag area
+                const Positioned.fill(
+                  child: DragToMoveArea(child: SizedBox.expand()),
                 ),
-        ),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Expanded(
-              child: DragToMoveArea(
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 14),
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: winAppearance != null
-                        ? const SizedBox.expand()
-                        : Opacity(
-                      opacity: isFocused ? 0.78 : 0.45,
-                      child: const Row(
+                // Left + Right clusters
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // Left: optional Back + Brand mark
+                    Padding(
+                      padding: const EdgeInsets.only(left: 12),
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          MarcoBrandLogo(iconSize: 15, showWordmark: false),
-                          SizedBox(width: 7),
-                          Text(
-                            'Marco Movie',
-                            style: TextStyle(
-                              color: Color(0xFFE5E7EB),
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w600,
-                              letterSpacing: 0.1,
+                          if (cfg.showBack && cfg.onBack != null) ...[
+                            _TitleBarInlineButton(
+                              key: const ValueKey('win-titlebar-back'),
+                              tooltip: '返回',
+                              icon: CupertinoIcons.chevron_left,
+                              darkSurface: isDark,
+                              onTap: cfg.onBack!,
                             ),
-                          ),
+                            const SizedBox(width: 4),
+                          ],
+                          if (cfg.showBrand)
+                            MouseRegion(
+                              cursor: cfg.onBrandTap != null
+                                  ? SystemMouseCursors.click
+                                  : SystemMouseCursors.basic,
+                              child: GestureDetector(
+                                key: const ValueKey('home-brand-logo'),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: cfg.onBrandTap,
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 4,
+                                  ),
+                                  child: Opacity(
+                                    opacity: widget.isFocused ? 0.96 : 0.65,
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        const MarcoBrandLogo(
+                                          iconSize: 18,
+                                          showWordmark: false,
+                                        ),
+                                        if (box.maxWidth >= 560) ...[
+                                          const SizedBox(width: 8),
+                                          Text(
+                                            'Marco Movie',
+                                            style: TextStyle(
+                                              color: ink,
+                                              fontSize: 12.5,
+                                              fontWeight: FontWeight.w600,
+                                              letterSpacing: 0.15,
+                                              shadows: floatingOverHero
+                                                  ? const <Shadow>[
+                                                      Shadow(
+                                                        color: Color(0x99000000),
+                                                        blurRadius: 8,
+                                                        offset: Offset(0, 1),
+                                                      ),
+                                                    ]
+                                                  : null,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          if (cfg.privacyUnlocked &&
+                              cfg.onLockPrivacy != null) ...[
+                            const SizedBox(width: 8),
+                            _PrivacyBadgePill(
+                              darkSurface: isDark,
+                              onTap: cfg.onLockPrivacy!,
+                            ),
+                          ],
                         ],
                       ),
                     ),
+                    const Expanded(
+                      child: DragToMoveArea(child: SizedBox.expand()),
+                    ),
+                    // Compact search icon fallback on narrow windows
+                    if (cfg.showSearchBox &&
+                        cfg.onOpenSearch != null &&
+                        darkDepth == 0 &&
+                        !showCenterSearch)
+                      _TitleBarInlineButton(
+                        key: const ValueKey('win-titlebar-search-compact'),
+                        tooltip: '搜索影片 (Ctrl+K)',
+                        icon: CupertinoIcons.search,
+                        darkSurface: isDark,
+                        onTap: cfg.onOpenSearch!,
+                      ),
+                    // Right: Standard Windows 11 caption controls
+                    _WindowsCaptionButton(
+                      key: const ValueKey('win-titlebar-fullscreen'),
+                      tooltip: widget.isFullScreen ? '退出全屏 (F11)' : '全屏 (F11)',
+                      onTap: widget.onToggleFullScreen ??
+                          () => unawaited(
+                                WindowsImmersiveFrame.toggleFullScreenWindow(),
+                              ),
+                      icon: widget.isFullScreen
+                          ? CupertinoIcons.fullscreen_exit
+                          : CupertinoIcons.fullscreen,
+                      iconSize: 12.5,
+                      darkSurface: isDark,
+                    ),
+                    _WindowsCaptionButton(
+                      key: const ValueKey('win-titlebar-minimize'),
+                      tooltip: '最小化',
+                      onTap: widget.onMinimize,
+                      icon: CupertinoIcons.minus,
+                      iconSize: 13,
+                      darkSurface: isDark,
+                    ),
+                    ValueListenableBuilder<bool>(
+                      valueListenable: WindowsChromeBridge.maximizeNcHovered,
+                      builder: (context, ncHovered, _) => _WindowsCaptionButton(
+                        key: const ValueKey('win-titlebar-maximize'),
+                        measureKey: _maximizeKey,
+                        tooltip: widget.isMaximized ? '向下还原' : '最大化',
+                        onTap: widget.onToggleMaximize,
+                        icon: widget.isMaximized
+                            ? CupertinoIcons.uiwindow_split_2x1
+                            : CupertinoIcons.square,
+                        iconSize: 12,
+                        darkSurface: isDark,
+                        externalHover: ncHovered,
+                      ),
+                    ),
+                    _WindowsCaptionButton(
+                      key: const ValueKey('win-titlebar-close'),
+                      tooltip: '关闭',
+                      isClose: true,
+                      onTap: widget.onClose,
+                      icon: CupertinoIcons.xmark,
+                      iconSize: 13,
+                      darkSurface: isDark,
+                    ),
+                  ],
+                ),
+                // Center: Translucent floating smoked-glass search capsule
+                if (showCenterSearch)
+                  Center(
+                    child: SizedBox(
+                      width: searchWidth,
+                      height: 27,
+                      child: _TitleBarSearchPill(
+                        key: const ValueKey('win-titlebar-search'),
+                        query: cfg.searchQuery,
+                        placeholder: cfg.searchPlaceholder,
+                        darkSurface: isDark,
+                        floatingOverHero: floatingOverHero,
+                        ink: ink,
+                        muted: muted,
+                        onTap: cfg.onOpenSearch!,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+class _TitleBarSearchPill extends StatefulWidget {
+  final String query;
+  final String placeholder;
+  final bool darkSurface;
+  final bool floatingOverHero;
+  final Color ink;
+  final Color muted;
+  final VoidCallback onTap;
+
+  const _TitleBarSearchPill({
+    super.key,
+    required this.query,
+    required this.placeholder,
+    required this.darkSurface,
+    this.floatingOverHero = false,
+    required this.ink,
+    required this.muted,
+    required this.onTap,
+  });
+
+  @override
+  State<_TitleBarSearchPill> createState() => _TitleBarSearchPillState();
+}
+
+class _TitleBarSearchPillState extends State<_TitleBarSearchPill> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = widget.floatingOverHero
+        ? (widget.darkSurface
+            ? (_hovered ? const Color(0x96141210) : const Color(0x6E141210))
+            : (_hovered ? const Color(0xD8F8F4ED) : const Color(0xB8F8F4ED)))
+        : (widget.darkSurface
+            ? (_hovered ? const Color(0xFF211E1B) : const Color(0xFF181614))
+            : (_hovered ? const Color(0xFFE4DDD3) : const Color(0xFFEBE5DC)));
+    final border = widget.floatingOverHero
+        ? (widget.darkSurface
+            ? (_hovered ? const Color(0x45FFF7EB) : const Color(0x28FFF7EB))
+            : (_hovered ? const Color(0x301F1914) : const Color(0x1C1F1914)))
+        : (widget.darkSurface
+            ? (_hovered ? const Color(0x22FFF7EB) : const Color(0x10FFF7EB))
+            : (_hovered ? const Color(0x221F1914) : const Color(0x121F1914)));
+    final hasQuery = widget.query.trim().isNotEmpty;
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.text,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: border, width: 1),
+          ),
+          child: Row(
+            children: [
+              Icon(CupertinoIcons.search, size: 13, color: widget.muted),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  hasQuery ? widget.query.trim() : widget.placeholder,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: hasQuery ? widget.ink : widget.muted,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w400,
                   ),
                 ),
               ),
-            ),
-            _WindowsCaptionButton(
-              key: const ValueKey('win-titlebar-minimize'),
-              tooltip: '最小化',
-              onTap: onMinimize,
-              icon: CupertinoIcons.minus,
-              iconSize: 13,
-              darkSurface: isDark,
-            ),
-            _WindowsCaptionButton(
-              key: const ValueKey('win-titlebar-maximize'),
-              tooltip: isMaximized ? '向下还原' : '最大化',
-              onTap: onToggleMaximize,
-              icon: isMaximized
-                  ? CupertinoIcons.uiwindow_split_2x1
-                  : CupertinoIcons.square,
-              iconSize: 12,
-              darkSurface: isDark,
-            ),
-            _WindowsCaptionButton(
-              key: const ValueKey('win-titlebar-close'),
-              tooltip: '关闭',
-              isClose: true,
-              onTap: onClose,
-              icon: CupertinoIcons.xmark,
-              iconSize: 13,
-              darkSurface: isDark,
-            ),
-          ],
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: widget.darkSurface
+                      ? const Color(0x14FFF7EB)
+                      : const Color(0x121F1914),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  'Ctrl K',
+                  style: TextStyle(
+                    color: widget.muted,
+                    fontSize: 9.5,
+                    fontWeight: FontWeight.w600,
+                    letterSpacing: 0.3,
+                  ),
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
+class _PrivacyBadgePill extends StatelessWidget {
+  final bool darkSurface;
+  final VoidCallback onTap;
+
+  const _PrivacyBadgePill({
+    required this.darkSurface,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        key: const ValueKey('win-titlebar-privacy-pill'),
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          decoration: BoxDecoration(
+            color: darkSurface
+                ? const Color(0x338B5CF6)
+                : const Color(0x1F7C3AED),
+            borderRadius: BorderRadius.circular(5),
+            border: Border.all(
+              color: const Color(0x668B5CF6),
+              width: 1,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                CupertinoIcons.lock_open_fill,
+                size: 11,
+                color: darkSurface
+                    ? const Color(0xFFC4B5FD)
+                    : const Color(0xFF6D28D9),
+              ),
+              const SizedBox(width: 4),
+              Text(
+                '隐私空间 · 锁定',
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
+                  color: darkSurface
+                      ? const Color(0xFFDDD6FE)
+                      : const Color(0xFF5B21B6),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _TitleBarInlineButton extends StatefulWidget {
+  final String tooltip;
+  final IconData icon;
+  final bool darkSurface;
+  final VoidCallback onTap;
+
+  const _TitleBarInlineButton({
+    super.key,
+    required this.tooltip,
+    required this.icon,
+    required this.darkSurface,
+    required this.onTap,
+  });
+
+  @override
+  State<_TitleBarInlineButton> createState() => _TitleBarInlineButtonState();
+}
+
+class _TitleBarInlineButtonState extends State<_TitleBarInlineButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = _hovered
+        ? (widget.darkSurface
+            ? const Color(0x1EFFFFFF)
+            : const Color(0x120F172A))
+        : Colors.transparent;
+    final fg = widget.darkSurface
+        ? const Color(0xE0FFFFFF)
+        : const Color(0xE018212F);
+
+    final box = AnimatedContainer(
+      duration: const Duration(milliseconds: 100),
+      width: 30,
+      height: 26,
+      margin: const EdgeInsets.symmetric(vertical: 6),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(5),
+      ),
+      alignment: Alignment.center,
+      child: Icon(widget.icon, size: 13.5, color: fg),
+    );
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        child: Overlay.maybeOf(context) != null
+            ? Tooltip(
+                message: widget.tooltip,
+                waitDuration: const Duration(milliseconds: 500),
+                child: box,
+              )
+            : box,
+      ),
+    );
+  }
+}
+
 class _WindowsCaptionButton extends StatefulWidget {
+  final GlobalKey? measureKey;
   final String tooltip;
   final IconData icon;
   final double iconSize;
   final bool isClose;
   final bool darkSurface;
+  final bool externalHover;
   final VoidCallback onTap;
 
   const _WindowsCaptionButton({
     super.key,
+    this.measureKey,
     required this.tooltip,
     required this.icon,
     required this.iconSize,
     required this.onTap,
     this.isClose = false,
     this.darkSurface = true,
+    this.externalHover = false,
   });
 
   @override
@@ -376,6 +1045,7 @@ class _WindowsCaptionButtonState extends State<_WindowsCaptionButton> {
 
   @override
   Widget build(BuildContext context) {
+    final activeHover = _hovered || widget.externalHover;
     final Color bg;
     if (_pressed) {
       bg = widget.isClose
@@ -383,7 +1053,7 @@ class _WindowsCaptionButtonState extends State<_WindowsCaptionButton> {
           : (widget.darkSurface
               ? const Color(0x2EFFFFFF)
               : const Color(0x1E0F172A));
-    } else if (_hovered) {
+    } else if (activeHover) {
       bg = widget.isClose
           ? const Color(0xFFE81123)
           : (widget.darkSurface
@@ -393,14 +1063,15 @@ class _WindowsCaptionButtonState extends State<_WindowsCaptionButton> {
       bg = Colors.transparent;
     }
 
-    final iconColor = (_hovered && widget.isClose)
+    final iconColor = (activeHover && widget.isClose)
         ? Colors.white
         : (widget.darkSurface
             ? const Color(0xD8FFFFFF)
             : const Color(0xD818212F));
 
     final buttonBox = AnimatedContainer(
-      duration: const Duration(milliseconds: 110),
+      key: widget.measureKey,
+      duration: const Duration(milliseconds: 100),
       width: 46,
       height: WindowsImmersiveFrame.titleBarHeight,
       color: bg,
@@ -427,7 +1098,7 @@ class _WindowsCaptionButtonState extends State<_WindowsCaptionButton> {
         child: Overlay.maybeOf(context) != null
             ? Tooltip(
                 message: widget.tooltip,
-                waitDuration: const Duration(milliseconds: 600),
+                waitDuration: const Duration(milliseconds: 550),
                 child: buttonBox,
               )
             : buttonBox,

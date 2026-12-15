@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'artwork/hero_artwork_coordinator.dart';
 import 'container_metadata_reader.dart';
 import 'models.dart';
 
@@ -3198,12 +3199,101 @@ class SeriesScraper {
       return const [];
     }
 
+    final tmdbList = <SeriesScrapeCandidate>[];
     final doubanList = <SeriesScrapeCandidate>[];
     final bangumiList = <SeriesScrapeCandidate>[];
     final biliList = <SeriesScrapeCandidate>[];
     final bidCookie = 'bid=${_randomBid()}';
+    final tmdbCfg = HeroArtworkCoordinator.instance.tmdbConfig;
 
     await Future.wait([
+      // 0. TMDB Official API (when configured — provides zh-CN posters,
+      // 16:9 textless backdrops, and full per-episode titles/synopses/stills)
+      if (tmdbCfg.isConfigured)
+        () async {
+          final apiBase = tmdbCfg.normalizedApiBaseUrl;
+          final imgBase = tmdbCfg.normalizedImageBaseUrl;
+          final headers = <String, String>{
+            'User-Agent': _desktopUa,
+            'Accept': 'application/json',
+            if (tmdbCfg.isBearerToken)
+              'Authorization': 'Bearer ${tmdbCfg.bearerToken}',
+          };
+          for (final kind in const ['tv', 'movie']) {
+            final params = <String, String>{
+              'query': q,
+              'language': tmdbCfg.normalizedLanguage,
+              'include_adult': 'false',
+              if (!tmdbCfg.isBearerToken) 'api_key': tmdbCfg.bearerToken,
+            };
+            final body = await _getText(
+              Uri.parse('$apiBase/3/search/$kind')
+                  .replace(queryParameters: params),
+              headers: headers,
+            );
+            if (body == null) continue;
+            try {
+              final decoded = jsonDecode(body);
+              final results = decoded is Map ? decoded['results'] : null;
+              if (results is! List) continue;
+              for (final item in results.whereType<Map>().take(6)) {
+                final id = (item['id'] as num?)?.toInt() ?? 0;
+                final title = (item['name'] ?? item['title'] ?? '')
+                    .toString()
+                    .trim();
+                if (id <= 0 || title.isEmpty) continue;
+                final orig = (item['original_name'] ??
+                        item['original_title'] ??
+                        '')
+                    .toString()
+                    .trim();
+                final air = (item['first_air_date'] ??
+                        item['release_date'] ??
+                        '')
+                    .toString()
+                    .trim();
+                final year = air.length >= 4 ? air.substring(0, 4) : '';
+                final overview = (item['overview'] ?? '').toString().trim();
+                final posterPath = (item['poster_path'] ?? '').toString().trim();
+                final backdropPath =
+                    (item['backdrop_path'] ?? '').toString().trim();
+                final vote = (item['vote_average'] as num?)?.toDouble();
+                final isMc = isMotionComicText(
+                  '$title $orig',
+                  extraContext: overview,
+                );
+                tmdbList.add(
+                  SeriesScrapeCandidate(
+                    source: 'tmdb',
+                    subjectId: '$id',
+                    title: title,
+                    subtitle: [
+                      if (orig.isNotEmpty && orig != title) orig,
+                      'TMDB 官方（支持分集标题/简介/剧照）',
+                    ].join(' · '),
+                    year: year,
+                    isTv: kind == 'tv',
+                    isMotionComic: isMc,
+                    mediaBadge: isMc
+                        ? '动态漫画'
+                        : (kind == 'tv' ? 'TMDB 剧集' : 'TMDB 电影'),
+                    posterUrl: posterPath.startsWith('/')
+                        ? '$imgBase/t/p/original$posterPath'
+                        : '',
+                    backdropUrl: backdropPath.startsWith('/')
+                        ? '$imgBase/t/p/original$backdropPath'
+                        : '',
+                    synopsis: overview,
+                    rating: (vote != null && vote >= 2.0 && vote <= 10.0)
+                        ? vote
+                        : null,
+                  ),
+                );
+              }
+            } catch (_) {}
+          }
+        }(),
+
       // 1. Douban Rexxar weixin search
       () async {
         final body = await _getText(
@@ -3419,6 +3509,7 @@ class SeriesScraper {
     ]);
 
     final combined = <SeriesScrapeCandidate>[
+      ...tmdbList,
       ...doubanList,
       ...biliList,
       ...bangumiList,

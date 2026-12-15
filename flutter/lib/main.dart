@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'core/app_log.dart';
+import 'core/artwork/hero_artwork_coordinator.dart';
 import 'core/cms_client.dart';
 import 'core/curated_discovery.dart';
 import 'core/download_service.dart';
@@ -73,6 +74,12 @@ void _applyWinningBootstrapSideEffects(MarcoAppBootstrapResult result) {
       defaultTargetPlatform == TargetPlatform.windows) {
     final boundsController = WindowsWindowBoundsController.installShared(storage);
     unawaited(boundsController.restoreOnStartup());
+    HeroArtworkCoordinator.instance.updateTmdbConfig(storage.tmdbConfig);
+    unawaited(
+      HeroArtworkCoordinator.instance
+          .configureStorage(storage.dataDirectory)
+          .catchError((Object _) {}),
+    );
   }
   AppLog.instance.setLogDirectory(
     Directory('${storage.dataDirectory.path}/logs'),
