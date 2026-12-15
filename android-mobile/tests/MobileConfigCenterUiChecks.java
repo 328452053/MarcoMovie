@@ -222,22 +222,22 @@ public final class MobileConfigCenterUiChecks {
 
         String msgJson =
                 "{\"actionId\":\"help_qr\",\"type\":\"help\",\"title\":\"配置检查\","
-                        + "\"msg\":\"所有网盘正常\",\"imageUrl\":\"https://example.com/qr.png\"}";
+                        + "\"msg\":\"所有网盘正常\",\"imageUrl\":\"https://site.example/qr.png\"}";
         ConfigActionDialog.Spec msgSpec = ConfigActionDialog.parseSpec(msgJson);
         check(
                 msgSpec != null
                         && ConfigActionDialog.TYPE_MSG.equals(msgSpec.type)
-                        && "https://example.com/qr.png".equals(msgSpec.imageUrl),
+                        && "https://site.example/qr.png".equals(msgSpec.imageUrl),
                 "ConfigActionDialog parses msg/help schema with imageUrl");
 
         String webJson =
                 "{\"actionId\":\"open_web\",\"type\":\"webview\",\"title\":\"网页配置\","
-                        + "\"url\":\"https://example.com/cfg\"}";
+                        + "\"url\":\"https://site.example/cfg\"}";
         ConfigActionDialog.Spec webSpec = ConfigActionDialog.parseSpec(webJson);
         check(
                 webSpec != null
                         && ConfigActionDialog.TYPE_WEBVIEW.equals(webSpec.type)
-                        && "https://example.com/cfg".equals(webSpec.url),
+                        && "https://site.example/cfg".equals(webSpec.url),
                 "ConfigActionDialog parses webview URL schema");
 
         check(

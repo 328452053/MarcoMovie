@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.zip.Deflater;
 import org.json.JSONObject;
 
 /**
@@ -51,6 +52,7 @@ public final class MobilePlaybackBugfixChecks {
         testBug7BlurayIsoProxyAndNetdiskRecovery(srcRoot);
         testBug8WatermarkHudAndRecentIssues(srcRoot);
         testBug9FullscreenWakeHud(srcRoot);
+        testBug10MultiObjectPgsSubtitles(repoRoot, srcRoot);
 
         System.out.println("MobilePlaybackBugfixChecks OK (" + passed + " checks passed)");
     }
@@ -1636,5 +1638,337 @@ public final class MobilePlaybackBugfixChecks {
                         && mainSrc.contains("mobilePlayerOverlay.setPipMode(inPip)")
                         && mainSrc.contains("resolvePipAspectRatio()"),
                 "Bug9: PiP adaptive scaling for Danmaku/Watermark/HUD, TV-style HUD_PROGRESS bit, and softened fullscreen clock brightness verified");
+    }
+
+    private static void writeU16(ByteArrayOutputStream out, int v) {
+        out.write((v >>> 8) & 0xFF);
+        out.write(v & 0xFF);
+    }
+
+    private static void writeU24(ByteArrayOutputStream out, int v) {
+        out.write((v >>> 16) & 0xFF);
+        out.write((v >>> 8) & 0xFF);
+        out.write(v & 0xFF);
+    }
+
+    private static void writePgsSegment(ByteArrayOutputStream out, int type, byte[] payload) {
+        out.write(type & 0xFF);
+        writeU16(out, payload.length);
+        out.write(payload, 0, payload.length);
+    }
+
+    private static byte[] buildPcsPayload(
+            int planeW,
+            int planeH,
+            int compState,
+            boolean palUpdate,
+            int paletteId,
+            int[][] compObjs) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        writeU16(b, planeW);
+        writeU16(b, planeH);
+        b.write(0x10); // frame_rate
+        writeU16(b, 1); // composition_number
+        b.write(compState & 0xFF);
+        b.write(palUpdate ? 0x80 : 0x00);
+        b.write(paletteId & 0xFF);
+        b.write(compObjs.length & 0xFF);
+        for (int[] o : compObjs) {
+            // [objId, winId, croppedFlag, x, y] or + [cropX, cropY, cropW, cropH]
+            writeU16(b, o[0]);
+            b.write(o[1] & 0xFF);
+            b.write(o[2] & 0xFF);
+            writeU16(b, o[3]);
+            writeU16(b, o[4]);
+            if ((o[2] & 0x40) != 0) {
+                writeU16(b, o[5]);
+                writeU16(b, o[6]);
+                writeU16(b, o[7]);
+                writeU16(b, o[8]);
+            }
+        }
+        return b.toByteArray();
+    }
+
+    private static byte[] buildPdsPayload(int paletteId, int[][] entries) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        b.write(paletteId & 0xFF);
+        b.write(0); // version
+        for (int[] e : entries) {
+            // [entryId, Y, Cr, Cb, A]
+            b.write(e[0] & 0xFF);
+            b.write(e[1] & 0xFF);
+            b.write(e[2] & 0xFF);
+            b.write(e[3] & 0xFF);
+            b.write(e[4] & 0xFF);
+        }
+        return b.toByteArray();
+    }
+
+    private static byte[] buildOdsPayload(
+            int objectId, int seqFlag, int totalRleLen, int width, int height, byte[] rleChunk) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        writeU16(b, objectId);
+        b.write(0); // version
+        b.write(seqFlag & 0xFF);
+        if ((seqFlag & 0x80) != 0) {
+            writeU24(b, totalRleLen + 4);
+            writeU16(b, width);
+            writeU16(b, height);
+        }
+        b.write(rleChunk, 0, rleChunk.length);
+        return b.toByteArray();
+    }
+
+    private static byte[] buildSolidRle(int width, int height, int colorIndex) {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        for (int row = 0; row < height; row++) {
+            for (int col = 0; col < width; col++) {
+                b.write(colorIndex & 0xFF);
+            }
+            b.write(0);
+            b.write(0); // EOL
+        }
+        return b.toByteArray();
+    }
+
+    private static void testBug10MultiObjectPgsSubtitles(File repoRoot, File srcRoot)
+            throws Exception {
+        MultiObjectPgsParser parser = new MultiObjectPgsParser();
+
+        // 1. Epoch Start with TWO simultaneous objects: bottom dialogue (id=0) + top-right lyric
+        // (id=1). Stock Media3 PgsParser overwrote dialogue with lyric and placed lyric at (520,920)!
+        ByteArrayOutputStream ds1 = new ByteArrayOutputStream();
+        writePgsSegment(
+                ds1,
+                MultiObjectPgsParser.SEGMENT_PCS,
+                buildPcsPayload(
+                        1920,
+                        1080,
+                        MultiObjectPgsParser.COMPOSITION_STATE_EPOCH_START,
+                        false,
+                        0,
+                        new int[][] {
+                            {0, 0, 0, 520, 920},
+                            {1, 1, 0, 1340, 42}
+                        }));
+        writePgsSegment(
+                ds1,
+                MultiObjectPgsParser.SEGMENT_PDS,
+                buildPdsPayload(
+                        0,
+                        new int[][] {
+                            {1, 180, 100, 220, 255}, // dialogue blue-ish
+                            {2, 160, 200, 210, 255} // lyric purple-ish
+                        }));
+        writePgsSegment(
+                ds1,
+                MultiObjectPgsParser.SEGMENT_ODS,
+                buildOdsPayload(0, 0xC0, buildSolidRle(4, 2, 1).length, 4, 2, buildSolidRle(4, 2, 1)));
+        writePgsSegment(
+                ds1,
+                MultiObjectPgsParser.SEGMENT_ODS,
+                buildOdsPayload(1, 0xC0, buildSolidRle(6, 2, 2).length, 6, 2, buildSolidRle(6, 2, 2)));
+        writePgsSegment(ds1, MultiObjectPgsParser.SEGMENT_END, new byte[0]);
+
+        List<MultiObjectPgsParser.DecodedDisplaySet> out1 =
+                parser.parseToDecodedDisplaySets(ds1.toByteArray(), 0, ds1.size());
+        check(
+                out1.size() == 1 && out1.get(0).cues.size() == 2,
+                "Bug10: simultaneous dialogue + lyric Display Set emits 2 cues");
+        MultiObjectPgsParser.DecodedCue dlg1 = out1.get(0).cues.get(0);
+        MultiObjectPgsParser.DecodedCue lyr1 = out1.get(0).cues.get(1);
+        check(
+                dlg1.objectId == 0
+                        && dlg1.x == 520
+                        && dlg1.y == 920
+                        && dlg1.width == 4
+                        && dlg1.height == 2
+                        && lyr1.objectId == 1
+                        && lyr1.x == 1340
+                        && lyr1.y == 42
+                        && lyr1.width == 6
+                        && lyr1.height == 2
+                        && ((dlg1.pixels[0] >>> 24) & 0xFF) == 255
+                        && ((lyr1.pixels[0] >>> 24) & 0xFF) == 255
+                        && dlg1.pixels[0] != lyr1.pixels[0],
+                "Bug10: dialogue & lyric keep distinct bitmaps, colors, and exact coordinates");
+
+        // 2. Normal-state incremental update: ONLY lyric changes (id=2); dialogue (id=0) is reused
+        // from epoch cache, and incremental PDS defines only entry 3 without wiping entry 1!
+        ByteArrayOutputStream ds2 = new ByteArrayOutputStream();
+        writePgsSegment(
+                ds2,
+                MultiObjectPgsParser.SEGMENT_PCS,
+                buildPcsPayload(
+                        1920,
+                        1080,
+                        MultiObjectPgsParser.COMPOSITION_STATE_NORMAL,
+                        false,
+                        0,
+                        new int[][] {
+                            {0, 0, 0, 520, 920},
+                            {2, 1, 0, 1300, 42}
+                        }));
+        writePgsSegment(
+                ds2,
+                MultiObjectPgsParser.SEGMENT_PDS,
+                buildPdsPayload(0, new int[][] {{3, 220, 180, 190, 255}}));
+        writePgsSegment(
+                ds2,
+                MultiObjectPgsParser.SEGMENT_ODS,
+                buildOdsPayload(2, 0xC0, buildSolidRle(5, 2, 3).length, 5, 2, buildSolidRle(5, 2, 3)));
+        writePgsSegment(ds2, MultiObjectPgsParser.SEGMENT_END, new byte[0]);
+
+        List<MultiObjectPgsParser.DecodedDisplaySet> out2 =
+                parser.parseToDecodedDisplaySets(ds2.toByteArray(), 0, ds2.size());
+        check(
+                out2.size() == 1
+                        && out2.get(0).cues.size() == 2
+                        && out2.get(0).cues.get(0).objectId == 0
+                        && out2.get(0).cues.get(0).x == 520
+                        && out2.get(0).cues.get(0).y == 920
+                        && out2.get(0).cues.get(0).pixels[0] == dlg1.pixels[0]
+                        && out2.get(0).cues.get(1).objectId == 2
+                        && out2.get(0).cues.get(1).x == 1300
+                        && out2.get(0).cues.get(1).y == 42
+                        && ((out2.get(0).cues.get(1).pixels[0] >>> 24) & 0xFF) == 255,
+                "Bug10: Normal incremental lyric update preserves cached dialogue & its palette entries");
+
+        // 3. Palette-only fade update (palette_update_flag=0x80, num_objects=0) keeps active cues!
+        ByteArrayOutputStream dsFade = new ByteArrayOutputStream();
+        writePgsSegment(
+                dsFade,
+                MultiObjectPgsParser.SEGMENT_PCS,
+                buildPcsPayload(
+                        1920,
+                        1080,
+                        MultiObjectPgsParser.COMPOSITION_STATE_NORMAL,
+                        true,
+                        0,
+                        new int[0][]));
+        writePgsSegment(
+                dsFade,
+                MultiObjectPgsParser.SEGMENT_PDS,
+                buildPdsPayload(0, new int[][] {{3, 220, 180, 190, 128}}));
+        writePgsSegment(dsFade, MultiObjectPgsParser.SEGMENT_END, new byte[0]);
+        List<MultiObjectPgsParser.DecodedDisplaySet> outFade =
+                parser.parseToDecodedDisplaySets(dsFade.toByteArray(), 0, dsFade.size());
+        check(
+                outFade.size() == 1
+                        && outFade.get(0).cues.size() == 2
+                        && ((outFade.get(0).cues.get(1).pixels[0] >>> 24) & 0xFF) == 128,
+                "Bug10: palette-only fade update keeps active dialogue & lyric cues with updated alpha");
+
+        // 4. Clean screen clear (palette_update_flag=0, num_objects=0) emits empty cue list.
+        ByteArrayOutputStream dsClear = new ByteArrayOutputStream();
+        writePgsSegment(
+                dsClear,
+                MultiObjectPgsParser.SEGMENT_PCS,
+                buildPcsPayload(
+                        1920,
+                        1080,
+                        MultiObjectPgsParser.COMPOSITION_STATE_NORMAL,
+                        false,
+                        0,
+                        new int[0][]));
+        writePgsSegment(dsClear, MultiObjectPgsParser.SEGMENT_END, new byte[0]);
+        List<MultiObjectPgsParser.DecodedDisplaySet> outClear =
+                parser.parseToDecodedDisplaySets(dsClear.toByteArray(), 0, dsClear.size());
+        check(
+                outClear.size() == 1 && outClear.get(0).cues.isEmpty(),
+                "Bug10: 0-object non-palette-update Display Set clears screen cleanly");
+
+        // 5. Split-packet delivery + multi-fragment ODS (0x80 + 0x40) + crop rect + zlib inflation.
+        byte[] bigRle = buildSolidRle(8, 4, 1);
+        int splitAt = bigRle.length / 2;
+        byte[] frag1 = Arrays.copyOfRange(bigRle, 0, splitAt);
+        byte[] frag2 = Arrays.copyOfRange(bigRle, splitAt, bigRle.length);
+        ByteArrayOutputStream partA = new ByteArrayOutputStream();
+        writePgsSegment(
+                partA,
+                MultiObjectPgsParser.SEGMENT_PCS,
+                buildPcsPayload(
+                        1920,
+                        1080,
+                        MultiObjectPgsParser.COMPOSITION_STATE_EPOCH_START,
+                        false,
+                        2,
+                        new int[][] {{9, 0, 0x40, 400, 880, 2, 1, 4, 2}}));
+        writePgsSegment(
+                partA,
+                MultiObjectPgsParser.SEGMENT_PDS,
+                buildPdsPayload(2, new int[][] {{1, 240, 128, 128, 255}}));
+        writePgsSegment(
+                partA,
+                MultiObjectPgsParser.SEGMENT_ODS,
+                buildOdsPayload(9, 0x80, bigRle.length, 8, 4, frag1));
+        // Part A has NO END yet -> must NOT emit premature blank cue!
+        List<MultiObjectPgsParser.DecodedDisplaySet> outA =
+                parser.parseToDecodedDisplaySets(partA.toByteArray(), 0, partA.size());
+        check(outA.isEmpty(), "Bug10: split packet without END does not emit premature blank cue");
+
+        ByteArrayOutputStream partB = new ByteArrayOutputStream();
+        writePgsSegment(
+                partB,
+                MultiObjectPgsParser.SEGMENT_ODS,
+                buildOdsPayload(9, 0x40, bigRle.length, 8, 4, frag2));
+        writePgsSegment(partB, MultiObjectPgsParser.SEGMENT_END, new byte[0]);
+        // Compress Part B with zlib (0x78) just like Matroska header-compressed PGS!
+        Deflater deflater = new Deflater();
+        deflater.setInput(partB.toByteArray());
+        deflater.finish();
+        byte[] compBuf = new byte[partB.size() + 64];
+        int compLen = deflater.deflate(compBuf);
+        deflater.end();
+        List<MultiObjectPgsParser.DecodedDisplaySet> outB =
+                parser.parseToDecodedDisplaySets(compBuf, 0, compLen);
+        check(
+                outB.size() == 1
+                        && outB.get(0).cues.size() == 1
+                        && outB.get(0).cues.get(0).width == 4
+                        && outB.get(0).cues.get(0).height == 2
+                        && outB.get(0).cues.get(0).x == 400
+                        && outB.get(0).cues.get(0).y == 880
+                        && ((outB.get(0).cues.get(0).pixels[0] >>> 24) & 0xFF) == 255,
+                "Bug10: multi-fragment ODS + crop rect + zlib inflation decode accurately");
+
+        // 6. reset() clears cached epoch objects so seek discontinuity never leaks stale cues.
+        parser.reset();
+        ByteArrayOutputStream dsAfterReset = new ByteArrayOutputStream();
+        writePgsSegment(
+                dsAfterReset,
+                MultiObjectPgsParser.SEGMENT_PCS,
+                buildPcsPayload(
+                        1920,
+                        1080,
+                        MultiObjectPgsParser.COMPOSITION_STATE_NORMAL,
+                        false,
+                        2,
+                        new int[][] {{9, 0, 0, 400, 880}}));
+        writePgsSegment(dsAfterReset, MultiObjectPgsParser.SEGMENT_END, new byte[0]);
+        List<MultiObjectPgsParser.DecodedDisplaySet> outReset =
+                parser.parseToDecodedDisplaySets(
+                        dsAfterReset.toByteArray(), 0, dsAfterReset.size());
+        check(
+                outReset.size() == 1 && outReset.get(0).cues.isEmpty(),
+                "Bug10: reset() clears epoch object/palette cache cleanly on seek");
+
+        // 7. Static wiring verification across Media3 extraction, TextRenderer, and TvSubtitleSource.
+        String movieSrc = readUtf8(new File(srcRoot, "MoviePlayer.java"));
+        String decSrc = readUtf8(new File(srcRoot, "DecoderRenderersFactory.java"));
+        String tvSubSrc =
+                readUtf8(
+                        new File(
+                                repoRoot,
+                                "android-mobile/src/main/java/androidx/media3/exoplayer/source/TvSubtitleSource.java"));
+        check(
+                movieSrc.contains("MultiObjectPgsParser.createSubtitleParserFactory()")
+                        && movieSrc.contains(".setSubtitleParserFactory(subtitleParsers)")
+                        && movieSrc.contains("base.setSubtitleParserFactory(subtitleParserFactory)")
+                        && decSrc.contains("MultiObjectPgsParser.createSubtitleDecoderFactory()")
+                        && decSrc.contains("protected void buildTextRenderers(")
+                        && tvSubSrc.contains("MultiObjectPgsParser.createSubtitleParserFactory()"),
+                "Bug10 wiring: MoviePlayer, DecoderRenderersFactory, and TvSubtitleSource all route PGS through MultiObjectPgsParser");
     }
 }

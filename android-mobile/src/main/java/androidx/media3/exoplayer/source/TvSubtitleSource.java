@@ -15,9 +15,9 @@ import androidx.media3.extractor.ExtractorOutput;
 import androidx.media3.extractor.IndexSeekMap;
 import androidx.media3.extractor.PositionHolder;
 import androidx.media3.extractor.text.CuesWithTiming;
-import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
 import androidx.media3.extractor.text.SubtitleExtractor;
 import androidx.media3.extractor.text.SubtitleParser;
+import com.pilipala.marcomovie.MultiObjectPgsParser;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -33,7 +33,7 @@ public final class TvSubtitleSource {
     public static MediaSource create(DefaultMediaSourceFactory factory, DataSource.Factory data, MediaItem item) {
         List<MediaItem.SubtitleConfiguration> subtitles = item.localConfiguration.subtitleConfigurations;
         if (subtitles.isEmpty()) return factory.createMediaSource(item);
-        DefaultSubtitleParserFactory parsers = new DefaultSubtitleParserFactory();
+        SubtitleParser.Factory parsers = MultiObjectPgsParser.createSubtitleParserFactory();
         List<MediaItem.SubtitleConfiguration> fallback = new ArrayList<>();
         List<MediaSource> sources = new ArrayList<>();
         for (MediaItem.SubtitleConfiguration subtitle : subtitles) {

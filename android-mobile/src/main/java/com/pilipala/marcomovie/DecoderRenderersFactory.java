@@ -6,6 +6,7 @@ import android.media.MediaCrypto;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Handler;
+import android.os.Looper;
 import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
@@ -20,6 +21,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter;
 import androidx.media3.exoplayer.mediacodec.MediaCodecInfo;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
+import androidx.media3.exoplayer.text.TextOutput;
+import androidx.media3.exoplayer.text.TextRenderer;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
 import java.util.ArrayList;
@@ -566,5 +569,17 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 break;
             }
         }
+    }
+
+    @Override
+    protected void buildTextRenderers(
+            Context context,
+            TextOutput output,
+            Looper outputLooper,
+            int extensionRendererMode,
+            ArrayList<Renderer> out) {
+        out.add(
+                new TextRenderer(
+                        output, outputLooper, MultiObjectPgsParser.createSubtitleDecoderFactory()));
     }
 }
