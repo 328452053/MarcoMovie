@@ -21,14 +21,19 @@
 
 ## 验证范围
 
-- CI 构建提交：`TBD`
-- CI 全量验证记录：待 CI 5/5 通过后回填
+- CI 构建提交：`47a0eea957c44fdd19d20f2d60bf249ef2d4eb45`
+- CI 全量验证记录：[GitHub Actions Run #49450041601](https://github.com/Pilipala9919/MarcoMovie/actions/runs/49450041601)（5/5 全部通过）
+  - `Offline Guardrails, README Sync & iOS Python Tests`（41 项 Python / Mach-O / 公共内容合规测试）
+  - `Build iOS 14.0+ Native Compat IPA (Xcode 16 / iOS 14.0+ Universal)`
+  - `build-ios / Build iOS & iPadOS IPA (Xcode 27)`（含 Duo 姿态与旋转测试）
+  - `build-ios / Build iOS & iPadOS IPA (Xcode 26)`（含 `MarcoIOSCore` 全量 Swift 单元测试）
+  - `iOS & iPadOS Simulator (iPhone + iPad Portrait/Landscape HD Screenshots)`（含无框品牌铭牌、配置中心不透明高对比度卡片及铭牌设置页 UI 校验）
 
 ## 安装包 SHA-256
 
 | 文件 | 大小 / 说明 | SHA-256 |
 |---|---|---|
-| `MarcoMovie-0.8.14-ios-iphone-ipad-unsigned.ipa` | iOS 15.0+ 主包（推荐） | `TBD` |
-| `MarcoMovie-0.8.14-ios-unsigned.ipa` | iOS 15.0+ 主包（同字节兼容文件名） | `TBD` |
-| `MarcoMovie-0.8.14-ios14-unsigned.ipa` | iOS 14.0+ 兼容包 | `TBD` |
+| `MarcoMovie-0.8.14-ios-iphone-ipad-unsigned.ipa` | iOS 15.0+ 主包（推荐） | `cdcabcfb00c3c4d3d8c9f2a53ccdf73c716ac9b4742bf7a5fdfb834c813f2142` |
+| `MarcoMovie-0.8.14-ios-unsigned.ipa` | iOS 15.0+ 主包（同字节兼容文件名） | `cdcabcfb00c3c4d3d8c9f2a53ccdf73c716ac9b4742bf7a5fdfb834c813f2142` |
+| `MarcoMovie-0.8.14-ios14-unsigned.ipa` | iOS 14.0+ 兼容包 | `50ce40b9b6311fb67775797e624486a8ba28d8e4e33407cdb839f94adc093654` |
 | `MarcoMovie-ios-v0.8.14-source.zip` | 见 Release 页 | 对应主线提交完整源码包（精确字节与 SHA-256 见对应 GitHub Release 发布页） |
