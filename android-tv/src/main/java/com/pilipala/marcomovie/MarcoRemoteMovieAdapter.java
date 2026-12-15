@@ -250,21 +250,26 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         if (a.current != null && a.current.player && !a.miniMode && a.playerLocked) {
             return "blocked";
         }
-        boolean ownModal = a.isOwnModalDialogShowing();
-        if (!a.hasWindowFocus() && !ownModal) {
+        Dialog ownDlg = activeOwnDialog();
+        boolean ownModalFocused =
+                ownDlg != null
+                        && ownDlg.getWindow() != null
+                        && ownDlg.getWindow().getDecorView() != null
+                        && ownDlg.getWindow().getDecorView().hasWindowFocus();
+        if (!a.hasWindowFocus() && !ownModalFocused) {
             // System dialog, permission prompt, or screensaver stole window focus.
             return "blocked";
         }
         ActiveInputField field = resolveActiveInputOnUi();
-        if (ownModal) {
-            return field != null ? "input" : "blocked";
+        if (ownDlg != null) {
+            return field != null ? "input" : "browse";
         }
         if (a.searchScreen != null && a.searchScreen.current()) {
             return "search";
         }
         if (a.current != null && a.current.player && !a.miniMode) {
             if (a.playbackControls != null && a.playbackControls.dialogOpen) {
-                return field != null ? "input" : "blocked";
+                return field != null ? "input" : "browse";
             }
             return LiveController.isLive(a) ? "live" : "player";
         }
@@ -778,13 +783,44 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         KeyEvent down = new KeyEvent(now, now, KeyEvent.ACTION_DOWN, keyCode, 0);
         KeyEvent up = new KeyEvent(now, now + 10L, KeyEvent.ACTION_UP, keyCode, 0);
         Dialog dlg = activeOwnDialog();
-        if (dlg != null) {
-            dlg.dispatchKeyEvent(down);
-            dlg.dispatchKeyEvent(up);
-        } else {
-            a.dispatchKeyEvent(down);
-            a.dispatchKeyEvent(up);
+        boolean handled = dlg != null ? dlg.dispatchKeyEvent(down) : a.dispatchKeyEvent(down);
+        int focusDir = mapKeyCodeToFocusDir(keyCode);
+        if (handled || focusDir == 0) {
+            if (dlg != null) {
+                dlg.dispatchKeyEvent(up);
+            } else {
+                a.dispatchKeyEvent(up);
+            }
+            if (!handled && keyCode == KeyEvent.KEYCODE_DPAD_CENTER) {
+                View focused = dlg != null ? dlg.getCurrentFocus() : a.getCurrentFocus();
+                if (focused != null && focused.isClickable()) {
+                    focused.performClick();
+                }
+            }
+            return;
         }
+        android.view.Window w = dlg != null ? dlg.getWindow() : a.getWindow();
+        View decor = w != null ? w.getDecorView() : null;
+        if (decor instanceof android.view.ViewGroup) {
+            android.view.ViewGroup root = (android.view.ViewGroup) decor;
+            View focused = root.findFocus();
+            View next =
+                    focused != null
+                            ? focused.focusSearch(focusDir)
+                            : android.view.FocusFinder.getInstance()
+                                    .findNextFocus(root, null, focusDir);
+            if (next != null && next != focused) {
+                next.requestFocus(focusDir);
+            }
+        }
+    }
+
+    private static int mapKeyCodeToFocusDir(int keyCode) {
+        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) return View.FOCUS_UP;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) return View.FOCUS_DOWN;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) return View.FOCUS_LEFT;
+        if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) return View.FOCUS_RIGHT;
+        return 0;
     }
 
     private static int mapDirToKeyCode(String dir) {

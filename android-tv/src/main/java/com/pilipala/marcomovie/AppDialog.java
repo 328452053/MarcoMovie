@@ -838,6 +838,12 @@ final class AppDialog extends TvRemoteDialog {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (a.marcoRemote != null) a.marcoRemote.notifyStateChanged();
+    }
+
+    @Override
     public void dismiss() {
         super.dismiss();
         if (a.appDialog == this) a.appDialog = null;
