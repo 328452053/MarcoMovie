@@ -3296,6 +3296,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     private static let mdblistLock = NSLock()
     private static var mdblistCache: [String: (result: MdblistRatingResult?, storedAt: Date)] = [:]
     private static let mdblistCacheTtlSeconds: TimeInterval = 3600
+    private static let mdblistNegativeCacheTtlSeconds: TimeInterval = 120
 
     public func clearMdblistCache() {
         Self.clearMdblistCache()
@@ -3307,8 +3308,107 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         mdblistLock.unlock()
     }
 
-    /// Parses an MDBList item JSON payload (`https://api.mdblist.com/?apikey=...&tm=...` or `&i=...`)
-    /// into structured Rotten Tomatoes Tomatometer / Audience / TMDB / IMDb scores.
+    /// Normalizes a user-supplied MDBList API key by trimming whitespace/quotes and stripping
+    /// accidental `apikey=` or `Bearer ` prefixes copied from documentation examples.
+    public static func normalizeMdblistApiKey(_ raw: String) -> String {
+        var key = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        key = key.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = key.lowercased()
+        if lower.hasPrefix("apikey=") {
+            key = String(key.dropFirst("apikey=".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        } else if lower.hasPrefix("bearer ") {
+            key = String(key.dropFirst("bearer ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return key
+    }
+
+    /// Builds an official MDBList API v2 media info URL:
+    /// `https://api.mdblist.com/{provider}/{mediaType}/{mediaId}?apikey=...`
+    public static func buildMdblistMediaInfoUrl(
+        provider: String,
+        mediaType: String,
+        mediaId: String,
+        apiKey: String
+    ) -> URL? {
+        let cleanKey = normalizeMdblistApiKey(apiKey)
+        let cleanProvider = provider.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let cleanId = mediaId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty, !cleanProvider.isEmpty, !cleanId.isEmpty else { return nil }
+        let rawType = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normType: String
+        switch rawType {
+        case "tv", "show", "series":
+            normType = "show"
+        case "any":
+            normType = "any"
+        default:
+            normType = "movie"
+        }
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/?#")
+        let encodedId = cleanId.addingPercentEncoding(withAllowedCharacters: allowed) ?? cleanId
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "api.mdblist.com"
+        comps.percentEncodedPath = "/\(cleanProvider)/\(normType)/\(encodedId)"
+        comps.queryItems = [URLQueryItem(name: "apikey", value: cleanKey)]
+        return comps.url
+    }
+
+    /// Builds an official MDBList API v2 search URL:
+    /// `https://api.mdblist.com/search/{mediaType}?apikey=...&query=...&year=...`
+    public static func buildMdblistSearchUrl(
+        mediaType: String,
+        query: String,
+        year: String = "",
+        apiKey: String
+    ) -> URL? {
+        let cleanKey = normalizeMdblistApiKey(apiKey)
+        let cleanQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanKey.isEmpty, !cleanQuery.isEmpty else { return nil }
+        let rawType = mediaType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let normType: String
+        switch rawType {
+        case "tv", "show", "series":
+            normType = "show"
+        case "any":
+            normType = "any"
+        default:
+            normType = "movie"
+        }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "api.mdblist.com"
+        comps.path = "/search/\(normType)"
+        var items = [
+            URLQueryItem(name: "apikey", value: cleanKey),
+            URLQueryItem(name: "query", value: cleanQuery),
+            URLQueryItem(name: "limit", value: "8"),
+        ]
+        let cleanYear = extractFourDigitYear(year)
+        if !cleanYear.isEmpty {
+            items.append(URLQueryItem(name: "year", value: cleanYear))
+        }
+        comps.queryItems = items
+        return comps.url
+    }
+
+    /// Builds the official MDBList API v2 account / quota info URL:
+    /// `https://api.mdblist.com/user?apikey=...`
+    public static func buildMdblistUserUrl(apiKey: String) -> URL? {
+        let cleanKey = normalizeMdblistApiKey(apiKey)
+        guard !cleanKey.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "api.mdblist.com"
+        comps.path = "/user"
+        comps.queryItems = [URLQueryItem(name: "apikey", value: cleanKey)]
+        return comps.url
+    }
+
+    /// Parses an MDBList API v2 (or legacy v1) media JSON payload into structured
+    /// Rotten Tomatoes Tomatometer / Audience / TMDB / IMDb scores.
     public static func parseMdblistJson(_ data: Data) -> MdblistRatingResult? {
         guard !data.isEmpty,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -3316,6 +3416,11 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
         if let responseFlag = root["response"] as? Bool, !responseFlag {
+            return nil
+        }
+        if let errStr = (root["error"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !errStr.isEmpty
+        {
             return nil
         }
         let title = (root["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -3326,6 +3431,10 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         func numericDouble(_ raw: Any?) -> Double? {
             if let d = raw as? Double { return d }
             if let i = raw as? Int { return Double(i) }
+            if let n = raw as? NSNumber {
+                if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+                return n.doubleValue
+            }
             if let s = raw as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
             return nil
         }
@@ -3361,7 +3470,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
                     }
                 }
             case "imdb":
-                if let v = rawValue {
+                if let v = rawValue ?? rawScore {
                     let normalized = v > 10.0 ? (v / 10.0) : v
                     if normalized >= 1.0, normalized <= 10.0 {
                         imdbScore = round(normalized * 10.0) / 10.0
@@ -3384,7 +3493,25 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         )
     }
 
-    private static func pickMdblistSearchImdbId(from data: Data, targetYear: String) -> String? {
+    public struct MdblistSearchTarget: Equatable, Sendable {
+        public let provider: String
+        public let mediaType: String
+        public let mediaId: String
+
+        public init(provider: String, mediaType: String, mediaId: String) {
+            self.provider = provider
+            self.mediaType = mediaType
+            self.mediaId = mediaId
+        }
+    }
+
+    /// Extracts the best matching MDBList API v2 media target (`imdb` or `tmdb`) from a `/search/{type}`
+    /// payload, supporting both API v2 nested `item.ids.{imdbid,tmdbid}` and legacy top-level fields.
+    public static func pickMdblistSearchTarget(
+        from data: Data,
+        targetYear: String,
+        defaultMediaType: String = "movie"
+    ) -> MdblistSearchTarget? {
         guard !data.isEmpty,
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let list = root["search"] as? [[String: Any]],
@@ -3393,12 +3520,63 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             return nil
         }
         let targetYearInt = Int(extractFourDigitYear(targetYear))
-        var bestId: String?
+        var bestTarget: MdblistSearchTarget?
         var bestRank = -1
+
+        func nonEmptyString(_ raw: Any?) -> String? {
+            if let s = raw as? String {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            if let i = raw as? Int, i > 0 {
+                return String(i)
+            }
+            if let n = raw as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(), n.intValue > 0 {
+                return String(n.intValue)
+            }
+            return nil
+        }
+
         for item in list.prefix(8) {
-            let imdb = (item["imdbid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !imdb.isEmpty else { continue }
-            var rank = 1
+            let idsObj = item["ids"] as? [String: Any]
+            let imdb = nonEmptyString(idsObj?["imdbid"])
+                ?? nonEmptyString(idsObj?["imdb"])
+                ?? nonEmptyString(item["imdbid"])
+                ?? nonEmptyString(item["imdb"])
+                ?? {
+                    if let rawId = nonEmptyString(item["id"]), rawId.lowercased().hasPrefix("tt") {
+                        return rawId
+                    }
+                    return nil
+                }()
+            let tmdb = nonEmptyString(idsObj?["tmdbid"])
+                ?? nonEmptyString(idsObj?["tmdb"])
+                ?? nonEmptyString(item["tmdbid"])
+                ?? nonEmptyString(item["tmdb"])
+
+            let provider: String
+            let mediaId: String
+            if let imdb = imdb {
+                provider = "imdb"
+                mediaId = imdb
+            } else if let tmdb = tmdb {
+                provider = "tmdb"
+                mediaId = tmdb
+            } else {
+                continue
+            }
+
+            let rawType = (item["type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            let resolvedType: String
+            if rawType == "show" || rawType == "tv" || rawType == "series" {
+                resolvedType = "show"
+            } else if rawType == "movie" {
+                resolvedType = "movie"
+            } else {
+                resolvedType = (defaultMediaType.lowercased() == "show" || defaultMediaType.lowercased() == "tv") ? "show" : "movie"
+            }
+
+            var rank = (provider == "imdb") ? 2 : 1
             if let yInt = targetYearInt {
                 let itemYear = (item["year"] as? Int) ?? Int((item["year"] as? String) ?? "") ?? 0
                 if itemYear == yInt { rank += 5 }
@@ -3406,15 +3584,31 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
             }
             if rank > bestRank {
                 bestRank = rank
-                bestId = imdb
+                bestTarget = MdblistSearchTarget(provider: provider, mediaType: resolvedType, mediaId: mediaId)
             }
         }
-        return bestId
+        return bestTarget
+    }
+
+    private static func extractMdblistErrorMessage(from data: Data) -> String? {
+        guard !data.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return nil
+        }
+        for key in ["error", "detail", "message"] {
+            if let val = (root[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !val.isEmpty
+            {
+                return val
+            }
+        }
+        return nil
     }
 
     /// Fetches official Rotten Tomatoes Tomatometer (and cross-checked TMDB/IMDb) ratings via
-    /// the allowlisted free MDBList REST API (`https://api.mdblist.com`), preferring exact TMDB ID
-    /// lookup when available and falling back to title/year lookup.
+    /// the allowlisted free MDBList REST API v2 (`https://api.mdblist.com`), preferring exact
+    /// TMDB ID lookup (`/tmdb/{movie|show}/{id}`) and falling back to `/search/{movie|show|any}`.
     public static func fetchMdblistRatings(
         tmdbId: Int? = nil,
         mediaType: String = "movie",
@@ -3423,9 +3617,9 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         year: String = "",
         apiKey: String,
         session: URLSession? = nil,
-        timeoutSeconds: TimeInterval = 3.2
+        timeoutSeconds: TimeInterval = 3.5
     ) async -> MdblistRatingResult? {
-        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedKey = normalizeMdblistApiKey(apiKey)
         guard !trimmedKey.isEmpty, !Task.isCancelled else { return nil }
 
         let normMedia = mediaType.lowercased() == "tv" || mediaType.lowercased() == "show" ? "show" : "movie"
@@ -3440,27 +3634,26 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         } else {
             let titleKey = CuratedDiscoveryService.normalizeMatchKey(!cleanOrig.isEmpty ? cleanOrig : effectiveTitle)
             guard !titleKey.isEmpty else { return nil }
-            cacheKey = "title:\(titleKey)|\(cleanYear)"
+            cacheKey = "title:\(normMedia):\(titleKey)|\(cleanYear)"
         }
 
         if session == nil {
             mdblistLock.lock()
             let cached = mdblistCache[cacheKey]
             mdblistLock.unlock()
-            if let cached = cached, Date().timeIntervalSince(cached.storedAt) < mdblistCacheTtlSeconds {
-                return cached.result
+            if let cached = cached {
+                let ttl = cached.result != nil ? mdblistCacheTtlSeconds : mdblistNegativeCacheTtlSeconds
+                if Date().timeIntervalSince(cached.storedAt) < ttl {
+                    return cached.result
+                }
             }
         }
 
         let targetSession = session ?? sharedApiSession
         let safeTimeout = max(1.2, min(timeoutSeconds, 8.0))
 
-        func requestData(_ queryItems: [URLQueryItem]) async -> Data? {
-            guard !Task.isCancelled,
-                  var comps = URLComponents(string: "https://api.mdblist.com/")
-            else { return nil }
-            comps.queryItems = [URLQueryItem(name: "apikey", value: trimmedKey)] + queryItems
-            guard let url = comps.url else { return nil }
+        func requestUrl(_ url: URL?) async -> Data? {
+            guard !Task.isCancelled, let url = url else { return nil }
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: safeTimeout)
             req.httpMethod = "GET"
             req.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -3476,25 +3669,41 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
 
         var resolved: MdblistRatingResult?
         if let tid = tmdbId, tid > 0 {
-            if let data = await requestData([
-                URLQueryItem(name: "tm", value: String(tid)),
-                URLQueryItem(name: "m", value: normMedia),
-            ]) {
+            let directUrl = buildMdblistMediaInfoUrl(
+                provider: "tmdb",
+                mediaType: normMedia,
+                mediaId: String(tid),
+                apiKey: trimmedKey
+            )
+            if let data = await requestUrl(directUrl) {
                 resolved = parseMdblistJson(data)
             }
         }
         if resolved == nil {
             let queryTitle = !cleanOrig.isEmpty ? cleanOrig : effectiveTitle
             if !queryTitle.isEmpty {
-                var items = [URLQueryItem(name: "s", value: queryTitle)]
-                if !cleanYear.isEmpty {
-                    items.append(URLQueryItem(name: "y", value: cleanYear))
-                }
-                if let searchData = await requestData(items),
-                   let imdbId = pickMdblistSearchImdbId(from: searchData, targetYear: cleanYear),
-                   let detailData = await requestData([URLQueryItem(name: "i", value: imdbId)])
+                let searchUrl = buildMdblistSearchUrl(
+                    mediaType: normMedia,
+                    query: queryTitle,
+                    year: cleanYear,
+                    apiKey: trimmedKey
+                )
+                if let searchData = await requestUrl(searchUrl),
+                   let target = pickMdblistSearchTarget(
+                       from: searchData,
+                       targetYear: cleanYear,
+                       defaultMediaType: normMedia
+                   )
                 {
-                    resolved = parseMdblistJson(detailData)
+                    let detailUrl = buildMdblistMediaInfoUrl(
+                        provider: target.provider,
+                        mediaType: target.mediaType,
+                        mediaId: target.mediaId,
+                        apiKey: trimmedKey
+                    )
+                    if let detailData = await requestUrl(detailUrl) {
+                        resolved = parseMdblistJson(detailData)
+                    }
                 }
             }
         }
@@ -3510,44 +3719,102 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return resolved
     }
 
-    /// One-tap connectivity & quota check for user-configured MDBList API Key (Settings page).
+    /// One-tap connectivity & quota check for user-configured MDBList API Key (Settings page)
+    /// using the official MDBList API v2 endpoints (`/imdb/movie/tt0111161` + `/user` fallback).
     public static func testMdblistConnectivity(
         apiKey: String,
         session: URLSession? = nil
     ) async -> (ok: Bool, message: String) {
-        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = normalizeMdblistApiKey(apiKey)
         guard !trimmed.isEmpty else {
             return (false, "请先填写 MDBList API Key")
         }
-        guard var comps = URLComponents(string: "https://api.mdblist.com/") else {
-            return (false, "接口地址初始化失败")
-        }
-        comps.queryItems = [
-            URLQueryItem(name: "apikey", value: trimmed),
-            URLQueryItem(name: "i", value: "tt0111161"),
-        ]
-        guard let url = comps.url else {
+        guard let mediaUrl = buildMdblistMediaInfoUrl(
+            provider: "imdb",
+            mediaType: "movie",
+            mediaId: "tt0111161",
+            apiKey: trimmed
+        ) else {
             return (false, "请求 URL 构造失败")
         }
         let targetSession = session ?? sharedApiSession
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
-        req.httpMethod = "GET"
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
-        do {
+
+        func sendProbe(to url: URL) async throws -> (statusCode: Int, data: Data) {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
+            req.httpMethod = "GET"
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
             let (data, resp) = try await targetSession.marcoData(for: req)
-            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-                if http.statusCode == 401 || http.statusCode == 403 {
-                    return (false, "API Key 无效或已失效 (HTTP \(http.statusCode))")
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 200
+            return (code, data)
+        }
+
+        do {
+            let probe = try await sendProbe(to: mediaUrl)
+            if !(200...299).contains(probe.statusCode) {
+                let apiErr = extractMdblistErrorMessage(from: probe.data)
+                if probe.statusCode == 401 || probe.statusCode == 403 {
+                    return (false, "API Key 无效或已失效 (HTTP \(probe.statusCode))")
                 }
-                if http.statusCode == 429 {
+                if probe.statusCode == 429 {
                     return (false, "今日免费请求额度已达上限 (HTTP 429)")
                 }
-                return (false, "服务返回 HTTP \(http.statusCode)")
+                if let apiErr = apiErr, !apiErr.isEmpty {
+                    return (false, "服务返回 HTTP \(probe.statusCode)：\(apiErr)")
+                }
+                return (false, "服务返回 HTTP \(probe.statusCode)")
             }
-            if let parsed = parseMdblistJson(data), let rt = parsed.rtScore {
-                return (true, "连接正常 · 已获取官方烂番茄评分（测试片《肖申克的救赎》\(rt)%）")
+
+            if let parsed = parseMdblistJson(probe.data) {
+                if let rt = parsed.rtScore {
+                    return (true, "连接正常 · 已获取官方烂番茄评分（测试片《肖申克的救赎》\(rt)%）")
+                }
+                if let audience = parsed.rtAudienceScore {
+                    return (true, "连接正常 · 已获取官方烂番茄爆米花评分（测试片《肖申克的救赎》\(audience)%）")
+                }
+                return (true, "连接正常 · MDBList API v2 密钥验证通过")
             }
+
+            if let apiErr = extractMdblistErrorMessage(from: probe.data) {
+                let lowerErr = apiErr.lowercased()
+                if lowerErr.contains("invalid") || lowerErr.contains("unauthorized") || lowerErr.contains("key") {
+                    return (false, "API Key 验证未通过：\(apiErr)")
+                }
+                if lowerErr.contains("limit") || lowerErr.contains("quota") || lowerErr.contains("rate") {
+                    return (false, "今日免费请求额度已达上限：\(apiErr)")
+                }
+            }
+
+            // Fallback verification via `/user?apikey=...` in case the sample media endpoint
+            // returned partial metadata without ratings while the API key itself is valid.
+            if let userUrl = buildMdblistUserUrl(apiKey: trimmed),
+               let userProbe = try? await sendProbe(to: userUrl)
+            {
+                if userProbe.statusCode == 401 || userProbe.statusCode == 403 {
+                    return (false, "API Key 无效或已失效 (HTTP \(userProbe.statusCode))")
+                }
+                if userProbe.statusCode == 429 {
+                    return (false, "今日免费请求额度已达上限 (HTTP 429)")
+                }
+                if (200...299).contains(userProbe.statusCode),
+                   let userRoot = try? JSONSerialization.jsonObject(with: userProbe.data) as? [String: Any],
+                   extractMdblistErrorMessage(from: userProbe.data) == nil,
+                   (userRoot["api_requests"] != nil || userRoot["user_id"] != nil || userRoot["username"] != nil)
+                {
+                    let totalLimit = (userRoot["api_requests"] as? Int)
+                        ?? (userRoot["api_requests"] as? NSNumber)?.intValue
+                        ?? 0
+                    let usedCount = (userRoot["api_requests_count"] as? Int)
+                        ?? (userRoot["api_requests_count"] as? NSNumber)?.intValue
+                        ?? 0
+                    if totalLimit > 0 {
+                        let remaining = max(0, totalLimit - usedCount)
+                        return (true, "连接正常 · MDBList API v2 验证通过（今日剩余额度 \(remaining)/\(totalLimit)）")
+                    }
+                    return (true, "连接正常 · MDBList API v2 验证通过")
+                }
+            }
+
             return (false, "API Key 验证未通过，请核对 Key 是否复制完整")
         } catch {
             return (false, "网络请求失败：\(error.localizedDescription)")

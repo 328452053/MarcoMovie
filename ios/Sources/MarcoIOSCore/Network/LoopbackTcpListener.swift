@@ -663,6 +663,53 @@ private final class ListenerConnectionHandlerBox: @unchecked Sendable {
     }
 }
 
+/// Thread-safe liveness & invalidation state shared between `LoopbackTcpListener` and its
+/// underlying `NWListener` / POSIX BSD `DispatchSourceRead` callbacks so post-background
+/// XNU socket reclamation (`SO_DEFUNCT` / `EBADF` / `NWListener.failed`) is detected immediately.
+private final class ListenerLivenessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var alive = true
+    private var invalidationHandler: (@Sendable () -> Void)?
+    private var didNotifyInvalidation = false
+
+    var isAlive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return alive
+    }
+
+    func setInvalidationHandler(_ handler: (@Sendable () -> Void)?) {
+        var shouldInvokeImmediately = false
+        lock.lock()
+        invalidationHandler = handler
+        if !alive && !didNotifyInvalidation && handler != nil {
+            didNotifyInvalidation = true
+            shouldInvokeImmediately = true
+        }
+        lock.unlock()
+        if shouldInvokeImmediately {
+            handler?()
+        }
+    }
+
+    /// Marks the listener dead and invokes `invalidationHandler` at most once.
+    @discardableResult
+    func markDead(notify: Bool = true) -> Bool {
+        var callback: (@Sendable () -> Void)?
+        let transitioned: Bool
+        lock.lock()
+        transitioned = alive
+        alive = false
+        if notify && !didNotifyInvalidation {
+            didNotifyInvalidation = true
+            callback = invalidationHandler
+        }
+        lock.unlock()
+        callback?()
+        return transitioned
+    }
+}
+
 /// Unified loopback/LAN TCP listener avoiding real-device XNU `POSIXErrorCode(22): Invalid argument`
 /// triggered when pinning an explicit local loopback endpoint with ephemeral port `.any` on `NWParameters`.
 /// Uses `NWListener(using: params, on: .any)` with `acceptLocalOnly` + endpoint loopback verification
@@ -681,7 +728,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
 
     private enum Impl {
         case nw(NWListener)
-        case bsd(DispatchSourceRead)
+        case bsd(DispatchSourceRead, Int32)
     }
 
     public let port: UInt16
@@ -689,22 +736,157 @@ public final class LoopbackTcpListener: @unchecked Sendable {
 
     private let impl: Impl
     private let handlerBox: ListenerConnectionHandlerBox
+    private let livenessBox: ListenerLivenessBox
     private let cancelOnce = MarcoOnceFlag()
 
     private init(
         port: UInt16,
         backend: ActiveBackend,
         impl: Impl,
-        handlerBox: ListenerConnectionHandlerBox
+        handlerBox: ListenerConnectionHandlerBox,
+        livenessBox: ListenerLivenessBox
     ) {
         self.port = port
         self.backend = backend
         self.impl = impl
         self.handlerBox = handlerBox
+        self.livenessBox = livenessBox
     }
 
     deinit {
         cancel()
+    }
+
+    /// `true` while the listener has not been cancelled or invalidated by OS socket reclamation.
+    public var isAlive: Bool {
+        livenessBox.isAlive
+    }
+
+    /// Registers a one-shot callback invoked when the listener dies unexpectedly (for example,
+    /// after iOS XNU reclaims listening sockets during extended background suspension).
+    public func setInvalidationHandler(_ handler: (@Sendable () -> Void)?) {
+        livenessBox.setInvalidationHandler(handler)
+    }
+
+    /// Performs a fast, non-blocking OS-level health check on the underlying listener without
+    /// opening a TCP connection. Immediately marks the listener dead if its BSD descriptor was
+    /// closed/defuncted by XNU or its `NWListener` transitioned out of `.ready`.
+    public func isListeningHealthy() -> Bool {
+        guard port > 0, livenessBox.isAlive else {
+            return false
+        }
+        switch impl {
+        case .nw:
+            return livenessBox.isAlive
+        case .bsd(_, let fd):
+            guard Self.isBsdListeningFdHealthy(fd, expectedPort: port) else {
+                markDeadAndCancel()
+                return false
+            }
+            return true
+        }
+    }
+
+    /// Authoritatively verifies that `127.0.0.1:<port>` is still actively accepting TCP connections
+    /// after iOS background suspension (catches XNU `SO_DEFUNCT` sockets whose `getsockname()`
+    /// may still return 0 until a real connect/accept occurs). Automatically invalidates and
+    /// cancels this listener when the loopback handshake fails.
+    public func verifyLoopbackReachable(timeoutMs: Int32 = 150) -> Bool {
+        guard isListeningHealthy() else {
+            return false
+        }
+        let ok = Self.probeLoopbackTcpPort(port, timeoutMs: timeoutMs)
+        if !ok {
+            markDeadAndCancel()
+        }
+        return ok
+    }
+
+    private func markDeadAndCancel() {
+        _ = livenessBox.markDead(notify: true)
+        cancelInternal(notifyInvalidation: false)
+    }
+
+    private static func isBsdListeningFdHealthy(_ fd: Int32, expectedPort: UInt16) -> Bool {
+        guard fd >= 0, expectedPort > 0 else { return false }
+        if Darwin.fcntl(fd, F_GETFL, 0) < 0 {
+            return false
+        }
+        var sockErr: Int32 = 0
+        var errLen = socklen_t(MemoryLayout<Int32>.size)
+        if Darwin.getsockopt(fd, SOL_SOCKET, SO_ERROR, &sockErr, &errLen) != 0 || sockErr != 0 {
+            return false
+        }
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        let pollRes = Darwin.poll(&pfd, 1, 0)
+        if pollRes < 0 && errno != EINTR {
+            return false
+        }
+        if (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+            return false
+        }
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRes: Int32 = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                Darwin.getsockname(fd, saPtr, &boundLen)
+            }
+        }
+        guard nameRes == 0 else { return false }
+        return UInt16(bigEndian: boundAddr.sin_port) == expectedPort
+    }
+
+    internal static func probeLoopbackTcpPort(_ port: UInt16, timeoutMs: Int32 = 150) -> Bool {
+        guard port > 0 else { return false }
+        let probeFd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard probeFd >= 0 else { return false }
+        defer { _ = Darwin.close(probeFd) }
+
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(probeFd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(probeFd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(probeFd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+
+        let connectRes: Int32 = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { saPtr in
+                Darwin.connect(probeFd, saPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if connectRes == 0 {
+            return true
+        }
+        guard errno == EINPROGRESS else {
+            return false
+        }
+
+        let clampedTimeout = max(20, min(timeoutMs, 1_500))
+        var pfd = pollfd(fd: probeFd, events: Int16(POLLOUT), revents: 0)
+        while true {
+            let pr = Darwin.poll(&pfd, 1, clampedTimeout)
+            if pr < 0 && errno == EINTR {
+                continue
+            }
+            guard pr > 0 else { return false }
+            if (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) != 0 {
+                return false
+            }
+            break
+        }
+
+        var sockErr: Int32 = 0
+        var errLen = socklen_t(MemoryLayout<Int32>.size)
+        guard Darwin.getsockopt(probeFd, SOL_SOCKET, SO_ERROR, &sockErr, &errLen) == 0 else {
+            return false
+        }
+        return sockErr == 0
     }
 
     /// Validates whether `host` represents a local loopback address (`127.0.0.1`, `::1`,
@@ -799,11 +981,16 @@ public final class LoopbackTcpListener: @unchecked Sendable {
     }
 
     public func cancel() {
+        cancelInternal(notifyInvalidation: true)
+    }
+
+    private func cancelInternal(notifyInvalidation: Bool) {
+        _ = livenessBox.markDead(notify: notifyInvalidation)
         guard cancelOnce.tryClaim() else { return }
         switch impl {
         case .nw(let listener):
             listener.cancel()
-        case .bsd(let source):
+        case .bsd(let source, _):
             source.cancel()
         }
     }
@@ -826,6 +1013,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
         }
         #endif
 
+        let livenessBox = ListenerLivenessBox()
         let nwListener = try NWListener(using: params, on: .any)
         nwListener.newConnectionHandler = { conn in
             if loopbackOnly && !Self.isLoopbackEndpoint(conn.endpoint) {
@@ -846,24 +1034,41 @@ public final class LoopbackTcpListener: @unchecked Sendable {
                         if let p = nwListener.port?.rawValue, p > 0 {
                             continuation.resume(returning: p)
                         } else {
+                            _ = livenessBox.markDead(notify: false)
                             nwListener.cancel()
                             continuation.resume(throwing: MarcoError.networkFailure("本地监听端口分配失败"))
                         }
                     case .waiting(let err):
-                        guard once.tryClaim() else { return }
-                        nwListener.cancel()
-                        continuation.resume(throwing: MarcoError.networkFailure("本地监听等待失败：\(err)"))
-                    case .failed(let err):
-                        guard once.tryClaim() else { return }
-                        nwListener.cancel()
-                        continuation.resume(throwing: MarcoError.networkFailure("本地监听启动失败：\(err)"))
-                    case .cancelled:
-                        guard once.tryClaim() else { return }
-                        let wasTaskCancelled = !taskCancelledFlag.tryClaim()
-                        if wasTaskCancelled {
-                            continuation.resume(throwing: CancellationError())
+                        if once.tryClaim() {
+                            _ = livenessBox.markDead(notify: false)
+                            nwListener.cancel()
+                            continuation.resume(throwing: MarcoError.networkFailure("本地监听等待失败：\(err)"))
                         } else {
-                            continuation.resume(throwing: MarcoError.networkFailure("本地监听已取消"))
+                            // Post-ready `.waiting` (e.g., ECANCELED after iOS background suspension):
+                            // invalidate so owners cleanly rebind on next request or foreground resume.
+                            _ = livenessBox.markDead(notify: true)
+                            nwListener.cancel()
+                        }
+                    case .failed(let err):
+                        if once.tryClaim() {
+                            _ = livenessBox.markDead(notify: false)
+                            nwListener.cancel()
+                            continuation.resume(throwing: MarcoError.networkFailure("本地监听启动失败：\(err)"))
+                        } else {
+                            _ = livenessBox.markDead(notify: true)
+                            nwListener.cancel()
+                        }
+                    case .cancelled:
+                        if once.tryClaim() {
+                            _ = livenessBox.markDead(notify: false)
+                            let wasTaskCancelled = !taskCancelledFlag.tryClaim()
+                            if wasTaskCancelled {
+                                continuation.resume(throwing: CancellationError())
+                            } else {
+                                continuation.resume(throwing: MarcoError.networkFailure("本地监听已取消"))
+                            }
+                        } else {
+                            _ = livenessBox.markDead(notify: true)
                         }
                     default:
                         break
@@ -871,6 +1076,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
                 }
                 if Task.isCancelled {
                     _ = taskCancelledFlag.tryClaim()
+                    _ = livenessBox.markDead(notify: false)
                     nwListener.cancel()
                     if once.tryClaim() {
                         continuation.resume(throwing: CancellationError())
@@ -879,6 +1085,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
                 }
                 queue.asyncAfter(deadline: .now() + 3.0) {
                     guard once.tryClaim() else { return }
+                    _ = livenessBox.markDead(notify: false)
                     nwListener.cancel()
                     continuation.resume(throwing: MarcoError.networkFailure("本地监听启动超时"))
                 }
@@ -886,6 +1093,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
             }
         } onCancel: {
             _ = taskCancelledFlag.tryClaim()
+            _ = livenessBox.markDead(notify: false)
             nwListener.cancel()
         }
 
@@ -893,7 +1101,8 @@ public final class LoopbackTcpListener: @unchecked Sendable {
             port: boundPort,
             backend: .nwListener,
             impl: .nw(nwListener),
-            handlerBox: handlerBox
+            handlerBox: handlerBox,
+            livenessBox: livenessBox
         )
     }
 
@@ -958,6 +1167,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
             throw MarcoError.networkFailure("BSD 本地监听端口分配失败")
         }
 
+        let livenessBox = ListenerLivenessBox()
         let acceptSource = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         acceptSource.setEventHandler {
             while true {
@@ -975,6 +1185,19 @@ public final class LoopbackTcpListener: @unchecked Sendable {
                     }
                     if err == EAGAIN || err == EWOULDBLOCK {
                         break
+                    }
+                    // Fatal descriptor errors (e.g. XNU SO_DEFUNCT / EBADF / EINVAL / ENOTCONN after backgrounding)
+                    // or defunct socket confirmed by fd health check: mark dead and cancel source immediately.
+                    let isDefinitelyFatal = (err == EBADF
+                        || err == EINVAL
+                        || err == ENOTCONN
+                        || err == ENOTSOCK
+                        || err == EOPNOTSUPP
+                        || err == ESHUTDOWN
+                        || err == ENETDOWN)
+                    if isDefinitelyFatal || !Self.isBsdListeningFdHealthy(fd, expectedPort: boundPort) {
+                        _ = livenessBox.markDead(notify: true)
+                        acceptSource.cancel()
                     }
                     break
                 }
@@ -1013,6 +1236,7 @@ public final class LoopbackTcpListener: @unchecked Sendable {
             }
         }
         acceptSource.setCancelHandler {
+            _ = livenessBox.markDead(notify: true)
             _ = Darwin.close(fd)
         }
         ownershipTransferred = true
@@ -1021,8 +1245,9 @@ public final class LoopbackTcpListener: @unchecked Sendable {
         return LoopbackTcpListener(
             port: boundPort,
             backend: .posixBsd,
-            impl: .bsd(acceptSource),
-            handlerBox: handlerBox
+            impl: .bsd(acceptSource, fd),
+            handlerBox: handlerBox,
+            livenessBox: livenessBox
         )
     }
 }

@@ -64,6 +64,7 @@ public final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     public func sceneWillEnterForeground(_ scene: UIScene) {
         NetworkPathTransitionCoordinator.shared.sampleNow(trigger: "sceneWillEnterForeground")
+        AppStateStore.shared.handleSceneWillEnterForeground()
     }
 
     public func sceneDidBecomeActive(_ scene: UIScene) {

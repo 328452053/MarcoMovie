@@ -897,6 +897,7 @@ public final class SmbMediaStreamProxy: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: LoopbackTcpListener?
     private var port: UInt16 = 0
+    private var hasActiveLifecycle = false
     private var targetsByToken: [String: Target] = [:]
     private var tokenOrder: [String] = []
     private var activeTasks: [UUID: Task<Void, Never>] = [:]
@@ -991,6 +992,7 @@ public final class SmbMediaStreamProxy: @unchecked Sendable {
         let activeListener = listener
         listener = nil
         port = 0
+        hasActiveLifecycle = false
         targetsByToken.removeAll()
         tokenOrder.removeAll()
         let running = Array(activeTasks.values)
@@ -1003,10 +1005,65 @@ public final class SmbMediaStreamProxy: @unchecked Sendable {
         activeListener?.cancel()
     }
 
-    private func startIfNeeded() async throws -> UInt16 {
+    public var isListenerHealthy: Bool {
         lock.lock()
-        let existing = (listener != nil && port > 0) ? port : nil
+        defer { lock.unlock() }
+        guard let active = listener, port > 0 else { return false }
+        return active.isListeningHealthy()
+    }
+
+    /// Probes loopback reachability after returning from iOS background suspension and rebinds
+    /// a fresh listener when XNU reclaimed the previous listening socket.
+    @discardableResult
+    public func recoverAfterForegroundResume(forceRebind: Bool = false) async -> Bool {
+        lock.lock()
+        let existing = listener
+        let shouldKeepAlive = hasActiveLifecycle || !targetsByToken.isEmpty
         lock.unlock()
+        if let active = existing {
+            if !forceRebind && active.verifyLoopbackReachable() {
+                return false
+            }
+        } else if !shouldKeepAlive {
+            return false
+        }
+        lock.lock()
+        let dead: LoopbackTcpListener?
+        if let active = existing, (listener === active || forceRebind) {
+            dead = listener
+            listener = nil
+            port = 0
+        } else if existing == nil, forceRebind, let active = listener {
+            dead = active
+            listener = nil
+            port = 0
+        } else {
+            dead = nil
+        }
+        let running = Array(activeTasks.values)
+        activeTasks.removeAll()
+        lock.unlock()
+        for task in running { task.cancel() }
+        dead?.cancel()
+        _ = try? await startIfNeeded()
+        return isListenerHealthy
+    }
+
+    private func startIfNeeded() async throws -> UInt16 {
+        var deadToCancel: LoopbackTcpListener?
+        lock.lock()
+        var existing: UInt16?
+        if let current = listener, port > 0 {
+            if current.isListeningHealthy() {
+                existing = port
+            } else {
+                deadToCancel = current
+                listener = nil
+                port = 0
+            }
+        }
+        lock.unlock()
+        deadToCancel?.cancel()
         if let existing = existing {
             return existing
         }
@@ -1019,16 +1076,35 @@ public final class SmbMediaStreamProxy: @unchecked Sendable {
         }
         let boundPort = startedListener.port
 
+        var duplicateToCancel: LoopbackTcpListener?
+        var adopted = false
         lock.lock()
-        if listener != nil && port > 0 {
+        if let current = listener, port > 0, current.isListeningHealthy() {
             let existingPort = port
             lock.unlock()
             startedListener.cancel()
             return existingPort
         }
+        if let stale = listener {
+            duplicateToCancel = stale
+        }
         listener = startedListener
         port = boundPort
+        hasActiveLifecycle = true
+        adopted = true
         lock.unlock()
+        if adopted {
+            startedListener.setInvalidationHandler { [weak self, weak startedListener] in
+                guard let self = self, let dead = startedListener else { return }
+                self.lock.lock()
+                if self.listener === dead {
+                    self.listener = nil
+                    self.port = 0
+                }
+                self.lock.unlock()
+            }
+        }
+        duplicateToCancel?.cancel()
         return boundPort
     }
 

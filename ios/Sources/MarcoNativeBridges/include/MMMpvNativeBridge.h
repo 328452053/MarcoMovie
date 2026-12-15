@@ -31,6 +31,7 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)setOnEvent:(void (^ _Nullable)(NSString *eventName, NSDictionary<NSString *, id> *payload))handler;
 
 - (void)resizeDrawable:(CGSize)size;
+- (void)setRenderingPaused:(BOOL)paused;
 - (void)renderIfNeeded;
 - (void)commitColorEpochAndRender:(uint64_t)epoch;
 - (void)destroy;

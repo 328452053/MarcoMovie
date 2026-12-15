@@ -162,8 +162,12 @@ private struct LibraryDownloadGroup: Hashable {
         return order.compactMap { key -> LibraryDownloadGroup? in
             guard let rawTasks = buckets[key], !rawTasks.isEmpty else { return nil }
             let sorted = rawTasks.sorted { a, b in
-                if a.lineName != b.lineName { return a.lineName < b.lineName }
+                if a.lineName != b.lineName {
+                    return a.lineName.localizedStandardCompare(b.lineName) == .orderedAscending
+                }
                 if a.episodeIndex != b.episodeIndex { return a.episodeIndex < b.episodeIndex }
+                let nameCmp = a.episodeName.localizedStandardCompare(b.episodeName)
+                if nameCmp != .orderedSame { return nameCmp == .orderedAscending }
                 return a.createdAt < b.createdAt
             }
             let lead = sorted[0]
@@ -183,19 +187,7 @@ private struct LibraryDownloadGroup: Hashable {
     }
 
     private static func identityKey(for task: DownloadTask) -> String {
-        let priv = task.isPrivate ? "priv" : "pub"
-        let subId = task.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
-        let siteKey = task.sourceKey.isEmpty ? task.siteKey : task.sourceKey
-        let siteApi = task.sourceApi.isEmpty ? task.siteApi : task.sourceApi
-        let vid = task.videoId.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !vid.isEmpty {
-            return "v|\(priv)|\(subId)|\(task.siteType)|\(siteApi)|\(siteKey)|\(vid)"
-        }
-        let title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !title.isEmpty {
-            return "t|\(priv)|\(subId)|\(task.siteType)|\(siteApi)|\(siteKey)|\(title)"
-        }
-        return "u|\(task.id)"
+        OfflineDownloadPlaylistBuilder.seriesIdentityKey(for: task)
     }
 }
 
@@ -2334,11 +2326,53 @@ public final class DownloadsManagerViewController: UIViewController, UICollectio
     private func handleDownloadAction(_ task: DownloadTask) {
         switch task.status {
         case .completed:
-            let ep = CmsEpisode(name: task.episodeName, url: task.filePath.isEmpty ? task.sourceUrl : task.filePath, headers: task.headers)
-            let line = CmsLine(name: task.lineName.isEmpty ? "本地离线" : task.lineName, episodes: [ep])
-            let video = CmsVideo(id: task.videoId, title: task.title, poster: task.poster, lines: [line])
-            let site = task.sourceSite ?? AppStateStore.makeSyntheticPlaybackSite(key: task.siteKey, name: task.siteName, isPrivate: task.isPrivate)
-            store.presentPlayer(from: self, video: video, site: site, lines: [line])
+            let plan = OfflineDownloadPlaylistBuilder.buildPlaybackPlan(
+                selectedTask: task,
+                allTasks: cachedDownloads
+            )
+            let site = task.sourceSite
+                ?? AppStateStore.makeSyntheticPlaybackSite(
+                    key: task.sourceKey.isEmpty ? task.siteKey : task.sourceKey,
+                    name: task.siteName,
+                    isPrivate: task.isPrivate
+                )
+            let selectedEpUrl: String = {
+                guard plan.lines.indices.contains(plan.initialLineIndex),
+                      plan.lines[plan.initialLineIndex].episodes.indices.contains(plan.initialEpisodeIndex)
+                else {
+                    return task.filePath.isEmpty ? task.sourceUrl : task.filePath
+                }
+                return plan.lines[plan.initialLineIndex].episodes[plan.initialEpisodeIndex].url
+            }()
+            let targetMediaId = WatchHistoryItem.mediaIdentityForUrl(selectedEpUrl)
+            let matchedHistory = store.storage.watchHistory().first { item in
+                guard item.id == task.videoId || (!task.title.isEmpty && item.title == task.title) else {
+                    return false
+                }
+                if !targetMediaId.isEmpty && !item.episodeMediaId.isEmpty && item.episodeMediaId == targetMediaId {
+                    return true
+                }
+                if !task.episodeName.isEmpty && item.episode == task.episodeName {
+                    return true
+                }
+                return item.index == task.episodeIndex && item.site == site.key
+            }
+            let resumeMs: Int = {
+                guard let hist = matchedHistory else { return 0 }
+                if hist.duration > 10_000 && hist.resumePosition >= hist.duration - 5_000 {
+                    return 0
+                }
+                return max(0, hist.resumePosition)
+            }()
+            store.presentPlayer(
+                from: self,
+                video: plan.video,
+                site: site,
+                lines: plan.lines,
+                initialLineIndex: plan.initialLineIndex,
+                initialEpisodeIndex: plan.initialEpisodeIndex,
+                startPositionMs: resumeMs
+            )
         case .downloading, .queued:
             Task { [weak self] in
                 guard let self = self else { return }

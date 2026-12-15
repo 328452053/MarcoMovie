@@ -294,6 +294,10 @@ public final class CinemaPlayerViewController: UIViewController,
     private var pendingPortraitReturnCompletion: (() -> Void)?
     private var pendingPortraitReturnFallbackWorkItem: DispatchWorkItem?
     private var thermalPowerObservers: [NSObjectProtocol] = []
+    private var wasPlayingBeforeBackground: Bool = false
+    private var backgroundEnteredPositionMs: Int64 = 0
+    private var needsFreshReopenOnNextPlay: Bool = false
+    private var foregroundStallWatchdogWorkItem: DispatchWorkItem?
 
     // Demo preview simulation
     private var demoTimer: Timer?
@@ -305,10 +309,17 @@ public final class CinemaPlayerViewController: UIViewController,
     private var isHudVisible = true
     private var isScreenLocked = false
     private var isClearLogoAdjustPanelVisible = false
+    private var isSubtitleAdjustPanelVisible = false
+    private var isAnyInlineAdjustPanelVisible: Bool {
+        isClearLogoAdjustPanelVisible || isSubtitleAdjustPanelVisible
+    }
+    private var subtitleFontSize: Double = PlaybackPreferences.subtitleDefaultFontSize
+    private var subtitleBottomOffsetPt: Double = 0.0
+    private var lastAppliedSubtitleStyleKey: String = ""
     private var hudAutoHideWorkItem: DispatchWorkItem?
     private var activePresentedMenuCount: Int = 0
     private var isHudAutoHideSuspended: Bool {
-        presentedViewController != nil || activePresentedMenuCount > 0 || isClearLogoAdjustPanelVisible
+        presentedViewController != nil || activePresentedMenuCount > 0 || isAnyInlineAdjustPanelVisible
     }
     private var hasBoundStaticLazyMenus: Bool = false
 
@@ -458,6 +469,13 @@ public final class CinemaPlayerViewController: UIViewController,
     private let clearLogoOffsetXValueLabel = UILabel()
     private let clearLogoOffsetYSlider = UISlider()
     private let clearLogoOffsetYValueLabel = UILabel()
+
+    // Subtitle Pure-Text Live Fine-Tuning Floating Panel (font size + vertical position)
+    private let subtitleAdjustPanel = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
+    private let subtitleFontSizeSlider = UISlider()
+    private let subtitleFontSizeValueLabel = UILabel()
+    private let subtitlePositionSlider = UISlider()
+    private let subtitlePositionValueLabel = UILabel()
 
     // Duo Tabletop Inline Compact Cascading Route & Episode Selector Deck (strictly inside bottomDeckPaneRect)
     private let duoTabletopDeckAccessoryBar = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
@@ -1185,6 +1203,8 @@ public final class CinemaPlayerViewController: UIViewController,
         playerClearLogoScale = PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale)
         playerClearLogoOffsetX = PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX)
         playerClearLogoOffsetY = PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY)
+        subtitleFontSize = PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize)
+        subtitleBottomOffsetPt = PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt)
 
         danmuSettings = storage.danmuSettings()
         danmakuView.applySettings(danmuSettings)
@@ -2061,9 +2081,9 @@ public final class CinemaPlayerViewController: UIViewController,
             danmakuTopConstraint?.constant = targetDanmakuTop
         }
 
-        // 2. Subtitle pill placement: inside dedicated lower deck in Portrait Cinema;
+        // 2. Subtitle placement: inside dedicated lower deck in Portrait Cinema;
         //    in Tabletop / Book / Landscape anchored strictly via `DuoPostureLayoutMath.subtitleSafeBottomOffset`
-        //    so subtitles stay strictly inside `topCinemaPaneRect` above the horizontal fold crease.
+        //    plus the user's vertical offset preference.
         let targetSubHost: UIView = isPortraitHorizontalStage ? portraitSubtitleDanmakuDeck : view
         let safeBottomOffset = CGFloat(
             DuoPostureLayoutMath.subtitleSafeBottomOffset(
@@ -2071,6 +2091,10 @@ public final class CinemaPlayerViewController: UIViewController,
                 safeAreaBottom: Double(view.safeAreaInsets.bottom),
                 isHudVisible: isHudVisible
             )
+        )
+        let targetSubBottomConstant = effectiveSubtitleBottomConstant(
+            baseSafeOffset: safeBottomOffset,
+            isPortraitDeck: isPortraitHorizontalStage
         )
         if subtitleBackdropView.superview !== targetSubHost || subtitleConstraints.isEmpty {
             NSLayoutConstraint.deactivate(subtitleConstraints)
@@ -2082,7 +2106,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 portraitSubtitleDanmakuDeck.addSubview(subtitleBackdropView)
                 let subBottom = subtitleBackdropView.bottomAnchor.constraint(
                     equalTo: portraitSubtitleDanmakuDeck.bottomAnchor,
-                    constant: -10
+                    constant: targetSubBottomConstant
                 )
                 subtitleBottomConstraint = subBottom
                 let c = [
@@ -2099,7 +2123,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 view.insertSubview(subtitleBackdropView, belowSubview: hudContainerView)
                 let subBottom = subtitleBackdropView.bottomAnchor.constraint(
                     equalTo: view.safeAreaLayoutGuide.bottomAnchor,
-                    constant: -safeBottomOffset
+                    constant: targetSubBottomConstant
                 )
                 subtitleBottomConstraint = subBottom
                 let c = [
@@ -2113,13 +2137,34 @@ public final class CinemaPlayerViewController: UIViewController,
                 subtitleConstraints = c
                 NSLayoutConstraint.activate(c)
             }
-        } else if !isPortraitHorizontalStage {
-            subtitleBottomConstraint?.constant = -safeBottomOffset
+        } else {
+            subtitleBottomConstraint?.constant = targetSubBottomConstant
         }
         subtitleBackdropView.alpha = 1.0
         if isPortraitHorizontalStage {
             portraitSubtitleDanmakuDeck.alpha = 1.0
         }
+    }
+
+    private func effectiveSubtitleBottomConstant(
+        baseSafeOffset: CGFloat,
+        isPortraitDeck: Bool
+    ) -> CGFloat {
+        let userOffset = CGFloat(PlaybackPreferences.clampSubtitleBottomOffset(subtitleBottomOffsetPt))
+        if abs(userOffset) < 0.01 {
+            return isPortraitDeck ? -10.0 : -baseSafeOffset
+        }
+        if isPortraitDeck {
+            let maxLift = max(160.0, view.bounds.height * 0.65)
+            let clamped = min(max(10.0 + userOffset, -24.0), maxLift)
+            return -clamped
+        }
+        let usableHeight = max(
+            baseSafeOffset + 120.0,
+            view.bounds.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom - 56.0
+        )
+        let clamped = min(max(baseSafeOffset + userOffset, 4.0), usableHeight)
+        return -clamped
     }
 
     // MARK: - UI Hierarchy Construction
@@ -2191,31 +2236,35 @@ public final class CinemaPlayerViewController: UIViewController,
         // 3. Dedicated Non-Overlapping Portrait Subtitle & Danmaku Deck (strictly below 16:9 stage)
         portraitSubtitleDanmakuDeck.translatesAutoresizingMaskIntoConstraints = false
         portraitSubtitleDanmakuDeck.backgroundColor = .clear
+        portraitSubtitleDanmakuDeck.clipsToBounds = false
         portraitSubtitleDanmakuDeck.isUserInteractionEnabled = false
         portraitSubtitleDanmakuDeck.isHidden = true
         portraitSubtitleDanmakuDeck.accessibilityIdentifier = "marco.player.portrait_subtitle_danmaku_deck"
         view.addSubview(portraitSubtitleDanmakuDeck)
 
-        // 4. Cinema subtitle overlay pill
+        // 4. Cinema pure-text borderless subtitle overlay (transparent container, no backdrop box)
         subtitleBackdropView.translatesAutoresizingMaskIntoConstraints = false
-        subtitleBackdropView.backgroundColor = UIColor.black.withAlphaComponent(0.56)
-        subtitleBackdropView.applyContinuousCorners(10)
+        subtitleBackdropView.backgroundColor = .clear
+        subtitleBackdropView.layer.cornerRadius = 0
         subtitleBackdropView.isHidden = true
         subtitleBackdropView.isUserInteractionEnabled = false
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = UIFont.systemFont(ofSize: 18, weight: .semibold)
+        subtitleLabel.backgroundColor = .clear
+        subtitleLabel.font = UIFont.systemFont(
+            ofSize: CGFloat(PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize)),
+            weight: .semibold
+        )
         subtitleLabel.textColor = .white
         subtitleLabel.textAlignment = .center
-        subtitleLabel.numberOfLines = 3
-        subtitleLabel.shadowColor = UIColor.black.withAlphaComponent(0.85)
-        subtitleLabel.shadowOffset = CGSize(width: 0, height: 1)
+        subtitleLabel.numberOfLines = 4
+        subtitleLabel.shadowColor = nil
         subtitleBackdropView.addSubview(subtitleLabel)
         NSLayoutConstraint.activate([
-            subtitleLabel.topAnchor.constraint(equalTo: subtitleBackdropView.topAnchor, constant: 6),
-            subtitleLabel.bottomAnchor.constraint(equalTo: subtitleBackdropView.bottomAnchor, constant: -6),
-            subtitleLabel.leadingAnchor.constraint(equalTo: subtitleBackdropView.leadingAnchor, constant: 14),
-            subtitleLabel.trailingAnchor.constraint(equalTo: subtitleBackdropView.trailingAnchor, constant: -14),
+            subtitleLabel.topAnchor.constraint(equalTo: subtitleBackdropView.topAnchor, constant: 2),
+            subtitleLabel.bottomAnchor.constraint(equalTo: subtitleBackdropView.bottomAnchor, constant: -2),
+            subtitleLabel.leadingAnchor.constraint(equalTo: subtitleBackdropView.leadingAnchor, constant: 6),
+            subtitleLabel.trailingAnchor.constraint(equalTo: subtitleBackdropView.trailingAnchor, constant: -6),
         ])
 
         // 4.5. Touch-passthrough Transparent ClearLogo Title Overlay (strictly above stage & gestureOverlay, below HUD)
@@ -3609,6 +3658,7 @@ public final class CinemaPlayerViewController: UIViewController,
         ])
 
         buildClearLogoAdjustPanel()
+        buildSubtitleAdjustPanel()
     }
 
     private func configureInlineBannerButton(_ button: UIButton, title: String, primary: Bool) {
@@ -3672,6 +3722,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 || touchedView.isDescendant(of: mergedTopRightMoreButton)
                 || touchedView.isDescendant(of: bottomBarSurface)
                 || touchedView.isDescendant(of: clearLogoAdjustPanel)
+                || touchedView.isDescendant(of: subtitleAdjustPanel)
                 || touchedView.isDescendant(of: duoTabletopDeckAccessoryBar)
                 || touchedView.isDescendant(of: portraitToLandscapeButton)
                 || touchedView.isDescendant(of: skipBannerSurface)
@@ -3685,6 +3736,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+        if isSubtitleAdjustPanelVisible {
+            dismissSubtitleAdjustPanel(animated: true)
+            return
+        }
         if isScreenLocked {
             flashLockButton()
             return
@@ -3987,7 +4042,14 @@ public final class CinemaPlayerViewController: UIViewController,
         return line.episodes[currentEpisodeIndex]
     }
 
-    private func openCurrentEpisode(startPositionMs: Int64) {
+    private func openCurrentEpisode(
+        startPositionMs: Int64,
+        bypassPrewarmer: Bool = false,
+        ensureProxiesHealthy: Bool = false
+    ) {
+        foregroundStallWatchdogWorkItem?.cancel()
+        foregroundStallWatchdogWorkItem = nil
+        needsFreshReopenOnNextPlay = false
         resolveTask?.cancel()
         danmuTask?.cancel()
         externalSubtitleFetchTask?.cancel()
@@ -4079,6 +4141,10 @@ public final class CinemaPlayerViewController: UIViewController,
             guard let self = self else { return }
             var didRevokePreviousLeases = false
             do {
+                if ensureProxiesHealthy {
+                    await AppStateStore.shared.ensurePlaybackProxiesHealthyForReload(rotatePools: bypassPrewarmer)
+                    try Task.checkCancellation()
+                }
                 var resolvedURL: URL
                 var resolvedHeaders: [String: String]
                 var originalUrlStr: String
@@ -4092,14 +4158,19 @@ public final class CinemaPlayerViewController: UIViewController,
                     originalUrlStr = url.absoluteString
                     badge = self.context.isLive ? "LIVE" : ""
                 } else if let site = self.context.site, let ep = episode {
-                    let prewarmed = await PlaybackStreamPrewarmer.shared.takeOrAwaitPrewarmed(
-                        siteKey: site.key,
-                        lineId: line?.id ?? "",
-                        episodeUrl: ep.url,
-                        timeoutSeconds: 2.5,
-                        headerProxy: self.headerProxy,
-                        rangeProxy: self.rangeProxy
-                    )
+                    let prewarmed: ResolvedPlayback?
+                    if bypassPrewarmer {
+                        prewarmed = nil
+                    } else {
+                        prewarmed = await PlaybackStreamPrewarmer.shared.takeOrAwaitPrewarmed(
+                            siteKey: site.key,
+                            lineId: line?.id ?? "",
+                            episodeUrl: ep.url,
+                            timeoutSeconds: 2.5,
+                            headerProxy: self.headerProxy,
+                            rangeProxy: self.rangeProxy
+                        )
+                    }
                     try Task.checkCancellation()
                     let resolved: ResolvedPlayback
                     if let hit = prewarmed {
@@ -4780,6 +4851,132 @@ public final class CinemaPlayerViewController: UIViewController,
                 self?.handleExternalStateChanged()
             }
         )
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: UIApplication.didEnterBackgroundNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                self?.handleAppDidEnterBackground()
+            }
+        )
+        thermalPowerObservers.append(
+            center.addObserver(
+                forName: .marcoAppDidRecoverFromBackground,
+                object: nil,
+                queue: .main
+            ) { [weak self] note in
+                self?.handleAppDidRecoverFromBackground(note)
+            }
+        )
+    }
+
+    private func handleAppDidEnterBackground() {
+        foregroundStallWatchdogWorkItem?.cancel()
+        foregroundStallWatchdogWorkItem = nil
+        guard !isDismissing, !context.demoPreviewMode else { return }
+        if avEngine.state.isPipActive {
+            return
+        }
+        wasPlayingBeforeBackground = isPlaying || playbackSession.isPlaying
+        backgroundEnteredPositionMs = max(0, currentPositionMs)
+        persistWatchHistoryIfAllowed(force: true)
+    }
+
+    private func handleAppDidRecoverFromBackground(_ note: Notification) {
+        foregroundStallWatchdogWorkItem?.cancel()
+        foregroundStallWatchdogWorkItem = nil
+        guard !isDismissing,
+              !context.demoPreviewMode,
+              !avEngine.state.isPipActive,
+              isViewLoaded,
+              view.window != nil
+        else {
+            return
+        }
+
+        let info = note.userInfo ?? [:]
+        let bgDuration = (info["backgroundDuration"] as? TimeInterval) ?? 0
+        let headerRebound = (info["headerProxyRebound"] as? Bool) ?? false
+        let rangeRebound = (info["rangeProxyRebound"] as? Bool) ?? false
+        let smbRebound = (info["smbProxyRebound"] as? Bool) ?? false
+        let catpawRebound = (info["catpawRebound"] as? Bool) ?? false
+        let pythonRebound = (info["pythonRebound"] as? Bool) ?? false
+
+        let resumePosMs: Int64 = context.isLive ? 0 : max(currentPositionMs, backgroundEnteredPositionMs)
+        let resolvedUrl = currentResolvedURL
+        let isLocalPlainFile = (resolvedUrl?.isFileURL == true) && (activeOfflineHlsLease == nil)
+        let isLoopbackUrl = resolvedUrl.map { LoopbackTcpListener.isLoopbackHostString($0.host) } ?? false
+
+        let offlineHlsDead = (activeOfflineHlsLease != nil) && !(activeOfflineHlsLease?.verifyHealthy() ?? false)
+        let headerProxyDead = (activeHeaderProxySessionId != nil) && (headerRebound || !headerProxy.isListenerHealthy)
+        let rangeProxyDead = (activeRangeProxyResourceId != nil) && (rangeRebound || !rangeProxy.isListenerHealthy)
+        let otherLoopbackDead = isLoopbackUrl && (
+            ((resolvedUrl?.path.hasPrefix("/smb/") == true) && (smbRebound || !SmbMediaStreamProxy.shared.isListenerHealthy))
+                || catpawRebound
+                || pythonRebound
+        )
+
+        let streamConnectionLikelyStale = offlineHlsDead
+            || headerProxyDead
+            || rangeProxyDead
+            || otherLoopbackDead
+            || (!isLocalPlainFile && bgDuration >= 15.0)
+            || !errorOverlaySurface.isHidden
+
+        if streamConnectionLikelyStale {
+            if wasPlayingBeforeBackground || !errorOverlaySurface.isHidden {
+                recoverStreamAfterBackgroundStall(resumePositionMs: resumePosMs)
+            } else {
+                // User had explicitly paused before backgrounding: defer stream reopen until Play is tapped.
+                needsFreshReopenOnNextPlay = true
+                backgroundEnteredPositionMs = resumePosMs
+            }
+            return
+        }
+
+        // Short backgrounding with healthy loopback sockets: resume playback if it was active
+        // (MarcoMpvMetalView pauses on didEnterBackground), and arm a brief stall watchdog so any
+        // silent half-open TCP demuxer freeze recovers automatically within 3 seconds.
+        if wasPlayingBeforeBackground {
+            if !isPlaying {
+                playPlayback()
+            } else if activeEngineMode == .mpv {
+                mpvMetalView.requestRender()
+            }
+            let baselinePosMs = currentPositionMs
+            let watchdog = DispatchWorkItem { [weak self] in
+                guard let self = self,
+                      !self.isDismissing,
+                      self.isViewLoaded,
+                      self.view.window != nil,
+                      self.isPlaying,
+                      !self.context.demoPreviewMode,
+                      !self.avEngine.state.isPipActive
+                else { return }
+                let progressedMs = abs(self.currentPositionMs - baselinePosMs)
+                let stillStalled = (progressedMs < 250) && (self.isBuffering || !self.playbackSession.isStreamLoaded || !self.errorOverlaySurface.isHidden)
+                if stillStalled || (!self.context.isLive && progressedMs < 250) {
+                    self.recoverStreamAfterBackgroundStall(resumePositionMs: max(self.currentPositionMs, baselinePosMs))
+                }
+            }
+            foregroundStallWatchdogWorkItem = watchdog
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: watchdog)
+        }
+    }
+
+    private func recoverStreamAfterBackgroundStall(resumePositionMs: Int64) {
+        foregroundStallWatchdogWorkItem?.cancel()
+        foregroundStallWatchdogWorkItem = nil
+        needsFreshReopenOnNextPlay = false
+        if activeEngineMode == .mpv {
+            mpvMetalView.resetEngineForRecovery()
+        }
+        openCurrentEpisode(
+            startPositionMs: context.isLive ? 0 : max(0, resumePositionMs),
+            bypassPrewarmer: true,
+            ensureProxiesHealthy: true
+        )
     }
 
     private func handleExternalStateChanged() {
@@ -4824,6 +5021,16 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             updatePlayerClearLogoPresentation(animated: true)
             scheduleLegacyMenuUpdateIfNeeded([.more])
+        }
+        let nextSubFontSize = PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize)
+        let nextSubOffset = PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt)
+        if abs(subtitleFontSize - nextSubFontSize) > 0.1 || abs(subtitleBottomOffsetPt - nextSubOffset) > 0.1 {
+            subtitleFontSize = nextSubFontSize
+            subtitleBottomOffsetPt = nextSubOffset
+            if isSubtitleAdjustPanelVisible {
+                syncSubtitleAdjustPanelControls()
+            }
+            refreshRenderedSubtitleAppearance()
         }
         aiSubtitleDisplayStyle = storage.aiConfig().subtitleDisplayStyle
         refreshFavoriteButtonAppearance()
@@ -5491,6 +5698,11 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func playPlayback() {
+        if needsFreshReopenOnNextPlay && !context.demoPreviewMode {
+            let resumeMs = context.isLive ? 0 : max(currentPositionMs, backgroundEnteredPositionMs)
+            recoverStreamAfterBackgroundStall(resumePositionMs: resumeMs)
+            return
+        }
         isPlaying = true
         syncPlayPauseButtons(playing: true)
         if context.demoPreviewMode {
@@ -5505,6 +5717,8 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func pausePlayback() {
+        foregroundStallWatchdogWorkItem?.cancel()
+        foregroundStallWatchdogWorkItem = nil
         isPlaying = false
         syncPlayPauseButtons(playing: false)
         if context.demoPreviewMode {
@@ -5880,7 +6094,14 @@ public final class CinemaPlayerViewController: UIViewController,
             }
             return
         }
-        switchToEpisode(index: currentEpisodeIndex + 1, startPositionMs: 0)
+        let nextIdx = currentEpisodeIndex + 1
+        if autoTriggered,
+           let line = currentLine(),
+           line.episodes.indices.contains(nextIdx)
+        {
+            showToast("即将自动播放下一集：\(line.episodes[nextIdx].name)")
+        }
+        switchToEpisode(index: nextIdx, startPositionMs: 0)
     }
 
     private func switchToEpisode(index: Int, startPositionMs: Int64) {
@@ -5893,6 +6114,10 @@ public final class CinemaPlayerViewController: UIViewController,
     private func switchToLine(index: Int) {
         guard lines.indices.contains(index), index != currentLineIndex else { return }
         let carryPos = currentPositionMs
+        let recoveringFromError = !errorOverlaySurface.isHidden || isBuffering
+        if recoveringFromError && activeEngineMode == .mpv {
+            mpvMetalView.resetEngineForRecovery()
+        }
         currentLineIndex = index
         let epCount = lines[index].episodes.count
         if epCount > 0 {
@@ -5901,7 +6126,11 @@ public final class CinemaPlayerViewController: UIViewController,
             currentEpisodeIndex = 0
         }
         showToast("已切换线路：\(lines[index].name)")
-        openCurrentEpisode(startPositionMs: carryPos)
+        openCurrentEpisode(
+            startPositionMs: carryPos,
+            bypassPrewarmer: recoveringFromError,
+            ensureProxiesHealthy: true
+        )
     }
 
     // MARK: - Watch History & Danmaku
@@ -6558,6 +6787,15 @@ public final class CinemaPlayerViewController: UIViewController,
             )
         }
 
+        subActions.append(
+            UIAction(
+                title: "字幕大小与位置…",
+                image: MarcoSymbols.image("textformat.size", pointSize: 14)
+            ) { [weak self] _ in
+                self?.presentSubtitleAdjustPanel()
+            }
+        )
+
         return UIMenu(title: "字幕轨", options: .displayInline, children: subActions)
     }
 
@@ -7096,6 +7334,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func presentClearLogoAdjustPanel() {
         guard !context.isLive else { return }
+        dismissSubtitleAdjustPanel(animated: false)
         if playerClearLogoVisibilityMode == .hidden {
             playerClearLogoVisibilityMode = .alwaysVisible
             storage.updatePreferences { $0.playerClearLogoVisibilityMode = .alwaysVisible }
@@ -7227,6 +7466,273 @@ public final class CinemaPlayerViewController: UIViewController,
     @objc private func handleClearLogoAdjustDoneTapped() {
         MarcoHaptics.selection()
         dismissClearLogoAdjustPanel(animated: true)
+    }
+
+    // MARK: - Inline Borderless Subtitle Size & Position Panel
+
+    private func buildSubtitleAdjustPanel() {
+        subtitleAdjustPanel.translatesAutoresizingMaskIntoConstraints = false
+        subtitleAdjustPanel.accessibilityIdentifier = "marco.player.subtitle_adjust_panel"
+        subtitleAdjustPanel.overrideUserInterfaceStyle = .dark
+        subtitleAdjustPanel.isHidden = true
+        subtitleAdjustPanel.alpha = 0.0
+        view.addSubview(subtitleAdjustPanel)
+
+        let headerLabel = UILabel()
+        headerLabel.text = "字幕大小与位置"
+        headerLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
+        headerLabel.textColor = .white
+
+        let resetBtn = UIButton(type: .system)
+        resetBtn.setTitle("恢复默认", for: .normal)
+        resetBtn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        resetBtn.setTitleColor(UIColor.white.withAlphaComponent(0.86), for: .normal)
+        resetBtn.addTarget(self, action: #selector(handleSubtitleAdjustResetTapped), for: .touchUpInside)
+
+        let doneBtn = UIButton(type: .system)
+        doneBtn.setTitle("完成", for: .normal)
+        doneBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        doneBtn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        doneBtn.addTarget(self, action: #selector(handleSubtitleAdjustDoneTapped), for: .touchUpInside)
+
+        let headerStack = UIStackView(arrangedSubviews: [headerLabel, UIView(), resetBtn, doneBtn])
+        headerStack.axis = .horizontal
+        headerStack.alignment = .center
+        headerStack.spacing = 12
+
+        func makeSubtitleTuningRow(
+            title: String,
+            valueLabel: UILabel,
+            slider: UISlider,
+            minVal: Float,
+            maxVal: Float,
+            accessibilityId: String,
+            stepMinusSelector: Selector,
+            stepPlusSelector: Selector
+        ) -> UIStackView {
+            let nameLabel = UILabel()
+            nameLabel.text = title
+            nameLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+            nameLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+
+            valueLabel.font = MarcoTypography.monospacedDigits(size: 12, weight: .semibold)
+            valueLabel.textColor = UIColor.white.withAlphaComponent(0.75)
+            valueLabel.textAlignment = .right
+
+            let top = UIStackView(arrangedSubviews: [nameLabel, UIView(), valueLabel])
+            top.axis = .horizontal
+            top.alignment = .center
+
+            slider.minimumValue = minVal
+            slider.maximumValue = maxVal
+            slider.minimumTrackTintColor = MarcoColors.accentTint
+            slider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.24)
+            slider.accessibilityIdentifier = accessibilityId
+            slider.addTarget(self, action: #selector(handleSubtitleAdjustSliderChanged), for: .valueChanged)
+            slider.addTarget(self, action: #selector(handleSubtitleAdjustSliderFinished), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+            let minusBtn = UIButton(type: .system)
+            minusBtn.setImage(MarcoSymbols.image("minus.circle.fill", pointSize: 18), for: .normal)
+            minusBtn.tintColor = UIColor.white.withAlphaComponent(0.85)
+            minusBtn.addTarget(self, action: stepMinusSelector, for: .touchUpInside)
+
+            let plusBtn = UIButton(type: .system)
+            plusBtn.setImage(MarcoSymbols.image("plus.circle.fill", pointSize: 18), for: .normal)
+            plusBtn.tintColor = UIColor.white.withAlphaComponent(0.85)
+            plusBtn.addTarget(self, action: stepPlusSelector, for: .touchUpInside)
+
+            let controlRow = UIStackView(arrangedSubviews: [minusBtn, slider, plusBtn])
+            controlRow.axis = .horizontal
+            controlRow.alignment = .center
+            controlRow.spacing = 8
+
+            let row = UIStackView(arrangedSubviews: [top, controlRow])
+            row.axis = .vertical
+            row.spacing = 4
+            return row
+        }
+
+        let sizeRow = makeSubtitleTuningRow(
+            title: "字体大小",
+            valueLabel: subtitleFontSizeValueLabel,
+            slider: subtitleFontSizeSlider,
+            minVal: Float(PlaybackPreferences.subtitleMinFontSize),
+            maxVal: Float(PlaybackPreferences.subtitleMaxFontSize),
+            accessibilityId: "marco.player.subtitle_font_size_slider",
+            stepMinusSelector: #selector(handleSubtitleSizeStepMinus),
+            stepPlusSelector: #selector(handleSubtitleSizeStepPlus)
+        )
+        let positionRow = makeSubtitleTuningRow(
+            title: "垂直位置",
+            valueLabel: subtitlePositionValueLabel,
+            slider: subtitlePositionSlider,
+            minVal: Float(PlaybackPreferences.subtitleMinBottomOffsetPt),
+            maxVal: Float(PlaybackPreferences.subtitleMaxBottomOffsetPt),
+            accessibilityId: "marco.player.subtitle_position_slider",
+            stepMinusSelector: #selector(handleSubtitlePositionStepMinus),
+            stepPlusSelector: #selector(handleSubtitlePositionStepPlus)
+        )
+
+        let panelStack = UIStackView(arrangedSubviews: [headerStack, sizeRow, positionRow])
+        panelStack.translatesAutoresizingMaskIntoConstraints = false
+        panelStack.axis = .vertical
+        panelStack.spacing = 10
+        subtitleAdjustPanel.contentView.addSubview(panelStack)
+
+        let preferredWidth = subtitleAdjustPanel.widthAnchor.constraint(equalToConstant: 332)
+        preferredWidth.priority = .defaultHigh
+
+        // Anchored near the top safe area so bottom/lower-center subtitles remain 100% unobstructed during live tuning.
+        NSLayoutConstraint.activate([
+            panelStack.topAnchor.constraint(equalTo: subtitleAdjustPanel.contentView.topAnchor, constant: 14),
+            panelStack.bottomAnchor.constraint(equalTo: subtitleAdjustPanel.contentView.bottomAnchor, constant: -14),
+            panelStack.leadingAnchor.constraint(equalTo: subtitleAdjustPanel.contentView.leadingAnchor, constant: 16),
+            panelStack.trailingAnchor.constraint(equalTo: subtitleAdjustPanel.contentView.trailingAnchor, constant: -16),
+
+            preferredWidth,
+            subtitleAdjustPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            subtitleAdjustPanel.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            subtitleAdjustPanel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            subtitleAdjustPanel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 14),
+        ])
+        syncSubtitleAdjustPanelControls()
+    }
+
+    private func syncSubtitleAdjustPanelControls() {
+        let clampedSize = PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize)
+        let clampedOffset = PlaybackPreferences.clampSubtitleBottomOffset(subtitleBottomOffsetPt)
+        subtitleFontSizeSlider.value = Float(clampedSize)
+        subtitlePositionSlider.value = Float(clampedOffset)
+        let sizeInt = Int(clampedSize.rounded())
+        let offsetInt = Int(clampedOffset.rounded())
+        subtitleFontSizeValueLabel.text = "\(sizeInt) pt"
+        if offsetInt == 0 {
+            subtitlePositionValueLabel.text = "默认位置"
+        } else if offsetInt > 0 {
+            subtitlePositionValueLabel.text = "上移 +\(offsetInt) pt"
+        } else {
+            subtitlePositionValueLabel.text = "下移 \(offsetInt) pt"
+        }
+    }
+
+    private func presentSubtitleAdjustPanel() {
+        dismissClearLogoAdjustPanel(animated: false)
+        isSubtitleAdjustPanelVisible = true
+        cancelHudAutoHide()
+        syncSubtitleAdjustPanelControls()
+        subtitleAdjustPanel.isHidden = false
+        view.bringSubviewToFront(subtitleAdjustPanel)
+        refreshRenderedSubtitleAppearance()
+        UIView.animate(withDuration: 0.22, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.applyHudVisibilityStateForCurrentPosture()
+            self.subtitleAdjustPanel.alpha = 1.0
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    private func dismissSubtitleAdjustPanel(animated: Bool) {
+        guard isSubtitleAdjustPanelVisible || !subtitleAdjustPanel.isHidden else { return }
+        isSubtitleAdjustPanelVisible = false
+        persistSubtitleAppearancePreferences()
+        refreshRenderedSubtitleAppearance()
+        let finish = {
+            self.subtitleAdjustPanel.alpha = 0.0
+            self.subtitleAdjustPanel.isHidden = true
+            self.applyHudVisibilityStateForCurrentPosture()
+            if self.isHudVisible {
+                self.scheduleHudAutoHide()
+            }
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: {
+                    self.subtitleAdjustPanel.alpha = 0.0
+                    self.applyHudVisibilityStateForCurrentPosture()
+                },
+                completion: { _ in finish() }
+            )
+        } else {
+            finish()
+        }
+    }
+
+    private func persistSubtitleAppearancePreferences() {
+        let clampedSize = PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize.rounded())
+        let clampedOffset = PlaybackPreferences.clampSubtitleBottomOffset(subtitleBottomOffsetPt.rounded())
+        subtitleFontSize = clampedSize
+        subtitleBottomOffsetPt = clampedOffset
+        storage.updatePreferences { prefs in
+            prefs.subtitleFontSize = clampedSize
+            prefs.subtitleBottomOffsetPt = clampedOffset
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: nil)
+    }
+
+    private func resetSubtitleAppearance(showToastNotice: Bool) {
+        MarcoHaptics.selection()
+        subtitleFontSize = PlaybackPreferences.subtitleDefaultFontSize
+        subtitleBottomOffsetPt = 0.0
+        syncSubtitleAdjustPanelControls()
+        refreshRenderedSubtitleAppearance()
+        persistSubtitleAppearancePreferences()
+        if showToastNotice {
+            showToast("字幕大小与位置已恢复默认")
+        }
+    }
+
+    @objc private func handleSubtitleAdjustSliderChanged() {
+        subtitleFontSize = PlaybackPreferences.clampSubtitleFontSize(Double(subtitleFontSizeSlider.value).rounded())
+        subtitleBottomOffsetPt = PlaybackPreferences.clampSubtitleBottomOffset(Double(subtitlePositionSlider.value).rounded())
+        syncSubtitleAdjustPanelControls()
+        refreshRenderedSubtitleAppearance()
+    }
+
+    @objc private func handleSubtitleAdjustSliderFinished() {
+        persistSubtitleAppearancePreferences()
+    }
+
+    @objc private func handleSubtitleSizeStepMinus() {
+        MarcoHaptics.light()
+        subtitleFontSize = PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize - 1.0)
+        syncSubtitleAdjustPanelControls()
+        refreshRenderedSubtitleAppearance()
+        persistSubtitleAppearancePreferences()
+    }
+
+    @objc private func handleSubtitleSizeStepPlus() {
+        MarcoHaptics.light()
+        subtitleFontSize = PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize + 1.0)
+        syncSubtitleAdjustPanelControls()
+        refreshRenderedSubtitleAppearance()
+        persistSubtitleAppearancePreferences()
+    }
+
+    @objc private func handleSubtitlePositionStepMinus() {
+        MarcoHaptics.light()
+        subtitleBottomOffsetPt = PlaybackPreferences.clampSubtitleBottomOffset(subtitleBottomOffsetPt - 6.0)
+        syncSubtitleAdjustPanelControls()
+        refreshRenderedSubtitleAppearance()
+        persistSubtitleAppearancePreferences()
+    }
+
+    @objc private func handleSubtitlePositionStepPlus() {
+        MarcoHaptics.light()
+        subtitleBottomOffsetPt = PlaybackPreferences.clampSubtitleBottomOffset(subtitleBottomOffsetPt + 6.0)
+        syncSubtitleAdjustPanelControls()
+        refreshRenderedSubtitleAppearance()
+        persistSubtitleAppearancePreferences()
+    }
+
+    @objc private func handleSubtitleAdjustResetTapped() {
+        resetSubtitleAppearance(showToastNotice: false)
+    }
+
+    @objc private func handleSubtitleAdjustDoneTapped() {
+        MarcoHaptics.selection()
+        dismissSubtitleAdjustPanel(animated: true)
     }
 
     private func applyPlayerClearLogoVisibilityMode(_ mode: PlayerClearLogoVisibilityMode) {
@@ -7548,28 +8054,94 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func makeStyledSubtitleAttributedText(_ text: String) -> NSAttributedString {
+        let fontSize = CGFloat(PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize))
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.92)
+        shadow.shadowBlurRadius = 3.5
+        shadow.shadowOffset = CGSize(width: 0, height: 1.5)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = max(2.0, fontSize * 0.14)
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: UIColor.white,
+            .strokeColor: UIColor.black.withAlphaComponent(0.92),
+            .strokeWidth: -3.2,
+            .shadow: shadow,
+            .paragraphStyle: paragraph,
+        ]
+        return NSAttributedString(string: text, attributes: attributes)
+    }
+
+    private func applySubtitleBottomOffsetLayout() {
+        guard isViewLoaded else { return }
+        let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
+        let isPortraitDeck = shouldUsePortraitHorizontalDeck(
+            snapshot: snapshot,
+            effectiveSize: view.bounds.size
+        )
+        let safeOffset = CGFloat(
+            DuoPostureLayoutMath.subtitleSafeBottomOffset(
+                for: snapshot.metrics,
+                safeAreaBottom: Double(view.safeAreaInsets.bottom),
+                isHudVisible: isHudVisible && !isAnyInlineAdjustPanelVisible
+            )
+        )
+        let targetBottom = effectiveSubtitleBottomConstant(
+            baseSafeOffset: safeOffset,
+            isPortraitDeck: isPortraitDeck
+        )
+        if let subBottom = subtitleBottomConstraint, abs(subBottom.constant - targetBottom) > 0.5 {
+            subBottom.constant = targetBottom
+            if !subtitleBackdropView.isHidden {
+                view.layoutIfNeeded()
+                if !clearLogoOverlayImageView.isHidden && clearLogoOverlayImageView.alpha > 0.01 {
+                    scheduleDeferredClearLogoLayoutForSubtitleChange()
+                }
+            }
+        }
+    }
+
+    private func refreshRenderedSubtitleAppearance() {
+        applySubtitleBottomOffsetLayout()
+        lastAppliedSubtitleStyleKey = ""
+        applyRenderedSubtitleText(lastRenderedSubtitleText)
+        if !subtitleBackdropView.isHidden {
+            subtitleBackdropView.setNeedsLayout()
+            subtitleBackdropView.layoutIfNeeded()
+            if !clearLogoOverlayImageView.isHidden && clearLogoOverlayImageView.alpha > 0.01 {
+                scheduleDeferredClearLogoLayoutForSubtitleChange()
+            }
+        }
+    }
+
     private func applyRenderedSubtitleText(_ text: String?) {
         let normalized = (text?.isEmpty == true) ? nil : text
-        if normalized == lastRenderedSubtitleText {
-            if normalized == nil && subtitleBackdropView.isHidden {
+        let effectiveDisplayText = normalized ?? (isSubtitleAdjustPanelVisible ? "纯净无框字幕预览 · 拖动滑块调整大小与位置" : nil)
+        let styleKey = "\(Int(PlaybackPreferences.clampSubtitleFontSize(subtitleFontSize).rounded()))|\(effectiveDisplayText ?? "")"
+        if normalized == lastRenderedSubtitleText && styleKey == lastAppliedSubtitleStyleKey {
+            if effectiveDisplayText == nil && subtitleBackdropView.isHidden {
                 return
             }
-            if normalized != nil && !subtitleBackdropView.isHidden {
+            if effectiveDisplayText != nil && !subtitleBackdropView.isHidden {
                 return
             }
         }
         lastRenderedSubtitleText = normalized
-        if let text = normalized {
-            if subtitleLabel.text != text {
-                subtitleLabel.text = text
-            }
+        lastAppliedSubtitleStyleKey = styleKey
+        if let displayText = effectiveDisplayText {
+            subtitleLabel.attributedText = makeStyledSubtitleAttributedText(displayText)
             ensureSubtitleOverlayVisible()
         } else {
             let wasVisible = !subtitleBackdropView.isHidden
             if !subtitleBackdropView.isHidden {
                 subtitleBackdropView.isHidden = true
             }
-            if subtitleLabel.text != nil {
+            if subtitleLabel.attributedText != nil || subtitleLabel.text != nil {
+                subtitleLabel.attributedText = nil
                 subtitleLabel.text = nil
             }
             if wasVisible && !clearLogoOverlayImageView.isHidden && clearLogoOverlayImageView.alpha > 0.01 {
@@ -9806,8 +10378,16 @@ public final class CinemaPlayerViewController: UIViewController,
         loadPosterArtworkForNowPlaying()
 
         let lineName = currentLine()?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? "默认线路"
+        let recoveringFromError = !errorOverlaySurface.isHidden || isBuffering
+        if recoveringFromError && activeEngineMode == .mpv {
+            mpvMetalView.resetEngineForRecovery()
+        }
         showToast("已切换：\(selection.site.name) · \(lineName)")
-        openCurrentEpisode(startPositionMs: carryPos)
+        openCurrentEpisode(
+            startPositionMs: carryPos,
+            bypassPrewarmer: recoveringFromError,
+            ensureProxiesHealthy: true
+        )
     }
 
     @objc private func handleDanmakuToggleTapped() {
@@ -10014,7 +10594,14 @@ public final class CinemaPlayerViewController: UIViewController,
         pendingNetdiskAuthPriorCredential = ""
         errorAuthActionButton.isHidden = true
         errorOverlaySurface.isHidden = true
-        openCurrentEpisode(startPositionMs: currentPositionMs)
+        if activeEngineMode == .mpv {
+            mpvMetalView.resetEngineForRecovery()
+        }
+        openCurrentEpisode(
+            startPositionMs: currentPositionMs,
+            bypassPrewarmer: true,
+            ensureProxiesHealthy: true
+        )
     }
 
     @objc private func handleErrorSwitchLineTapped() {
@@ -10155,14 +10742,18 @@ public final class CinemaPlayerViewController: UIViewController,
             mergedTopRightMoreButton.alpha = 0.0
             clearLogoAdjustPanel.isHidden = true
             clearLogoAdjustPanel.alpha = 0.0
+            subtitleAdjustPanel.isHidden = true
+            subtitleAdjustPanel.alpha = 0.0
             alwaysClockSurface.isHidden = true
             alwaysClockSurface.alpha = 0.0
             isClearLogoAdjustPanelVisible = false
+            isSubtitleAdjustPanelVisible = false
             return false
         }
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
         let isTabletop = snapshot.isDuoTabletop
         let visible = isHudVisible
+        let effectiveHudVisible = visible && !isAnyInlineAdjustPanelVisible
 
         var needsVisibleOverlayLayout = false
         let isPortraitHorizontalStage = shouldUsePortraitHorizontalDeck(
@@ -10170,19 +10761,35 @@ public final class CinemaPlayerViewController: UIViewController,
             effectiveSize: view.bounds.size
         )
         if !isPortraitHorizontalStage {
-            let targetDanmakuTop: CGFloat = isTabletop ? 12 : (visible ? 88 : 12)
+            let targetDanmakuTop: CGFloat = isTabletop ? 12 : (effectiveHudVisible ? 88 : 12)
             if let danmakuTop = danmakuTopConstraint, abs(danmakuTop.constant - targetDanmakuTop) > 0.5 {
                 danmakuTop.constant = targetDanmakuTop
                 if !danmakuView.isHidden {
                     needsVisibleOverlayLayout = true
                 }
             }
-            let safeOffset = DuoPostureLayoutMath.subtitleSafeBottomOffset(
-                for: snapshot.metrics,
-                safeAreaBottom: Double(view.safeAreaInsets.bottom),
-                isHudVisible: visible
+            let safeOffset = CGFloat(
+                DuoPostureLayoutMath.subtitleSafeBottomOffset(
+                    for: snapshot.metrics,
+                    safeAreaBottom: Double(view.safeAreaInsets.bottom),
+                    isHudVisible: effectiveHudVisible
+                )
             )
-            let targetSubBottom = -CGFloat(safeOffset)
+            let targetSubBottom = effectiveSubtitleBottomConstant(
+                baseSafeOffset: safeOffset,
+                isPortraitDeck: false
+            )
+            if let subBottom = subtitleBottomConstraint, abs(subBottom.constant - targetSubBottom) > 0.5 {
+                subBottom.constant = targetSubBottom
+                if !subtitleBackdropView.isHidden {
+                    needsVisibleOverlayLayout = true
+                }
+            }
+        } else {
+            let targetSubBottom = effectiveSubtitleBottomConstant(
+                baseSafeOffset: 10.0,
+                isPortraitDeck: true
+            )
             if let subBottom = subtitleBottomConstraint, abs(subBottom.constant - targetSubBottom) > 0.5 {
                 subBottom.constant = targetSubBottom
                 if !subtitleBackdropView.isHidden {
@@ -10191,18 +10798,17 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         }
 
-        let effectiveHudVisible = visible && !isClearLogoAdjustPanelVisible
         let hudTargetAlpha: CGFloat
         if isTabletop {
             // Tabletop Cinema Mode: top screen stays 100% pure unobstructed video stage (`topHudContainer` hidden),
             // while the dedicated lower touch console (`duoTabletopDeckAccessoryBar` + transport + `bottomBarSurface`)
             // remains touch-accessible strictly below the horizontal fold crease!
-            hudTargetAlpha = isClearLogoAdjustPanelVisible ? 0.0 : 1.0
+            hudTargetAlpha = isAnyInlineAdjustPanelVisible ? 0.0 : 1.0
             if hudTargetAlpha > 0.01 {
                 hudContainerView.isHidden = false
             }
             hudContainerView.alpha = hudTargetAlpha
-            hudContainerView.isUserInteractionEnabled = !isClearLogoAdjustPanelVisible
+            hudContainerView.isUserInteractionEnabled = !isAnyInlineAdjustPanelVisible
             topHudContainer.isHidden = true
             topHudContainer.alpha = 0.0
             topHudContainer.isUserInteractionEnabled = false
@@ -10257,7 +10863,7 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitToLandscapeButton.alpha = (presentationMode == .portraitCinema) ? 1.0 : 0.0
         }
 
-        let lockTargetAlpha: CGFloat = (!isClearLogoAdjustPanelVisible && (visible || isScreenLocked))
+        let lockTargetAlpha: CGFloat = (!isAnyInlineAdjustPanelVisible && (visible || isScreenLocked))
             ? (isScreenLocked ? 0.65 : 1.0)
             : 0.0
         if lockTargetAlpha > 0.01 {
@@ -10274,7 +10880,7 @@ public final class CinemaPlayerViewController: UIViewController,
         aiFloatingButton.alpha = showAiFloating ? 1.0 : 0.0
         aiFloatingButton.isUserInteractionEnabled = showAiFloating
 
-        let showTvTimeClock = alwaysShowClock && !isClearLogoAdjustPanelVisible && (isTabletop || !visible)
+        let showTvTimeClock = alwaysShowClock && !isAnyInlineAdjustPanelVisible && (isTabletop || !visible)
         if showTvTimeClock {
             alwaysClockSurface.isHidden = false
         }
@@ -10838,7 +11444,7 @@ public final class CinemaPlayerViewController: UIViewController,
         clockUpdateTimer = nil
         alwaysShowClock = storage.preferences().playerAlwaysShowClock
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
-        let showNow = alwaysShowClock && !isClearLogoAdjustPanelVisible && (snapshot.isDuoTabletop || !isHudVisible)
+        let showNow = alwaysShowClock && !isAnyInlineAdjustPanelVisible && (snapshot.isDuoTabletop || !isHudVisible)
         alwaysClockSurface.isHidden = !showNow
         alwaysClockSurface.alpha = showNow ? 1.0 : 0.0
         guard alwaysShowClock else { return }
@@ -11336,6 +11942,8 @@ public final class CinemaPlayerViewController: UIViewController,
         cancelHudAutoHide()
         toastHideWorkItem?.cancel()
         toastHideWorkItem = nil
+        foregroundStallWatchdogWorkItem?.cancel()
+        foregroundStallWatchdogWorkItem = nil
         pendingPortraitReturnFallbackWorkItem?.cancel()
         pendingPortraitReturnFallbackWorkItem = nil
         pendingPortraitReturnCompletion = nil

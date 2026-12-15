@@ -878,7 +878,35 @@ public final class MarcoMpvMetalView: UIView {
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.setMetalRenderingPaused(false)
+                guard let self = self else { return }
+                self.setMetalRenderingPaused(false)
+                if self.isPlaying {
+                    self.configureAudioSessionForMpv()
+                }
+            }
+        )
+        lifecycleObservers.append(
+            center.addObserver(
+                forName: AVAudioSession.interruptionNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notif in
+                guard let self = self,
+                      let rawType = notif.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                      let type = AVAudioSession.InterruptionType(rawValue: rawType)
+                else { return }
+                if type == .ended {
+                    let rawOpts = notif.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    let options = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
+                    if self.isPlaying {
+                        self.configureAudioSessionForMpv()
+                        #if canImport(MarcoNativeBridges)
+                        if options.contains(.shouldResume) {
+                            self.bridge?.setPropertyString("pause", value: "no")
+                        }
+                        #endif
+                    }
+                }
             }
         )
         lifecycleObservers.append(
@@ -912,7 +940,9 @@ public final class MarcoMpvMetalView: UIView {
 
     private func setMetalRenderingPaused(_ paused: Bool) {
         var cachedBuffer: CVPixelBuffer?
+        var stateChanged = false
         stateLock.lock()
+        stateChanged = (isMetalPaused != paused)
         isMetalPaused = paused
         if paused {
             lockedPendingMetalPixelBuffer = nil
@@ -922,8 +952,27 @@ public final class MarcoMpvMetalView: UIView {
         stateLock.unlock()
 
         if paused {
-            flushTextureCache()
+            // Pause OpenGL ES first (synchronously draining _renderQueue + glFinish) so libmpv
+            // never submits background GL commands, then drain Metal queue synchronously so no
+            // Metal command buffer commits after entering background.
+            #if canImport(MarcoNativeBridges)
+            if stateChanged {
+                bridge?.setRenderingPaused(true)
+            }
+            #endif
+            if stateChanged {
+                metalRenderQueue.sync {
+                    if let cache = self.textureCache {
+                        CVMetalTextureCacheFlush(cache, 0)
+                    }
+                }
+            } else {
+                flushTextureCache()
+            }
         } else {
+            #if canImport(MarcoNativeBridges)
+            bridge?.setRenderingPaused(false)
+            #endif
             if let buffer = cachedBuffer {
                 enqueueRender(pixelBuffer: buffer)
             }
@@ -1616,6 +1665,7 @@ public final class MarcoMpvMetalView: UIView {
     private var pendingExternalSubtitles: [ExternalSubtitleTrack] = []
     private var mountedExternalSubtitlePaths: Set<String> = []
     private var hasLoadedCurrentFile = false
+    private var hasEmittedCompletionForCurrentLoad = false
 
     private static func normalizedExternalSubtitlePath(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1649,6 +1699,7 @@ public final class MarcoMpvMetalView: UIView {
         dvRpuEnrichmentTask?.cancel()
         dvRpuEnrichmentTask = nil
         hasEmittedFatalErrorForCurrentLoad = false
+        hasEmittedCompletionForCurrentLoad = false
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         lastPositionDispatchTime = 0
@@ -1998,6 +2049,7 @@ public final class MarcoMpvMetalView: UIView {
     public func seek(toMs positionMs: Int64) {
         let clampedMs = max(0, positionMs)
         currentPositionMs = clampedMs
+        hasEmittedCompletionForCurrentLoad = false
         #if canImport(MarcoNativeBridges)
         let sec = String(format: "%.3f", Double(clampedMs) / 1000.0)
         bridge?.command(["seek", sec, "absolute", "exact"])
@@ -2223,6 +2275,7 @@ public final class MarcoMpvMetalView: UIView {
         currentStreamUrl = nil
         currentStreamProbeHeaders = [:]
         didAttemptDvRpuEnrichmentForCurrentLoad = false
+        hasEmittedCompletionForCurrentLoad = false
         hasLoadedCurrentFile = false
         hasRenderedFirstFrame = false
         pendingExternalSubtitles.removeAll()
@@ -2246,6 +2299,25 @@ public final class MarcoMpvMetalView: UIView {
         latestPixelBuffer = nil
         stateLock.unlock()
         resetDecodedTrackSpecState(clearProbeHints: true)
+    }
+
+    /// Cleanly tears down and discards the underlying `MMMpvNativeBridge` (libmpv + EAGLContext
+    /// + AudioUnit) while keeping the Metal view and lifecycle observers intact, so the next
+    /// `open(...)` initializes a completely fresh decoder, demuxer, and audio output pipeline.
+    public func resetEngineForRecovery() {
+        stop()
+        #if canImport(MarcoNativeBridges)
+        let currentBridge = bridge
+        bridge = nil
+        currentBridge?.setOnFrameReady(nil)
+        currentBridge?.setOnEvent(nil)
+        currentBridge?.destroy()
+        #endif
+        didOverrideMpvColorForDv5 = false
+        lastAppliedExplicitMpvTargetPrim = ""
+        lastAppliedExplicitMpvTargetTrc = ""
+        lastAppliedHdrCompositeDecision = nil
+        flushTextureCache()
     }
 
     public func destroy() {
@@ -2799,16 +2871,7 @@ public final class MarcoMpvMetalView: UIView {
             let reason = (payload["reason"] as? NSNumber)?.intValue ?? -1
             let errorCode = (payload["error"] as? NSNumber)?.intValue ?? 0
             if reason == 0 {
-                isPlaying = false
-                isBuffering = false
-                delegate?.mpvMetalView(self, onBufferingChanged: false)
-                delegate?.mpvMetalView(
-                    self,
-                    onPlaybackStateChanged: false,
-                    isBuffering: false,
-                    rate: currentRate
-                )
-                delegate?.mpvMetalViewDidComplete(self)
+                emitCompletionOnce()
             } else if reason == 4 || (reason != 2 && reason != 3 && reason != 5 && errorCode < 0) {
                 let rawErr = ((payload["errorString"] as? String) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2835,6 +2898,21 @@ public final class MarcoMpvMetalView: UIView {
         default:
             break
         }
+    }
+
+    private func emitCompletionOnce() {
+        guard !hasEmittedCompletionForCurrentLoad else { return }
+        hasEmittedCompletionForCurrentLoad = true
+        isPlaying = false
+        isBuffering = false
+        delegate?.mpvMetalView(self, onBufferingChanged: false)
+        delegate?.mpvMetalView(
+            self,
+            onPlaybackStateChanged: false,
+            isBuffering: false,
+            rate: currentRate
+        )
+        delegate?.mpvMetalViewDidComplete(self)
     }
 
     private func emitFatalErrorOnce(_ message: String) {
@@ -2889,6 +2967,19 @@ public final class MarcoMpvMetalView: UIView {
             if let sec = (value as? NSNumber)?.doubleValue, sec.isFinite && sec >= 0 {
                 lastDemuxerCacheDurationSec = sec
                 currentBufferedMs = currentPositionMs + Int64((sec * 1000.0).rounded())
+            }
+
+        case "eof-reached":
+            if let reached = (value as? NSNumber)?.boolValue {
+                if reached {
+                    // With `keep-open=yes`, libmpv pauses on the final frame and sets `eof-reached=yes`
+                    // instead of emitting `MPV_EVENT_END_FILE(EOF)`; emit completion once so auto-next runs.
+                    if hasLoadedCurrentFile && !isLiveStream {
+                        emitCompletionOnce()
+                    }
+                } else {
+                    hasEmittedCompletionForCurrentLoad = false
+                }
             }
 
         case "pause":

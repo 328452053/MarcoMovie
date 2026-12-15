@@ -4058,7 +4058,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func savePublicMdblistApiKey(_ rawKey: String) {
-        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = StylizedTitleLogoService.normalizeMdblistApiKey(rawKey)
         if trimmed.isEmpty {
             try? deleteCachedKeychain(forAccount: Self.mdblistApiKeyAccount)
         } else {
@@ -4077,7 +4077,7 @@ public final class IOSStorageManager: @unchecked Sendable {
     }
 
     public func savePrivateMdblistApiKey(_ rawKey: String) {
-        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = StylizedTitleLogoService.normalizeMdblistApiKey(rawKey)
         if trimmed.isEmpty {
             try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
         } else {
