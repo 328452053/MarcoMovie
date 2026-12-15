@@ -39,9 +39,9 @@ import org.json.JSONObject;
  * <p>Architectural boundary:
  *
  * <ul>
- *   <li>Supplies ONLY public metadata charts from stable Douban &amp; Bilibili trending endpoints
+ *   <li>Supplies public metadata charts from Douban &amp; Bilibili trending endpoints
  *       across <b>电影 / 电视剧 / 动漫 / 综艺</b> unrestricted by country or region — requires ZERO
- *       TMDB or IMDb API keys.
+ *       TMDB or IMDb API keys. Studio shelves use only the bundled editorial catalog and optional verified TMDB additions.
  *   <li>Drives BOTH the top Immersive Hero billboard (decoupled from the active CMS source's
  *       default listing) and all dynamic below-hero curated topic sections so recommendations
  *       automatically stay fresh with recent trending releases.
@@ -73,6 +73,9 @@ final class MobileCuratedDiscovery {
     private static final long CACHE_TTL_MS = 2L * 60L * 60L * 1000L;
     private static final String DISK_CACHE_V2 = "curated_discovery_v2.json";
     private static final String DISK_CACHE_V1 = "curated_discovery_v1.json";
+    private static final String STUDIO_POSTERS_CACHE = "studio_posters_v1.json";
+    private static final Map<String, String> RESOLVED_POSTERS_BY_ID = new ConcurrentHashMap<>();
+    private static volatile long lastStudioPostersSavedMs = 0L;
     private static final String MOBILE_UA =
             "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15"
                     + " (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1";
@@ -263,6 +266,7 @@ final class MobileCuratedDiscovery {
         if (diskHydrated || a == null || a.privateMode) return;
         diskHydrated = true;
         synchronized (DISK_LOCK) {
+            hydrateStudioPostersFromDisk(a);
             try {
                 File f = new File(a.getCacheDir(), DISK_CACHE_V2);
                 if (!f.isFile() || f.length() <= 2) {
@@ -278,7 +282,8 @@ final class MobileCuratedDiscovery {
                 JSONObject mods = root.optJSONObject("modules");
                 if (mods == null) return;
                 for (ModuleSpec spec : ALL_MODULES) {
-                    if (CACHE.containsKey(spec.id)) continue;
+                    // v1/v2 flatten away producer provenance. Never restore studio rows from them.
+                    if (studioCompanies(spec.id) != null || CACHE.containsKey(spec.id)) continue;
                     JSONArray arr = mods.optJSONArray(spec.id);
                     if (arr == null || arr.length() == 0) continue;
                     List<Cms.Video> items = new ArrayList<>();
@@ -301,7 +306,13 @@ final class MobileCuratedDiscovery {
                         if (!v.id.isEmpty() && cat != null && !cat.isEmpty()) {
                             CATEGORY_BY_ID.put(v.id, cat);
                         }
-                        if (!v.id.isEmpty() && !v.title.isEmpty()) items.add(v);
+                        if (!v.id.isEmpty() && !v.title.isEmpty()) {
+                            try {
+                                ImmersivePoster.seedKnownDoubanScore(v.title, v.year, v.remarks);
+                            } catch (Throwable ignored) {
+                            }
+                            items.add(v);
+                        }
                     }
                     if (!items.isEmpty()) {
                         // Mark fetchedAtMs = 0 so fetchAllAsync silently refreshes in background.
@@ -316,11 +327,14 @@ final class MobileCuratedDiscovery {
     private static void saveToDisk(MainActivity a) {
         if (a == null || a.privateMode || CACHE.isEmpty()) return;
         synchronized (DISK_LOCK) {
+            hydrateStudioPostersFromDisk(a);
             try {
                 JSONObject root = new JSONObject();
                 root.put("savedAt", System.currentTimeMillis());
                 JSONObject mods = new JSONObject();
                 for (ModuleSpec spec : ALL_MODULES) {
+                    // TMDB caches the original details separately; revalidate them on every load.
+                    if (studioCompanies(spec.id) != null) continue;
                     CacheEntry entry = CACHE.get(spec.id);
                     if (entry == null || entry.items == null || entry.items.isEmpty()) continue;
                     JSONArray arr = new JSONArray();
@@ -636,7 +650,220 @@ final class MobileCuratedDiscovery {
         }
     }
 
-    static List<Cms.Video> fetchModuleSync(ModuleSpec spec, boolean forceRefresh) {
+    static boolean isStudioModule(String id) {
+        return studioCompanies(id) != null;
+    }
+
+    static String peekResolvedPoster(String videoId) {
+        if (videoId == null || videoId.isEmpty()) return "";
+        String url = RESOLVED_POSTERS_BY_ID.get(videoId);
+        return url == null ? "" : url;
+    }
+
+    static void onPosterResolved(MainActivity a, String videoId, String posterUrl) {
+        if (videoId == null || videoId.isEmpty() || posterUrl == null || !Cms.isHttp(posterUrl)) {
+            return;
+        }
+        String prev = RESOLVED_POSTERS_BY_ID.put(videoId, posterUrl);
+        for (ModuleSpec spec : ALL_MODULES) {
+            for (Cms.Video v : spec.seedItems) {
+                if (v != null && videoId.equals(v.id)) {
+                    v.poster = posterUrl;
+                }
+            }
+            CacheEntry hit = CACHE.get(spec.id);
+            if (hit != null && hit.items != null) {
+                for (Cms.Video v : hit.items) {
+                    if (v != null && videoId.equals(v.id)) {
+                        v.poster = posterUrl;
+                    }
+                }
+            }
+        }
+        if (a != null && !a.privateMode && !posterUrl.equals(prev)) {
+            long now = System.currentTimeMillis();
+            if (now - lastStudioPostersSavedMs >= 1200L) {
+                lastStudioPostersSavedMs = now;
+                FETCH_POOL.execute(() -> saveStudioPostersToDisk(a));
+            }
+        }
+    }
+
+    private static void hydrateStudioPostersFromDisk(MainActivity a) {
+        if (a == null || a.privateMode) return;
+        try {
+            File f = new File(a.getCacheDir(), STUDIO_POSTERS_CACHE);
+            if (!f.isFile() || f.length() <= 2 || f.length() > 512 * 1024) return;
+            String raw;
+            try (FileInputStream in = new FileInputStream(f)) {
+                raw = Cms.read(in, 512 * 1024);
+            }
+            JSONObject obj = new JSONObject(raw);
+            java.util.Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                String u = normalizePosterUrl(obj.optString(k, ""));
+                if (k != null && !k.isEmpty() && Cms.isHttp(u)) {
+                    RESOLVED_POSTERS_BY_ID.put(k, u);
+                }
+            }
+            for (ModuleSpec spec : ALL_MODULES) {
+                for (Cms.Video v : spec.seedItems) {
+                    if (v != null && (v.poster == null || v.poster.isEmpty())) {
+                        String saved = RESOLVED_POSTERS_BY_ID.get(v.id);
+                        if (saved != null && Cms.isHttp(saved)) v.poster = saved;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void saveStudioPostersToDisk(MainActivity a) {
+        if (a == null || a.privateMode || RESOLVED_POSTERS_BY_ID.isEmpty()) return;
+        synchronized (DISK_LOCK) {
+            try {
+                JSONObject obj = new JSONObject();
+                int count = 0;
+                for (Map.Entry<String, String> e : RESOLVED_POSTERS_BY_ID.entrySet()) {
+                    if (e.getKey() != null && Cms.isHttp(e.getValue())) {
+                        obj.put(e.getKey(), e.getValue());
+                        if (++count >= 400) break;
+                    }
+                }
+                File target = new File(a.getCacheDir(), STUDIO_POSTERS_CACHE);
+                File tmp = new File(a.getCacheDir(), STUDIO_POSTERS_CACHE + ".tmp");
+                try (FileOutputStream out = new FileOutputStream(tmp)) {
+                    out.write(obj.toString().getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+                if (target.exists()) target.delete();
+                if (!tmp.renameTo(target)) tmp.delete();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void fetchModuleByIdAsync(
+            final MainActivity a, final String moduleId, final Runnable onUpdated) {
+        if (a == null || moduleId == null || moduleId.trim().isEmpty()) return;
+        final ModuleSpec spec = moduleById(moduleId);
+        if (spec == null) return;
+        final int ticket = a.generation;
+        FETCH_POOL.execute(
+                () -> {
+                    if (a.isFinishing()) return;
+                    List<Cms.Video> items = fetchModuleSync(a, ticket, spec, false);
+                    if (items != null && !items.isEmpty() && onUpdated != null) {
+                        a.ui.post(
+                                () -> {
+                                    if (!a.isFinishing()) {
+                                        onUpdated.run();
+                                    }
+                                });
+                    }
+                });
+    }
+
+    // Company IDs are a conservative subset of iOS CuratedDiscoveryService's
+    // tmdbCompanyFilterForFranchiseModule. Never infer studio from a title, distributor or tag.
+    static String studioCompanies(String id) {
+        if (ID_MARVEL.equals(id)) return "420";
+        if (ID_DISNEY.equals(id))
+            return "3"; // Pixar; Disney Animation remains in the editorial catalog.
+        if (ID_DC.equals(id)) return "9993|128064|429";
+        return null;
+    }
+
+    static boolean verifiedStudioFilm(String id, int expectedId, JSONObject detail) {
+        String companies = studioCompanies(id);
+        if (companies == null
+                || expectedId <= 0
+                || detail == null
+                || !Integer.toString(expectedId).equals(detail.optString("id"))
+                || detail.optBoolean("adult", false)
+                || !"movie".equals(detail.optString("media_type", "movie"))
+                || detail.isNull("title")
+                || detail.optString("title").trim().isEmpty()) return false;
+        JSONArray producers = detail.optJSONArray("production_companies");
+        if (producers == null) return false;
+        List<String> allowed = Arrays.asList(companies.split("[|]"));
+        for (int i = 0; i < producers.length(); i++) {
+            JSONObject company = producers.optJSONObject(i);
+            if (company != null && allowed.contains(company.optString("id"))) return true;
+        }
+        return false;
+    }
+
+    private static List<Cms.Video> studioShelf(
+            MainActivity a, int ticket, ModuleSpec spec, CacheEntry hit) {
+        List<Cms.Video> previous = hit != null ? hit.items : spec.seedItems;
+        if (!TmdbService.isAllowedForArtwork(a)) return previous;
+        List<Cms.Video> found = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        try {
+            // with_companies is only a shortlist, not the final gate (a mirror could ignore it).
+            JSONObject list =
+                    TmdbService.studioJson(
+                            a,
+                            "/discover/movie?language=zh-CN&include_adult=false&sort_by=popularity.desc&with_companies="
+                                    + studioCompanies(spec.id).replace("|", "%7C"));
+            JSONArray results = list == null ? null : list.optJSONArray("results");
+            if (results == null) return previous;
+            long until = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(6000);
+            for (int i = 0; i < Math.min(results.length(), 16); i++) {
+                if (Thread.currentThread().isInterrupted()
+                        || a.isFinishing()
+                        || System.nanoTime() >= until) break;
+                JSONObject candidate = results.optJSONObject(i);
+                if (candidate == null
+                        || candidate.optBoolean("adult", false)
+                        || !"movie".equals(candidate.optString("media_type", "movie"))) continue;
+                int filmId = candidate.optInt("id", 0);
+                if (filmId <= 0) continue;
+                JSONObject detail =
+                        TmdbService.studioJson(a, "/movie/" + filmId + "?language=zh-CN");
+                if (!verifiedStudioFilm(spec.id, filmId, detail)) continue;
+                String date = detail.optString("release_date", "");
+                if (!date.matches("[0-9]{4}-[0-9]{2}-[0-9]{2}")) continue;
+                String title = detail.optString("title").trim();
+                if (!seen.add(title + "|" + date.substring(0, 4))) continue;
+                Cms.Video v =
+                        seed(
+                                "curated:" + spec.id + ":tmdb:movie:" + filmId,
+                                title,
+                                date.substring(0, 4),
+                                "",
+                                spec.badgeText,
+                                "",
+                                CAT_MOVIE);
+                v.poster = TmdbService.imageUrl(a, detail.optString("poster_path", ""), "w500");
+                v.description = detail.optString("overview", "");
+                found.add(v);
+            }
+        } catch (Exception ignored) {
+            return previous;
+        }
+        if (found.isEmpty()
+                || a.privateMode
+                || Thread.currentThread().isInterrupted()) return previous;
+        // Only the bundled, hand-picked studio catalog is trusted offline. Never pad from charts.
+        for (Cms.Video seed : spec.seedItems) {
+            if (seen.add(seed.title + "|" + seed.year)) {
+                if ((seed.poster == null || seed.poster.isEmpty()) && seed.id != null) {
+                    String cachedPoster = RESOLVED_POSTERS_BY_ID.get(seed.id);
+                    if (cachedPoster != null && Cms.isHttp(cachedPoster)) seed.poster = cachedPoster;
+                }
+                found.add(seed);
+            }
+        }
+        List<Cms.Video> safe = Collections.unmodifiableList(found);
+        CACHE.put(spec.id, new CacheEntry(System.currentTimeMillis(), safe));
+        return safe;
+    }
+
+    static List<Cms.Video> fetchModuleSync(
+            MainActivity a, int ticket, ModuleSpec spec, boolean forceRefresh) {
         if (spec == null) return Collections.emptyList();
         CacheEntry hit = CACHE.get(spec.id);
         if (!forceRefresh
@@ -645,6 +872,7 @@ final class MobileCuratedDiscovery {
                 && (System.currentTimeMillis() - hit.fetchedAtMs) < CACHE_TTL_MS) {
             return hit.items;
         }
+        if (studioCompanies(spec.id) != null) return studioShelf(a, ticket, spec, hit);
         if (spec.endpoints.isEmpty()) {
             return spec.seedItems;
         }
@@ -719,7 +947,7 @@ final class MobileCuratedDiscovery {
                         }
                     }
                     runModuleBatch(a, ticket, priorityHero, onModuleUpdated);
-                    if (a.isFinishing() || ticket != a.generation) return;
+                    if (a.isFinishing()) return;
                     runModuleBatch(a, ticket, secondaryTopics, onModuleUpdated);
                 });
     }
@@ -734,10 +962,10 @@ final class MobileCuratedDiscovery {
             futs.add(
                     FETCH_POOL.submit(
                             () -> {
-                                if (a.isFinishing() || ticket != a.generation) return;
+                                if (a.isFinishing()) return;
                                 CacheEntry before = CACHE.get(spec.id);
                                 long beforeTs = before == null ? -1L : before.fetchedAtMs;
-                                List<Cms.Video> items = fetchModuleSync(spec, false);
+                                List<Cms.Video> items = fetchModuleSync(a, ticket, spec, false);
                                 CacheEntry after = CACHE.get(spec.id);
                                 boolean refreshed =
                                         after != null
@@ -784,6 +1012,7 @@ final class MobileCuratedDiscovery {
      * new_search_subjects} JSON payloads into {@link Cms.Video} metadata items.
      */
     static List<Cms.Video> parseDoubanDiscoveryJson(String jsonText, String moduleId) {
+        if (studioCompanies(moduleId) != null) return Collections.emptyList();
         if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
         try {
             JSONObject root = new JSONObject(jsonText);
@@ -924,6 +1153,10 @@ final class MobileCuratedDiscovery {
                 v.genre = parsedGenre;
                 v.actor = actorSb.toString();
                 v.description = cardSub;
+                try {
+                    ImmersivePoster.seedKnownDoubanScore(v.title, v.year, v.remarks);
+                } catch (Throwable ignored) {
+                }
                 out.add(v);
                 if (out.size() >= 16) break;
             }
@@ -935,6 +1168,7 @@ final class MobileCuratedDiscovery {
 
     /** Pure-JVM parser for Bilibili PGC public ranking API (番剧 / 国创近期热榜). */
     static List<Cms.Video> parseBilibiliPgcRankJson(String jsonText, String moduleId) {
+        if (studioCompanies(moduleId) != null) return Collections.emptyList();
         if (jsonText == null || jsonText.trim().isEmpty()) return Collections.emptyList();
         try {
             JSONObject root = new JSONObject(jsonText);
@@ -1078,19 +1312,6 @@ final class MobileCuratedDiscovery {
                         + collection
                         + "/items?start=0&count=16",
                 referer,
-                SRC_DOUBAN,
-                categoryTag);
-    }
-
-    private static Endpoint doubanSearchRecent(
-            String encodedTag, String range, String categoryTag) {
-        return new Endpoint(
-                "https://movie.douban.com/j/new_search_subjects?sort=R&range="
-                        + range
-                        + "&tags="
-                        + encodedTag
-                        + "&start=0&limit=16",
-                "https://movie.douban.com/",
                 SRC_DOUBAN,
                 categoryTag);
     }
@@ -1518,202 +1739,137 @@ final class MobileCuratedDiscovery {
                                                 CAT_MOVIE))),
                         new ModuleSpec(
                                 ID_DISNEY,
-                                "迪士尼 · 奇幻动画",
-                                "近期热门奇幻动画与合家欢精选",
+                                "迪士尼 · 皮克斯",
+                                "迪士尼动画与皮克斯出品精选",
                                 "Disney",
                                 MobileIcons.IC_SPARKLE,
                                 0xFF1D6BFF,
                                 CAT_ANIME,
+                                Collections.<Endpoint>emptyList(),
                                 Arrays.asList(
-                                        doubanSearchRecent(
-                                                "%E8%BF%AA%E5%A3%AB%E5%B0%BC", "6,10", CAT_MOVIE),
-                                        douban(
-                                                "tv_animation",
-                                                "https://m.douban.com/tv/animation",
-                                                CAT_ANIME),
-                                        bilibiliRank(1)),
-                                Arrays.asList(
-                                        seed(
-                                                "curated:ds:1",
-                                                "头脑特工队2",
-                                                "2024",
-                                                "美国",
-                                                "豆瓣 8.4",
-                                                "艾米·波勒",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:ds:2",
-                                                "疯狂动物城",
-                                                "2016",
-                                                "美国",
-                                                "豆瓣 9.2",
-                                                "金妮弗·古德温",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:ds:3",
-                                                "寻梦环游记",
-                                                "2017",
-                                                "美国",
-                                                "豆瓣 9.1",
-                                                "安东尼·冈萨雷斯",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:ds:4",
-                                                "心灵奇旅",
-                                                "2020",
-                                                "美国",
-                                                "豆瓣 8.7",
-                                                "杰米·福克斯",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:ds:5",
-                                                "机器人总动员",
-                                                "2008",
-                                                "美国",
-                                                "豆瓣 9.3",
-                                                "本·贝尔特",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:ds:6",
-                                                "冰雪奇缘",
-                                                "2013",
-                                                "美国",
-                                                "豆瓣 8.5",
-                                                "克里斯汀·贝尔",
-                                                CAT_MOVIE))),
+                                        seed("curated:ds:1", "头脑特工队2", "2024", "美国", "豆瓣 8.4", "艾米·波勒", CAT_MOVIE),
+                                        seed("curated:ds:2", "疯狂动物城", "2016", "美国", "豆瓣 9.2", "金妮弗·古德温", CAT_MOVIE),
+                                        seed("curated:ds:3", "寻梦环游记", "2017", "美国", "豆瓣 9.1", "安东尼·冈萨雷斯", CAT_MOVIE),
+                                        seed("curated:ds:4", "心灵奇旅", "2020", "美国", "豆瓣 8.7", "杰米·福克斯", CAT_MOVIE),
+                                        seed("curated:ds:5", "机器人总动员", "2008", "美国", "豆瓣 9.3", "本·贝尔特", CAT_MOVIE),
+                                        seed("curated:ds:6", "冰雪奇缘", "2013", "美国", "豆瓣 8.5", "克里斯汀·贝尔", CAT_MOVIE),
+                                        seed("curated:ds:7", "飞屋环游记", "2009", "美国", "豆瓣 9.1", "爱德华·阿斯纳", CAT_MOVIE),
+                                        seed("curated:ds:8", "头脑特工队", "2015", "美国", "豆瓣 8.8", "艾米·波勒", CAT_MOVIE),
+                                        seed("curated:ds:9", "海底总动员", "2003", "美国", "豆瓣 8.4", "艾伯特·布鲁克斯", CAT_MOVIE),
+                                        seed("curated:ds:10", "玩具总动员", "1995", "美国", "豆瓣 8.5", "汤姆·汉克斯", CAT_MOVIE),
+                                        seed("curated:ds:11", "玩具总动员3", "2010", "美国", "豆瓣 8.9", "汤姆·汉克斯", CAT_MOVIE),
+                                        seed("curated:ds:12", "玩具总动员4", "2019", "美国", "豆瓣 8.6", "汤姆·汉克斯", CAT_MOVIE),
+                                        seed("curated:ds:13", "怪兽电力公司", "2001", "美国", "豆瓣 8.8", "约翰·古德曼", CAT_MOVIE),
+                                        seed("curated:ds:14", "怪兽大学", "2013", "美国", "豆瓣 8.3", "比利·克里斯托", CAT_MOVIE),
+                                        seed("curated:ds:15", "美食总动员", "2007", "美国", "豆瓣 8.5", "帕顿·奥斯瓦尔特", CAT_MOVIE),
+                                        seed("curated:ds:16", "超人总动员", "2004", "美国", "豆瓣 8.2", "格雷格·T·尼尔森", CAT_MOVIE),
+                                        seed("curated:ds:17", "超人总动员2", "2018", "美国", "豆瓣 7.9", "霍利·亨特", CAT_MOVIE),
+                                        seed("curated:ds:18", "超能陆战队", "2014", "美国", "豆瓣 8.7", "斯科特·安第斯", CAT_MOVIE),
+                                        seed("curated:ds:19", "无敌破坏王", "2012", "美国", "豆瓣 8.7", "约翰·C·赖利", CAT_MOVIE),
+                                        seed("curated:ds:20", "无敌破坏王2：大闹互联网", "2018", "美国", "豆瓣 8.0", "萨拉·西尔弗曼", CAT_MOVIE),
+                                        seed("curated:ds:21", "狮子王", "1994", "美国", "豆瓣 9.1", "马修·布罗德里克", CAT_MOVIE),
+                                        seed("curated:ds:22", "花木兰", "1998", "美国", "豆瓣 7.9", "温明娜", CAT_MOVIE),
+                                        seed("curated:ds:23", "美女与野兽", "1991", "美国", "豆瓣 8.5", "佩吉·奥哈拉", CAT_MOVIE),
+                                        seed("curated:ds:24", "长发公主", "2010", "美国", "豆瓣 8.2", "曼迪·摩尔", CAT_MOVIE),
+                                        seed("curated:ds:25", "海洋奇缘", "2016", "美国", "豆瓣 7.7", "奥丽伊·卡瓦洛", CAT_MOVIE),
+                                        seed("curated:ds:26", "海洋奇缘2", "2024", "美国", "豆瓣 6.6", "奥丽伊·卡瓦洛", CAT_MOVIE),
+                                        seed("curated:ds:27", "冰雪奇缘2", "2019", "美国", "豆瓣 7.1", "伊迪娜·门泽尔", CAT_MOVIE),
+                                        seed("curated:ds:28", "魔法满屋", "2021", "美国", "豆瓣 6.6", "斯蒂芬妮·比翠丝", CAT_MOVIE),
+                                        seed("curated:ds:29", "青春变形记", "2022", "美国", "豆瓣 8.2", "姜晋安", CAT_MOVIE),
+                                        seed("curated:ds:30", "夏日友晴天", "2021", "美国", "豆瓣 7.3", "雅各布·特伦布莱", CAT_MOVIE),
+                                        seed("curated:ds:31", "疯狂元素城", "2023", "美国", "豆瓣 7.2", "莉娅·刘易斯", CAT_MOVIE),
+                                        seed("curated:ds:32", "勇敢传说", "2012", "美国", "豆瓣 7.5", "凯莉·麦克唐纳", CAT_MOVIE),
+                                        seed("curated:ds:33", "赛车总动员", "2006", "美国", "豆瓣 8.0", "欧文·威尔逊", CAT_MOVIE),
+                                        seed("curated:ds:34", "星际宝贝", "2002", "美国", "豆瓣 8.1", "黛维·切斯", CAT_MOVIE),
+                                        seed("curated:ds:35", "阿拉丁", "1992", "美国", "豆瓣 8.2", "斯科特·维内尔", CAT_MOVIE),
+                                        seed("curated:ds:36", "1/2的魔法", "2020", "美国", "豆瓣 7.7", "汤姆·赫兰德", CAT_MOVIE))),
                         new ModuleSpec(
                                 ID_MARVEL,
-                                "漫威 · 热门科幻",
-                                "漫威新作与近期高能科幻动作榜",
+                                "漫威宇宙",
+                                "漫威出品精选",
                                 "MARVEL",
                                 MobileIcons.IC_STAR,
                                 0xFFE62429,
                                 CAT_MOVIE,
+                                Collections.<Endpoint>emptyList(),
                                 Arrays.asList(
-                                        doubanSearchRecent("%E6%BC%AB%E5%A8%81", "5,10", CAT_MOVIE),
-                                        douban(
-                                                "movie_showing",
-                                                "https://m.douban.com/movie/",
-                                                CAT_MOVIE),
-                                        douban(
-                                                "movie_hot_gaia",
-                                                "https://m.douban.com/movie/",
-                                                CAT_MOVIE)),
-                                Arrays.asList(
-                                        seed(
-                                                "curated:mv:1",
-                                                "死侍与金刚狼",
-                                                "2024",
-                                                "美国",
-                                                "豆瓣 7.0",
-                                                "瑞安·雷诺兹",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:mv:2",
-                                                "银河护卫队3",
-                                                "2023",
-                                                "美国",
-                                                "豆瓣 8.4",
-                                                "克里斯·帕拉特",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:mv:3",
-                                                "洛基 第一季",
-                                                "2021",
-                                                "美国",
-                                                "豆瓣 8.5",
-                                                "汤姆·希德勒斯顿",
-                                                CAT_DRAMA),
-                                        seed(
-                                                "curated:mv:4",
-                                                "复仇者联盟4：终局之战",
-                                                "2019",
-                                                "美国",
-                                                "豆瓣 8.5",
-                                                "小罗伯特·唐尼",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:mv:5",
-                                                "钢铁侠",
-                                                "2008",
-                                                "美国",
-                                                "豆瓣 8.4",
-                                                "小罗伯特·唐尼",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:mv:6",
-                                                "蜘蛛侠：英雄无归",
-                                                "2021",
-                                                "美国",
-                                                "豆瓣 6.6",
-                                                "汤姆·赫兰德",
-                                                CAT_MOVIE))),
+                                        seed("curated:mv:1", "死侍与金刚狼", "2024", "美国", "豆瓣 7.0", "瑞安·雷诺兹", CAT_MOVIE),
+                                        seed("curated:mv:2", "银河护卫队3", "2023", "美国", "豆瓣 8.4", "克里斯·帕拉特", CAT_MOVIE),
+                                        seed("curated:mv:3", "洛基 第一季", "2021", "美国", "豆瓣 8.5", "汤姆·希德勒斯顿", CAT_DRAMA),
+                                        seed("curated:mv:4", "复仇者联盟4：终局之战", "2019", "美国", "豆瓣 8.5", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:5", "钢铁侠", "2008", "美国", "豆瓣 8.4", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:6", "蜘蛛侠：英雄无归", "2021", "美国", "豆瓣 6.6", "汤姆·赫兰德", CAT_MOVIE),
+                                        seed("curated:mv:7", "复仇者联盟3：无限战争", "2018", "美国", "豆瓣 8.1", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:8", "复仇者联盟", "2012", "美国", "豆瓣 8.2", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:9", "复仇者联盟2：奥创纪元", "2015", "美国", "豆瓣 7.5", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:10", "美国队长2", "2014", "美国", "豆瓣 8.0", "克里斯·埃文斯", CAT_MOVIE),
+                                        seed("curated:mv:11", "美国队长3", "2016", "美国", "豆瓣 7.9", "克里斯·埃文斯", CAT_MOVIE),
+                                        seed("curated:mv:12", "美国队长", "2011", "美国", "豆瓣 7.1", "克里斯·埃文斯", CAT_MOVIE),
+                                        seed("curated:mv:13", "钢铁侠2", "2010", "美国", "豆瓣 7.7", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:14", "钢铁侠3", "2013", "美国", "豆瓣 7.9", "小罗伯特·唐尼", CAT_MOVIE),
+                                        seed("curated:mv:15", "雷神3：诸神黄昏", "2017", "美国", "豆瓣 7.4", "克里斯·海姆斯沃斯", CAT_MOVIE),
+                                        seed("curated:mv:16", "雷神", "2011", "美国", "豆瓣 7.1", "克里斯·海姆斯沃斯", CAT_MOVIE),
+                                        seed("curated:mv:17", "奇异博士", "2016", "美国", "豆瓣 7.6", "本尼迪克特·康伯巴奇", CAT_MOVIE),
+                                        seed("curated:mv:18", "奇异博士2：疯狂多元宇宙", "2022", "美国", "豆瓣 6.3", "本尼迪克特·康伯巴奇", CAT_MOVIE),
+                                        seed("curated:mv:19", "银河护卫队", "2014", "美国", "豆瓣 8.1", "克里斯·帕拉特", CAT_MOVIE),
+                                        seed("curated:mv:20", "银河护卫队2", "2017", "美国", "豆瓣 8.0", "克里斯·帕拉特", CAT_MOVIE),
+                                        seed("curated:mv:21", "蜘蛛侠：英雄归来", "2017", "美国", "豆瓣 7.3", "汤姆·赫兰德", CAT_MOVIE),
+                                        seed("curated:mv:22", "蜘蛛侠：英雄远征", "2019", "美国", "豆瓣 7.7", "汤姆·赫兰德", CAT_MOVIE),
+                                        seed("curated:mv:23", "蚁人", "2015", "美国", "豆瓣 7.7", "保罗·路德", CAT_MOVIE),
+                                        seed("curated:mv:24", "蚁人2：黄蜂女现身", "2018", "美国", "豆瓣 7.3", "保罗·路德", CAT_MOVIE),
+                                        seed("curated:mv:25", "黑豹", "2018", "美国", "豆瓣 6.5", "查德维克·博斯曼", CAT_MOVIE),
+                                        seed("curated:mv:26", "惊奇队长", "2019", "美国", "豆瓣 6.9", "布丽·拉尔森", CAT_MOVIE),
+                                        seed("curated:mv:27", "黑寡妇", "2021", "美国", "豆瓣 6.3", "斯嘉丽·约翰逊", CAT_MOVIE),
+                                        seed("curated:mv:28", "尚气与十环传奇", "2021", "美国", "豆瓣 6.2", "刘思慕", CAT_MOVIE),
+                                        seed("curated:mv:29", "旺达幻视", "2021", "美国", "豆瓣 9.0", "伊丽莎白·奥尔森", CAT_DRAMA),
+                                        seed("curated:mv:30", "洛基 第二季", "2023", "美国", "豆瓣 8.6", "汤姆·希德勒斯顿", CAT_DRAMA),
+                                        seed("curated:mv:31", "月光骑士", "2022", "美国", "豆瓣 7.7", "奥斯卡·伊萨克", CAT_DRAMA),
+                                        seed("curated:mv:32", "鹰眼", "2021", "美国", "豆瓣 7.3", "杰瑞米·雷纳", CAT_DRAMA),
+                                        seed("curated:mv:33", "死侍", "2016", "美国", "豆瓣 7.9", "瑞安·雷诺兹", CAT_MOVIE),
+                                        seed("curated:mv:34", "死侍2：我爱我家", "2018", "美国", "豆瓣 7.3", "瑞安·雷诺兹", CAT_MOVIE),
+                                        seed("curated:mv:35", "金刚狼3：殊死一战", "2017", "美国", "豆瓣 8.3", "休·杰克曼", CAT_MOVIE),
+                                        seed("curated:mv:36", "X战警：逆转未来", "2014", "美国", "豆瓣 8.2", "休·杰克曼", CAT_MOVIE))),
                         new ModuleSpec(
                                 ID_DC,
-                                "DC · 暗黑悬疑",
-                                "DC 宇宙与近期热门悬疑剧影",
+                                "DC 宇宙",
+                                "DC 出品精选",
                                 "DC",
                                 MobileIcons.IC_PLAY,
                                 0xFF0476F2,
                                 CAT_MOVIE,
+                                Collections.<Endpoint>emptyList(),
                                 Arrays.asList(
-                                        doubanSearchRecent("DC", "5,10", CAT_MOVIE),
-                                        douban(
-                                                "tv_global_best_weekly",
-                                                "https://m.douban.com/tv/",
-                                                CAT_DRAMA),
-                                        douban(
-                                                "movie_weekly_best",
-                                                "https://m.douban.com/movie/",
-                                                CAT_MOVIE)),
-                                Arrays.asList(
-                                        seed(
-                                                "curated:dc:1",
-                                                "企鹅人",
-                                                "2024",
-                                                "美国",
-                                                "豆瓣 8.7",
-                                                "科林·法瑞尔",
-                                                CAT_DRAMA),
-                                        seed(
-                                                "curated:dc:2",
-                                                "新蝙蝠侠",
-                                                "2022",
-                                                "美国",
-                                                "豆瓣 7.2",
-                                                "罗伯特·帕丁森",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:dc:3",
-                                                "蝙蝠侠：黑暗骑士",
-                                                "2008",
-                                                "美国",
-                                                "豆瓣 9.2",
-                                                "克里斯蒂安·贝尔",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:dc:4",
-                                                "小丑",
-                                                "2019",
-                                                "美国",
-                                                "豆瓣 8.7",
-                                                "华金·菲尼克斯",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:dc:5",
-                                                "守望者",
-                                                "2009",
-                                                "美国",
-                                                "豆瓣 8.6",
-                                                "杰基·厄尔·哈利",
-                                                CAT_MOVIE),
-                                        seed(
-                                                "curated:dc:6",
-                                                "V字仇杀队",
-                                                "2005",
-                                                "美国",
-                                                "豆瓣 8.9",
-                                                "娜塔莉·波特曼",
-                                                CAT_MOVIE)))));
+                                        seed("curated:dc:1", "企鹅人", "2024", "美国", "豆瓣 8.7", "科林·法瑞尔", CAT_DRAMA),
+                                        seed("curated:dc:2", "新蝙蝠侠", "2022", "美国", "豆瓣 7.2", "罗伯特·帕丁森", CAT_MOVIE),
+                                        seed("curated:dc:3", "蝙蝠侠：黑暗骑士", "2008", "美国", "豆瓣 9.2", "克里斯蒂安·贝尔", CAT_MOVIE),
+                                        seed("curated:dc:4", "小丑", "2019", "美国", "豆瓣 8.7", "华金·菲尼克斯", CAT_MOVIE),
+                                        seed("curated:dc:5", "蝙蝠侠：侠影之谜", "2005", "美国", "豆瓣 8.6", "克里斯蒂安·贝尔", CAT_MOVIE),
+                                        seed("curated:dc:6", "蝙蝠侠：黑暗骑士崛起", "2012", "美国", "豆瓣 8.9", "克里斯蒂安·贝尔", CAT_MOVIE),
+                                        seed("curated:dc:7", "扎克·施奈德版正义联盟", "2021", "美国", "豆瓣 8.2", "本·阿弗莱克", CAT_MOVIE),
+                                        seed("curated:dc:8", "超人：钢铁之躯", "2013", "美国", "豆瓣 7.4", "亨利·卡维尔", CAT_MOVIE),
+                                        seed("curated:dc:9", "蝙蝠侠大战超人：正义黎明", "2016", "美国", "豆瓣 6.8", "本·阿弗莱克", CAT_MOVIE),
+                                        seed("curated:dc:10", "神奇女侠", "2017", "美国", "豆瓣 7.1", "盖尔·加朵", CAT_MOVIE),
+                                        seed("curated:dc:11", "海王", "2018", "美国", "豆瓣 7.6", "杰森·莫玛", CAT_MOVIE),
+                                        seed("curated:dc:12", "海王2：失落的王国", "2023", "美国", "豆瓣 6.4", "杰森·莫玛", CAT_MOVIE),
+                                        seed("curated:dc:13", "闪电侠", "2023", "美国", "豆瓣 7.6", "埃兹拉·米勒", CAT_MOVIE),
+                                        seed("curated:dc:14", "X特遣队：全员集结", "2021", "美国", "豆瓣 8.0", "玛格特·罗比", CAT_MOVIE),
+                                        seed("curated:dc:15", "和平使者 第一季", "2022", "美国", "豆瓣 8.7", "约翰·塞纳", CAT_DRAMA),
+                                        seed("curated:dc:16", "守望者", "2009", "美国", "豆瓣 8.6", "帕特里克·威尔森", CAT_MOVIE),
+                                        seed("curated:dc:17", "V字仇杀队", "2005", "美国", "豆瓣 8.9", "娜塔莉·波特曼", CAT_MOVIE),
+                                        seed("curated:dc:18", "康斯坦丁", "2005", "美国", "豆瓣 8.0", "基努·里维斯", CAT_MOVIE),
+                                        seed("curated:dc:19", "雷霆沙赞！", "2019", "美国", "豆瓣 6.2", "扎克瑞·莱维", CAT_MOVIE),
+                                        seed("curated:dc:20", "猛禽小队和哈莉·奎茵", "2020", "美国", "豆瓣 5.9", "玛格特·罗比", CAT_MOVIE),
+                                        seed("curated:dc:21", "黑亚当", "2022", "美国", "豆瓣 5.8", "道恩·强森", CAT_MOVIE),
+                                        seed("curated:dc:22", "蓝甲虫", "2023", "美国", "豆瓣 5.4", "索洛·马里多纳", CAT_MOVIE),
+                                        seed("curated:dc:23", "蝙蝠侠", "1989", "美国", "豆瓣 7.6", "迈克尔·基顿", CAT_MOVIE),
+                                        seed("curated:dc:24", "蝙蝠侠归来", "1992", "美国", "豆瓣 7.7", "迈克尔·基顿", CAT_MOVIE),
+                                        seed("curated:dc:25", "超人", "1978", "美国", "豆瓣 7.7", "克里斯托弗·里夫", CAT_MOVIE),
+                                        seed("curated:dc:26", "正义联盟：闪点悖论", "2013", "美国", "豆瓣 8.6", "贾斯汀·钱伯斯", CAT_MOVIE),
+                                        seed("curated:dc:27", "蝙蝠侠：红头罩之下", "2010", "美国", "豆瓣 8.5", "布鲁斯·格林伍德", CAT_MOVIE),
+                                        seed("curated:dc:28", "蝙蝠侠：黑暗骑士归来(上)", "2012", "美国", "豆瓣 8.7", "彼得·威勒", CAT_MOVIE),
+                                        seed("curated:dc:29", "蝙蝠侠：黑暗骑士归来(下)", "2013", "美国", "豆瓣 8.8", "彼得·威勒", CAT_MOVIE),
+                                        seed("curated:dc:30", "乐高蝙蝠侠大电影", "2017", "美国", "豆瓣 8.0", "威尔·阿奈特", CAT_MOVIE),
+                                        seed("curated:dc:31", "睡魔 第一季", "2022", "美国", "豆瓣 8.1", "汤姆·斯图里奇", CAT_DRAMA),
+                                        seed("curated:dc:32", "超人前传 第一季", "2001", "美国", "豆瓣 8.0", "汤姆·威灵", CAT_DRAMA)))));
     }
 }

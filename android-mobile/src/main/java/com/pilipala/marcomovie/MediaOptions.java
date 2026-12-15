@@ -81,8 +81,17 @@ final class MediaOptions {
             JSONArray items = (JSONArray) subtitles;
             for (int i = 0; i < items.length(); i++) subtitle(normalized, items.opt(i), out.url);
         } else if (subtitles != null) subtitle(normalized, subtitles, out.url);
+        if (normalized.length() == 0 && original.media != null) {
+            JSONArray prevSubs = original.media.optJSONArray("subtitles");
+            if (prevSubs != null && prevSubs.length() > 0) {
+                normalized = new JSONArray(prevSubs.toString());
+            }
+        }
         out.media.put("subtitles", normalized);
         List<String> danmakuUrls = extractDanmakuUrls(result);
+        if (danmakuUrls.isEmpty() && original.media != null) {
+            danmakuUrls = extractDanmakuUrls(original.media);
+        }
         if (!danmakuUrls.isEmpty()) {
             out.media.put("danmaku", danmakuUrls.get(0));
             JSONArray dmArr = new JSONArray();
@@ -101,19 +110,39 @@ final class MediaOptions {
         return urls.isEmpty() ? "" : urls.get(0);
     }
 
+    private static final String[] DANMAKU_KEYS = {
+        "danmaku",
+        "danmakuList",
+        "dm",
+        "danmu",
+        "danmuku",
+        "barrage",
+        "danmakuUrl",
+        "danmuUrl",
+        "danmaku_url",
+        "danmu_url",
+        "dmUrl",
+        "danmaku_api",
+        "danmu_api"
+    };
+
     static List<String> extractDanmakuUrls(JSONObject result) {
         if (result == null) return Collections.emptyList();
         LinkedHashSet<String> urls = new LinkedHashSet<>();
-        for (String key : new String[] {"danmaku", "dm", "danmu", "danmuku", "barrage"}) {
+        for (String key : DANMAKU_KEYS) {
             if (result.has(key) && result.opt(key) != null && result.opt(key) != JSONObject.NULL) {
                 collectDanmakuCandidates(result.opt(key), urls);
             }
         }
-        JSONObject extra = result.optJSONObject("extra");
-        if (extra != null) {
-            for (String key : new String[] {"danmaku", "dm", "danmu", "danmuku", "barrage"}) {
-                if (extra.has(key) && extra.opt(key) != null && extra.opt(key) != JSONObject.NULL) {
-                    collectDanmakuCandidates(extra.opt(key), urls);
+        for (String nestedKey : new String[] {"extra", "data", "play"}) {
+            JSONObject nested = result.optJSONObject(nestedKey);
+            if (nested != null) {
+                for (String key : DANMAKU_KEYS) {
+                    if (nested.has(key)
+                            && nested.opt(key) != null
+                            && nested.opt(key) != JSONObject.NULL) {
+                        collectDanmakuCandidates(nested.opt(key), urls);
+                    }
                 }
             }
         }

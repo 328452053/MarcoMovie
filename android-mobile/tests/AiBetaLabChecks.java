@@ -2831,16 +2831,16 @@ public final class AiBetaLabChecks {
                 unlockedAiHits.size() >= 7,
                 "P1-5: Settings search for 'ai' when unlocked returns full AI Lab entries");
 
-        // P2-2: Straight bar phone hides ms-tablet-dock-pos from Settings search
+        // P2-2: Legacy Dock position & frosted-glass settings removed cleanly from Settings search
         List<MobileSettingsIndex.Entry> phoneDockHits =
                 MobileSettingsIndex.search("dock", false, false);
         List<MobileSettingsIndex.Entry> tabletDockHits =
                 MobileSettingsIndex.search("dock", false, true);
+        List<MobileSettingsIndex.Entry> glassHits =
+                MobileSettingsIndex.search("毛玻璃", false, true);
         check(
-                phoneDockHits.isEmpty()
-                        && tabletDockHits.size() == 1
-                        && "ms-tablet-dock-pos".equals(tabletDockHits.get(0).key),
-                "P2-2: Settings search hides ms-tablet-dock-pos on ordinary bar phones and shows it on tablets/foldables");
+                phoneDockHits.isEmpty() && tabletDockHits.isEmpty() && glassHits.isEmpty(),
+                "P2-2: Settings search omits retired legacy Dock and frosted-glass entries");
 
         // P2-1: Locked player button-order dialog hides "ai-sub" while preserving its relative slot
         //       so re-unlocking restores user preference; DetailScreen masks stored mode 2 -> 0

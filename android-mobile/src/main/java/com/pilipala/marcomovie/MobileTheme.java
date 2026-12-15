@@ -266,19 +266,122 @@ final class MobileTheme {
     }
 
     /**
-     * Floating navigation dock Material 3 Expressive tonal surface. Subtly infuses the active
-     * accent hue into the high-opacity container (falling back to {@code dockSurfaceOpaque} when
-     * reduced transparency is enabled) paired with an ultra-fine {@code 0.5dp} specular rim.
+     * Unified Optical Frosted Chrome surface shared across EVERY floating control in Android Mobile:
+     * bottom Dynamic Pill, persistent top-right action capsules across Home / Live / Library, and
+     * Detail screen floating controls — guaranteeing 100% material parity with zero fragmentation.
      */
-    static GradientDrawable dockFrostBg(MainActivity a, float radiusDp) {
+    static GradientDrawable unifiedChromeBg(
+            MainActivity a, boolean overDarkHero, float radiusDp) {
+        Palette p = of(a);
+        boolean reduced = a.isReducedTransparency();
+        int topFill;
+        int bottomFill;
+        int rimColor;
+        if (overDarkHero) {
+            if (reduced) {
+                topFill = 0xF0151821;
+                bottomFill = 0xF511131B;
+            } else {
+                topFill = 0xB8181B24;
+                bottomFill = 0xCC11131B;
+            }
+            rimColor = 0x30FFFFFF;
+        } else if (reduced) {
+            topFill = p.dockSurfaceOpaque;
+            bottomFill = p.dockSurfaceOpaque;
+            rimColor = p.isDark ? 0x29FFFFFF : 0x200F172A;
+        } else if (p.isDark) {
+            topFill = blend(0xE81C1F29, p.accent, 0.03f);
+            bottomFill = blend(0xF212151C, p.accent, 0.02f);
+            rimColor = 0x2BFFFFFF;
+        } else {
+            topFill = 0xF5FFFFFF;
+            bottomFill = 0xEEF3F5F9;
+            rimColor = 0x1E0F172A;
+        }
+        GradientDrawable d =
+                new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM, new int[] {topFill, bottomFill});
+        d.setCornerRadius(a.dp(radiusDp));
+        d.setStroke(Math.max(1, Math.round(a.dp(0.75f))), rimColor);
+        return d;
+    }
+
+    /** Primary icon/text ink over {@link #unifiedChromeBg(MainActivity, boolean, float)}. */
+    static int unifiedChromeInk(Palette p, boolean overDarkHero) {
+        if (overDarkHero) return 0xF5FFFFFF;
+        return p.textPrimary;
+    }
+
+    /** Secondary muted ink over {@link #unifiedChromeBg(MainActivity, boolean, float)}. */
+    static int unifiedChromeSubInk(Palette p, boolean overDarkHero) {
+        if (overDarkHero) return 0xB8E5EAF5;
+        return p.textSecondary;
+    }
+
+    /** Hairline divider inside a fused {@link #unifiedChromeBg(MainActivity, boolean, float)} capsule. */
+    static int unifiedChromeDivider(Palette p, boolean overDarkHero) {
+        if (overDarkHero) return 0x2BFFFFFF;
+        return p.isDark ? 0x24FFFFFF : 0x1A0F172A;
+    }
+
+    /** Inner soft button chip fill inside the bottom Dynamic Pill / top chrome. */
+    static GradientDrawable unifiedChromeInnerChipBg(
+            MainActivity a, boolean active, boolean overDarkHero, float radiusDp) {
         Palette p = of(a);
         GradientDrawable d = new GradientDrawable();
-        int baseFill = a.isReducedTransparency() ? p.dockSurfaceOpaque : p.dockSurface;
-        int tonalFill = blend(baseFill, p.accent, p.isDark ? 0.06f : 0.03f);
-        d.setColor(tonalFill);
+        if (active) {
+            d.setColor(p.accent);
+        } else if (overDarkHero) {
+            d.setColor(0x22FFFFFF);
+        } else {
+            d.setColor(p.isDark ? 0x1AFFFFFF : 0x100F172A);
+        }
         d.setCornerRadius(a.dp(radiusDp));
-        int strokePx = hairlinePx(a);
-        d.setStroke(strokePx, p.dockStroke);
+        return d;
+    }
+
+    /** Persistent top bar backdrop: soft scrim over Hero, seamless transparent at rest, feathered gradient while scrolling. */
+    static GradientDrawable unifiedTopBarBackdropBg(MainActivity a, boolean overDarkHero) {
+        return unifiedTopBarBackdropBg(a, overDarkHero, true);
+    }
+
+    static GradientDrawable unifiedTopBarBackdropBg(
+            MainActivity a, boolean overDarkHero, boolean scrolled) {
+        Palette p = of(a);
+        if (overDarkHero) {
+            return new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[] {0xA8080A0F, 0x42080A0F, 0x00080A0F});
+        }
+        if (!scrolled) {
+            return null;
+        }
+        int top = withAlpha(p.bgCanvas, p.isDark ? 0xF5 : 0xFA);
+        int mid = withAlpha(p.bgCanvas, p.isDark ? 0xE6 : 0xF0);
+        int fade = withAlpha(p.bgCanvas, 0x00);
+        return new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, new int[] {top, mid, fade});
+    }
+
+    /**
+     * Refined floating Dock / Dynamic Pill surface delegating to {@link #unifiedChromeBg} so bottom
+     * chrome and top-right actions share identical optical shading and rim strokes.
+     */
+    static GradientDrawable dockFrostBg(MainActivity a, float radiusDp) {
+        return unifiedChromeBg(a, false, radiusDp);
+    }
+
+    /** Sculpted active Search FAB surface with subtle vertical accent sheen and luminous rim. */
+    static GradientDrawable dockSearchActiveBg(MainActivity a, float radiusDp) {
+        Palette p = of(a);
+        int top = blend(p.accent, 0xFFFFFFFF, p.isDark ? 0.14f : 0.08f);
+        int bottom = blend(p.accent, 0xFF000000, p.isDark ? 0.14f : 0.08f);
+        GradientDrawable d =
+                new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM, new int[] {top, bottom});
+        d.setCornerRadius(a.dp(radiusDp));
+        d.setStroke(Math.max(1, Math.round(a.dp(0.75f))), 0x40FFFFFF);
         return d;
     }
 

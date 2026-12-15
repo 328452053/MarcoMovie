@@ -192,6 +192,24 @@ public final class MobileArtworkClearLogoChecks {
         check(
                 !thinRes.accepted && "bad_aspect_ratio".equals(thinRes.reason),
                 "QA 10: distorted ultra-thin strip (ar > 10) rejected as bad_aspect_ratio");
+
+        // 11. Tightly-cropped w500 official Chinese logo (e.g. 《我的有罪之人》 500x76) whose
+        // outer strokes touch both bottom corners while keeping a clearly transparent border
+        // (>= 65%) must be accepted in authoritative mode (strict=false) and rejected in strict.
+        int[] tightCn = makeClearLogoBuffer(500, 76, 8, 8, 484, 60, 0xFFFFFFFF);
+        // Touch bottom-left and bottom-right corner patches with character strokes
+        fillRect(tightCn, 500, 76, 0, 72, 6, 76, 0xFFFFFFFF);
+        fillRect(tightCn, 500, 76, 494, 72, 500, 76, 0xFFFFFFFF);
+        MobileClearLogoAudit.AuditResult tightStrict =
+                MobileClearLogoAudit.inspectPixels(tightCn, 500, 76, true);
+        MobileClearLogoAudit.AuditResult tightAuth =
+                MobileClearLogoAudit.inspectPixels(tightCn, 500, 76, false);
+        check(
+                !tightStrict.accepted
+                        && "opaque_corners".equals(tightStrict.reason)
+                        && tightAuth.accepted
+                        && tightAuth.borderTransparentRatio >= 0.65f,
+                "QA 11: tightly-cropped 500x76 Chinese ClearLogo with 2 stroke-touched bottom corners accepted in authoritative mode");
     }
 
     private static void testOpticalClassificationAndTransforms() {
@@ -327,6 +345,168 @@ public final class MobileArtworkClearLogoChecks {
                 MobileClearLogoAudit.scoreTmdbLogoCandidate(
                         "zh", "CN", "/p_cn.png", 600, 200, 5.0, true, "zh-TW");
         check(prefTw > prefCn, "Lang 5: preferredLang=zh-TW ranks zh-TW above zh-CN");
+
+        // Simplified Mainland (zh-CN) strictly beats Singapore (zh-SG) > Traditional (zh-TW/zh-HK)
+        // even when Traditional has higher voteAvg and better aspect ratio, and double-region
+        // tags ("zh-CN" + "CN") still receive the exact preferredLang boost.
+        int cnWideNoVotes =
+                MobileClearLogoAudit.scoreTmdbLogoCandidate(
+                        "zh-CN", "CN", "/tcw6rQ33n0wmwPKRO462o3rfkGt.png", 1964, 298, 0.0, false, "zh-CN");
+        int cnInlineOnly =
+                MobileClearLogoAudit.scoreTmdbLogoCandidate(
+                        "zh-CN", "", "/tcw6rQ33n0wmwPKRO462o3rfkGt.png", 1964, 298, 0.0, false, "zh-CN");
+        int sgIdeal =
+                MobileClearLogoAudit.scoreTmdbLogoCandidate(
+                        "zh", "SG", "/sg.png", 1000, 300, 9.5, false, "zh-CN");
+        int twIdeal =
+                MobileClearLogoAudit.scoreTmdbLogoCandidate(
+                        "zh", "TW", "/oa2fEu1sOMqVQDeu2ewIsvs7ytf.png", 2200, 581, 9.5, false, "zh-CN");
+        int hkIdeal =
+                MobileClearLogoAudit.scoreTmdbLogoCandidate(
+                        "zh", "HK", "/hk.png", 1000, 300, 9.5, false, "zh-CN");
+        check(
+                cnWideNoVotes == cnInlineOnly
+                        && cnWideNoVotes > sgIdeal
+                        && sgIdeal > twIdeal
+                        && twIdeal >= hkIdeal - 100
+                        && cnWideNoVotes > twIdeal + 2000,
+                "Lang 6: zh-CN strictly beats zh-SG > zh-TW/zh-HK regardless of vote/aspect tie-breakers");
+    }
+
+    private static void testPublicGalleryRegionDisambiguation() throws Exception {
+        // 1. Parse current 2026 TMDB gallery HTML (<li data-image-kind="title_logo" data-language="zh-TW/zh-CN">)
+        // plus legacy <input data-kind="title_logo" data-region="CN">, while rejecting spoofed hosts & .jpg.
+        String sampleHtml =
+                "<section class='user_images'><div class='results'><ul class='images logos'>"
+                        + "<li data-image-kind='title_logo' data-language='zh-TW' data-image-width='2200' data-image-height='581' "
+                        + "data-image-url='https://image.tmdb.org/t/p/original/oa2fEu1sOMqVQDeu2ewIsvs7ytf.png'></li>"
+                        + "<li data-image-kind='title_logo' data-language='zh-CN' data-image-width='1964' data-image-height='298' "
+                        + "data-image-url='https://image.tmdb.org/t/p/original/tcw6rQ33n0wmwPKRO462o3rfkGt.png'></li>"
+                        + "<li><div class='image_content'><a class='image' href='https://image.tmdb.org/t/p/original/legacy_sg.png'></a></div>"
+                        + "<input data-kind='title_logo' data-language='zh' data-region='SG'></li>"
+                        + "<li data-image-kind='title_logo' data-language='zh-CN' data-image-url='https://image.tmdb.org.fixture.invalid/t/p/original/spoof.png'></li>"
+                        + "<li data-image-kind='title_logo' data-language='zh-CN' data-image-url='https://image.tmdb.org/t/p/original/opaque.jpg'></li>"
+                        + "</ul></div></section>";
+        org.json.JSONArray parsed = TmdbService.parsePublicLogoGalleryHtml(sampleHtml, "");
+        check(
+                parsed.length() == 3
+                        && "/oa2fEu1sOMqVQDeu2ewIsvs7ytf.png".equals(parsed.getJSONObject(0).getString("file_path"))
+                        && "TW".equals(parsed.getJSONObject(0).getString("iso_3166_1"))
+                        && "/tcw6rQ33n0wmwPKRO462o3rfkGt.png".equals(parsed.getJSONObject(1).getString("file_path"))
+                        && "CN".equals(parsed.getJSONObject(1).getString("iso_3166_1"))
+                        && "/legacy_sg.png".equals(parsed.getJSONObject(2).getString("file_path"))
+                        && "SG".equals(parsed.getJSONObject(2).getString("iso_3166_1")),
+                "Gallery 1: parses 2026 & legacy TMDB gallery region tags and rejects spoofed hosts / .jpg");
+
+        // 2. End-to-end 《我的有罪之人》 (tv/303745) scenario: TMDB v3 /images returns both logos as bare "zh"
+        // without iso_3166_1. Before disambiguation TW wins on aspect ratio; after merge CN wins #1.
+        org.json.JSONArray apiLogos =
+                new org.json.JSONArray()
+                        .put(
+                                new org.json.JSONObject()
+                                        .put("file_path", "/oa2fEu1sOMqVQDeu2ewIsvs7ytf.png")
+                                        .put("iso_639_1", "zh")
+                                        .put("width", 2200)
+                                        .put("height", 581)
+                                        .put("vote_average", 5.0))
+                        .put(
+                                new org.json.JSONObject()
+                                        .put("file_path", "/tcw6rQ33n0wmwPKRO462o3rfkGt.png")
+                                        .put("iso_639_1", "zh")
+                                        .put("width", 1964)
+                                        .put("height", 298)
+                                        .put("vote_average", 0.0));
+        check(
+                MobileClearLogoResolver.needsChineseRegionDisambiguation(apiLogos, "zh-CN"),
+                "Gallery 2a: detects unregionalized multi-Chinese TMDB v3 logo list");
+
+        org.json.JSONArray merged =
+                MobileClearLogoResolver.mergeGalleryLocaleMetadata(apiLogos, parsed);
+        check(
+                !MobileClearLogoResolver.needsChineseRegionDisambiguation(merged, "zh-CN"),
+                "Gallery 2b: skips extra lookup once CN region tag is present");
+
+        java.util.List<MobileClearLogoResolver.LogoCandidate> ranked =
+                MobileClearLogoResolver.rankTmdbLogos(merged, false, "zh-CN");
+        check(
+                ranked.size() == 3
+                        && "/tcw6rQ33n0wmwPKRO462o3rfkGt.png".equals(ranked.get(0).filePath)
+                        && "/legacy_sg.png".equals(ranked.get(1).filePath)
+                        && "/oa2fEu1sOMqVQDeu2ewIsvs7ytf.png".equals(ranked.get(2).filePath),
+                "Gallery 2c: 《我的有罪之人》 zh-CN ranks #1 > zh-SG #2 > Taiwan zh-TW 《偽裝戀愛》 #3");
+
+        // 3. Paginated regional fallback (image_region=CN) & cross-host redirect block
+        final java.util.List<String> requestedUrls = new java.util.ArrayList<>();
+        final String page1TwOnly =
+                "<section class='user_images'><div class='results'><ul class='images logos'>"
+                        + "<li data-image-kind='title_logo' data-language='zh-TW' data-image-url='https://image.tmdb.org/t/p/original/tw_only.png'></li>"
+                        + "</ul></div></section>"
+                        + "<a href='/tv/303745/images/logos?language=zh-CN&amp;image_language=zh&amp;image_region=CN'>中国</a>";
+        final String pageCn =
+                "<section class='user_images'><div class='results'><ul class='images logos'>"
+                        + "<li data-image-kind='title_logo' data-language='zh' data-image-url='https://image.tmdb.org/t/p/original/cn_paginated.png'></li>"
+                        + "</ul></div></section>";
+        okhttp3.OkHttpClient mockClient =
+                new okhttp3.OkHttpClient.Builder()
+                        .addInterceptor(
+                                chain -> {
+                                    okhttp3.Request req = chain.request();
+                                    requestedUrls.add(req.url().toString());
+                                    String body =
+                                            "CN".equals(req.url().queryParameter("image_region"))
+                                                    ? pageCn
+                                                    : page1TwOnly;
+                                    return new okhttp3.Response.Builder()
+                                            .request(req)
+                                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                                            .code(200)
+                                            .message("OK")
+                                            .body(
+                                                    okhttp3.ResponseBody.create(
+                                                            okhttp3.MediaType.parse("text/html"),
+                                                            body))
+                                            .build();
+                                })
+                        .build();
+        org.json.JSONArray paginated =
+                TmdbService.fetchPublicLogoLocaleMetadataSync(mockClient, 303745, true, "zh-CN");
+        check(
+                requestedUrls.size() == 2
+                        && paginated != null
+                        && paginated.length() == 2
+                        && "/cn_paginated.png".equals(paginated.getJSONObject(1).getString("file_path"))
+                        && "CN".equals(paginated.getJSONObject(1).getString("iso_3166_1")),
+                "Gallery 3a: paginated gallery fetches image_region=CN and recovers Simplified logo");
+
+        final java.util.List<String> redirReqs = new java.util.ArrayList<>();
+        okhttp3.OkHttpClient redirClient =
+                new okhttp3.OkHttpClient.Builder()
+                        .addInterceptor(
+                                chain -> {
+                                    okhttp3.Request req = chain.request();
+                                    redirReqs.add(req.url().toString());
+                                    return new okhttp3.Response.Builder()
+                                            .request(req)
+                                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                                            .code(302)
+                                            .message("Found")
+                                            .header("Location", "https://fixture.invalid/evil")
+                                            .body(
+                                                    okhttp3.ResponseBody.create(
+                                                            okhttp3.MediaType.parse("text/plain"),
+                                                            ""))
+                                            .build();
+                                })
+                        .build();
+        boolean blockedCrossHost = false;
+        try {
+            TmdbService.fetchPublicLogoLocaleMetadataSync(redirClient, 303745, true, "zh-CN");
+        } catch (IOException expected) {
+            blockedCrossHost = true;
+        }
+        check(
+                blockedCrossHost && redirReqs.size() == 1,
+                "Gallery 3b: cross-host redirect from TMDB gallery is strictly blocked");
     }
 
     private static void testIdentityWorkMatching() {
@@ -625,6 +805,33 @@ public final class MobileArtworkClearLogoChecks {
             server.stop(0);
         }
 
+        MobileDetailScreen.ArtworkBinding binding = new MobileDetailScreen.ArtworkBinding();
+        binding.begin(1, true);
+        check(
+                binding.previewGeneration() == 1
+                        && binding.accept(1, true)
+                        && binding.previewGeneration() < 0
+                        && !binding.accept(1, false),
+                "A portrait preview cannot cancel or overwrite the landscape response");
+        binding.begin(2, false);
+        check(
+                !binding.accept(1, true)
+                        && binding.previewGeneration() == 2
+                        && binding.accept(2, false),
+                "Rotation to compact rejects stale backdrop callbacks");
+        binding.begin(3, true);
+        check(
+                binding.accept(3, false) && binding.previewGeneration() == 3,
+                "Missing backdrop allows portrait fallback and subsequent HD preview");
+        MobileHeroArtworkResolver.HeroArtRequest before =
+                new MobileHeroArtworkResolver.HeroArtRequest(
+                        42, "tv", "Show", "2026", "poster", "", true, false, 800, 450);
+        MobileHeroArtworkResolver.HeroArtRequest after =
+                new MobileHeroArtworkResolver.HeroArtRequest(
+                        42, "tv", "Show", "2026", "poster", "wide", true, false, 800, 450);
+        check(
+                !before.cacheKey().equals(after.cacheKey()),
+                "Late explicit backdrop bypasses poster-only cache");
         String[] newFiles = {
             "android-mobile/src/main/java/com/pilipala/marcomovie/MobileClearLogoAudit.java",
             "android-mobile/src/main/java/com/pilipala/marcomovie/MobileClearLogoResolver.java",
@@ -671,6 +878,7 @@ public final class MobileArtworkClearLogoChecks {
         testPixelQaAndTrimming();
         testOpticalClassificationAndTransforms();
         testLanguageOriginAndCandidateScoring();
+        testPublicGalleryRegionDisambiguation();
         testIdentityWorkMatching();
         testWarmCacheZeroNetworkAndStaleTokens();
         testBackdropClearanceAndHeroPalette();

@@ -188,7 +188,17 @@ final class MobileClearLogoAudit {
         if (borderTransparentRatio < minBorderRatio) {
             return AuditResult.rejected("opaque_border", borderTransparentRatio);
         }
-        if (transparentCorners < 3) {
+        // Tightly-cropped official transparent PNG ClearLogos (e.g. w500 Chinese typography where
+        // strokes like 「我」「人」 touch bottom corners) can legitimately occupy 2-3 corner patches
+        // while still keeping a clearly transparent border (>= 65% / >= 72%). Keep strict >= 3
+        // corners for untrusted web sources.
+        boolean cornersOk =
+                transparentCorners >= 3
+                        || (!strict
+                                && ((transparentCorners >= 2 && borderTransparentRatio >= 0.65f)
+                                        || (transparentCorners >= 1
+                                                && borderTransparentRatio >= 0.72f)));
+        if (!cornersOk) {
             return AuditResult.rejected("opaque_corners", borderTransparentRatio);
         }
 
@@ -672,13 +682,35 @@ final class MobileClearLogoAudit {
             return -1;
         }
 
-        String lang = safeIso(iso639);
+        String rawLang = safeIso(iso639).replace('_', '-');
         String region = safeRegion(iso3166);
+        String lang = rawLang;
+        boolean explicitHans = false;
+        boolean explicitHant = false;
+        if (rawLang.contains("-")) {
+            String[] parts = rawLang.split("-", -1);
+            lang = parts[0];
+            for (int i = 1; i < parts.length; i++) {
+                String sub = parts[i];
+                if ("hans".equals(sub)) {
+                    explicitHans = true;
+                } else if ("hant".equals(sub)) {
+                    explicitHant = true;
+                } else if (sub.length() == 2 && region.isEmpty()) {
+                    region = safeRegion(sub);
+                }
+            }
+        }
+        if ("tw".equals(lang) || "hk".equals(lang) || "mo".equals(lang)) {
+            if (region.isEmpty()) region = lang.toUpperCase(Locale.ROOT);
+            lang = "zh";
+        }
         boolean isZh =
                 "zh".equals(lang)
                         || "cn".equals(lang)
-                        || lang.startsWith("zh-")
-                        || lang.startsWith("zh_");
+                        || "yue".equals(lang)
+                        || "zho".equals(lang)
+                        || "chi".equals(lang);
 
         if (expectsChinese && !lang.isEmpty() && !isZh) {
             return -1;
@@ -692,26 +724,36 @@ final class MobileClearLogoAudit {
             }
         }
 
-        String langTag = (!lang.isEmpty() && !region.isEmpty()) ? (lang + "-" + region) : lang;
+        String canonicalLang = isZh ? "zh" : lang;
+        String canonicalRegion = region;
+        if (canonicalRegion.isEmpty() && isZh) {
+            if (explicitHans) canonicalRegion = "CN";
+            else if (explicitHant) canonicalRegion = "TW";
+        }
+        String langTag =
+                (!canonicalLang.isEmpty() && !canonicalRegion.isEmpty())
+                        ? (canonicalLang + "-" + canonicalRegion)
+                        : canonicalLang;
 
         int score;
         if (isZh) {
-            if ("CN".equals(region)
-                    || "SG".equals(region)
-                    || "zh-cn".equals(lang)
-                    || "zh-sg".equals(lang)) {
+            if ("CN".equals(canonicalRegion) || explicitHans) {
                 score = 6000;
-            } else if ("TW".equals(region)
-                    || "HK".equals(region)
-                    || "zh-tw".equals(lang)
-                    || "zh-hk".equals(lang)) {
+            } else if ("SG".equals(canonicalRegion)) {
+                // Singapore uses Simplified Chinese; rank strictly below Mainland CN and strictly
+                // above Traditional TW/HK/MO so tie-breakers never let Traditional beat Simplified.
+                score = 5600;
+            } else if ("TW".equals(canonicalRegion)
+                    || "HK".equals(canonicalRegion)
+                    || "MO".equals(canonicalRegion)
+                    || explicitHant) {
                 score = 5000;
             } else {
                 score = 4000;
             }
-        } else if ("en".equals(lang) || lang.startsWith("en-")) {
+        } else if ("en".equals(lang)) {
             score = 3000;
-        } else if ("ja".equals(lang) || lang.startsWith("ja-")) {
+        } else if ("ja".equals(lang)) {
             score = 2000;
         } else if (lang.isEmpty()) {
             score = 1000;
@@ -720,7 +762,7 @@ final class MobileClearLogoAudit {
         }
 
         if (preferredLang != null && !preferredLang.trim().isEmpty()) {
-            String pref = preferredLang.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+            String pref = normalizePreferredLangTag(preferredLang);
             if (!langTag.isEmpty() && pref.equals(langTag.toLowerCase(Locale.ROOT))) {
                 score += 1500;
             }
@@ -974,13 +1016,51 @@ final class MobileClearLogoAudit {
         return false;
     }
 
+    static String normalizePreferredLangTag(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT).replace('_', '-');
+        if (s.isEmpty() || "null".equals(s) || "und".equals(s) || "xx".equals(s)) return "";
+        if ("zh-hans".equals(s) || "zh-hans-cn".equals(s)) return "zh-cn";
+        if ("zh-hant".equals(s) || "zh-hant-tw".equals(s)) return "zh-tw";
+        if ("zh-hant-hk".equals(s)) return "zh-hk";
+        return s;
+    }
+
+    static String preferredRegionForLanguage(String rawLang) {
+        String norm = normalizePreferredLangTag(rawLang);
+        if (norm.contains("-")) {
+            String[] parts = norm.split("-", -1);
+            for (int i = parts.length - 1; i >= 1; i--) {
+                if (parts[i].length() == 2) {
+                    return safeRegion(parts[i]);
+                }
+            }
+        }
+        if ("zh".equals(norm) || norm.isEmpty()) return "CN";
+        return "";
+    }
+
+    static boolean isChineseLanguageTag(String iso639) {
+        String raw = safeIso(iso639).replace('_', '-');
+        if (raw.isEmpty()) return false;
+        String primary = raw.contains("-") ? raw.substring(0, raw.indexOf('-')) : raw;
+        return "zh".equals(primary)
+                || "cn".equals(primary)
+                || "yue".equals(primary)
+                || "tw".equals(primary)
+                || "hk".equals(primary)
+                || "mo".equals(primary)
+                || "zho".equals(primary)
+                || "chi".equals(primary);
+    }
+
     static String safeIso(String raw) {
         if (raw == null) return "";
         String s = raw.trim().toLowerCase(Locale.ROOT);
         return ("null".equals(s) || "und".equals(s) || "xx".equals(s)) ? "" : s;
     }
 
-    private static String safeRegion(String raw) {
+    static String safeRegion(String raw) {
         if (raw == null) return "";
         String s = raw.trim().toUpperCase(Locale.ROOT);
         return ("NULL".equals(s) || "XX".equals(s) || "UND".equals(s)) ? "" : s;

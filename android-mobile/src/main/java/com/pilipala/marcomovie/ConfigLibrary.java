@@ -188,6 +188,72 @@ final class ConfigLibrary {
         }
     }
 
+    /**
+     * Updates an existing saved subscription's display name and/or online URL + content in-place
+     * while preserving list position, deduplicating if the target identity already exists, and
+     * pruning orphaned immutable content files (#270).
+     */
+    Entry updateEntry(String oldId, String newOrigin, String newRaw, String newName)
+            throws Exception {
+        if (oldId == null || oldId.isEmpty()) return null;
+        String cleanName = newName == null ? "" : newName.trim();
+        if (cleanName.isEmpty()) return null;
+        if (newRaw == null) {
+            return rename(oldId, cleanName);
+        }
+        String cleanOrigin = newOrigin == null ? "" : newOrigin.trim();
+        String newId = identity(cleanOrigin, newRaw);
+        String newDigest = hash(newRaw);
+        synchronized (LOCK) {
+            JSONArray items = index();
+            int oldPos = -1;
+            Entry oldEntry = null;
+            for (int i = 0; i < items.length(); i++) {
+                Entry cur = new Entry(items.getJSONObject(i));
+                if (oldId.equals(cur.id)) {
+                    oldPos = i;
+                    oldEntry = cur;
+                    break;
+                }
+            }
+            if (oldEntry == null || oldPos < 0) return null;
+            long stamp = Math.max(System.currentTimeMillis(), oldEntry.updated + 1L);
+            String keptSelected = oldId.equals(newId) ? oldEntry.selected : "";
+            JSONObject updatedObj =
+                    new JSONObject()
+                            .put("id", newId)
+                            .put("origin", cleanOrigin)
+                            .put("name", cleanName)
+                            .put("selected", keptSelected == null ? "" : keptSelected)
+                            .put("digest", newDigest)
+                            .put("updated", stamp);
+            Entry updated = new Entry(updatedObj);
+            File nextContent = content(updated);
+            if (!nextContent.exists()) write(nextContent, newRaw);
+
+            JSONArray nextItems = new JSONArray();
+            Set<String> activeFiles = new HashSet<>();
+            activeFiles.add(nextContent.getName());
+            for (int i = 0; i < items.length(); i++) {
+                if (i == oldPos) {
+                    nextItems.put(updatedObj);
+                    continue;
+                }
+                JSONObject obj = items.getJSONObject(i);
+                Entry cur = new Entry(obj);
+                if (newId.equals(cur.id)) {
+                    continue;
+                }
+                nextItems.put(obj);
+                activeFiles.add(content(cur).getName());
+            }
+            write(new File(directory, "index.json"), nextItems.toString());
+            File oldFile = content(oldEntry);
+            if (!activeFiles.contains(oldFile.getName())) oldFile.delete();
+            return updated;
+        }
+    }
+
     int removeBatch(Collection<String> ids) throws Exception {
         if (ids == null || ids.isEmpty()) return 0;
         Set<String> targetIds = new HashSet<>();

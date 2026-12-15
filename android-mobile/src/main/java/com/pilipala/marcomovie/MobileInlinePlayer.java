@@ -23,6 +23,7 @@ import android.widget.SeekBar;
 import android.widget.TextView;
 import java.util.Map;
 import java.util.Objects;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -141,6 +142,8 @@ final class MobileInlinePlayer {
     private Surface renderSurface;
     private int surfaceWidth;
     private int surfaceHeight;
+    private int inlineVideoWidth;
+    private int inlineVideoHeight;
     private boolean prepared;
     private boolean userSeeking;
     private boolean closed;
@@ -159,6 +162,7 @@ final class MobileInlinePlayer {
                 public void run() {
                     if (closed || player == null || !prepared) return;
                     try {
+                        a.syncAutoPip();
                         int pos = player.getCurrentPosition();
                         int dur = player.getDuration();
                         if (pos > 0) lastKnownPosMs = pos;
@@ -167,6 +171,31 @@ final class MobileInlinePlayer {
                             seekBar.setMax(dur);
                             seekBar.setProgress(pos);
                             updateInlineTimeLabels(pos, dur);
+                        }
+                        int pw = player.getVideoWidth();
+                        int ph = player.getVideoHeight();
+                        ViewGroup.LayoutParams svLp =
+                                surfaceView != null ? surfaceView.getLayoutParams() : null;
+                        boolean sizeChanged =
+                                pw > 0
+                                        && ph > 0
+                                        && (pw != inlineVideoWidth || ph != inlineVideoHeight);
+                        boolean boundsDrifted =
+                                surfaceView != null
+                                        && svLp != null
+                                        && svLp.width > 0
+                                        && svLp.height > 0
+                                        && surfaceView.getWidth() > 0
+                                        && surfaceView.getHeight() > 0
+                                        && (Math.abs(surfaceView.getWidth() - svLp.width) > 2
+                                                || Math.abs(surfaceView.getHeight() - svLp.height)
+                                                        > 2);
+                        if (sizeChanged || boundsDrifted) {
+                            if (pw > 0 && ph > 0) {
+                                inlineVideoWidth = pw;
+                                inlineVideoHeight = ph;
+                            }
+                            applyInlineAspect();
                         }
                         boolean autoNext = a.prefs.getBoolean(Prefs.AUTO_NEXT, true);
                         IntroSkipEvaluator.Decision decision =
@@ -211,6 +240,13 @@ final class MobileInlinePlayer {
         videoArea = new FrameLayout(activity);
         vLp = new FrameLayout.LayoutParams(-1, stageH, Gravity.BOTTOM);
         container.addView(videoArea, vLp);
+        videoArea.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    if (closed) return;
+                    if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                        v.post(this::applyInlineAspect);
+                    }
+                });
         sizeHost = activity.root;
         sizeListener =
                 (view, l, t, r, b, oldL, oldT, oldR, oldB) -> {
@@ -586,10 +622,11 @@ final class MobileInlinePlayer {
                             surfaceHeight = output.getHeight();
                         }
                         if (player != null) {
-                            player.setSurface(value);
                             if (surfaceWidth > 0 && surfaceHeight > 0) {
                                 player.setSurfaceSize(surfaceWidth, surfaceHeight);
                             }
+                            player.setSurface(value);
+                            applyInlineAspect();
                         } else if (resolvedEpisode != null) {
                             startResolvedStream();
                         }
@@ -652,6 +689,118 @@ final class MobileInlinePlayer {
         surfaceView = replacement;
         videoArea.addView(replacement, 0, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         bindSurfaceListener(replacement);
+        applyInlineAspect();
+    }
+
+    /**
+     * Pure-JVM aspect plan for the inline mini-player that preserves the previous bounded aspect
+     * box across episode switches until the new episode's decoder reports real dimensions,
+     * preventing portrait short dramas from flashing or getting stuck stretched to full 16:9 width
+     * when {@code onPrepared} runs ahead of {@code onVideoSizeChanged}.
+     */
+    static VideoAspectPolicy.LayoutPlan resolveInlineAspectPlan(
+            int stageW,
+            int stageH,
+            int videoW,
+            int videoH,
+            int rawMode,
+            boolean isMpv,
+            boolean usesSurfaceView,
+            int currentViewW,
+            int currentViewH) {
+        int mode = VideoAspectPolicy.clampMode(rawMode);
+        if (!isMpv
+                && mode == VideoAspectPolicy.MODE_FIT
+                && (videoW <= 0 || videoH <= 0)
+                && stageW > 0
+                && stageH > 0
+                && currentViewW > 0
+                && currentViewH > 0
+                && currentViewW <= stageW
+                && currentViewH <= stageH) {
+            return new VideoAspectPolicy.LayoutPlan(
+                    currentViewW, currentViewH, false, 1f, 1f, VideoAspectPolicy.MODE_FIT);
+        }
+        return VideoAspectPolicy.compute(
+                stageW, stageH, videoW, videoH, mode, isMpv, usesSurfaceView);
+    }
+
+    private void applyInlineAspect() {
+        if (closed || surfaceView == null || videoArea == null) return;
+        int stageW = videoArea.getWidth();
+        int stageH = videoArea.getHeight();
+        int vw =
+                inlineVideoWidth > 0
+                        ? inlineVideoWidth
+                        : (player != null ? player.getVideoWidth() : 0);
+        int vh =
+                inlineVideoHeight > 0
+                        ? inlineVideoHeight
+                        : (player != null ? player.getVideoHeight() : 0);
+        if (vw > 0 && vh > 0) {
+            inlineVideoWidth = vw;
+            inlineVideoHeight = vh;
+        }
+        int mode = VideoAspectPolicy.clampMode(a.prefs.getInt(Prefs.ASPECT, 0));
+        boolean isMpv = player instanceof MpvPlayer;
+        if (stageW <= 0 || stageH <= 0) {
+            if (isMpv && player != null) {
+                player.setAspectMode(mode);
+            }
+            return;
+        }
+        ViewGroup.LayoutParams curLp = surfaceView.getLayoutParams();
+        int curW =
+                curLp != null && curLp.width > 0
+                        ? curLp.width
+                        : (surfaceView.getWidth() > 0 ? surfaceView.getWidth() : 0);
+        int curH =
+                curLp != null && curLp.height > 0
+                        ? curLp.height
+                        : (surfaceView.getHeight() > 0 ? surfaceView.getHeight() : 0);
+        VideoAspectPolicy.LayoutPlan plan =
+                resolveInlineAspectPlan(
+                        stageW,
+                        stageH,
+                        vw,
+                        vh,
+                        mode,
+                        isMpv,
+                        surfaceView.usesSurfaceView(),
+                        curW,
+                        curH);
+        if (plan == null) return;
+        if (player != null) {
+            player.setAspectMode(plan.playerAspectMode);
+            if (isMpv) {
+                surfaceWidth = plan.viewWidth;
+                surfaceHeight = plan.viewHeight;
+                player.setSurfaceSize(plan.viewWidth, plan.viewHeight);
+            }
+        }
+        surfaceView.setCropScale(plan.textureScaleX, plan.textureScaleY);
+        boolean lpMismatch =
+                !(curLp instanceof FrameLayout.LayoutParams)
+                        || curLp.width != plan.viewWidth
+                        || curLp.height != plan.viewHeight
+                        || ((FrameLayout.LayoutParams) curLp).gravity != Gravity.CENTER;
+        boolean measuredMismatch =
+                surfaceView.getWidth() > 0
+                        && surfaceView.getHeight() > 0
+                        && (surfaceView.getWidth() != plan.viewWidth
+                                || surfaceView.getHeight() != plan.viewHeight);
+        if (lpMismatch || measuredMismatch) {
+            surfaceView.setLayoutParams(
+                    new FrameLayout.LayoutParams(plan.viewWidth, plan.viewHeight, Gravity.CENTER));
+            if (videoArea.isInLayout() || surfaceView.isInLayout()) {
+                videoArea.post(
+                        () -> {
+                            if (closed || surfaceView == null || videoArea == null) return;
+                            surfaceView.requestLayout();
+                            videoArea.requestLayout();
+                        });
+            }
+        }
     }
 
     private static FrameLayout buildInlineIconButton(
@@ -838,7 +987,20 @@ final class MobileInlinePlayer {
         retryLbl.setText("查看 UC 官方分享");
     }
 
+    boolean isActiveForPip() {
+        return !closed
+                && !pausedForBackground
+                && resolvedEpisode != null
+                && PlaybackController.canHandoffLivePlayer(player, prepared)
+                && player.isPlaying();
+    }
+
+    void expandForPip() {
+        if (isActiveForPip()) expandToFullscreen();
+    }
+
     private void syncPlayPauseVisual(boolean playing) {
+        if (a != null && a.inlinePlayer == this) a.syncAutoPip();
         if (playPauseIcon != null) {
             playPauseIcon.setIcon(playing ? MobileIcons.IC_PAUSE : MobileIcons.IC_PLAY);
         }
@@ -999,6 +1161,7 @@ final class MobileInlinePlayer {
         }
         container.setLayoutParams(slotLp);
         videoArea.setLayoutParams(vLp);
+        videoArea.post(this::applyInlineAspect);
     }
 
     private void castActiveEpisode() {
@@ -1278,6 +1441,8 @@ final class MobileInlinePlayer {
                                 livePlayer.activeEngineShortLabel(),
                                 "");
         String effUrl = resolved != null && resolved.url != null ? resolved.url : "";
+        inlineVideoWidth = livePlayer.getVideoWidth();
+        inlineVideoHeight = livePlayer.getVideoHeight();
         bindInlineRuntimeListeners(livePlayer, resolved, this.activeEnginePlan, effUrl, serial);
 
         int pos = Math.max(0, livePlayer.getCurrentPosition());
@@ -1290,11 +1455,11 @@ final class MobileInlinePlayer {
         }
         updateInlineTimeLabels(pos, dur);
 
+        if (livePlayer instanceof MpvPlayer) {
+            ((MpvPlayer) livePlayer).armSurfaceReattachOnResize();
+        }
         if (retainedSurface != null && retainedSurface.isReadyForAdoption()) {
             replaceSurfaceOutput(new VideoOutput(a, true, retainedSurface));
-            if (surfaceView != null) {
-                surfaceView.setHdrContent(livePlayer.isHdrVideo());
-            }
         } else {
             if (retainedSurface != null) {
                 retainedSurface.releaseIfUnconsumed();
@@ -1304,17 +1469,26 @@ final class MobileInlinePlayer {
                     && surfaceView.usesSurfaceView()) {
                 replaceSurfaceOutput(new VideoOutput(a, true));
             }
-            if (surfaceView != null) {
-                surfaceView.setHdrContent(livePlayer.isHdrVideo());
-            }
             if (renderSurface != null && renderSurface.isValid()) {
-                livePlayer.setSurface(renderSurface);
-                if (surfaceWidth > 0 && surfaceHeight > 0) {
-                    livePlayer.setSurfaceSize(surfaceWidth, surfaceHeight);
+                int liveW =
+                        surfaceView != null && surfaceView.getWidth() > 0
+                                ? surfaceView.getWidth()
+                                : surfaceWidth;
+                int liveH =
+                        surfaceView != null && surfaceView.getHeight() > 0
+                                ? surfaceView.getHeight()
+                                : surfaceHeight;
+                if (liveW > 0 && liveH > 0) {
+                    surfaceWidth = liveW;
+                    surfaceHeight = liveH;
+                    livePlayer.setSurfaceSize(liveW, liveH);
                 }
+                livePlayer.setSurface(renderSurface);
             }
         }
+        applyInlineAspect();
 
+        updateInlineHdr(livePlayer, livePlayer.isHdrVideo());
         boolean shouldPlay = !paused && allowBackgroundAudio();
         if (shouldPlay) {
             if (!livePlayer.isPlaying()) {
@@ -1365,6 +1539,17 @@ final class MobileInlinePlayer {
 
     void playResolved(Cms.Site s, Cms.Video v, Cms.Episode resolved) {
         this.resolvedEpisode = resolved;
+        if (this.resolvedEpisode != null) {
+            if (this.resolvedEpisode.media == null) {
+                this.resolvedEpisode.media = new JSONObject();
+            }
+            if (this.resolvedEpisode.media.optString("danmaku", "").trim().isEmpty()) {
+                String pushed = CspEngine.consumeRecentPluginDanmaku(30000L);
+                if (!pushed.isEmpty()) {
+                    attachPluginDanmaku(pushed);
+                }
+            }
+        }
         if (pendingExpandFullscreen) {
             boolean sd = pendingExpandShortDrama;
             pendingExpandFullscreen = false;
@@ -1375,6 +1560,34 @@ final class MobileInlinePlayer {
         showInlineLoading("正在加载视频…");
         if (renderSurface != null && renderSurface.isValid()) {
             startResolvedStream();
+        }
+    }
+
+    void attachPluginDanmaku(String rawUrl) {
+        if (closed || rawUrl == null || rawUrl.trim().isEmpty()) return;
+        Cms.Episode target = resolvedEpisode;
+        if (target == null) return;
+        if (target.media == null) target.media = new JSONObject();
+        try {
+            String rewritten = LocalProxy.rewrite(rawUrl.trim());
+            if (rewritten == null || rewritten.isEmpty()) return;
+            target.media.put("danmaku", rewritten);
+            JSONArray list = target.media.optJSONArray("danmakuList");
+            if (list == null) list = new JSONArray();
+            boolean exists = false;
+            for (int i = 0; i < list.length(); i++) {
+                if (rewritten.equals(list.optString(i, ""))) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                JSONArray next = new JSONArray();
+                next.put(rewritten);
+                for (int i = 0; i < list.length(); i++) next.put(list.opt(i));
+                target.media.put("danmakuList", next);
+            }
+        } catch (Exception ignored) {
         }
     }
 
@@ -1393,6 +1606,8 @@ final class MobileInlinePlayer {
 
     private void startResolvedStream() {
         releaseInternalPlayer();
+        inlineVideoWidth = 0;
+        inlineVideoHeight = 0;
         final Cms.Episode ep = resolvedEpisode;
         if (ep == null || closed) return;
         if (ep.media == null) {
@@ -1484,11 +1699,22 @@ final class MobileInlinePlayer {
                                         replaceSurfaceOutput(new VideoOutput(a, true));
                                     }
                                     if (renderSurface != null && renderSurface.isValid()) {
-                                        mp.setSurface(renderSurface);
-                                        if (surfaceWidth > 0 && surfaceHeight > 0) {
-                                            mp.setSurfaceSize(surfaceWidth, surfaceHeight);
+                                        int liveW =
+                                                surfaceView != null && surfaceView.getWidth() > 0
+                                                        ? surfaceView.getWidth()
+                                                        : surfaceWidth;
+                                        int liveH =
+                                                surfaceView != null && surfaceView.getHeight() > 0
+                                                        ? surfaceView.getHeight()
+                                                        : surfaceHeight;
+                                        if (liveW > 0 && liveH > 0) {
+                                            surfaceWidth = liveW;
+                                            surfaceHeight = liveH;
+                                            mp.setSurfaceSize(liveW, liveH);
                                         }
+                                        mp.setSurface(renderSurface);
                                     }
+                                    applyInlineAspect();
                                     mp.setOnPreparedListener(
                                             p -> {
                                                 if (closed
@@ -1498,11 +1724,17 @@ final class MobileInlinePlayer {
                                                     return;
                                                 }
                                                 prepared = true;
+                                                updateInlineHdr(p, p.isHdrVideo());
                                                 hideInlineStatus();
+                                                applyInlineAspect();
                                                 float spd = a.prefs.getFloat(Prefs.PLAY_SPEED, 1f);
                                                 if (Math.abs(spd - 1f) > 0.02f) p.setSpeed(spd);
                                                 if (a.resumeAt > 0) {
+                                                    skipEvaluator.suppressManualIntro();
                                                     p.seekTo(a.resumeAt);
+                                                    a.resumeAt = 0;
+                                                } else if (a.resumeAt < 0) {
+                                                    skipEvaluator.suppressManualIntro();
                                                     a.resumeAt = 0;
                                                 }
                                                 boolean play =
@@ -1562,18 +1794,40 @@ final class MobileInlinePlayer {
                 });
     }
 
+    private void updateInlineHdr(MoviePlayer source, boolean hdr) {
+        if (closed || player != source || surfaceView == null || a.inlinePlayer != this) return;
+        surfaceView.setHdrContent(hdr);
+        VideoOutput.setWindowHdrMode(
+                a, hdr && surfaceView.usesSurfaceView() && source.outputsHdrSurface());
+    }
+
     private void bindInlineRuntimeListeners(
             final MoviePlayer mp,
             final Cms.Episode ep,
             final PlaybackController.EnginePlan actualPlan,
             final String effective,
             final int serial) {
+        mp.setOnHdrChangedListener(
+                hdr -> {
+                    if (serial == loadSerial) updateInlineHdr(mp, hdr);
+                });
+        mp.setOnVideoSizeChangedListener(
+                (p, w, h) -> {
+                    if (closed || serial != loadSerial || player != mp) {
+                        return;
+                    }
+                    if (w > 0 && h > 0) {
+                        inlineVideoWidth = w;
+                        inlineVideoHeight = h;
+                    }
+                    applyInlineAspect();
+                });
         mp.setOnCompletionListener(
                 p -> {
                     if (closed || serial != loadSerial || player != mp) {
                         return;
                     }
-                    stepNextEpisode();
+                    if (!stepNextEpisode()) a.syncAutoPip();
                 });
         mp.setOnErrorListener(
                 (p, what, extra) -> {
@@ -1613,8 +1867,30 @@ final class MobileInlinePlayer {
                                         renewedDriveStream);
                         if (recovery == NETDISK_RECOVERY_RENEW) {
                             renewedDriveStream = true;
-                            showInlineLoading("正在重新获取网盘播放地址…");
-                            a.resolvePlayer(site, video, activeLine, rawEpisode);
+                            String dk = streamDrive();
+                            Cms.Config siteCfg = PlaybackController.playbackConfig(a, site);
+                            String scope =
+                                    site != null ? NetdiskCookieSync.siteScope(siteCfg, site) : "";
+                            boolean needsCookieSync =
+                                    !a.privateMode
+                                            && !dk.isEmpty()
+                                            && NetdiskStore.isLoggedIn(a, dk)
+                                            && !NetdiskCookieSync.authorizedSiteAccounts(a, scope)
+                                                    .containsKey(dk);
+                            if (needsCookieSync) {
+                                showInlineLoading("正在同步网盘 Cookie 并重新获取播放地址…");
+                                NetdiskCookieSync.syncAllSourcesAsync(
+                                        a,
+                                        siteCfg,
+                                        true,
+                                        rep -> {
+                                            if (closed || serial != loadSerial) return;
+                                            a.resolvePlayer(site, video, activeLine, rawEpisode);
+                                        });
+                            } else {
+                                showInlineLoading("正在重新获取网盘播放地址…");
+                                a.resolvePlayer(site, video, activeLine, rawEpisode);
+                            }
                         } else if (recovery == NETDISK_RECOVERY_RETRY_STREAM) {
                             startResolvedStream();
                         } else {
@@ -1924,6 +2200,7 @@ final class MobileInlinePlayer {
                         now,
                         matchedSavedBookmark);
         WatchHistory.enqueueUpsert(a.historyPersistence(), entry);
+        MobileDynamicPill.markPlaybackReturned();
         CloudSyncDialog.scheduleAutoPush(a, force);
     }
 
@@ -2026,8 +2303,10 @@ final class MobileInlinePlayer {
 
     private void releaseInternalPlayer(boolean preserveLeasesForHandoff) {
         loadSerial++;
+        if (a.inlinePlayer == this) VideoOutput.setWindowHdrMode(a, false);
         a.ui.removeCallbacks(ticker);
         prepared = false;
+        a.syncAutoPip();
         activeEnginePlan = null;
         checkpointPolicy.reset();
         if (player != null) {
@@ -2046,6 +2325,14 @@ final class MobileInlinePlayer {
     private int videoHeight(int width, int height, int topInset) {
         int available = Math.max(1, height - topInset - a.navigationBarHeight());
         return Math.max(1, Math.min(Math.round(width * 9f / 16f), available / 2));
+    }
+
+    void closeAndNotify() {
+        MobileDynamicPill.markPlaybackReturned();
+        detach(false);
+        if (onClosed != null) {
+            onClosed.run();
+        }
     }
 
     void detach() {

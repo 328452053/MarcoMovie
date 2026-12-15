@@ -147,7 +147,14 @@ public final class SearchCoordinator implements AutoCloseable {
     }
 
     static long computeExhaustionGraceMs(long requestMs, long sessionMs) {
-        return Math.min(Math.max(requestMs * 2L, 200L), Math.max(200L, sessionMs / 2L));
+        long halfSession = Math.max(200L, sessionMs / 2L);
+        return Math.min(Math.max(requestMs, 200L), Math.min(halfSession, 6000L));
+    }
+
+    static long effectiveRequestTimeoutMs(long requestMs, int siteTimeoutSec) {
+        if (siteTimeoutSec <= 0 || requestMs < 1000L) return requestMs;
+        long siteMs = Math.max(3000L, siteTimeoutSec * 1000L);
+        return Math.min(requestMs, siteMs);
     }
 
     private static synchronized void syncPoolCapacity() {
@@ -242,7 +249,8 @@ public final class SearchCoordinator implements AutoCloseable {
                 || HttpT4Engine.eligible(site)
                 || (site.api != null
                         && (site.api.startsWith("emby://account/")
-                                || site.api.startsWith("alist://mount/")));
+                                || site.api.startsWith("alist://mount/")
+                                || site.api.startsWith("catpaw://")));
     }
 
     public synchronized void start(List<Cms.Site> sites, String query) {
@@ -380,13 +388,22 @@ public final class SearchCoordinator implements AutoCloseable {
             return;
         }
 
-        // Lane 1: Host-controlled HTTP / Emby / Alist sources (never starved by wedged spiders).
-        while (!closed && !oomAborted && nextHttpJob < jobs.size()) {
-            int maxHttp =
-                    maxConcurrency > 0
-                            ? Math.max(0, maxConcurrency - (inFlightHttp + inFlightPlugin))
-                            : Math.max(0, HTTP_CONCURRENCY - inFlightHttp);
-            if (maxHttp <= 0) break;
+        // Lane 1: Host-controlled HTTP / Emby / Alist / CatPaw sources (never starved by wedged
+        // spiders).
+        // Never charge queued HTTP tasks against the plugin lane. On smaller budgets
+        // keep one slot for a ready plugin, not an unbounded share of the HTTP pool.
+        int httpLimit = HTTP_CONCURRENCY;
+        if (maxConcurrency > 0) {
+            boolean reservePlugin =
+                    maxConcurrency > 1
+                            && maxConcurrency <= HTTP_CONCURRENCY
+                            && inFlightPlugin == 0
+                            && computeFreePluginWorkers() > 0
+                            && hasPendingPluginJob();
+            httpLimit =
+                    Math.min(httpLimit, maxConcurrency - inFlightPlugin - (reservePlugin ? 1 : 0));
+        }
+        while (!closed && !oomAborted && nextHttpJob < jobs.size() && inFlightHttp < httpLimit) {
             Job job = jobs.get(nextHttpJob++);
             if (!usesHttpPool(job.site) || job.done.get()) continue;
             if (isSiteWedged(job.site.key)) {
@@ -488,10 +505,7 @@ public final class SearchCoordinator implements AutoCloseable {
             }
             runningThread = Thread.currentThread();
             started = true;
-            long effectiveRequestMs =
-                    (site.timeout > 0 && requestMs >= 1000L)
-                            ? Math.min(Math.max(3000L, site.timeout * 1000L), 30_000L)
-                            : requestMs;
+            long effectiveRequestMs = effectiveRequestTimeoutMs(requestMs, site.timeout);
             RequestScope currentScope = RequestScope.current();
             if (currentScope != null) {
                 currentScope.configureSearchBudget(effectiveRequestMs);

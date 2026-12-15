@@ -882,7 +882,8 @@ public final class Batch2DataSafetyChecks {
                         StandardCharsets.UTF_8);
         check(
                 libPage.contains("CloudSyncDialog.clearHistoryWithTombstone(")
-                        && libPage.contains("CloudSyncDialog.removeHistoryWithTombstone(")
+                        && (libPage.contains("CloudSyncDialog.removeHistoryWithTombstone(")
+                                || libPage.contains("CloudSyncDialog.removeHistoriesWithTombstone("))
                         && libPage.contains("CloudSyncDialog.removeFavoriteWithTombstone(")
                         && !libPage.contains("CloudSyncDialog.toggleFavoriteWithTombstone("),
                 "D3/R6 wiring: MobileLibraryPage routes clear, delete, and idempotent unfavorite through atomic CloudSyncDialog");
@@ -896,7 +897,8 @@ public final class Batch2DataSafetyChecks {
                         Files.readAllBytes(new File(srcRoot, "MobileHomePage.java").toPath()),
                         StandardCharsets.UTF_8);
         check(
-                homePage.contains("CloudSyncDialog.removeHistoryWithTombstone("),
+                homePage.contains("CloudSyncDialog.removeHistoryWithTombstone(")
+                        || homePage.contains("CloudSyncDialog.removeHistoriesWithTombstone("),
                 "D3 wiring: MobileHomePage continue-watching removal uses atomic tombstone helper");
 
         String detailScreen =

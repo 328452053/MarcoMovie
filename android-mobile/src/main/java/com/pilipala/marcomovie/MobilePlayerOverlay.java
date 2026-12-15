@@ -11,6 +11,7 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.TrafficStats;
 import android.os.BatteryManager;
+import android.os.Build;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -76,10 +77,10 @@ final class MobilePlayerOverlay {
     private final MainActivity a;
     private final LinearLayout hudCapsule;
     private final TextView hudPrefixText;
-    private final TextView hudBatterySep;
+    private final View hudBatterySep;
     private final MobileIcons.IconView hudBatteryIcon;
     private final TextView hudBatteryText;
-    private final TextView hudClockSep;
+    private final View hudClockSep;
     private final TextView hudClockText;
     private final MiniProgressView miniBar;
     private final MobileArtisticTitleView watermarkView;
@@ -563,36 +564,35 @@ final class MobilePlayerOverlay {
             a.playbackLayer.addView(letterboxGlow, 0, new FrameLayout.LayoutParams(-1, -1));
         }
 
-        // 2. Idle Top-Right Status Micro-Capsule (zero overlap with expanded Top Bar)
+        // 2. Frameless TV-matched floating status typography (no floating pill box;
+        // subtle outline appears ONLY while actively dragging to adjust position)
         hudCapsule = a.row();
         hudCapsule.setTag("mobile-corner-hud");
         hudCapsule.setGravity(Gravity.CENTER_VERTICAL);
         hudCapsule.setClickable(false);
         hudCapsule.setFocusable(false);
-        hudCapsule.setPadding(a.dp(9), a.dp(3.5f), a.dp(9), a.dp(3.5f));
-        GradientDrawable capsuleBg = a.bg(a.isReducedTransparency() ? 0xE6141720 : 0x8F10131A, 999);
-        capsuleBg.setStroke(MobileTheme.hairlinePx(a), 0x24FFFFFF);
-        hudCapsule.setBackground(capsuleBg);
+        hudCapsule.setPadding(0, 0, 0, 0);
+        hudCapsule.setBackground(null);
 
-        hudPrefixText = makeTelemetryText(10.5f, 0xD8F3F5F9, false);
+        hudPrefixText = makeTelemetryText(12.5f, 0xDCE6EEF9, false);
         hudCapsule.addView(hudPrefixText, new LinearLayout.LayoutParams(-2, -2));
 
-        hudBatterySep = makeSeparatorDot();
-        hudCapsule.addView(hudBatterySep, new LinearLayout.LayoutParams(-2, -2));
+        hudBatterySep = PlayerChrome.createHudHairlineDivider(a, 13f);
+        hudCapsule.addView(hudBatterySep);
 
-        hudBatteryIcon = MobileIcons.create(a, MobileIcons.IC_BATTERY, 14f, 0xE6FFFFFF);
-        hudBatteryIcon.setStrokeWidthUnits(1.7f);
-        LinearLayout.LayoutParams batIconLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-        batIconLp.rightMargin = a.dp(3);
+        hudBatteryIcon = MobileIcons.create(a, MobileIcons.IC_BATTERY, 16f, 0xE6F4F7FC);
+        hudBatteryIcon.setStrokeWidthUnits(1.6f);
+        LinearLayout.LayoutParams batIconLp = new LinearLayout.LayoutParams(a.dp(16), a.dp(16));
+        batIconLp.rightMargin = a.dp(4);
         hudCapsule.addView(hudBatteryIcon, batIconLp);
 
-        hudBatteryText = makeTelemetryText(10.5f, 0xEBF3F5F9, false);
+        hudBatteryText = makeTelemetryText(12.5f, 0xE6EEF3FA, false);
         hudCapsule.addView(hudBatteryText, new LinearLayout.LayoutParams(-2, -2));
 
-        hudClockSep = makeSeparatorDot();
-        hudCapsule.addView(hudClockSep, new LinearLayout.LayoutParams(-2, -2));
+        hudClockSep = PlayerChrome.createHudHairlineDivider(a, 13f);
+        hudCapsule.addView(hudClockSep);
 
-        hudClockText = makeTelemetryText(10.5f, 0xFFF3F5F9, true);
+        hudClockText = makeTelemetryText(19f, 0xFAFFFFFF, true);
         hudCapsule.addView(hudClockText, new LinearLayout.LayoutParams(-2, -2));
 
         hudCapsule.setVisibility(View.GONE);
@@ -693,23 +693,25 @@ final class MobilePlayerOverlay {
         a.ui.post(pulse);
     }
 
-    private TextView makeTelemetryText(float sizeSp, int color, boolean medium) {
+    private TextView makeTelemetryText(float sizeSp, int color, boolean tvClockStyle) {
         TextView tv = a.text("", sizeSp, color);
         tv.setSingleLine(true);
         tv.setIncludeFontPadding(false);
         tv.setFontFeatureSettings("tnum");
-        if (medium) {
-            tv.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        if (tvClockStyle) {
+            tv.setTypeface(Typeface.create(PlayerChrome.HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
+            if (Build.VERSION.SDK_INT >= 21) {
+                tv.setLetterSpacing(0.04f);
+            }
+            tv.setShadowLayer(a.dp(3.4f), 0, a.dp(1.2f), 0xD4000000);
+        } else {
+            tv.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
+            if (Build.VERSION.SDK_INT >= 21) {
+                tv.setLetterSpacing(0.025f);
+            }
+            tv.setShadowLayer(a.dp(2.8f), 0, a.dp(1.0f), 0xC4000000);
         }
         return tv;
-    }
-
-    private TextView makeSeparatorDot() {
-        TextView dot = a.text("·", 10.5f, 0x66FFFFFF);
-        dot.setSingleLine(true);
-        dot.setIncludeFontPadding(false);
-        dot.setPadding(a.dp(4), 0, a.dp(4), 0);
-        return dot;
     }
 
     private void setIdleCapsuleVisible(boolean show) {
@@ -1083,11 +1085,12 @@ final class MobilePlayerOverlay {
         final float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
         final int accent = MobileTheme.of(a).accent;
 
-        // Highlight capsule while dragging
-        GradientDrawable dragBg = a.bg(0xE0141822, 999);
+        // Subtle accent outline ONLY while dragging to make the frameless HUD target easy to grab
+        GradientDrawable dragBg = a.bg(0x4010141C, 12);
         dragBg.setStroke(Math.max(2, a.dp(1.5f)), accent);
+        hudCapsule.setPadding(a.dp(10), a.dp(6), a.dp(10), a.dp(6));
         hudCapsule.setBackground(dragBg);
-        UiCompat.setElevation(hudCapsule, a.dp(12));
+        UiCompat.setElevation(hudCapsule, a.dp(8));
 
         dragOverlayLayer = new FrameLayout(a);
         dragOverlayLayer.setTag("mobile-corner-hud-drag-layer");
@@ -1103,7 +1106,7 @@ final class MobilePlayerOverlay {
         dragBanner.setBackground(bannerBg);
         UiCompat.setElevation(dragBanner, a.dp(10));
 
-        dragCoordHint = a.text("拖动上方状态胶囊调整位置", 12.5f, 0xFFF3F5F9);
+        dragCoordHint = a.text("拖动上方时间与状态信息调整位置", 12.5f, 0xFFF3F5F9);
         dragCoordHint.setSingleLine(true);
         dragBanner.addView(dragCoordHint, new LinearLayout.LayoutParams(-2, -2));
 
@@ -1251,9 +1254,8 @@ final class MobilePlayerOverlay {
         adjustingPosition = false;
         hudCapsule.setOnTouchListener(null);
         hudCapsule.setClickable(false);
-        GradientDrawable capsuleBg = a.bg(a.isReducedTransparency() ? 0xE6141720 : 0x8F10131A, 999);
-        capsuleBg.setStroke(MobileTheme.hairlinePx(a), 0x24FFFFFF);
-        hudCapsule.setBackground(capsuleBg);
+        hudCapsule.setPadding(0, 0, 0, 0);
+        hudCapsule.setBackground(null);
         UiCompat.setElevation(hudCapsule, 0f);
         removeParent(dragOverlayLayer);
         dragOverlayLayer = null;
@@ -1290,13 +1292,10 @@ final class MobilePlayerOverlay {
         }
         updateCapsuleSafeMargins();
 
-        String res =
-                (mask & Prefs.HUD_RESOLUTION) != 0 && a.player != null && a.prepared
-                        ? a.player.videoResolution()
-                        : "";
+        // Keep playback HUD clean: show net speed, battery, and TV-style clock only (never audio
+        // codec / format / container strings from videoResolution).
         String prefixLine =
-                formatCornerStatusLine(
-                        mask & (Prefs.HUD_NET_SPEED | Prefs.HUD_RESOLUTION), netSpeed, res, -1, "");
+                formatCornerStatusLine(mask & Prefs.HUD_NET_SPEED, netSpeed, "", -1, "");
         boolean showPrefix = !prefixLine.isEmpty();
         boolean showBattery = (mask & Prefs.HUD_BATTERY) != 0 && bat >= 0;
         boolean showClock = (mask & Prefs.HUD_CLOCK) != 0 && !nowClock.isEmpty();
@@ -1325,7 +1324,7 @@ final class MobilePlayerOverlay {
         hudClockSep.setVisibility(
                 (showPrefix || showBattery) && showClock ? View.VISIBLE : View.GONE);
         hudClockText.setVisibility(showClock ? View.VISIBLE : View.GONE);
-        if (showClock) hudClockText.setText(nowClock);
+        if (showClock) hudClockText.setText(PlayerChrome.styledWallTime(nowClock));
 
         setIdleCapsuleVisible(true);
     }

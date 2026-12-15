@@ -1,6 +1,8 @@
 package com.pilipala.marcomovie;
 
+import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -12,9 +14,12 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
-
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /**
  * Redesigned Mobile Library Page ({@code 片库}, Day/Night {@link MobileTheme} + {@link MobileIcons} +
@@ -24,85 +29,118 @@ import java.util.Locale;
  * MobileBottomSheet#showConfirm} destructive guards, and 1-tap empty-state CTAs.
  */
 final class MobileLibraryPage {
+    static final int HISTORY_LAYOUT_LIST = 0;
+    static final int HISTORY_LAYOUT_GRID = 1;
+    static final int HISTORY_LAYOUT_CARDS = 2;
+    static final int HISTORY_LAYOUT_TIMELINE = 3;
+
+    private static final int[] HISTORY_LAYOUT_ICONS = {
+        MobileIcons.IC_LAYOUT_LIST,
+        MobileIcons.IC_LAYOUT_GRID,
+        MobileIcons.IC_LAYOUT_CARDS,
+        MobileIcons.IC_LAYOUT_TIMELINE
+    };
+    private static final String[] HISTORY_LAYOUT_NAMES = {"详情列表", "海报墙", "剧照大卡", "时间轴"};
+
     private static int selectedWeekday = 0;
 
     private MobileLibraryPage() {}
 
+    static int clampHistoryLayout(int raw) {
+        return raw >= HISTORY_LAYOUT_LIST && raw <= HISTORY_LAYOUT_TIMELINE
+                ? raw
+                : HISTORY_LAYOUT_LIST;
+    }
+
+    static String historyLayoutLabel(int mode) {
+        return HISTORY_LAYOUT_NAMES[clampHistoryLayout(mode)];
+    }
+
+    static int computeProgressPercent(long positionMs, long durationMs) {
+        if (durationMs <= 0L || positionMs <= 0L) return 0;
+        int pct = Math.round((positionMs * 100f) / durationMs);
+        return Math.max(1, Math.min(100, pct));
+    }
+
+    static String classifyTimelineBucket(long updatedMs, long nowMs) {
+        if (updatedMs <= 0L) return "更早";
+        long diff = Math.max(0L, nowMs - updatedMs);
+        Calendar nowCal = Calendar.getInstance();
+        nowCal.setTimeInMillis(nowMs);
+        nowCal.set(Calendar.HOUR_OF_DAY, 0);
+        nowCal.set(Calendar.MINUTE, 0);
+        nowCal.set(Calendar.SECOND, 0);
+        nowCal.set(Calendar.MILLISECOND, 0);
+        long startOfToday = nowCal.getTimeInMillis();
+        long startOfYesterday = startOfToday - 86_400_000L;
+        long startOfWeek = startOfToday - 6L * 86_400_000L;
+        if (updatedMs >= startOfToday) return "今天";
+        if (updatedMs >= startOfYesterday) return "昨天";
+        if (updatedMs >= startOfWeek || diff < 7L * 86_400_000L) return "本周";
+        return "更早";
+    }
+
+    static String formatRelativeWatchTime(long updatedMs, long nowMs) {
+        if (updatedMs <= 0L) return "";
+        long diffSec = Math.max(0L, (nowMs - updatedMs) / 1000L);
+        if (diffSec < 90L) return "刚刚";
+        long mins = diffSec / 60L;
+        if (mins < 60L) return mins + " 分钟前";
+        long hrs = mins / 60L;
+        if (hrs < 24L) return hrs + " 小时前";
+        long days = hrs / 24L;
+        if (days == 1L) return "昨天";
+        if (days < 7L) return days + " 天前";
+        return (days / 7L) + " 周前";
+    }
+
+    static List<MobileEditorialChrome.TopActionSpec> buildLibraryTopActions(
+            final MainActivity a, final Runnable onSyncDone) {
+        List<MobileEditorialChrome.TopActionSpec> specs = new ArrayList<>(2);
+        specs.add(
+                new MobileEditorialChrome.TopActionSpec(
+                        "library-cloud-drives",
+                        null,
+                        "云盘中心",
+                        MobileIcons.IC_FOLDER,
+                        "云盘",
+                        false,
+                        () -> AccountPanel.show(a)));
+        specs.add(
+                new MobileEditorialChrome.TopActionSpec(
+                        "library-cloud-sync",
+                        null,
+                        "云同步",
+                        MobileIcons.IC_CLOUD_SYNC,
+                        "同步",
+                        true,
+                        () -> CloudSyncDialog.show(a, onSyncDone)));
+        return specs;
+    }
+
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
         if (selectedWeekday <= 0) selectedWeekday = TrackingRatingService.todayWeekday();
 
-        LinearLayout page = a.vertical();
-        page.setPadding(a.dp(16), a.statusBarHeight() + a.dp(10), a.dp(16), 0);
-        container.addView(page, new FrameLayout.LayoutParams(-1, -1));
-
-        // 1. Header Row: Title + Vector Cloud Sync Pill
-        LinearLayout topRow = a.row();
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = a.text("我的", 22, p.textPrimary);
-        title.setTypeface(null, Typeface.BOLD);
-        topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        if (a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) == MobileRootShell.TAB_SETTINGS) {
-            MobileIcons.IconView settings =
-                    MobileIcons.create(a, MobileIcons.IC_SETTINGS, 20f, p.textPrimary);
-            settings.setContentDescription("设置");
-            settings.setOnClickListener(
-                    v -> MobileRootShell.openTab(a, MobileRootShell.TAB_SETTINGS));
-            topRow.addView(settings, new LinearLayout.LayoutParams(a.dp(44), a.dp(44)));
+        int padH = a.dp(adaptive.horizontalPaddingDp);
+        if (adaptive.contentMaxWidthDp > 0) {
+            int extraSide = Math.max(0, (a.windowWidth() - a.dp(adaptive.contentMaxWidthDp)) / 2);
+            padH = Math.max(padH, extraSide);
         }
 
-        LinearLayout cloudPill = a.row();
-        cloudPill.setTag("library-cloud-drives");
-        cloudPill.setGravity(Gravity.CENTER_VERTICAL);
-        cloudPill.setPadding(a.dp(11), a.dp(7), a.dp(12), a.dp(7));
-        cloudPill.setBackground(MobileTheme.cardBg(a, 999));
-        if (!p.isDark) UiCompat.setElevation(cloudPill, a.dp(2f));
-        MobileIcons.IconView driveIcon =
-                MobileIcons.create(a, MobileIcons.IC_FOLDER, 14f, p.textPrimary);
-        LinearLayout.LayoutParams diLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-        diLp.rightMargin = a.dp(5);
-        cloudPill.addView(driveIcon, diLp);
-        TextView cloudLbl = a.text("云盘中心", 12.5f, p.textPrimary);
-        cloudLbl.setTypeface(null, Typeface.BOLD);
-        cloudPill.addView(cloudLbl);
-        MobileMotion.bindPress(cloudPill, 0.94f);
-        cloudPill.setOnClickListener(v -> AccountPanel.show(a));
-        LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(-2, -2);
-        cpLp.rightMargin = a.dp(8);
-        topRow.addView(cloudPill, cpLp);
+        LinearLayout page = a.vertical();
+        page.setPadding(padH, shell.getPersistentTopBarHeightPx() + a.dp(8), padH, 0);
+        container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
-        LinearLayout syncPill = a.row();
-        syncPill.setGravity(Gravity.CENTER_VERTICAL);
-        syncPill.setPadding(a.dp(12), a.dp(7), a.dp(13), a.dp(7));
-        syncPill.setBackground(MobileTheme.cardBg(a, 999));
-        if (!p.isDark) UiCompat.setElevation(syncPill, a.dp(2f));
-
-        MobileIcons.IconView cloudIcon =
-                MobileIcons.create(a, MobileIcons.IC_CLOUD_SYNC, 15f, p.accent);
-        LinearLayout.LayoutParams ciLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
-        ciLp.rightMargin = a.dp(6);
-        syncPill.addView(cloudIcon, ciLp);
-
-        TextView syncLbl = a.text("云同步", 12.5f, p.accent);
-        syncLbl.setTypeface(null, Typeface.BOLD);
-        syncPill.addView(syncLbl);
-
-        MobileMotion.bindPress(syncPill, 0.94f);
-        topRow.addView(syncPill);
-        page.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(page, 12);
-
-        // 2. Spring-Sliding 4-Way Segmented Sub-Tab Bar (preserves "my-downloads" tag on tab 3)
-        MobileProfile.addHeader(a, page);
         final String[] subNames = {"观影历史", "我的收藏", "追剧日历", "下载管理"};
         final String[] subTags = {null, null, null, "my-downloads"};
         final ScrollView sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
         final LinearLayout listBody = a.vertical();
-        listBody.setPadding(0, a.dp(2), 0, a.navigationBarHeight() + a.dp(106));
+        listBody.setPadding(0, a.dp(2), 0, a.navigationBarHeight() + a.dp(116));
         sv.addView(listBody, new ScrollView.LayoutParams(-1, -2));
 
         final int[] lastRenderedSub = {-1};
@@ -115,7 +153,7 @@ final class MobileLibraryPage {
                         lastRenderedSub[0] = cur;
                         listBody.removeAllViews();
                         if (cur == 0) {
-                            renderHistoryList(a, listBody, this);
+                            renderHistoryList(a, adaptive, listBody, this);
                         } else if (cur == 1) {
                             renderFavoritesList(a, listBody, this);
                         } else if (cur == 2) {
@@ -130,6 +168,9 @@ final class MobileLibraryPage {
                     }
                 };
 
+        // Mount unified frosted top-right actions (云盘 | 同步) in persistent Top Bar
+        shell.setTopBarActions(buildLibraryTopActions(a, refreshSubTab));
+
         LinearLayout segBar =
                 MobileSectionGroup.segmentedControl(
                         a,
@@ -140,14 +181,30 @@ final class MobileLibraryPage {
                             MobileRootShell.librarySubTab = idx;
                             refreshSubTab.run();
                         });
-        page.addView(segBar, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(page, 12);
+
+        // Adaptive wide header on unfolded foldables & tablets: Airy Welcome + Segmented bar
+        if (adaptive.libraryWideHeader) {
+            LinearLayout wideHeader = a.row();
+            wideHeader.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout profileWrap = a.vertical();
+            MobileProfile.addHeader(a, profileWrap, true);
+            LinearLayout.LayoutParams pwLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            pwLp.rightMargin = a.dp(16);
+            wideHeader.addView(profileWrap, pwLp);
+            wideHeader.addView(segBar, new LinearLayout.LayoutParams(0, -2, 1.15f));
+            page.addView(wideHeader, new LinearLayout.LayoutParams(-1, -2));
+            a.gap(page, 14);
+        } else {
+            MobileProfile.addHeader(a, page, false);
+            page.addView(segBar, new LinearLayout.LayoutParams(-1, -2));
+            a.gap(page, 14);
+        }
+
         FrameLayout scrollArea = new FrameLayout(a);
         scrollArea.addView(sv, new FrameLayout.LayoutParams(-1, -1));
-        shell.bindReturnToTop(scrollArea, sv, null);
+        shell.bindReturnToTop(
+                scrollArea, sv, () -> shell.updateTopBarScrolled(sv.getScrollY() > a.dp(6)));
         page.addView(scrollArea, new LinearLayout.LayoutParams(-1, 0, 1f));
-
-        syncPill.setOnClickListener(v -> CloudSyncDialog.show(a, refreshSubTab));
 
         refreshSubTab.run();
     }
@@ -217,10 +274,64 @@ final class MobileLibraryPage {
         parent.addView(box, new LinearLayout.LayoutParams(-1, -2));
     }
 
+    private static String resolveHistoryDisplayTitle(WatchHistory.Entry e) {
+        if (e == null) return "未命名影片";
+        if (e.title != null && !e.title.trim().isEmpty()) return e.title.trim();
+        if (e.episode != null && !e.episode.trim().isEmpty()) return e.episode.trim();
+        if (e.id != null && !e.id.trim().isEmpty()) return e.id.trim();
+        return "未命名影片";
+    }
+
+    private static Runnable buildHistoryRemoveConfirm(
+            final MainActivity a,
+            final List<WatchHistory.Entry> rawItems,
+            final List<Cms.Site> availableSites,
+            final WatchHistory.Entry e,
+            final Runnable reload) {
+        final String displayTitle = resolveHistoryDisplayTitle(e);
+        return () ->
+                MobileBottomSheet.showConfirm(
+                        a,
+                        "移除观看记录？",
+                        "将从观看历史中移除《" + displayTitle + "》的播放进度。",
+                        "确认移除",
+                        true,
+                        () ->
+                                CloudSyncDialog.removeHistoriesWithTombstone(
+                                        a,
+                                        WatchHistory.matchingDuplicateKeys(
+                                                rawItems, e, availableSites),
+                                        reload));
+    }
+
+    private static View buildSlimProgressBar(
+            MainActivity a, MobileTheme.Palette p, int pct, int heightDp, boolean onDarkArt) {
+        FrameLayout track = new FrameLayout(a);
+        track.setBackground(
+                a.bg(onDarkArt ? 0x45FFFFFF : (p.isDark ? 0x26FFFFFF : 0x1A0F172A), 999));
+        float frac = pct > 0 ? Math.max(0.05f, Math.min(1f, pct / 100f)) : 0.08f;
+        LinearLayout row = a.row();
+        View fill = new View(a);
+        fill.setBackground(a.bg(p.accent, 999));
+        row.addView(fill, new LinearLayout.LayoutParams(0, -1, frac));
+        if (frac < 1f) {
+            row.addView(new View(a), new LinearLayout.LayoutParams(0, -1, 1f - frac));
+        }
+        track.addView(row, new FrameLayout.LayoutParams(-1, -1));
+        track.setLayoutParams(new LinearLayout.LayoutParams(-1, a.dp(heightDp)));
+        return track;
+    }
+
     private static void renderHistoryList(
-            final MainActivity a, LinearLayout parent, final Runnable reload) {
-        MobileTheme.Palette p = MobileTheme.of(a);
-        List<WatchHistory.Entry> items = a.watchHistory();
+            final MainActivity a,
+            final MobilePostureLayout.AdaptiveShellSpec adaptive,
+            final LinearLayout parent,
+            final Runnable reload) {
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
+        final List<WatchHistory.Entry> rawItems = a.watchHistory();
+        final List<WatchHistory.Entry> items =
+                WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
         if (items.isEmpty()) {
             renderEmptyState(
                     a,
@@ -233,24 +344,70 @@ final class MobileLibraryPage {
                     () -> MobileRootShell.openTab(a, MobileRootShell.TAB_HOME));
             return;
         }
+
+        final int activeLayout =
+                clampHistoryLayout(
+                        a.mobilePrefs().getInt(Prefs.LIBRARY_HISTORY_LAYOUT, HISTORY_LAYOUT_LIST));
+
+        // Toolbar: count + 4-mode layout switcher (详情列表 / 海报墙 / 剧照大卡 / 时间轴) + clear button
         LinearLayout bar = a.row();
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
-        bar.addView(
-                a.text("共 " + items.size() + " 条记录 · 点击续播", 12.5f, p.textSecondary),
-                new LinearLayout.LayoutParams(0, -2, 1f));
+        bar.setPadding(a.dp(2), 0, a.dp(2), a.dp(10));
 
-        LinearLayout clearAll = a.row();
-        clearAll.setGravity(Gravity.CENTER_VERTICAL);
-        clearAll.setPadding(a.dp(8), a.dp(4), a.dp(4), a.dp(4));
-        MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 13f, p.danger);
-        LinearLayout.LayoutParams tiLp = new LinearLayout.LayoutParams(a.dp(13), a.dp(13));
-        tiLp.rightMargin = a.dp(4);
-        clearAll.addView(trashIc, tiLp);
-        TextView clearLbl = a.text("清空全部", 12.5f, p.danger);
-        clearLbl.setTypeface(null, Typeface.BOLD);
-        clearAll.addView(clearLbl);
-        MobileMotion.bindPress(clearAll, 0.94f);
+        TextView countLabel =
+                a.text(
+                        "共 " + items.size() + " 部 · " + historyLayoutLabel(activeLayout),
+                        12f,
+                        p.textSecondary);
+        countLabel.setSingleLine(true);
+        countLabel.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(countLabel, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        LinearLayout layoutSwitcher = a.row();
+        layoutSwitcher.setTag("history-layout-switcher");
+        layoutSwitcher.setGravity(Gravity.CENTER_VERTICAL);
+        layoutSwitcher.setPadding(a.dp(2.5f), a.dp(2.5f), a.dp(2.5f), a.dp(2.5f));
+        layoutSwitcher.setBackground(MobileTheme.subtleBg(a, 999));
+
+        for (int m = 0; m < HISTORY_LAYOUT_ICONS.length; m++) {
+            final int mode = m;
+            boolean sel = (mode == activeLayout);
+            FrameLayout chip = new FrameLayout(a);
+            chip.setTag("history-layout-btn-" + mode);
+            chip.setContentDescription(HISTORY_LAYOUT_NAMES[mode]);
+            if (sel) {
+                chip.setBackground(MobileTheme.cardBg(a, 999));
+                if (!p.isDark) UiCompat.setElevation(chip, a.dp(1.5f));
+            }
+            MobileIcons.IconView ic =
+                    MobileIcons.create(
+                            a,
+                            HISTORY_LAYOUT_ICONS[mode],
+                            14.5f,
+                            sel ? p.accent : p.textSecondary);
+            ic.setStrokeWidthUnits(sel ? 2.1f : 1.8f);
+            chip.addView(
+                    ic, new FrameLayout.LayoutParams(a.dp(14.5f), a.dp(14.5f), Gravity.CENTER));
+            MobileMotion.bindPress(chip, 0.90f);
+            chip.setOnClickListener(
+                    v -> {
+                        if (mode == activeLayout) return;
+                        a.mobilePrefs().edit().putInt(Prefs.LIBRARY_HISTORY_LAYOUT, mode).apply();
+                        reload.run();
+                    });
+            layoutSwitcher.addView(chip, new LinearLayout.LayoutParams(a.dp(32), a.dp(26)));
+        }
+        LinearLayout.LayoutParams lsLp = new LinearLayout.LayoutParams(-2, -2);
+        lsLp.rightMargin = a.dp(8);
+        bar.addView(layoutSwitcher, lsLp);
+
+        FrameLayout clearAll = new FrameLayout(a);
+        clearAll.setContentDescription("清空观看历史");
+        clearAll.setBackground(MobileTheme.subtleBg(a, 999));
+        MobileIcons.IconView trashIc = MobileIcons.create(a, MobileIcons.IC_TRASH, 14f, p.danger);
+        clearAll.addView(
+                trashIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
+        MobileMotion.bindPress(clearAll, 0.90f);
         clearAll.setOnClickListener(
                 v ->
                         MobileBottomSheet.showConfirm(
@@ -260,68 +417,180 @@ final class MobileLibraryPage {
                                 "清空全部",
                                 true,
                                 () -> CloudSyncDialog.clearHistoryWithTombstone(a, reload)));
-        bar.addView(clearAll);
-        parent.addView(bar);
+        bar.addView(clearAll, new LinearLayout.LayoutParams(a.dp(31), a.dp(31)));
+        parent.addView(bar, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout groupCard = createGroupedListCard(a, p);
-        for (int i = 0; i < items.size(); i++) {
-            final WatchHistory.Entry e = items.get(i);
-            final String displayTitle =
-                    (e.title != null && !e.title.trim().isEmpty())
-                            ? e.title.trim()
-                            : ((e.episode != null && !e.episode.trim().isEmpty())
-                                    ? e.episode.trim()
-                                    : (e.id != null && !e.id.trim().isEmpty()
-                                            ? e.id.trim()
-                                            : "未命名影片"));
-            if (i > 0) addInsetDivider(a, groupCard, p, 76);
+        long nowMs = System.currentTimeMillis();
+        switch (activeLayout) {
+            case HISTORY_LAYOUT_GRID:
+                renderHistoryPosterGrid(
+                        a,
+                        p,
+                        items,
+                        rawItems,
+                        availableSites,
+                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_GRID),
+                        parent,
+                        reload);
+                break;
+            case HISTORY_LAYOUT_CARDS:
+                renderHistoryWideCards(
+                        a,
+                        p,
+                        items,
+                        rawItems,
+                        availableSites,
+                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_CARDS),
+                        nowMs,
+                        parent,
+                        reload);
+                break;
+            case HISTORY_LAYOUT_TIMELINE:
+                renderHistoryTimeline(
+                        a,
+                        p,
+                        items,
+                        rawItems,
+                        availableSites,
+                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_TIMELINE),
+                        nowMs,
+                        parent,
+                        reload);
+                break;
+            case HISTORY_LAYOUT_LIST:
+            default:
+                renderHistoryDetailList(
+                        a,
+                        p,
+                        items,
+                        rawItems,
+                        availableSites,
+                        adaptive.historyColumnsForMode(HISTORY_LAYOUT_LIST),
+                        nowMs,
+                        parent,
+                        reload);
+                break;
+        }
+    }
 
+    /** Mode 0 · 详情列表 (1 col on phone, 2 cols on unfolded foldable & tablet). */
+    private static void renderHistoryDetailList(
+            final MainActivity a,
+            MobileTheme.Palette p,
+            List<WatchHistory.Entry> items,
+            List<WatchHistory.Entry> rawItems,
+            List<Cms.Site> availableSites,
+            int cols,
+            long nowMs,
+            LinearLayout parent,
+            Runnable reload) {
+        if (cols <= 1) {
+            LinearLayout groupCard = createGroupedListCard(a, p);
+            for (int i = 0; i < items.size(); i++) {
+                if (i > 0) addInsetDivider(a, groupCard, p, 76);
+                groupCard.addView(
+                        buildDetailHistoryRow(
+                                a, p, items.get(i), rawItems, availableSites, nowMs, reload, false),
+                        new LinearLayout.LayoutParams(-1, -2));
+            }
+            parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
+            return;
+        }
+        int gapPx = a.dp(10);
+        for (int i = 0; i < items.size(); i += cols) {
             LinearLayout row = a.row();
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(a.dp(12), a.dp(11), a.dp(12), a.dp(11));
-            MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
-            Runnable confirmRemoveHistory =
-                    () ->
-                            MobileBottomSheet.showConfirm(
+            row.setBaselineAligned(false);
+            for (int c = 0; c < cols; c++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (c + 1 < cols) lp.rightMargin = gapPx;
+                if (i + c < items.size()) {
+                    LinearLayout card = createGroupedListCard(a, p);
+                    card.addView(
+                            buildDetailHistoryRow(
                                     a,
-                                    "移除观看记录？",
-                                    "将从观看历史中移除《" + displayTitle + "》的播放进度。",
-                                    "确认移除",
-                                    true,
-                                    () ->
-                                            CloudSyncDialog.removeHistoryWithTombstone(
-                                                    a, e.key(), reload));
-            row.setOnClickListener(v -> a.resumeHistory(e));
-            row.setOnLongClickListener(
-                    v -> {
-                        confirmRemoveHistory.run();
-                        return true;
-                    });
+                                    p,
+                                    items.get(i + c),
+                                    rawItems,
+                                    availableSites,
+                                    nowMs,
+                                    reload,
+                                    true),
+                            new LinearLayout.LayoutParams(-1, -2));
+                    row.addView(card, lp);
+                } else {
+                    row.addView(new View(a), lp);
+                }
+            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = gapPx;
+            parent.addView(row, rlp);
+        }
+    }
 
-            ImageView pic = new ImageView(a);
-            pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            pic.setBackground(MobileTheme.subtleBg(a, 10));
-            pic.setClipToOutline(true);
-            if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
-            LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(52), a.dp(74));
-            pLp.rightMargin = a.dp(12);
-            row.addView(pic, pLp);
+    private static LinearLayout buildDetailHistoryRow(
+            final MainActivity a,
+            MobileTheme.Palette p,
+            final WatchHistory.Entry e,
+            List<WatchHistory.Entry> rawItems,
+            List<Cms.Site> availableSites,
+            long nowMs,
+            Runnable reload,
+            boolean compactCard) {
+        final String displayTitle = resolveHistoryDisplayTitle(e);
+        final Runnable confirmRemove =
+                buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
 
-            LinearLayout info = a.vertical();
-            TextView t = a.text(displayTitle, 14.5f, p.textPrimary);
-            t.setTypeface(null, Typeface.BOLD);
-            t.setSingleLine(true);
-            t.setEllipsize(TextUtils.TruncateAt.END);
-            info.addView(t);
+        LinearLayout row = a.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(a.dp(12), a.dp(11), a.dp(12), a.dp(11));
+        MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
+        row.setOnClickListener(v -> a.resumeHistory(e));
+        row.setOnLongClickListener(
+                v -> {
+                    confirmRemove.run();
+                    return true;
+                });
 
-            TextView sub =
-                    a.text(MobileHomePage.formatCleanHistorySubtitle(a, e), 12f, p.textSecondary);
-            sub.setSingleLine(true);
-            sub.setEllipsize(TextUtils.TruncateAt.END);
-            sub.setPadding(0, a.dp(4), 0, 0);
-            info.addView(sub);
-            row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+        ImageView pic = new ImageView(a);
+        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pic.setBackground(MobileTheme.subtleBg(a, 10));
+        pic.setClipToOutline(true);
+        if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(52), a.dp(74));
+        pLp.rightMargin = a.dp(12);
+        row.addView(pic, pLp);
 
+        LinearLayout info = a.vertical();
+        LinearLayout topLine = a.row();
+        topLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView t = a.text(displayTitle, 14.5f, p.textPrimary);
+        t.setTypeface(null, Typeface.BOLD);
+        t.setSingleLine(true);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        topLine.addView(t, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        String ago = formatRelativeWatchTime(e.updated, nowMs);
+        if (!ago.isEmpty()) {
+            TextView agoTv = a.text(ago, 10.5f, p.textTertiary);
+            agoTv.setSingleLine(true);
+            LinearLayout.LayoutParams aLp = new LinearLayout.LayoutParams(-2, -2);
+            aLp.leftMargin = a.dp(6);
+            topLine.addView(agoTv, aLp);
+        }
+        info.addView(topLine, new LinearLayout.LayoutParams(-1, -2));
+
+        TextView sub =
+                a.text(MobileHomePage.formatCleanHistorySubtitle(a, e), 12f, p.textSecondary);
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setPadding(0, a.dp(4), 0, a.dp(6));
+        info.addView(sub);
+
+        int pct = computeProgressPercent(e.position, e.duration);
+        info.addView(buildSlimProgressBar(a, p, pct, 3, false));
+        row.addView(info, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        if (!compactCard) {
             FrameLayout delBtn = new FrameLayout(a);
             delBtn.setBackground(MobileTheme.subtleBg(a, 999));
             MobileIcons.IconView delIcon =
@@ -329,14 +598,374 @@ final class MobileLibraryPage {
             delBtn.addView(
                     delIcon, new FrameLayout.LayoutParams(a.dp(15), a.dp(15), Gravity.CENTER));
             MobileMotion.bindPress(delBtn, 0.90f);
-            delBtn.setOnClickListener(v -> confirmRemoveHistory.run());
+            delBtn.setOnClickListener(v -> confirmRemove.run());
             LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(a.dp(32), a.dp(32));
             dLp.leftMargin = a.dp(10);
             row.addView(delBtn, dLp);
-
-            groupCard.addView(row, new LinearLayout.LayoutParams(-1, -2));
         }
-        parent.addView(groupCard, new LinearLayout.LayoutParams(-1, -2));
+        return row;
+    }
+
+    /** Mode 1 · 海报墙 (3 cols on phone, 4 on foldable/tablet portrait, 5 on tablet landscape). */
+    private static void renderHistoryPosterGrid(
+            final MainActivity a,
+            MobileTheme.Palette p,
+            List<WatchHistory.Entry> items,
+            List<WatchHistory.Entry> rawItems,
+            List<Cms.Site> availableSites,
+            int cols,
+            LinearLayout parent,
+            Runnable reload) {
+        int safeCols = Math.max(2, cols);
+        int gapPx = a.dp(10);
+        int availW = Math.max(a.dp(240), a.windowWidth() - a.dp(36));
+        int cellW = Math.max(a.dp(82), (availW - gapPx * (safeCols - 1)) / safeCols);
+        int posterH = Math.round(cellW * 1.46f);
+
+        for (int i = 0; i < items.size(); i += safeCols) {
+            LinearLayout row = a.row();
+            row.setBaselineAligned(false);
+            for (int c = 0; c < safeCols; c++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (c + 1 < safeCols) lp.rightMargin = gapPx;
+                if (i + c < items.size()) {
+                    final WatchHistory.Entry e = items.get(i + c);
+                    final Runnable confirmRemove =
+                            buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
+                    int pct = computeProgressPercent(e.position, e.duration);
+
+                    LinearLayout cell = a.vertical();
+                    FrameLayout posterFrame = new FrameLayout(a);
+                    posterFrame.setBackground(MobileTheme.subtleBg(a, 12));
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        posterFrame.setOutlineProvider(ViewOutlineProvider.BACKGROUND);
+                        UiCompat.setClipToOutline(posterFrame, true);
+                    }
+                    ImageView pic = new ImageView(a);
+                    pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
+                    posterFrame.addView(pic, new FrameLayout.LayoutParams(-1, -1));
+
+                    View scrim = new View(a);
+                    scrim.setBackground(
+                            new GradientDrawable(
+                                    GradientDrawable.Orientation.TOP_BOTTOM,
+                                    new int[] {0x00000000, 0x8A000000}));
+                    posterFrame.addView(
+                            scrim, new FrameLayout.LayoutParams(-1, a.dp(42), Gravity.BOTTOM));
+
+                    if (e.episode != null && !e.episode.trim().isEmpty()) {
+                        TextView epBadge = a.text(e.episode.trim(), 9.5f, Color.WHITE);
+                        epBadge.setTypeface(null, Typeface.BOLD);
+                        epBadge.setSingleLine(true);
+                        epBadge.setMaxWidth(cellW - a.dp(14));
+                        epBadge.setEllipsize(TextUtils.TruncateAt.END);
+                        epBadge.setPadding(a.dp(6), a.dp(2.5f), a.dp(6), a.dp(2.5f));
+                        epBadge.setBackground(a.bg(0xA60E1118, 7));
+                        FrameLayout.LayoutParams ebLp =
+                                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+                        ebLp.setMargins(a.dp(6), a.dp(6), a.dp(6), 0);
+                        posterFrame.addView(epBadge, ebLp);
+                    }
+
+                    FrameLayout barHolder = new FrameLayout(a);
+                    barHolder.setPadding(a.dp(7), 0, a.dp(7), a.dp(7));
+                    barHolder.addView(
+                            buildSlimProgressBar(a, p, pct, 3, true),
+                            new FrameLayout.LayoutParams(-1, a.dp(3), Gravity.BOTTOM));
+                    posterFrame.addView(
+                            barHolder, new FrameLayout.LayoutParams(-1, a.dp(14), Gravity.BOTTOM));
+
+                    cell.addView(posterFrame, new LinearLayout.LayoutParams(-1, posterH));
+
+                    TextView title = a.text(resolveHistoryDisplayTitle(e), 12.5f, p.textPrimary);
+                    title.setTypeface(null, Typeface.BOLD);
+                    title.setSingleLine(true);
+                    title.setEllipsize(TextUtils.TruncateAt.END);
+                    title.setPadding(a.dp(2), a.dp(6), a.dp(2), 0);
+                    cell.addView(title);
+
+                    TextView sub =
+                            a.text(pct > 0 ? ("已看 " + pct + "%") : "点击续播", 10.5f, p.textSecondary);
+                    sub.setSingleLine(true);
+                    sub.setPadding(a.dp(2), a.dp(1.5f), a.dp(2), 0);
+                    cell.addView(sub);
+
+                    MobileMotion.bindPress(cell, 0.95f);
+                    cell.setOnClickListener(v -> a.resumeHistory(e));
+                    cell.setOnLongClickListener(
+                            v -> {
+                                confirmRemove.run();
+                                return true;
+                            });
+                    row.addView(cell, lp);
+                } else {
+                    row.addView(new View(a), lp);
+                }
+            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = a.dp(12);
+            parent.addView(row, rlp);
+        }
+    }
+
+    /** Mode 2 · 剧照大卡 (2 cols on phone, 3 on foldable/tablet portrait, 4 on tablet landscape). */
+    private static void renderHistoryWideCards(
+            final MainActivity a,
+            MobileTheme.Palette p,
+            List<WatchHistory.Entry> items,
+            List<WatchHistory.Entry> rawItems,
+            List<Cms.Site> availableSites,
+            int cols,
+            long nowMs,
+            LinearLayout parent,
+            Runnable reload) {
+        int safeCols = Math.max(2, cols);
+        int gapPx = a.dp(10);
+        for (int i = 0; i < items.size(); i += safeCols) {
+            LinearLayout row = a.row();
+            row.setBaselineAligned(false);
+            for (int c = 0; c < safeCols; c++) {
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                if (c + 1 < safeCols) lp.rightMargin = gapPx;
+                if (i + c < items.size()) {
+                    final WatchHistory.Entry e = items.get(i + c);
+                    final Runnable confirmRemove =
+                            buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
+                    int pct = computeProgressPercent(e.position, e.duration);
+
+                    LinearLayout card = createGroupedListCard(a, p);
+                    FrameLayout artBox = new FrameLayout(a);
+                    artBox.setBackgroundColor(p.bgSubtle);
+                    ImageView pic = new ImageView(a);
+                    pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
+                    artBox.addView(pic, new FrameLayout.LayoutParams(-1, -1));
+
+                    View scrim = new View(a);
+                    scrim.setBackground(
+                            new GradientDrawable(
+                                    GradientDrawable.Orientation.TOP_BOTTOM,
+                                    new int[] {0x24000000, 0x9E0A0C12}));
+                    artBox.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+
+                    if (e.episode != null && !e.episode.trim().isEmpty()) {
+                        TextView ep = a.text(e.episode.trim(), 10f, Color.WHITE);
+                        ep.setTypeface(null, Typeface.BOLD);
+                        ep.setSingleLine(true);
+                        ep.setPadding(a.dp(7), a.dp(3), a.dp(7), a.dp(3));
+                        ep.setBackground(a.bg(0x9E0E1118, 8));
+                        FrameLayout.LayoutParams epLp =
+                                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
+                        epLp.setMargins(a.dp(8), a.dp(8), a.dp(8), 0);
+                        artBox.addView(ep, epLp);
+                    }
+
+                    FrameLayout playOrb = new FrameLayout(a);
+                    playOrb.setBackground(MobileTheme.unifiedChromeBg(a, true, 999f));
+                    MobileIcons.IconView playIc =
+                            MobileIcons.create(a, MobileIcons.IC_PLAY, 12.5f, Color.WHITE);
+                    playOrb.addView(
+                            playIc, new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
+                    FrameLayout.LayoutParams poLp =
+                            new FrameLayout.LayoutParams(a.dp(30), a.dp(30), Gravity.BOTTOM | Gravity.RIGHT);
+                    poLp.setMargins(0, 0, a.dp(8), a.dp(8));
+                    artBox.addView(playOrb, poLp);
+
+                    card.addView(artBox, new LinearLayout.LayoutParams(-1, a.dp(106)));
+
+                    LinearLayout meta = a.vertical();
+                    meta.setPadding(a.dp(10), a.dp(9), a.dp(10), a.dp(10));
+                    TextView title = a.text(resolveHistoryDisplayTitle(e), 13.5f, p.textPrimary);
+                    title.setTypeface(null, Typeface.BOLD);
+                    title.setSingleLine(true);
+                    title.setEllipsize(TextUtils.TruncateAt.END);
+                    meta.addView(title);
+
+                    LinearLayout subRow = a.row();
+                    subRow.setPadding(0, a.dp(3), 0, a.dp(7));
+                    String ago = formatRelativeWatchTime(e.updated, nowMs);
+                    TextView agoTv =
+                            a.text(ago.isEmpty() ? "近期观看" : ago, 10.5f, p.textSecondary);
+                    agoTv.setSingleLine(true);
+                    subRow.addView(agoTv, new LinearLayout.LayoutParams(0, -2, 1f));
+                    if (pct > 0) {
+                        TextView pctTv = a.text(pct + "%", 10.5f, p.accent);
+                        pctTv.setTypeface(null, Typeface.BOLD);
+                        subRow.addView(pctTv);
+                    }
+                    meta.addView(subRow, new LinearLayout.LayoutParams(-1, -2));
+                    meta.addView(buildSlimProgressBar(a, p, pct, 3, false));
+                    card.addView(meta, new LinearLayout.LayoutParams(-1, -2));
+
+                    MobileMotion.bindPress(card, 0.96f);
+                    card.setOnClickListener(v -> a.resumeHistory(e));
+                    card.setOnLongClickListener(
+                            v -> {
+                                confirmRemove.run();
+                                return true;
+                            });
+                    row.addView(card, lp);
+                } else {
+                    row.addView(new View(a), lp);
+                }
+            }
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+            rlp.bottomMargin = gapPx;
+            parent.addView(row, rlp);
+        }
+    }
+
+    /** Mode 3 · 分组时间轴 (今天 / 昨天 / 本周 / 更早; 1 col phone, 2 cols foldable/tablet). */
+    private static void renderHistoryTimeline(
+            final MainActivity a,
+            MobileTheme.Palette p,
+            List<WatchHistory.Entry> items,
+            List<WatchHistory.Entry> rawItems,
+            List<Cms.Site> availableSites,
+            int cols,
+            long nowMs,
+            LinearLayout parent,
+            Runnable reload) {
+        Map<String, List<WatchHistory.Entry>> buckets = new LinkedHashMap<>();
+        buckets.put("今天", new ArrayList<>());
+        buckets.put("昨天", new ArrayList<>());
+        buckets.put("本周", new ArrayList<>());
+        buckets.put("更早", new ArrayList<>());
+        for (WatchHistory.Entry e : items) {
+            String key = classifyTimelineBucket(e.updated, nowMs);
+            List<WatchHistory.Entry> list = buckets.get(key);
+            if (list != null) list.add(e);
+        }
+
+        for (Map.Entry<String, List<WatchHistory.Entry>> grp : buckets.entrySet()) {
+            List<WatchHistory.Entry> list = grp.getValue();
+            if (list.isEmpty()) continue;
+
+            LinearLayout header = a.row();
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(7));
+            View dot = new View(a);
+            dot.setBackground(a.bg(p.accent, 999));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(a.dp(7), a.dp(7));
+            dotLp.rightMargin = a.dp(8);
+            header.addView(dot, dotLp);
+
+            TextView gTitle = a.text(grp.getKey(), 13f, p.textPrimary);
+            gTitle.setTypeface(null, Typeface.BOLD);
+            header.addView(gTitle);
+
+            TextView gCount = a.text("  " + list.size() + " 部", 11.5f, p.textTertiary);
+            header.addView(gCount);
+            parent.addView(header, new LinearLayout.LayoutParams(-1, -2));
+
+            if (cols <= 1) {
+                LinearLayout card = createGroupedListCard(a, p);
+                for (int i = 0; i < list.size(); i++) {
+                    if (i > 0) addInsetDivider(a, card, p, 58);
+                    card.addView(
+                            buildTimelineHistoryRow(
+                                    a, p, list.get(i), rawItems, availableSites, reload),
+                            new LinearLayout.LayoutParams(-1, -2));
+                }
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(-1, -2);
+                cLp.bottomMargin = a.dp(12);
+                parent.addView(card, cLp);
+            } else {
+                int gapPx = a.dp(10);
+                for (int i = 0; i < list.size(); i += cols) {
+                    LinearLayout row = a.row();
+                    row.setBaselineAligned(false);
+                    for (int c = 0; c < cols; c++) {
+                        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+                        if (c + 1 < cols) lp.rightMargin = gapPx;
+                        if (i + c < list.size()) {
+                            LinearLayout card = createGroupedListCard(a, p);
+                            card.addView(
+                                    buildTimelineHistoryRow(
+                                            a, p, list.get(i + c), rawItems, availableSites, reload),
+                                    new LinearLayout.LayoutParams(-1, -2));
+                            row.addView(card, lp);
+                        } else {
+                            row.addView(new View(a), lp);
+                        }
+                    }
+                    LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
+                    rlp.bottomMargin = a.dp(10);
+                    parent.addView(row, rlp);
+                }
+            }
+        }
+    }
+
+    private static LinearLayout buildTimelineHistoryRow(
+            final MainActivity a,
+            MobileTheme.Palette p,
+            final WatchHistory.Entry e,
+            List<WatchHistory.Entry> rawItems,
+            List<Cms.Site> availableSites,
+            Runnable reload) {
+        final Runnable confirmRemove =
+                buildHistoryRemoveConfirm(a, rawItems, availableSites, e, reload);
+        int pct = computeProgressPercent(e.position, e.duration);
+
+        LinearLayout row = a.row();
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(a.dp(12), a.dp(9), a.dp(12), a.dp(9));
+        MobileSectionGroup.bindPressHighlight(row, p.bgPressed);
+        row.setOnClickListener(v -> a.resumeHistory(e));
+        row.setOnLongClickListener(
+                v -> {
+                    confirmRemove.run();
+                    return true;
+                });
+
+        ImageView pic = new ImageView(a);
+        pic.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        pic.setBackground(MobileTheme.subtleBg(a, 8));
+        pic.setClipToOutline(true);
+        if (e.poster != null && !e.poster.isEmpty()) a.poster(e.poster, pic);
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(50));
+        pLp.rightMargin = a.dp(11);
+        row.addView(pic, pLp);
+
+        LinearLayout col = a.vertical();
+        LinearLayout top = a.row();
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = a.text(resolveHistoryDisplayTitle(e), 13.5f, p.textPrimary);
+        title.setTypeface(null, Typeface.BOLD);
+        title.setSingleLine(true);
+        title.setEllipsize(TextUtils.TruncateAt.END);
+        top.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        if (pct > 0) {
+            TextView pctTv = a.text(pct + "%", 11f, p.accent);
+            pctTv.setTypeface(null, Typeface.BOLD);
+            LinearLayout.LayoutParams pctLp = new LinearLayout.LayoutParams(-2, -2);
+            pctLp.leftMargin = a.dp(8);
+            top.addView(pctTv, pctLp);
+        }
+        col.addView(top, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout bot = a.row();
+        bot.setGravity(Gravity.CENTER_VERTICAL);
+        bot.setPadding(0, a.dp(5), 0, 0);
+        String epStr =
+                e.episode != null && !e.episode.trim().isEmpty() ? e.episode.trim() : "继续观看";
+        TextView epTv = a.text(epStr, 11f, p.textSecondary);
+        epTv.setSingleLine(true);
+        epTv.setMaxWidth(a.dp(106));
+        epTv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(-2, -2);
+        epLp.rightMargin = a.dp(8);
+        bot.addView(epTv, epLp);
+
+        View prog = buildSlimProgressBar(a, p, pct, 3, false);
+        bot.addView(prog, new LinearLayout.LayoutParams(0, a.dp(3), 1f));
+        col.addView(bot, new LinearLayout.LayoutParams(-1, -2));
+
+        row.addView(col, new LinearLayout.LayoutParams(0, -2, 1f));
+        return row;
     }
 
     private static void renderFavoritesList(

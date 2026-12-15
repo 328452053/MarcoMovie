@@ -45,6 +45,15 @@ final class NetdiskAuthService {
 
     static final String DESKTOP_UA =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
+    static final String UC_PC_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) uc-cloud-drive/2.5.20 Chrome/100.0.4896.160 Safari/537.36";
+    static final String UC_TV_UA =
+            "Mozilla/5.0 (Linux; U; Android 13; zh-cn; M2004J7AC Build/UKQ1.231108.001) AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1";
+    static final String UC_TV_TOKEN_UA = "okhttp/4.12.0";
+    static final String UC_TV_CLIENT_ID = "5acf882d27b74502b7040b0c65519aa7";
+    static final String UC_TV_SIGN_KEY = "l3srvtd7p42l0d0x1u8d7yc8ye9kki4d";
+    static final String UC_TV_APP_VER = "1.7.2.2";
+    static final String UC_TV_CHANNEL = "UCTVOFFICIALWEB";
 
     static final class Endpoints {
         String biliBase = "https://passport.bilibili.com";
@@ -58,6 +67,9 @@ final class NetdiskAuthService {
         String ucOpenBase = "https://api.open.uc.cn";
         String ucSuBase = "https://su.uc.cn";
         String ucDriveBase = "https://drive.uc.cn";
+        String ucApiBase = "https://pc-api.uc.cn";
+        String ucTvApiBase = "https://open-api-drive.uc.cn";
+        String ucTvTokenUrl = "https://api.extscreen.com/ucdrive/token";
 
         String baiduPassportBase = "https://passport.baidu.com";
         String baiduWappassBase = "https://wappass.baidu.com";
@@ -130,6 +142,9 @@ final class NetdiskAuthService {
 
     /** Returns native app deep-link candidates to open on the same Android device. */
     static List<String> buildSameDeviceDeepLinks(String driveKey, String qrUrl) {
+        if (NetdiskStore.DRIVE_UC_TV.equalsIgnoreCase(driveKey)) {
+            return Collections.singletonList("uclink://");
+        }
         if (ExtendedQrLogin.supports(driveKey)) return ExtendedQrLogin.appLinks(driveKey, qrUrl);
         String key = NetdiskStore.normalizeDriveKey(driveKey);
         List<String> links = new ArrayList<>();
@@ -138,13 +153,8 @@ final class NetdiskAuthService {
             encoded = URLEncoder.encode(qrUrl == null ? "" : qrUrl, "UTF-8");
         } catch (Exception ignored) {
         }
-        if (NetdiskStore.DRIVE_QUARK.equals(key)) {
-            if (!encoded.isEmpty()) {
-                links.add("qklink://open?url=" + encoded);
-            }
-            links.add("qklink://");
-            links.add("qkcloudlink://");
-        } else if (NetdiskStore.DRIVE_UC.equals(key)) {
+        // Quark requires a package-scoped, session-bound handoff (QuarkAppHandoff).
+        if (NetdiskStore.DRIVE_UC.equals(key)) {
             if (!encoded.isEmpty()) {
                 links.add("uclink://open?url=" + encoded);
             }
@@ -178,6 +188,7 @@ final class NetdiskAuthService {
     }
 
     QrSession startQrSession(String rawDriveKey) throws IOException {
+        if (NetdiskStore.DRIVE_UC_TV.equalsIgnoreCase(rawDriveKey)) return startUcTvQr();
         if (ExtendedQrLogin.supports(rawDriveKey))
             return ExtendedQrLogin.start(endpoints, rawDriveKey);
         String key = NetdiskStore.normalizeDriveKey(rawDriveKey);
@@ -191,6 +202,7 @@ final class NetdiskAuthService {
     PollResult pollQrSession(QrSession session) {
         if (session == null) return new PollResult(STATE_ERROR, "", "", "扫码会话为空");
         try {
+            if (NetdiskStore.DRIVE_UC_TV.equals(session.driveKey)) return pollUcTv(session);
             if (ExtendedQrLogin.supports(session.driveKey))
                 return ExtendedQrLogin.poll(endpoints, session);
             if (NetdiskStore.DRIVE_QUARK.equals(session.driveKey)) return pollQuark(session);
@@ -227,12 +239,15 @@ final class NetdiskAuthService {
         JSONObject members = data != null ? data.optJSONObject("members") : null;
         String token = members != null ? members.optString("token", "").trim() : "";
         if (token.isEmpty()) throw new IOException("夸克二维码 token 为空");
-        String qrUrl =
-                endpoints.quarkSuBase
-                        + "/4_eMHBJ?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token="
-                        + urlEncode(token)
-                        + "&client_id=532&ssb=weblogin&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400";
+        String qrUrl = quarkQrUrl(endpoints.quarkSuBase, token);
         return new QrSession(NetdiskStore.DRIVE_QUARK, qrUrl, token, "");
+    }
+
+    static String quarkQrUrl(String base, String token) {
+        return base
+                + "/4_eMHBJ?uc_param_str=dsdnfrpfbivesscpgimibtbmnijblauputogpintnwktprchmt&token="
+                + urlEncode(token)
+                + "&client_id=532&ssb=weblogin&uc_biz_str=S%3Acustom%7COPT%3ASAREA%400%7COPT%3AIMMERSIVE%401%7COPT%3ABACK_BTN_STYLE%400";
     }
 
     private PollResult pollQuark(QrSession session) throws IOException {
@@ -426,13 +441,266 @@ final class NetdiskAuthService {
                 throw new IOException("UC 登录未返回有效 __pus 凭据");
             }
             String uid = data != null ? data.optString("uid", "").trim() : "";
+            // Warm UC PC cloud session immediately so __puus is absorbed into the saved Web Cookie
+            // (matching Quark's member warm-up) before syncing to all spiders & sources!
+            try {
+                String cfgUrl = endpoints.ucApiBase + "/1/clouddrive/config?pr=UCBrowser&fr=pc";
+                Map<String, String> cfgHeaders = new LinkedHashMap<>();
+                cfgHeaders.put("User-Agent", UC_PC_UA);
+                cfgHeaders.put("Referer", endpoints.ucDriveBase + "/");
+                cfgHeaders.put("Origin", endpoints.ucDriveBase);
+                cfgHeaders.put("Accept", "application/json");
+                cfgHeaders.put("Cookie", cookie);
+                HttpResult cfgRes = httpGet(cfgUrl, cfgHeaders, 10_000, session.cookies);
+                String warmed = formatCookieMap(session.cookies);
+                if (NetdiskStore.isCredentialUsable(NetdiskStore.DRIVE_UC, warmed)) {
+                    cookie = warmed;
+                }
+                if (uid.isEmpty()) {
+                    JSONObject cfgJson = parseJsonSafe(cfgRes.body);
+                    JSONObject cfgData = cfgJson != null ? cfgJson.optJSONObject("data") : null;
+                    if (cfgData != null) {
+                        uid = cfgData.optString("uid", "").trim();
+                        if (uid.isEmpty()) uid = cfgData.optString("member_id", "").trim();
+                    }
+                }
+            } catch (IOException ignored) {
+                // Keep valid __pus session even if optional __puus pre-warm times out.
+            }
             String ownerId =
                     !uid.isEmpty()
                             ? ("uc:uid:" + uid)
                             : NetdiskStore.deriveCookieAccountId(NetdiskStore.DRIVE_UC, cookie);
-            return new PollResult(STATE_CONFIRMED, cookie, ownerId, "UC 网盘登录成功");
+            return new PollResult(STATE_CONFIRMED, cookie, ownerId, "UC 网盘网页登录成功");
         } finally {
             session.exchangingTicket.set(false);
+        }
+    }
+
+    // ---- UC TV Open API (Multi-End Acceleration 2nd QR) ----
+
+    static final class UcTvSign {
+        final String timestamp;
+        final String reqId;
+        final String xPanToken;
+
+        UcTvSign(String timestamp, String reqId, String xPanToken) {
+            this.timestamp = timestamp;
+            this.reqId = reqId;
+            this.xPanToken = xPanToken;
+        }
+    }
+
+    static UcTvSign signUcTvRequest(
+            String method, String pathname, String deviceId, long timestampMs) {
+        String ts = String.valueOf(timestampMs);
+        String dev = deviceId == null ? "" : deviceId.trim();
+        String reqId = md5Hex(dev + ts);
+        String tokenData =
+                method.toUpperCase(Locale.ROOT) + "&" + pathname + "&" + ts + "&" + UC_TV_SIGN_KEY;
+        String xPanToken = NetdiskStore.sha256Hex(tokenData);
+        return new UcTvSign(ts, reqId, xPanToken);
+    }
+
+    static Map<String, String> buildUcTvHeaders(UcTvSign sign) {
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Accept", "application/json, text/plain, */*");
+        headers.put("User-Agent", UC_TV_UA);
+        headers.put("x-pan-tm", sign.timestamp);
+        headers.put("x-pan-token", sign.xPanToken);
+        headers.put("x-pan-client-id", UC_TV_CLIENT_ID);
+        return headers;
+    }
+
+    static String buildUcTvCommonQuery(String reqId, String accessToken, String deviceId) {
+        return "req_id="
+                + urlEncode(reqId)
+                + "&access_token="
+                + urlEncode(accessToken == null ? "" : accessToken)
+                + "&app_ver="
+                + urlEncode(UC_TV_APP_VER)
+                + "&device_id="
+                + urlEncode(deviceId)
+                + "&device_brand=Xiaomi"
+                + "&platform=tv"
+                + "&device_name=M2004J7AC"
+                + "&device_model=M2004J7AC"
+                + "&build_device=M2004J7AC"
+                + "&build_product=M2004J7AC"
+                + "&device_gpu="
+                + urlEncode("Adreno (TM) 550")
+                + "&activity_rect="
+                + urlEncode("{}")
+                + "&channel="
+                + urlEncode(UC_TV_CHANNEL);
+    }
+
+    private QrSession startUcTvQr() throws IOException {
+        long now = System.currentTimeMillis();
+        String deviceId = md5Hex(UUID.randomUUID().toString() + ":" + now);
+        String pathname = "/oauth/authorize";
+        UcTvSign sign = signUcTvRequest("GET", pathname, deviceId, now);
+        String url =
+                endpoints.ucTvApiBase
+                        + pathname
+                        + "?"
+                        + buildUcTvCommonQuery(sign.reqId, "", deviceId)
+                        + "&auth_type=code&client_id="
+                        + urlEncode(UC_TV_CLIENT_ID)
+                        + "&scope=netdisk&qrcode=1&qr_width=460&qr_height=460";
+        HttpResult res = httpGet(url, buildUcTvHeaders(sign), 12_000, null);
+        JSONObject json = parseJson(res.body);
+        if (json.optInt("status", -1) != 0) {
+            String err = json.optString("error_info", "status=" + json.optInt("status", -1));
+            throw new IOException("获取 UC TV 多端加速二维码失败（" + err + "）");
+        }
+        String queryToken = json.optString("query_token", "").trim();
+        String qrData = json.optString("qr_data", "").trim();
+        if (queryToken.isEmpty() || qrData.isEmpty()) {
+            throw new IOException("UC TV 二维码响应不完整");
+        }
+        String qrImagePayload =
+                qrData.startsWith("data:") ? qrData : ("data:image/png;base64," + qrData);
+        return new QrSession(NetdiskStore.DRIVE_UC_TV, qrImagePayload, queryToken, deviceId);
+    }
+
+    private PollResult pollUcTv(QrSession session) throws IOException {
+        String deviceId = session.extra;
+        String authCode = session.cachedTicket.get();
+        if (authCode == null || authCode.isEmpty()) {
+            String pathname = "/oauth/code";
+            UcTvSign sign = signUcTvRequest("GET", pathname, deviceId, System.currentTimeMillis());
+            String url =
+                    endpoints.ucTvApiBase
+                            + pathname
+                            + "?"
+                            + buildUcTvCommonQuery(sign.reqId, "", deviceId)
+                            + "&client_id="
+                            + urlEncode(UC_TV_CLIENT_ID)
+                            + "&scope=netdisk&query_token="
+                            + urlEncode(session.token);
+            HttpResult res = httpGet(url, buildUcTvHeaders(sign), 12_000, null);
+            JSONObject json = parseJsonSafe(res.body);
+            if (json == null) {
+                return new PollResult(STATE_WAITING, "", "", "等待 UC App 扫码确认（TV 多端加速）");
+            }
+            int status = json.optInt("status", -1);
+            int errno = json.optInt("errno", 0);
+            String errInfo = json.optString("error_info", "").trim();
+            if (status != 0) {
+                if (errno == 11003
+                        || errInfo.contains("未确认")
+                        || errInfo.contains("未扫")
+                        || errInfo.toLowerCase(Locale.ROOT).contains("wait")) {
+                    return new PollResult(
+                            STATE_WAITING, "", "", "等待 UC App 扫码确认（TV 多端加速）");
+                }
+                if (errno == 11002
+                        || errno == 11004
+                        || errInfo.contains("过期")
+                        || errInfo.contains("失效")
+                        || errInfo.toLowerCase(Locale.ROOT).contains("expired")) {
+                    return new PollResult(STATE_EXPIRED, "", "", "UC TV 二维码已过期，请刷新");
+                }
+                return new PollResult(
+                        STATE_WAITING,
+                        "",
+                        "",
+                        errInfo.isEmpty() ? "等待 UC App 扫码确认" : errInfo);
+            }
+            authCode = json.optString("code", "").trim();
+            if (authCode.isEmpty()) {
+                return new PollResult(STATE_WAITING, "", "", "等待 UC App 扫码确认（TV 多端加速）");
+            }
+            session.cachedTicket.set(authCode);
+        }
+        session.exchangingTicket.set(true);
+        try {
+            NetdiskStore.UcTvCredential cred = exchangeUcTvToken(authCode, deviceId, false);
+            if (cred == null || !cred.isValid()) {
+                throw new IOException("UC TV 授权令牌换取失败");
+            }
+            return new PollResult(
+                    STATE_CONFIRMED, cred.toJsonString(), "", "UC TV 多端加速已开启");
+        } finally {
+            session.exchangingTicket.set(false);
+        }
+    }
+
+    NetdiskStore.UcTvCredential exchangeUcTvToken(
+            String codeOrRefresh, String deviceId, boolean isRefresh) throws IOException {
+        if (codeOrRefresh == null || codeOrRefresh.trim().isEmpty()) {
+            throw new IOException("UC TV 授权参数为空");
+        }
+        String dev =
+                deviceId != null && !deviceId.trim().isEmpty()
+                        ? deviceId.trim()
+                        : md5Hex("uctv|" + codeOrRefresh.trim());
+        UcTvSign sign = signUcTvRequest("POST", "/token", dev, System.currentTimeMillis());
+        JSONObject body = new JSONObject();
+        try {
+            body.put("req_id", sign.reqId);
+            body.put("app_ver", UC_TV_APP_VER);
+            body.put("device_id", dev);
+            body.put("device_brand", "Xiaomi");
+            body.put("platform", "tv");
+            body.put("device_name", "M2004J7AC");
+            body.put("device_model", "M2004J7AC");
+            body.put("build_device", "M2004J7AC");
+            body.put("build_product", "M2004J7AC");
+            body.put("device_gpu", "Adreno (TM) 550");
+            body.put("activity_rect", "{}");
+            body.put("channel", UC_TV_CHANNEL);
+            if (isRefresh) {
+                body.put("refresh_token", codeOrRefresh.trim());
+            } else {
+                body.put("code", codeOrRefresh.trim());
+            }
+        } catch (Exception e) {
+            throw new IOException("构造 UC TV 令牌请求失败", e);
+        }
+        Map<String, String> headers = new LinkedHashMap<>();
+        headers.put("Content-Type", "application/json; charset=UTF-8");
+        headers.put("Accept", "application/json");
+        headers.put("User-Agent", UC_TV_TOKEN_UA);
+        HttpResult res = httpPostForm(endpoints.ucTvTokenUrl, headers, body.toString(), 12_000);
+        JSONObject json = parseJson(res.body);
+        int outerCode = json.optInt("code", -1);
+        JSONObject data = json.optJSONObject("data");
+        if (outerCode != 200 || data == null) {
+            String msg = json.optString("message", "HTTP " + res.code);
+            throw new IOException("UC TV 令牌服务异常：" + msg);
+        }
+        int status = data.optInt("status", 0);
+        int errno = data.optInt("errno", 0);
+        if (status != 0 || errno != 0) {
+            String err = data.optString("error_info", "errno=" + errno);
+            throw new IOException("UC TV 换取令牌失败：" + err);
+        }
+        String rt = data.optString("refresh_token", "").trim();
+        if (rt.isEmpty() && isRefresh) rt = codeOrRefresh.trim();
+        String at = data.optString("access_token", "").trim();
+        long expiresInSec = data.optLong("expires_in", 0L);
+        long expiresAtMs =
+                expiresInSec > 0L ? (System.currentTimeMillis() + expiresInSec * 1000L) : 0L;
+        if (!NetdiskStore.validUcTvToken(rt)) {
+            throw new IOException("UC TV 未返回有效的 refresh_token");
+        }
+        return new NetdiskStore.UcTvCredential(rt, at, dev, expiresAtMs);
+    }
+
+    static String md5Hex(String input) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] digest =
+                    md.digest((input == null ? "" : input).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format(Locale.ROOT, "%02x", b & 0xff));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return NetdiskStore.sha256Hex(input).substring(0, 32);
         }
     }
 

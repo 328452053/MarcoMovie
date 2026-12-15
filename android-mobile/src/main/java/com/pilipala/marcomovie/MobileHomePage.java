@@ -74,6 +74,9 @@ final class MobileHomePage {
         final View curatedWrap;
         final Runnable onHeroHeightUpdated;
         MobilePostureLayout.Spec spec;
+        MobilePostureLayout.HeroLayoutMode lastHomeMode;
+        int lastHeroW;
+        int lastHeroH;
         HeroPagerView pager;
         MobileArtisticTitleView[] slideTitles;
         MobileImmersiveBackdropView[] slideBackdrops;
@@ -148,6 +151,77 @@ final class MobileHomePage {
         }
         int idx = Math.max(0, Math.min(sess.slidePlayViews.length - 1, getActiveHeroIndex()));
         return sess.slidePlayViews[idx];
+    }
+
+    /**
+     * Returns {@code true} when screen coordinate {@code (rawX, rawY)} falls inside the visible
+     * Home immersive Hero billboard so horizontal tab swipe yields exclusively to the Hero pager.
+     */
+    static boolean isPointInsideHeroBillboard(float rawX, float rawY) {
+        ActiveHeroSession sess = sActiveHeroSession.get();
+        if (sess == null
+                || sess.heroHolder == null
+                || sess.heroHolder.getVisibility() != View.VISIBLE
+                || !UiCompat.isAttached(sess.heroHolder)) {
+            return false;
+        }
+        int w = sess.heroHolder.getWidth();
+        int h = sess.heroHolder.getHeight();
+        if (w <= 0 || h <= 0) return false;
+        int[] loc = new int[2];
+        sess.heroHolder.getLocationOnScreen(loc);
+        return rawX >= loc[0]
+                && rawX <= (loc[0] + w)
+                && rawY >= loc[1]
+                && rawY <= (loc[1] + h);
+    }
+
+    /**
+     * Builds the unified 3-action top-right cluster ({@code 多仓 / 换源 / 配置}) mounted inside the
+     * always-pinned Scheme 3 persistent Top Bar (never hides on scroll).
+     */
+    static List<MobileEditorialChrome.TopActionSpec> buildHomeTopActions(
+            final MobileRootShell shell, final MainActivity a, final boolean hasConfig) {
+        final boolean hasMultiDepots =
+                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
+        final boolean hasDriveLoggedIn = NetdiskStore.loggedInCount(a) > 0;
+        List<MobileEditorialChrome.TopActionSpec> specs = new ArrayList<>(3);
+        specs.add(
+                new MobileEditorialChrome.TopActionSpec(
+                        "home-depot-btn",
+                        null,
+                        "多仓与订阅管理",
+                        MobileIcons.IC_FOLDER,
+                        "多仓",
+                        false,
+                        () ->
+                                SourcePicker.showMobileDepotCardsSheet(
+                                        a, hasConfig && hasMultiDepots ? 0 : 1)));
+        specs.add(
+                new MobileEditorialChrome.TopActionSpec(
+                        null,
+                        "source-switcher",
+                        "换源",
+                        hasConfig
+                                ? (a.privateMode
+                                        ? MobileIcons.IC_PRIVACY
+                                        : MobileIcons.IC_SWITCH_SOURCE)
+                                : MobileIcons.IC_PLUS,
+                        "换源",
+                        false,
+                        hasConfig
+                                ? (Runnable) shell::showQuickSourceAndModeSheet
+                                : () -> UiWidgets.showMobileImportDialog(a)));
+        specs.add(
+                new MobileEditorialChrome.TopActionSpec(
+                        "home-config-center-btn",
+                        null,
+                        "云盘与配置中心",
+                        MobileIcons.IC_NETDISK,
+                        "配置",
+                        hasDriveLoggedIn,
+                        () -> AccountPanel.show(a)));
+        return specs;
     }
 
     static int resolveRestoredHeroIndex(
@@ -231,7 +305,7 @@ final class MobileHomePage {
 
     static int resolveHeroBillboardHeightPx(MainActivity a, MobilePostureLayout.Spec spec) {
         if (spec == null) {
-            return computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(420), a.dp(540));
+            return computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(488), a.dp(660));
         }
         if (spec.homeMode == MobilePostureLayout.HeroLayoutMode.TABLETOP_TOP_MEDIA_BOTTOM_DECK) {
             int topArtH =
@@ -269,6 +343,39 @@ final class MobileHomePage {
         return Math.max(minW, fallbackW);
     }
 
+    /**
+     * Pure-JVM hysteresis check for hero-to-content status-bar/header polarity switching. Keeps a
+     * deadband between {@code 38%} and {@code 46%} of hero height so small scroll jitter around the
+     * threshold never flips polarity repeatedly.
+     */
+    static boolean computeHeroHeaderOverState(
+            int scrollY, int heroHeightPx, Boolean previousOverHero) {
+        int safeH = Math.max(1, heroHeightPx);
+        if (previousOverHero == null) {
+            return scrollY < Math.round(safeH * 0.44f);
+        }
+        if (previousOverHero) {
+            return scrollY < Math.round(safeH * 0.46f);
+        }
+        return scrollY < Math.round(safeH * 0.38f);
+    }
+
+    /**
+     * Pure-JVM guard preventing transient DecorView/WindowInsets callbacks from tearing down and
+     * rebuilding the home Hero billboard mid-scroll when layout mode and dimensions did not change.
+     */
+    static boolean shouldRebuildHeroForPosture(
+            MobilePostureLayout.HeroLayoutMode prevMode,
+            int prevHeroW,
+            int prevHeroH,
+            MobilePostureLayout.HeroLayoutMode nextMode,
+            int nextHeroW,
+            int nextHeroH) {
+        if (prevMode != nextMode) return true;
+        if (prevHeroW <= 0 || prevHeroH <= 0) return true;
+        return Math.abs(prevHeroW - nextHeroW) > 2 || Math.abs(prevHeroH - nextHeroH) > 2;
+    }
+
     static void relayoutForCurrentPosture(MainActivity a) {
         if (a == null || a.isFinishing()) return;
         ActiveHeroSession sess = sActiveHeroSession.get();
@@ -280,7 +387,6 @@ final class MobileHomePage {
                 || sess.featuredList.isEmpty()) {
             return;
         }
-        captureHeroStateForRelayout();
         MobilePostureLayout.Spec spec = computeHomePostureSpec(sess.shell);
         int heroH = resolveHeroBillboardHeightPx(a, spec);
         int holderW = sess.heroHolder.getWidth();
@@ -289,6 +395,13 @@ final class MobileHomePage {
                 stageW > 0
                         ? stageW
                         : (holderW > 0 ? holderW : Math.max(a.dp(240), a.windowWidth()));
+        MobilePostureLayout.HeroLayoutMode nextMode = spec != null ? spec.homeMode : null;
+        if (!shouldRebuildHeroForPosture(
+                sess.lastHomeMode, sess.lastHeroW, sess.lastHeroH, nextMode, heroW, heroH)) {
+            sess.spec = spec;
+            return;
+        }
+        captureHeroStateForRelayout();
         ImageLoader.detachImageViews(sess.heroHolder);
         sess.heroHolder.removeAllViews();
         buildImmersiveHeroBillboard(
@@ -514,6 +627,10 @@ final class MobileHomePage {
             final MobileRootShell shell, final FrameLayout container, final String skippedSiteKey) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        shell.setTopBarBrandHub(
+                shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+        shell.updateTopBarOverHero(false);
+        shell.updateTopBarScrolled(false);
         ScrollView sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
@@ -521,9 +638,9 @@ final class MobileHomePage {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(
                 a.dp(24),
-                a.statusBarHeight() + a.dp(48),
+                shell.getPersistentTopBarHeightPx() + a.dp(32),
                 a.dp(24),
-                a.navigationBarHeight() + a.dp(110));
+                a.navigationBarHeight() + a.dp(116));
 
         ImageView recoveryBrand = buildBrandWordmark(a, p.isDark, null);
         box.addView(recoveryBrand, new LinearLayout.LayoutParams(a.dp(152), a.dp(38)));
@@ -638,11 +755,12 @@ final class MobileHomePage {
 
     /**
      * Pure-JVM height formula for the full-bleed iOS-style immersive Home cinema Hero billboard
-     * (~56% of viewport height, clamped between {@code minPx} and {@code maxPx}).
+     * (~68% of viewport height, clamped between {@code minPx} and {@code maxPx}) so the
+     * artistic wordmark / ClearLogo sits cleanly below posters with baked-in titles.
      */
     static int computeImmersiveHeroHeightPx(int screenHeightPx, int minPx, int maxPx) {
         if (screenHeightPx <= 0) return minPx;
-        int raw = Math.round(screenHeightPx * 0.56f);
+        int raw = Math.round(screenHeightPx * 0.68f);
         return Math.max(minPx, Math.min(maxPx, raw));
     }
 
@@ -927,7 +1045,7 @@ final class MobileHomePage {
         shell.setAmbientColor(SeasonParser.defaultAmbientForTitle(site.name));
 
         final int defaultHeroHeightPx =
-                computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(420), a.dp(540));
+                computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(488), a.dp(660));
         final MobilePostureLayout.Spec initHomeSpec = computeHomePostureSpec(shell);
         final int[] heroHeightRef = {
             initHomeSpec != null
@@ -957,8 +1075,8 @@ final class MobileHomePage {
 
         final LinearLayout body = a.vertical();
         body.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        final int standardTopPad = a.statusBarHeight() + a.dp(56);
-        final int bottomPad = a.navigationBarHeight() + a.dp(108);
+        final int standardTopPad = shell.getPersistentTopBarHeightPx() + a.dp(6);
+        final int bottomPad = a.navigationBarHeight() + a.dp(116);
         body.setPadding(0, standardTopPad, 0, bottomPad);
         scrollContentHost.addView(body, new FrameLayout.LayoutParams(-1, -2));
         sv.addView(scrollContentHost, new ScrollView.LayoutParams(-1, -2));
@@ -966,6 +1084,8 @@ final class MobileHomePage {
 
         // Full-bleed Immersive Cinema Hero slot (placed first at y = 0 when on "推荐")
         final FrameLayout heroHolder = new FrameLayout(a);
+        heroHolder.setClipChildren(true);
+        heroHolder.setClipToPadding(true);
         heroHolder.setVisibility(View.GONE);
         body.addView(heroHolder, new LinearLayout.LayoutParams(-1, -2));
 
@@ -1044,98 +1164,10 @@ final class MobileHomePage {
         categoryBarWrap.addView(filterBtn, new LinearLayout.LayoutParams(-2, -2));
         body.addView(categoryBarWrap, new LinearLayout.LayoutParams(-1, -2));
 
-        // 2. Floating iOS-style Top Brand Header (Pure display brand artwork + 3 compact pills)
-        final LinearLayout floatingTopBar = a.vertical();
-        floatingTopBar.setPadding(a.dp(16), a.statusBarHeight() + a.dp(6), a.dp(16), a.dp(10));
-        page.addView(floatingTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-
-        LinearLayout topRow = a.row();
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        final BrandHeaderViews brandHeader = buildIosBrandHeader(a, p.isDark);
-        final int logoH = a.dp(MobileRootShell.isTabletOrFoldable(a) ? 42 : 38);
-        LinearLayout.LayoutParams brandLp =
-                new LinearLayout.LayoutParams(computeBrandLogoWidthPx(a), logoH);
-        brandLp.rightMargin = a.dp(6);
-        topRow.addView(brandHeader.logo, brandLp);
-
-        if (a.privateMode) {
-            TextView exitPriv = a.text("隐私 · 退出", 11f, 0xFFFF8A80);
-            exitPriv.setTypeface(null, Typeface.BOLD);
-            exitPriv.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-            exitPriv.setBackground(a.bg(0x33FF3B30, 999));
-            MobileMotion.bindPress(exitPriv, 0.94f);
-            exitPriv.setOnClickListener(v -> PrivacySpace.openOrExit(a));
-            LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(-2, -2);
-            epLp.rightMargin = a.dp(4);
-            topRow.addView(exitPriv, epLp);
-        }
-
-        topRow.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        final boolean hasMultiDepots =
-                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
-        final boolean hasDriveLoggedIn = NetdiskStore.loggedInCount(a) > 0;
-        final int heroAccent = 0xFF5AC8FA;
-
-        // Right Button 1 (iOS 3-button design): Multi-depot / Subscriptions ("多仓")
-        final HeaderActionPill depotPill =
-                buildHeaderActionPill(
-                        a,
-                        "home-depot-btn",
-                        null,
-                        "多仓与订阅管理",
-                        MobileIcons.IC_FOLDER,
-                        "多仓",
-                        p.accent,
-                        heroAccent,
-                        false,
-                        p,
-                        () -> SourcePicker.showMobileDepotCardsSheet(a, hasMultiDepots ? 0 : 1));
-        LinearLayout.LayoutParams dBtnLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-        dBtnLp.rightMargin = a.dp(5);
-        topRow.addView(depotPill.root, dBtnLp);
-
-        // Right Button 2: Compact fixed-label source switcher ("换源", never displays line name)
-        final HeaderActionPill srcPill =
-                buildHeaderActionPill(
-                        a,
-                        null,
-                        "source-switcher",
-                        "换源",
-                        a.privateMode ? MobileIcons.IC_PRIVACY : MobileIcons.IC_SWITCH_SOURCE,
-                        "换源",
-                        a.privateMode ? 0xFFFFD60A : p.textPrimary,
-                        a.privateMode ? 0xFFFFD60A : 0xF5FFFFFF,
-                        false,
-                        p,
-                        shell::showQuickSourceAndModeSheet);
-        LinearLayout.LayoutParams sPillLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-        sPillLp.rightMargin = a.dp(5);
-        topRow.addView(srcPill.root, sPillLp);
-
-        // Right Button 3 (iOS 3-button design): Config Center / Netdisk ("配置")
-        final HeaderActionPill configPill =
-                buildHeaderActionPill(
-                        a,
-                        "home-config-center-btn",
-                        null,
-                        "云盘与配置中心",
-                        MobileIcons.IC_NETDISK,
-                        "配置",
-                        hasDriveLoggedIn ? 0xFF34C759 : p.accent,
-                        hasDriveLoggedIn ? 0xFF34C759 : heroAccent,
-                        false,
-                        p,
-                        () -> AccountPanel.show(a));
-        topRow.addView(configPill.root, new LinearLayout.LayoutParams(-2, a.dp(34)));
-
-        floatingTopBar.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
-
-        // Scroll-reactive iOS header & status bar polarity state machine:
-        // When the full-bleed Hero is active, floatingTopBar rides upward smoothly with the Hero
-        // (matching iOS adaptive_shell) so Marco Movie & header pills never collide with the Hero
-        // title or scrolled poster rows; statusBarVeil fades in cleanly as Hero leaves viewport.
+        // 2. Always-pinned Scheme 3 Persistent Top Bar: right Brand Hub pill (Marco Movie ▾) opens
+        // consolidated Source / Multi-Depot / Config drawer; adapts seamlessly over vs below Hero.
+        shell.setTopBarBrandHub(
+                shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
         final boolean[] heroVisibleFlag = {false};
         final Boolean[] lastOverHeroState = {null};
         final Runnable syncHeroHeaderPolarity =
@@ -1143,49 +1175,17 @@ final class MobileHomePage {
                     int scrollY = sv.getScrollY();
                     boolean hasHero = heroVisibleFlag[0];
                     int curHeroH = Math.max(a.dp(200), heroHeightRef[0]);
-                    int headerTravel =
-                            floatingTopBar.getHeight() > 0
-                                    ? floatingTopBar.getHeight()
-                                    : standardTopPad;
-                    float headerTy =
-                            computeFloatingHeaderTranslationY(
-                                    scrollY, hasHero, curHeroH, headerTravel);
-                    floatingTopBar.setTranslationY(headerTy);
-                    if (hasHero) {
-                        floatingTopBar.setVisibility(View.VISIBLE);
-                        float veilAlpha =
-                                Math.max(
-                                        0f,
-                                        Math.min(
-                                                1f,
-                                                (scrollY - curHeroH * 0.25f)
-                                                        / Math.max(1f, curHeroH * 0.24f)));
-                        shell.setStatusBarVeilAlpha(veilAlpha);
-                    } else {
-                        floatingTopBar.setVisibility(
-                                Math.abs(headerTy) >= headerTravel ? View.INVISIBLE : View.VISIBLE);
-                        shell.setStatusBarVeilAlpha(1f);
-                    }
-                    boolean overHero = hasHero && scrollY < Math.round(curHeroH * 0.44f);
+                    shell.updateTopBarScrolled(scrollY > a.dp(8));
+                    boolean overHero =
+                            hasHero
+                                    && computeHeroHeaderOverState(
+                                            scrollY, curHeroH, lastOverHeroState[0]);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) {
                         return;
                     }
                     lastOverHeroState[0] = overHero;
-                    floatingTopBar.setBackground(null);
-                    brandHeader.applyLightInk(overHero || p.isDark);
-                    if (overHero) {
-                        a.applyMobileSystemBars(false, true);
-                        depotPill.applyPolarity(a, true, p);
-                        srcPill.applyPolarity(a, true, p);
-                        configPill.applyPolarity(a, true, p);
-                    } else {
-                        a.applyMobileSystemBars(false, false);
-                        if (!hasHero) {
-                            depotPill.applyPolarity(a, false, p);
-                            srcPill.applyPolarity(a, false, p);
-                            configPill.applyPolarity(a, false, p);
-                        }
-                    }
+                    shell.updateTopBarOverHero(overHero);
+                    a.updateMobileStatusBarIconPolarity(overHero);
                 };
         syncHeroHeaderPolarity.run();
         shell.bindReturnToTop(page, sv, syncHeroHeaderPolarity);
@@ -1201,6 +1201,14 @@ final class MobileHomePage {
                     heroHeightRef[0] = resolveHeroBillboardHeightPx(a, liveSpec);
                 }
                 int curHeroH = Math.max(a.dp(200), heroHeightRef[0]);
+                if (hasHero && heroHolder.getChildCount() > 0) {
+                    View billboardChild = heroHolder.getChildAt(0);
+                    ViewGroup.LayoutParams bLp = billboardChild.getLayoutParams();
+                    if (bLp != null && bLp.height != curHeroH) {
+                        bLp.height = curHeroH;
+                        billboardChild.setLayoutParams(bLp);
+                    }
+                }
                 boolean hasShelfBelowHero =
                         historyWrap.getVisibility() == View.VISIBLE
                                 || curatedWrap.getVisibility() == View.VISIBLE;
@@ -1514,8 +1522,19 @@ final class MobileHomePage {
                         }
                     }
                     if (showCurated) {
+                        boolean heroMounted = heroHolder.getChildCount() > 0;
+                        boolean curatedOverHero = heroMounted && !showHistory;
                         MobileCuratedSection.renderInto(
-                                a, curatedWrap, true, heroAllowed && !showHistory, enabledCurated);
+                                a, curatedWrap, true, curatedOverHero, enabledCurated);
+                        if (curatedOverHero) {
+                            Object liveAtmoObj = heroHolder.getTag();
+                            if (liveAtmoObj instanceof Integer) {
+                                boolean lightInk =
+                                        useLightInkForHeroAtmo((Integer) liveAtmoObj, p.isDark);
+                                MobileCuratedSection.applyFirstHeaderInk(
+                                        curatedWrap, p, true, lightInk);
+                            }
+                        }
                     } else {
                         ImageLoader.detachImageViews(curatedWrap);
                         curatedWrap.removeAllViews();
@@ -1908,7 +1927,10 @@ final class MobileHomePage {
             parent.setVisibility(View.GONE);
             return;
         }
-        List<WatchHistory.Entry> items = a.watchHistory();
+        List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
+        List<WatchHistory.Entry> rawItems = a.watchHistory();
+        List<WatchHistory.Entry> items =
+                WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
         if (items.isEmpty()) {
             parent.setVisibility(View.GONE);
             return;
@@ -1974,9 +1996,10 @@ final class MobileHomePage {
                                 "移除",
                                 true,
                                 () ->
-                                        CloudSyncDialog.removeHistoryWithTombstone(
+                                        CloudSyncDialog.removeHistoriesWithTombstone(
                                                 a,
-                                                e.key(),
+                                                WatchHistory.matchingDuplicateKeys(
+                                                        rawItems, e, availableSites),
                                                 () -> renderContinueWatchingStrip(a, parent)));
                         return true;
                     });
@@ -2089,7 +2112,11 @@ final class MobileHomePage {
             target = wide ? 5 : 3;
         }
         int maxCols = Math.max(2, (int) ((Math.max(240f, contentWidthDp) - 32f) / 76f));
-        return Math.max(2, Math.min(target, maxCols));
+        return Math.max(
+                2,
+                Math.min(
+                        target + MobileLargeScreenPolicy.homeExtraColumns(contentWidthDp),
+                        maxCols));
     }
 
     private static void applyFirstShelfInk(
@@ -2440,7 +2467,7 @@ final class MobileHomePage {
      */
     static final class HeroBottomDissolveView extends View {
         private static final float[] STOPS = {
-            0.00f, 0.14f, 0.30f, 0.48f, 0.66f, 0.82f, 0.93f, 1.00f
+            0.00f, 0.12f, 0.25f, 0.38f, 0.50f, 0.60f, 0.72f, 1.00f
         };
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private int atmoColor = 0xFF1C2331;
@@ -2683,6 +2710,9 @@ final class MobileHomePage {
                         curatedWrap,
                         onHeroHeightUpdated);
         session.spec = spec;
+        session.lastHomeMode = spec != null ? spec.homeMode : null;
+        session.lastHeroW = effectiveHeroW;
+        session.lastHeroH = effectiveHeroH;
         session.slideTitles = slideTitles;
         session.slideBackdrops = slideBackdrops;
         session.slidePlayViews = slidePlayViews;
@@ -2733,6 +2763,8 @@ final class MobileHomePage {
                 };
 
         FrameLayout billboard = new FrameLayout(a);
+        billboard.setClipChildren(true);
+        billboard.setClipToPadding(true);
         billboard.setTag("home-immersive-hero");
 
         final boolean isPrivateSite = a.privateMode;
@@ -2815,7 +2847,7 @@ final class MobileHomePage {
         final boolean titleCentered =
                 spec == null ? true : (!isSplitMode && spec.homeHeroTitleCentered);
         final boolean showInlineActions = spec != null && spec.homeHeroShowInlineActions;
-        final int topVignetteH = a.statusBarHeight() + a.dp(74);
+        final int topVignetteH = a.statusBarHeight() + a.dp(92);
         final int bottomDissolveH = Math.round(effectiveHeroH * 0.56f);
         final int containerPadL =
                 (shell != null && shell.contentContainer != null)
@@ -3166,8 +3198,13 @@ final class MobileHomePage {
                 splitRow.addView(rightDeckHost, new LinearLayout.LayoutParams(rightW, -1));
                 slide.addView(splitRow, new FrameLayout.LayoutParams(-1, -1));
             } else {
+                final boolean extendPortraitPosterStage = titleCentered && !preferLandscapeArt;
+                final int posterStageH =
+                        extendPortraitPosterStage
+                                ? Math.round(effectiveHeroH * 0.78f)
+                                : effectiveHeroH;
                 artSlotW = effectiveHeroW;
-                artSlotH = effectiveHeroH;
+                artSlotH = posterStageH;
                 initDisplayMode =
                         preferLandscapeArt
                                 ? MobileImmersiveBackdropView.MODE_WIDE_LANDSCAPE_16_9
@@ -3183,15 +3220,20 @@ final class MobileHomePage {
                                 activeTitleMaxW[0],
                                 Math.max(a.dp(140), effectiveHeroW - baseLeftPad - baseRightPad));
 
-                slide.addView(backdropView, new FrameLayout.LayoutParams(-1, -1));
+                slide.addView(
+                        backdropView,
+                        new FrameLayout.LayoutParams(
+                                -1,
+                                extendPortraitPosterStage ? posterStageH : -1,
+                                Gravity.TOP));
 
-                // Subtle top cinema vignette strictly behind status bar & floating Marco Movie
-                // header
+                // Top cinema vignette keeping status bar & floating Marco Movie header crisp even
+                // over bright posters
                 View topScrim = new View(a);
                 topScrim.setBackground(
                         new GradientDrawable(
                                 GradientDrawable.Orientation.TOP_BOTTOM,
-                                new int[] {0x75000000, 0x29000000, Color.TRANSPARENT}));
+                                new int[] {0xB8000000, 0x5C000000, Color.TRANSPARENT}));
                 slide.addView(
                         topScrim, new FrameLayout.LayoutParams(-1, topVignetteH, Gravity.TOP));
 
@@ -3208,7 +3250,7 @@ final class MobileHomePage {
                                         | (titleCentered
                                                 ? Gravity.CENTER_HORIZONTAL
                                                 : Gravity.LEFT));
-                copyLp.bottomMargin = a.dp(count > 1 ? 30 : 16);
+                copyLp.bottomMargin = a.dp(count > 1 ? 26 : 14);
                 slide.addView(copy, copyLp);
             }
 
@@ -3705,7 +3747,7 @@ final class MobileHomePage {
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         final int defaultHeroHeightPx =
-                computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(376), a.dp(508));
+                computeImmersiveHeroHeightPx(a.windowHeight(), a.dp(460), a.dp(632));
         final MobilePostureLayout.Spec initCuratedSpec = computeHomePostureSpec(shell);
         final int[] heroHeightRef = {
             initCuratedSpec != null
@@ -3732,16 +3774,18 @@ final class MobileHomePage {
         final List<String> enabledCurated = MobileHomeSections.visibleCuratedIds(a);
         final boolean allHidden = MobileHomeSections.areAllHidden(a, false);
 
-        final int standardTopPad = a.statusBarHeight() + a.dp(56);
+        final int standardTopPad = shell.getPersistentTopBarHeightPx() + a.dp(6);
         final LinearLayout body = a.vertical();
         body.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        final int bottomPad = a.navigationBarHeight() + a.dp(108);
+        final int bottomPad = a.navigationBarHeight() + a.dp(116);
         body.setPadding(0, showHero ? 0 : standardTopPad, 0, bottomPad);
         scrollContentHost.addView(body, new FrameLayout.LayoutParams(-1, -2));
         sv.addView(scrollContentHost, new ScrollView.LayoutParams(-1, -2));
         page.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
         final FrameLayout heroHolder = new FrameLayout(a);
+        heroHolder.setClipChildren(true);
+        heroHolder.setClipToPadding(true);
         heroHolder.setVisibility(showHero ? View.VISIBLE : View.GONE);
         heroAtmosphereView.setVisibility(showHero ? View.VISIBLE : View.GONE);
         body.addView(heroHolder, new LinearLayout.LayoutParams(-1, -2));
@@ -3786,129 +3830,23 @@ final class MobileHomePage {
             body.addView(buildAllSectionsHiddenCard(shell), new LinearLayout.LayoutParams(-1, -2));
         }
 
-        // Floating iOS-style Top Brand Header (Pure display brand artwork + 3 compact pills)
-        final LinearLayout floatingTopBar = a.vertical();
-        floatingTopBar.setPadding(a.dp(16), a.statusBarHeight() + a.dp(6), a.dp(16), a.dp(10));
-        page.addView(floatingTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-
-        LinearLayout topRow = a.row();
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        final BrandHeaderViews brandHeader = buildIosBrandHeader(a, showHero || p.isDark);
-        final int logoH = a.dp(MobileRootShell.isTabletOrFoldable(a) ? 42 : 38);
-        LinearLayout.LayoutParams tbLp =
-                new LinearLayout.LayoutParams(computeBrandLogoWidthPx(a), logoH);
-        tbLp.rightMargin = a.dp(6);
-        topRow.addView(brandHeader.logo, tbLp);
-
-        if (a.privateMode) {
-            TextView exitPriv = a.text("隐私 · 退出", 11f, 0xFFFF8A80);
-            exitPriv.setTypeface(null, Typeface.BOLD);
-            exitPriv.setPadding(a.dp(8), a.dp(4), a.dp(8), a.dp(4));
-            exitPriv.setBackground(a.bg(0x33FF3B30, 999));
-            MobileMotion.bindPress(exitPriv, 0.94f);
-            exitPriv.setOnClickListener(v -> PrivacySpace.openOrExit(a));
-            LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(-2, -2);
-            epLp.rightMargin = a.dp(4);
-            topRow.addView(exitPriv, epLp);
-        }
-
-        topRow.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
-
-        final boolean hasDriveLoggedIn = NetdiskStore.loggedInCount(a) > 0;
-        final int heroAccent = 0xFF5AC8FA;
-
-        // Right Button 1: Multi-depot / Subscriptions ("多仓")
-        final HeaderActionPill depotPill =
-                buildHeaderActionPill(
-                        a,
-                        "home-depot-btn",
-                        null,
-                        "多仓与订阅管理",
-                        MobileIcons.IC_FOLDER,
-                        "多仓",
-                        p.accent,
-                        heroAccent,
-                        showHero,
-                        p,
-                        () -> SourcePicker.showMobileDepotCardsSheet(a, 1));
-        LinearLayout.LayoutParams dBtnLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-        dBtnLp.rightMargin = a.dp(5);
-        topRow.addView(depotPill.root, dBtnLp);
-
-        // Right Button 2: Import / Switch source ("换源")
-        final HeaderActionPill importPill =
-                buildHeaderActionPill(
-                        a,
-                        null,
-                        "source-switcher",
-                        "换源",
-                        MobileIcons.IC_PLUS,
-                        "换源",
-                        p.textPrimary,
-                        0xF5FFFFFF,
-                        showHero,
-                        p,
-                        () -> UiWidgets.showMobileImportDialog(a));
-        LinearLayout.LayoutParams ipLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-        ipLp.rightMargin = a.dp(5);
-        topRow.addView(importPill.root, ipLp);
-
-        // Right Button 3: Config Center / Netdisk ("配置")
-        final HeaderActionPill configPill =
-                buildHeaderActionPill(
-                        a,
-                        "home-config-center-btn",
-                        null,
-                        "云盘与配置中心",
-                        MobileIcons.IC_NETDISK,
-                        "配置",
-                        hasDriveLoggedIn ? 0xFF34C759 : p.accent,
-                        hasDriveLoggedIn ? 0xFF34C759 : heroAccent,
-                        showHero,
-                        p,
-                        () -> AccountPanel.show(a));
-        topRow.addView(configPill.root, new LinearLayout.LayoutParams(-2, a.dp(34)));
-        floatingTopBar.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
-
+        // Always-pinned Scheme 3 Persistent Top Bar: Brand Hub pill (Marco Movie ▾)
+        shell.setTopBarBrandHub(
+                shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
         final Boolean[] lastOverHeroState = {null};
         final Runnable syncPolarity =
                 () -> {
                     int scrollY = sv.getScrollY();
                     int curHeroH = Math.max(a.dp(200), heroHeightRef[0]);
-                    int headerTravel =
-                            floatingTopBar.getHeight() > 0
-                                    ? floatingTopBar.getHeight()
-                                    : standardTopPad;
-                    float headerTy =
-                            computeFloatingHeaderTranslationY(
-                                    scrollY, showHero, curHeroH, headerTravel);
-                    floatingTopBar.setTranslationY(headerTy);
-                    floatingTopBar.setBackground(null);
-                    if (!showHero) {
-                        floatingTopBar.setVisibility(
-                                Math.abs(headerTy) >= headerTravel ? View.INVISIBLE : View.VISIBLE);
-                        shell.setStatusBarVeilAlpha(1f);
-                        a.applyMobileSystemBars(false, false);
-                        return;
-                    }
-                    floatingTopBar.setVisibility(View.VISIBLE);
-                    float veilAlpha =
-                            Math.max(
-                                    0f,
-                                    Math.min(
-                                            1f,
-                                            (scrollY - curHeroH * 0.25f)
-                                                    / Math.max(1f, curHeroH * 0.24f)));
-                    shell.setStatusBarVeilAlpha(veilAlpha);
-                    boolean overHero = scrollY < Math.round(curHeroH * 0.44f);
+                    shell.updateTopBarScrolled(scrollY > a.dp(8));
+                    boolean overHero =
+                            showHero
+                                    && computeHeroHeaderOverState(
+                                            scrollY, curHeroH, lastOverHeroState[0]);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) return;
                     lastOverHeroState[0] = overHero;
-                    brandHeader.applyLightInk(overHero || p.isDark);
-                    depotPill.applyPolarity(a, overHero, p);
-                    importPill.applyPolarity(a, overHero, p);
-                    configPill.applyPolarity(a, overHero, p);
-                    a.applyMobileSystemBars(false, overHero);
+                    shell.updateTopBarOverHero(overHero);
+                    a.updateMobileStatusBarIconPolarity(overHero);
                 };
         syncPolarity.run();
         shell.bindReturnToTop(page, sv, syncPolarity);

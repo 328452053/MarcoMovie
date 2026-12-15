@@ -171,7 +171,7 @@ public final class CatPawHost {
     }
 
     public static boolean isBundle(String code) {
-        return code.contains("catServerFactory") && code.contains("catDartServerPort");
+        return com.pilipala.emby.CheckedScript.isBundle(code);
     }
 
     private static byte[] bytes(InputStream input, int maximum) throws IOException {
@@ -308,6 +308,11 @@ public final class CatPawHost {
 
     public String read(String address) throws Exception {
         return read(address, "GET");
+    }
+
+    public String read(String address, ConnectionObserver observer, int readTimeoutMs)
+            throws Exception {
+        return read(address, "GET", null, observer, readTimeoutMs);
     }
 
     public String settings(String address) throws Exception {
@@ -489,6 +494,16 @@ public final class CatPawHost {
 
     private String read(String address, String method, byte[] body, ConnectionObserver observer)
             throws Exception {
+        return read(address, method, body, observer, 0);
+    }
+
+    private String read(
+            String address,
+            String method,
+            byte[] body,
+            ConnectionObserver observer,
+            int readTimeoutMs)
+            throws Exception {
         URI logical = new URI(address);
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(resolve(address)).openConnection(Proxy.NO_PROXY);
@@ -496,8 +511,11 @@ public final class CatPawHost {
             if (observer != null) observer.opened(connection);
             connection.setRequestMethod(method);
             connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(8000);
-            connection.setReadTimeout("/api/drpy".equals(logical.getPath()) ? 45000 : 35000);
+            int defaultRead = "/api/drpy".equals(logical.getPath()) ? 45000 : 35000;
+            int effectiveRead =
+                    readTimeoutMs > 0 ? Math.min(readTimeoutMs, defaultRead) : defaultRead;
+            connection.setConnectTimeout(Math.min(8000, Math.max(1500, effectiveRead)));
+            connection.setReadTimeout(Math.max(1500, effectiveRead));
             if (body != null) {
                 if (body.length > 4 * 1024 * 1024) throw new IOException("DRPY 请求超过大小限制");
                 connection.setDoOutput(true);
@@ -605,7 +623,11 @@ public final class CatPawHost {
             if (!staging.renameTo(script)) throw new IOException("CatPaw 服务包保存失败");
         }
         JSONObject raw = new JSONObject(read("catpaw://" + hash + "/t4"));
-        JSONArray sites = raw.getJSONArray("sites"), valid = new JSONArray();
+        JSONObject videoObj = raw.optJSONObject("video");
+        JSONArray sites = raw.optJSONArray("sites");
+        if (sites == null && videoObj != null) sites = videoObj.optJSONArray("sites");
+        if (sites == null) throw new IOException("CatPaw 没有可用的本机线路");
+        JSONArray valid = new JSONArray();
         for (int i = 0; i < sites.length(); i++) {
             JSONObject site = sites.optJSONObject(i);
             if (site == null || !site.optString("api").startsWith("catpaw://" + hash + "/api/"))
@@ -617,6 +639,22 @@ public final class CatPawHost {
             valid.put(site);
         }
         if (valid.length() == 0) throw new IOException("CatPaw 没有可用的本机线路");
-        return new JSONObject().put("sites", valid).toString();
+        JSONObject out = new JSONObject().put("sites", valid);
+        for (String extraKey :
+                new String[] {
+                    "lives",
+                    "parses",
+                    "danmaku",
+                    "danmu",
+                    "danmakuApi",
+                    "danmuApi",
+                    "rules",
+                    "wallpaper"
+                }) {
+            Object extra = raw.opt(extraKey);
+            if (extra == null && videoObj != null) extra = videoObj.opt(extraKey);
+            if (extra != null && extra != JSONObject.NULL) out.put(extraKey, extra);
+        }
+        return out.toString();
     }
 }

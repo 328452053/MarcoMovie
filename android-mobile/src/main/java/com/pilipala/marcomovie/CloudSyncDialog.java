@@ -30,11 +30,15 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.lang.ref.WeakReference;
 import java.util.concurrent.CountDownLatch;
@@ -189,27 +193,48 @@ final class CloudSyncDialog {
      */
     static boolean removeHistoryWithTombstoneSync(
             SharedPreferences prefs, boolean privateMode, String itemKey, long deletedAt) {
-        if (prefs == null || itemKey == null || itemKey.isEmpty()) return false;
+        if (itemKey == null || itemKey.isEmpty()) return false;
+        return removeHistoriesWithTombstoneSync(
+                prefs, privateMode, Collections.singletonList(itemKey), deletedAt);
+    }
+
+    static boolean removeHistoriesWithTombstoneSync(
+            SharedPreferences prefs,
+            boolean privateMode,
+            Collection<String> itemKeys,
+            long deletedAt) {
+        if (prefs == null || itemKeys == null || itemKeys.isEmpty()) return false;
+        LinkedHashSet<String> cleanKeys = new LinkedHashSet<>();
+        for (String k : itemKeys) {
+            if (k != null && !k.isEmpty()) cleanKeys.add(k);
+        }
+        if (cleanKeys.isEmpty()) return false;
         String currentJson = prefs.getString(Prefs.WATCH_HISTORY, "[]");
-        long entryUpdated = 0L;
+        Map<String, Long> updatedByKey = new LinkedHashMap<>();
         for (WatchHistory.Entry e : WatchHistory.read(currentJson)) {
-            if (itemKey.equals(e.key())) {
-                entryUpdated = Math.max(entryUpdated, e.updated);
-                break;
+            if (e == null) continue;
+            String k = e.key();
+            if (cleanKeys.contains(k)) {
+                Long prev = updatedByKey.get(k);
+                updatedByKey.put(k, Math.max(prev == null ? 0L : prev, e.updated));
             }
         }
-        String nextJson = WatchHistory.remove(currentJson, itemKey);
+        String nextJson = WatchHistory.removeAll(currentJson, cleanKeys);
         SharedPreferences.Editor ed = prefs.edit();
         if (nextJson != null) {
             ed.putString(Prefs.WATCH_HISTORY, nextJson);
         }
         if (!privateMode) {
-            String nextTombs =
-                    CloudSync.Tombstones.recordHistoryDelete(
-                            prefs.getString(Prefs.SYNC_TOMBSTONES, ""),
-                            itemKey,
-                            Math.max(deletedAt, entryUpdated));
-            ed.putString(Prefs.SYNC_TOMBSTONES, nextTombs);
+            String tombs = prefs.getString(Prefs.SYNC_TOMBSTONES, "");
+            for (String k : cleanKeys) {
+                Long entryUpdated = updatedByKey.get(k);
+                tombs =
+                        CloudSync.Tombstones.recordHistoryDelete(
+                                tombs,
+                                k,
+                                Math.max(deletedAt, entryUpdated == null ? 0L : entryUpdated));
+            }
+            ed.putString(Prefs.SYNC_TOMBSTONES, tombs);
         }
         ed.commit();
         WatchHistory.bumpRevision();
@@ -218,17 +243,27 @@ final class CloudSyncDialog {
 
     static void removeHistoryWithTombstone(
             final MainActivity a, final String itemKey, final Runnable onUiComplete) {
-        if (a == null || a.prefs == null || itemKey == null || itemKey.isEmpty()) {
+        if (itemKey == null || itemKey.isEmpty()) {
             if (onUiComplete != null) mainHandler().post(onUiComplete);
             return;
         }
+        removeHistoriesWithTombstone(a, Collections.singletonList(itemKey), onUiComplete);
+    }
+
+    static void removeHistoriesWithTombstone(
+            final MainActivity a, final Collection<String> itemKeys, final Runnable onUiComplete) {
+        if (a == null || a.prefs == null || itemKeys == null || itemKeys.isEmpty()) {
+            if (onUiComplete != null) mainHandler().post(onUiComplete);
+            return;
+        }
+        final List<String> snapshotKeys = new ArrayList<>(itemKeys);
         final SharedPreferences prefs = a.prefs;
         final boolean isPrivate = a.privateMode;
         final long deletedAt = System.currentTimeMillis();
         WatchHistory.STORAGE_EXECUTOR.execute(
                 () -> {
                     try {
-                        removeHistoryWithTombstoneSync(prefs, isPrivate, itemKey, deletedAt);
+                        removeHistoriesWithTombstoneSync(prefs, isPrivate, snapshotKeys, deletedAt);
                     } catch (Exception e) {
                         AppLog.w("CloudSync", "Atomic history remove with tombstone failed", e);
                     }

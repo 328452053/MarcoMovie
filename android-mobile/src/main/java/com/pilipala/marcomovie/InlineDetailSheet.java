@@ -24,12 +24,14 @@ final class InlineDetailSheet extends ViewGroup {
     private static final int OPEN = 0, HALF = 1, DOCK = 2;
     private final MainActivity activity;
     private final TextView title;
+    private final FrameLayout titleHeader;
+    private final MobileArtisticTitleView artisticTitle;
     private final LinearLayout panel;
     private final FrameLayout grip;
     final ScrollView contentScroll;
     private final int touchSlop;
     private final int[] stops = new int[3];
-    private int stop = HALF;
+    private int stop = OPEN;
     private float top;
     private int dockInset, dockBottom, dockClearance;
     private int postureBottomInsetPx = -1;
@@ -96,7 +98,7 @@ final class InlineDetailSheet extends ViewGroup {
                         return super.performAccessibilityAction(host, action, args);
                     }
                 });
-        panel.addView(grip, new LinearLayout.LayoutParams(-1, a.dp(48)));
+        panel.addView(grip, new LinearLayout.LayoutParams(-1, a.dp(36)));
         View line = new View(a);
         GradientDrawable bar = new GradientDrawable();
         bar.setCornerRadius(a.dp(4));
@@ -115,16 +117,39 @@ final class InlineDetailSheet extends ViewGroup {
         }
         panel.addView(contentScroll, new LinearLayout.LayoutParams(-1, 0, 1f));
 
-        // Draw the title last and reserve its measured height even at the highest stop.
-        title.setPadding(a.dp(16), a.dp(14), a.dp(16), a.dp(10));
+        // Draw the compact artistic title header last and reserve its measured height at OPEN.
+        titleHeader = new FrameLayout(a);
+        titleHeader.setTag("detail-inline-title-header");
+        titleHeader.setPadding(a.dp(16), a.dp(8), a.dp(16), a.dp(8));
+        titleHeader.setBackground(
+                new GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[] {0xCC0A0B0E, 0xA80A0B0E, 0x800A0B0E, Color.TRANSPARENT}));
+
+        artisticTitle = new MobileArtisticTitleView(a);
+        artisticTitle.setTag("detail-inline-artistic-title");
+        artisticTitle.configureLayout(
+                Math.min(a.dp(260), Math.max(a.dp(160), a.windowWidth() - a.dp(48))),
+                a.dp(42),
+                true,
+                true,
+                colors.isDark,
+                1.0f,
+                MobileMotion.isReduced(a));
+        artisticTitle.setVisibility(View.GONE);
+        titleHeader.addView(
+                artisticTitle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+
+        title.setPadding(0, a.dp(2), 0, a.dp(2));
         title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         title.setContentDescription(title.getText());
         title.setShadowLayer(a.dp(4), 0, a.dp(1), 0xE6000000);
-        title.setBackground(
-                new GradientDrawable(
-                        GradientDrawable.Orientation.TOP_BOTTOM,
-                        new int[] {Color.TRANSPARENT, 0x75000000, 0x75000000, Color.TRANSPARENT}));
-        addView(title);
+        title.setBackground(null);
+        if (title.getParent() instanceof ViewGroup) {
+            ((ViewGroup) title.getParent()).removeView(title);
+        }
+        titleHeader.addView(title, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER));
+        addView(titleHeader);
     }
 
     /**
@@ -136,7 +161,19 @@ final class InlineDetailSheet extends ViewGroup {
             postureBottomInsetPx =
                     Math.max(0, Math.max(spec.combinedSafeInsetsPx.bottom, spec.bottomDockPx));
             int hPad = Math.max(activity.dp(12), spec.horizontalMarginPx);
-            title.setPadding(hPad, activity.dp(14), hPad, activity.dp(10));
+            titleHeader.setPadding(hPad, activity.dp(8), hPad, activity.dp(8));
+            int maxW =
+                    Math.min(
+                            activity.dp(260),
+                            Math.max(activity.dp(140), spec.windowWidthPx - hPad * 2));
+            artisticTitle.configureLayout(
+                    maxW,
+                    activity.dp(42),
+                    true,
+                    true,
+                    MobileTheme.of(activity).isDark,
+                    spec.fontScale,
+                    MobileMotion.isReduced(activity));
         } else {
             postureBottomInsetPx = -1;
         }
@@ -146,16 +183,35 @@ final class InlineDetailSheet extends ViewGroup {
         }
     }
 
+    void bindArtisticTitle(
+            MainActivity a,
+            MobileClearLogoResolver.LogoRequest req,
+            String displayWork,
+            String genreHint) {
+        String clean = displayWork == null ? "" : displayWork.trim();
+        syncTitleText(clean);
+        if (clean.isEmpty()) {
+            artisticTitle.setVisibility(View.GONE);
+            title.setVisibility(View.VISIBLE);
+            return;
+        }
+        title.setVisibility(View.GONE);
+        artisticTitle.setVisibility(View.VISIBLE);
+        artisticTitle.bindWork(a, req, clean, genreHint);
+        requestLayout();
+    }
+
     void syncTitleText(String workTitle) {
         String clean = workTitle == null ? "" : workTitle.trim();
         title.setText(clean);
         title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
         title.setContentDescription(clean);
+        titleHeader.setContentDescription(clean);
     }
 
     void open(View body) {
         entering = true;
-        stop = HALF;
+        stop = OPEN;
         if (body.getParent() instanceof ViewGroup && body.getParent() != contentScroll) {
             ((ViewGroup) body.getParent()).removeView(body);
         }
@@ -180,13 +236,13 @@ final class InlineDetailSheet extends ViewGroup {
         int h = Math.max(0, MeasureSpec.getSize(heightSpec));
         setMeasuredDimension(w, h);
         int width = MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY);
-        title.measure(
+        titleHeader.measure(
                 width,
                 MeasureSpec.makeMeasureSpec(Math.max(0, h - activity.dp(48)), MeasureSpec.AT_MOST));
         panel.measure(
                 width,
                 MeasureSpec.makeMeasureSpec(
-                        Math.max(0, h - title.getMeasuredHeight()), MeasureSpec.EXACTLY));
+                        Math.max(0, h - titleHeader.getMeasuredHeight()), MeasureSpec.EXACTLY));
     }
 
     @Override
@@ -196,14 +252,14 @@ final class InlineDetailSheet extends ViewGroup {
         if (w <= 0 || h <= 0) {
             return;
         }
-        int titleH = Math.max(0, Math.min(h, title.getMeasuredHeight()));
+        int titleH = Math.max(0, Math.min(h, titleHeader.getMeasuredHeight()));
         int panelH = Math.max(0, panel.getMeasuredHeight());
         panel.layout(0, 0, w, panelH);
-        title.layout(0, 0, w, titleH);
+        titleHeader.layout(0, 0, w, titleH);
         int bottomSafe =
                 postureBottomInsetPx >= 0 ? postureBottomInsetPx : activity.navigationBarHeight();
         dockClearance = Math.max(0, bottomSafe) + activity.dp(8);
-        int gripH = Math.max(activity.dp(48), grip.getHeight());
+        int gripH = Math.max(activity.dp(36), grip.getHeight());
         int dock = Math.max(titleH, h - gripH - dockClearance);
         boolean resized = stops[OPEN] != titleH || stops[DOCK] != dock;
         stops[OPEN] = titleH;
@@ -211,8 +267,8 @@ final class InlineDetailSheet extends ViewGroup {
         stops[HALF] = titleH + Math.round(Math.max(0, dock - titleH) * 0.48f);
         if (entering) {
             entering = false;
-            position(dock);
-            settle(HALF, true);
+            position(stops[OPEN]);
+            grip.setContentDescription("收起详情");
         } else if (resized) {
             cancelMotion();
             int safeStop = Math.max(OPEN, Math.min(DOCK, stop));
@@ -225,7 +281,7 @@ final class InlineDetailSheet extends ViewGroup {
     private void position(float y) {
         top = Math.max(stops[OPEN], Math.min(stops[DOCK], y));
         panel.setTranslationY(top);
-        title.setTranslationY(top - title.getMeasuredHeight());
+        titleHeader.setTranslationY(top - titleHeader.getMeasuredHeight());
         float range = Math.min(activity.dp(100), stops[DOCK] - stops[HALF]);
         float folded = range <= 0 ? 0 : Math.max(0f, 1f - (stops[DOCK] - top) / range);
         dockInset = Math.round(folded * Math.max(0, (getWidth() - activity.dp(140)) / 2f));

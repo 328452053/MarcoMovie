@@ -64,7 +64,6 @@ final class FtyQuarkSession {
             }
             if (cloud == null) return;
             String ticket = NetdiskStore.quarkServiceTicket(context, cookie);
-            if (ticket.isEmpty() && !"csp_WoGGGuard".equalsIgnoreCase(site.api)) return;
             ClassLoader loader = cloud.getClassLoader();
             Binding binding;
             synchronized (BINDINGS) {
@@ -93,12 +92,6 @@ final class FtyQuarkSession {
                     BINDINGS.put(cloud, binding);
                 }
             }
-            if (ticket.isEmpty()) {
-                AppLog.i(
-                        "CloudPlayback",
-                        "FTY Quark layout matched; current login has no mobile ticket");
-                return;
-            }
             Class<?> type = Class.forName(binding.owner, false, loader);
             if (type.getClassLoader() != loader) return;
             Method factory = type.getMethod(binding.factory);
@@ -114,7 +107,9 @@ final class FtyQuarkSession {
             if (!applyAccount(context, account, web, mobile, cookie, ticket)) return;
             AppLog.i(
                     "CloudPlayback",
-                    "FTY Quark account restored with web cookie and mobile ticket");
+                    ticket.isEmpty()
+                            ? "FTY Quark account restored with web cookie"
+                            : "FTY Quark account restored with web cookie and mobile ticket");
         } catch (ReflectiveOperationException
                 | IOException
                 | RuntimeException
@@ -220,22 +215,28 @@ final class FtyQuarkSession {
     private static synchronized boolean applyAccount(
             Context context, Object account, Field web, Field mobile, String cookie, String ticket)
             throws IllegalAccessException {
-        if (account == null || !ticket.equals(NetdiskStore.quarkServiceTicket(context, cookie)))
+        if (account == null) return false;
+        String safeTicket = ticket == null ? "" : ticket;
+        if (!safeTicket.isEmpty()
+                && !safeTicket.equals(NetdiskStore.quarkServiceTicket(context, cookie))) {
             return false;
+        }
         RestoredAccount restored =
                 new RestoredAccount(
                         web.getName(),
                         mobile.getName(),
                         NetdiskStore.sha256Hex(cookie),
-                        NetdiskStore.sha256Hex(ticket));
+                        safeTicket.isEmpty() ? "" : NetdiskStore.sha256Hex(safeTicket));
         RESTORED.put(account, restored);
         web.set(account, cookie);
-        try {
-            mobile.set(account, ticket);
-        } catch (IllegalAccessException | RuntimeException failed) {
-            restored.clearMatching(account);
-            RESTORED.remove(account);
-            throw failed;
+        if (!safeTicket.isEmpty()) {
+            try {
+                mobile.set(account, safeTicket);
+            } catch (IllegalAccessException | RuntimeException failed) {
+                restored.clearMatching(account);
+                RESTORED.remove(account);
+                throw failed;
+            }
         }
         return true;
     }
@@ -260,7 +261,9 @@ final class FtyQuarkSession {
 
         void clearMatching(Object account) {
             clearField(account, webName, webDigest);
-            clearField(account, mobileName, mobileDigest);
+            if (mobileDigest != null && !mobileDigest.isEmpty()) {
+                clearField(account, mobileName, mobileDigest);
+            }
         }
 
         private void clearField(Object account, String name, String digest) {

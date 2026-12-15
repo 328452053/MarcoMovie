@@ -556,6 +556,7 @@ public class MoviePlayer {
                                     firstFrameMs =
                                             android.os.SystemClock.elapsedRealtime()
                                                     - prepareStarted;
+                                    notifyCurrentVideoSizeIfValid();
                                 }
                             });
                     exo.addListener(
@@ -584,6 +585,7 @@ public class MoviePlayer {
                                             && !readySent
                                             && !unsupportedVideo) {
                                         readySent = true;
+                                        notifyCurrentVideoSizeIfValid();
                                         if (preparedListener != null)
                                             preparedListener.onPrepared(MoviePlayer.this);
                                     } else if (state == Player.STATE_ENDED
@@ -709,11 +711,16 @@ public class MoviePlayer {
 
                                 @Override
                                 public void onVideoSizeChanged(VideoSize size) {
-                                    if (!released && sizeListener != null)
+                                    if (!released && sizeListener != null) {
+                                        int[] dims =
+                                                VideoAspectPolicy.effectiveDisplaySize(
+                                                        size.width,
+                                                        size.height,
+                                                        size.pixelWidthHeightRatio,
+                                                        size.unappliedRotationDegrees);
                                         sizeListener.onVideoSizeChanged(
-                                                MoviePlayer.this,
-                                                Math.round(size.width * size.pixelWidthHeightRatio),
-                                                size.height);
+                                                MoviePlayer.this, dims[0], dims[1]);
+                                    }
                                 }
 
                                 @Override
@@ -880,6 +887,22 @@ public class MoviePlayer {
 
     public void setSurfaceSize(int width, int height) {}
 
+    public void setAspectMode(int mode) {
+        final int scalingMode =
+                mode == VideoAspectPolicy.MODE_CROP
+                        ? C.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                        : C.VIDEO_SCALING_MODE_SCALE_TO_FIT;
+        onMain(
+                () -> {
+                    if (released || exo == null) return null;
+                    try {
+                        exo.setVideoScalingMode(scalingMode);
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
+                });
+    }
+
     public void setOnPreparedListener(OnPreparedListener listener) {
         onMain(
                 () -> {
@@ -900,8 +923,24 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     sizeListener = listener;
+                    notifyCurrentVideoSizeIfValid();
                     return null;
                 });
+    }
+
+    private void notifyCurrentVideoSizeIfValid() {
+        if (released || exo == null || sizeListener == null) return;
+        VideoSize size = exo.getVideoSize();
+        if (size == null) return;
+        int[] dims =
+                VideoAspectPolicy.effectiveDisplaySize(
+                        size.width,
+                        size.height,
+                        size.pixelWidthHeightRatio,
+                        size.unappliedRotationDegrees);
+        if (dims[0] > 0 && dims[1] > 0) {
+            sizeListener.onVideoSizeChanged(MoviePlayer.this, dims[0], dims[1]);
+        }
     }
 
     public void setOnErrorListener(OnErrorListener listener) {
@@ -1346,6 +1385,19 @@ public class MoviePlayer {
         return onMain(() -> !released && exo != null && exo.isPlaying());
     }
 
+    /** Best known absolute end of the current item buffer; zero when unavailable. */
+    public int getBufferedPosition() {
+        return onMain(
+                () -> {
+                    if (released
+                            || exo == null
+                            || !exo.isCommandAvailable(Player.COMMAND_GET_CURRENT_MEDIA_ITEM)
+                            || exo.isCurrentMediaItemLive()
+                            || exo.getDuration() <= 0) return 0;
+                    return milliseconds(exo.getBufferedPosition());
+                });
+    }
+
     public int getCurrentPosition() {
         return onMain(() -> released || exo == null ? 0 : milliseconds(exo.getCurrentPosition()));
     }
@@ -1370,12 +1422,15 @@ public class MoviePlayer {
 
     public int getVideoWidth() {
         return onMain(
-                () ->
-                        released || exo == null
-                                ? 0
-                                : Math.round(
-                                        exo.getVideoSize().width
-                                                * exo.getVideoSize().pixelWidthHeightRatio));
+                () -> {
+                    if (released || exo == null) return 0;
+                    VideoSize vs = exo.getVideoSize();
+                    return VideoAspectPolicy.effectiveDisplaySize(
+                            vs.width,
+                            vs.height,
+                            vs.pixelWidthHeightRatio,
+                            vs.unappliedRotationDegrees)[0];
+                });
     }
 
     private static String shortVideoCodec(String mime) {
@@ -1624,7 +1679,16 @@ public class MoviePlayer {
     }
 
     public int getVideoHeight() {
-        return onMain(() -> released || exo == null ? 0 : exo.getVideoSize().height);
+        return onMain(
+                () -> {
+                    if (released || exo == null) return 0;
+                    VideoSize vs = exo.getVideoSize();
+                    return VideoAspectPolicy.effectiveDisplaySize(
+                            vs.width,
+                            vs.height,
+                            vs.pixelWidthHeightRatio,
+                            vs.unappliedRotationDegrees)[1];
+                });
     }
 
     public String getLastError() {

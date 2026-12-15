@@ -122,7 +122,7 @@ final class PersonalNetdiskBrowser {
 
     static void showQrLoginSheet(
             final MainActivity a, final String driveKey, final Runnable onSuccess) {
-        showQrLoginSheet(a, driveKey, false, onSuccess);
+        showQrLoginSheet(a, driveKey, a != null && !a.privateMode, onSuccess);
     }
 
     static void showQrLoginSheet(
@@ -131,11 +131,16 @@ final class PersonalNetdiskBrowser {
             boolean shareWithSources,
             final Runnable onSuccess) {
         if (a == null || a.isFinishing()) return;
-        final boolean extended = ExtendedQrLogin.supports(driveKey);
-        final boolean syncAfterLogin = (extended || shareWithSources) && !a.privateMode;
-        final String provider = extended ? driveKey : NetdiskStore.normalizeDriveKey(driveKey);
+        final boolean ucTv = NetdiskStore.DRIVE_UC_TV.equalsIgnoreCase(driveKey);
+        final boolean extended = !ucTv && ExtendedQrLogin.supports(driveKey);
+        final boolean syncAfterLogin = (ucTv || extended || shareWithSources) && !a.privateMode;
+        final String provider =
+                ucTv
+                        ? NetdiskStore.DRIVE_UC_TV
+                        : (extended ? driveKey : NetdiskStore.normalizeDriveKey(driveKey));
         if (provider.isEmpty()) return;
-        final String name = NetdiskCookieSync.displayNameForDrive(provider);
+        final String name =
+                ucTv ? "UC TV 多端加速" : NetdiskCookieSync.displayNameForDrive(provider);
 
         final MobileTheme.Palette p = MobileTheme.of(a);
         final NetdiskAuthService authService = new NetdiskAuthService();
@@ -168,9 +173,11 @@ final class PersonalNetdiskBrowser {
 
         TextView tipTv =
                 a.text(
-                        syncAfterLogin
-                                ? "扫码后将保存账号，并将凭据同步给已导入的订阅源。返回本应用后会继续检测登录状态。"
-                                : "扫码后将保存账号。返回本应用后会继续检测登录状态。",
+                        ucTv
+                                ? "第 2 步（多端加速）：请使用手机 UC App 扫描此 TV 端二维码，授权后自动同步至全部 UC 片源并开启并发提速。"
+                                : (syncAfterLogin
+                                        ? "扫码后将保存账号，并将凭据同步给已导入的订阅源。返回本应用后会继续检测登录状态。"
+                                        : "扫码后将保存账号。返回本应用后会继续检测登录状态。"),
                         12f,
                         p.textSecondary);
         tipTv.setGravity(Gravity.CENTER);
@@ -180,21 +187,13 @@ final class PersonalNetdiskBrowser {
         content.addView(tipTv, tipLp);
         a.gap(content, 16);
 
-        LinearLayout btnRow = a.row();
-        btnRow.setGravity(Gravity.CENTER);
-
+        MobileActionRow btnRow = new MobileActionRow(a);
         final TextView openAppBtn = buildPillBtn(a, "打开网盘 App", true);
-        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-        openLp.rightMargin = a.dp(8);
-        btnRow.addView(openAppBtn, openLp);
-
         final TextView checkBtn = buildPillBtn(a, "检查登录状态", false);
-        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(0, a.dp(40), 1f);
-        checkLp.rightMargin = a.dp(8);
-        btnRow.addView(checkBtn, checkLp);
-
         final TextView refreshBtn = buildPillBtn(a, "刷新二维码", false);
-        btnRow.addView(refreshBtn, new LinearLayout.LayoutParams(0, a.dp(40), 1f));
+        btnRow.addAction(openAppBtn);
+        btnRow.addAction(checkBtn);
+        btnRow.addAction(refreshBtn);
         content.addView(btnRow, new LinearLayout.LayoutParams(-1, -2));
 
         final MobileBottomSheet.SheetHandle[] handleBox = new MobileBottomSheet.SheetHandle[1];
@@ -228,22 +227,28 @@ final class PersonalNetdiskBrowser {
                                                             || closed.get()
                                                             || seq != attemptSeq.get()) return;
                                                     boolean saved =
-                                                            extended
-                                                                    ? syncAfterLogin
-                                                                            && NetdiskCookieSync
-                                                                                    .saveDirectExtendedCredential(
+                                                            ucTv
+                                                                    ? NetdiskStore.setUcTvRawToken(
+                                                                            a, res.credential)
+                                                                    : (extended
+                                                                            ? syncAfterLogin
+                                                                                    && NetdiskCookieSync
+                                                                                            .saveDirectExtendedCredential(
+                                                                                                    a,
+                                                                                                    provider,
+                                                                                                    res.credential,
+                                                                                                    report ->
+                                                                                                            AccountPanel
+                                                                                                                    .accountSyncFinished(
+                                                                                                                            a,
+                                                                                                                            name,
+                                                                                                                            report,
+                                                                                                                            onSuccess))
+                                                                            : NetdiskStore
+                                                                                    .setQrCredential(
                                                                                             a,
                                                                                             provider,
-                                                                                            res.credential,
-                                                                                            report ->
-                                                                                                    AccountPanel
-                                                                                                            .accountSyncFinished(
-                                                                                                                    a,
-                                                                                                                    name,
-                                                                                                                    report,
-                                                                                                                    onSuccess))
-                                                                    : NetdiskStore.setQrCredential(
-                                                                            a, provider, res);
+                                                                                            res));
                                                     if (!saved) {
                                                         statusTv.setText("授权结果未能保存，请刷新二维码重试");
                                                         return;
@@ -251,10 +256,40 @@ final class PersonalNetdiskBrowser {
                                                     closed.set(true);
                                                     if (handleBox[0] != null)
                                                         handleBox[0].dismiss();
+                                                    final boolean offerUcSecondQr =
+                                                            NetdiskStore.DRIVE_UC.equals(provider)
+                                                                    && !NetdiskStore
+                                                                            .hasUcTvCredential(a);
                                                     a.toast(
-                                                            syncAfterLogin
-                                                                    ? name + "登录成功，正在同步至片源"
-                                                                    : name + "登录成功，可在云盘中心同步至片源");
+                                                            ucTv
+                                                                    ? "UC TV 多端加速已开启，正在同步至片源"
+                                                                    : (syncAfterLogin
+                                                                            ? name
+                                                                                    + "登录成功，正在同步至片源"
+                                                                            : name
+                                                                                    + "登录成功，可在云盘中心同步至片源"));
+                                                    Runnable afterPrimarySync =
+                                                            () -> {
+                                                                if (onSuccess != null) {
+                                                                    onSuccess.run();
+                                                                }
+                                                                if (offerUcSecondQr
+                                                                        && !a.isFinishing()) {
+                                                                    MobileBottomSheet.showConfirm(
+                                                                            a,
+                                                                            "UC 网页登录成功 · 开启多端加速？",
+                                                                            "已完成第 1 步（网页 Cookie 授权）。继续扫第 2 个 UC TV 码可开启多端并发加速，避免单端限速并同步给全部 UC 片源。",
+                                                                            "继续扫 TV 加速码②",
+                                                                            false,
+                                                                            () ->
+                                                                                    showQrLoginSheet(
+                                                                                            a,
+                                                                                            NetdiskStore
+                                                                                                    .DRIVE_UC_TV,
+                                                                                            shareWithSources,
+                                                                                            onSuccess));
+                                                                }
+                                                            };
                                                     if (!extended && syncAfterLogin) {
                                                         NetdiskCookieSync.syncAllSourcesAsync(
                                                                 a,
@@ -262,11 +297,12 @@ final class PersonalNetdiskBrowser {
                                                                 report ->
                                                                         AccountPanel
                                                                                 .accountSyncFinished(
-                                                                                        a, name,
+                                                                                        a,
+                                                                                        name,
                                                                                         report,
-                                                                                        onSuccess));
-                                                    } else if (!extended && onSuccess != null) {
-                                                        onSuccess.run();
+                                                                                        afterPrimarySync));
+                                                    } else if (!extended) {
+                                                        afterPrimarySync.run();
                                                     }
                                                 });
                                         return;
@@ -350,7 +386,13 @@ final class PersonalNetdiskBrowser {
         openAppBtn.setOnClickListener(
                 v -> {
                     NetdiskAuthService.QrSession sess = sessionRef.get();
-                    if (sess == null) return;
+                    if (sess == null || closed.get() || a.isFinishing()) return;
+                    if (NetdiskStore.DRIVE_QUARK.equals(provider)) {
+                        if (!QuarkAppHandoff.open(sess, a::startActivity)) {
+                            a.toast("无法拉起夸克授权，请用另一台设备扫码，或截图后在夸克扫一扫中选择相册");
+                        }
+                        return;
+                    }
                     if (extended) {
                         DriveAppHandoff.open(a, provider, sess.qrUrl);
                         return;
@@ -571,16 +613,11 @@ final class PersonalNetdiskBrowser {
         rebuild[0].run();
         a.gap(box, 6);
 
-        LinearLayout footer = a.row();
-        footer.setGravity(Gravity.CENTER_VERTICAL);
+        MobileActionRow footer = new MobileActionRow(a);
         TextView resetBtn = buildPillBtn(a, "恢复默认", false);
-        LinearLayout.LayoutParams resetLp = new LinearLayout.LayoutParams(0, a.dp(42), 1f);
-        resetLp.rightMargin = a.dp(8);
-        footer.addView(resetBtn, resetLp);
-
         TextView saveBtn = buildPillBtn(a, "保存盘序", true);
-        LinearLayout.LayoutParams saveLp = new LinearLayout.LayoutParams(0, a.dp(42), 1.4f);
-        footer.addView(saveBtn, saveLp);
+        footer.addAction(resetBtn);
+        footer.addAction(saveBtn);
         box.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         final MobileBottomSheet.SheetHandle handle =
@@ -652,14 +689,22 @@ final class PersonalNetdiskBrowser {
         final Map<String, EditText> inputs = new LinkedHashMap<>();
         String[][] fields = {
             {NetdiskStore.DRIVE_QUARK, "夸克网盘 Cookie", "__pus=...; __puus=..."},
-            {NetdiskStore.DRIVE_UC, "UC 网盘 Cookie", "__pus=...; __puus=..."},
+            {NetdiskStore.DRIVE_UC, "UC 网盘网页 Cookie ①", "__pus=...; __puus=..."},
+            {
+                NetdiskStore.DRIVE_UC_TV,
+                "UC TV 多端加速 Token ②（选填）",
+                "UC TV refresh_token 或 JSON（扫第②个码可自动获取）"
+            },
             {NetdiskStore.DRIVE_BAIDU, "百度网盘 Cookie", "BDUSS=...; STOKEN=..."},
             {NetdiskStore.DRIVE_ALI, "阿里云盘 Refresh Token", "refresh_token 或 ali_token=..."}
         };
         for (String[] f : fields) {
             String key = f[0];
-            boolean logged = NetdiskStore.isLoggedIn(a, key);
-            TextView lbl = a.text(f[1] + (logged ? "（已登录 · 留空保留）" : "（未登录）"), 12.5f, p.textPrimary);
+            boolean logged =
+                    NetdiskStore.DRIVE_UC_TV.equals(key)
+                            ? NetdiskStore.hasUcTvCredential(a)
+                            : NetdiskStore.isLoggedIn(a, key);
+            TextView lbl = a.text(f[1] + (logged ? "（已配置 · 留空保留）" : "（未配置）"), 12.5f, p.textPrimary);
             lbl.setTypeface(null, Typeface.BOLD);
             box.addView(lbl);
             a.gap(box, 4);
@@ -710,14 +755,26 @@ final class PersonalNetdiskBrowser {
         saveBtn.setOnClickListener(
                 v -> {
                     Map<String, String> submitted = new LinkedHashMap<>();
+                    String submittedUcTv = "";
                     for (Map.Entry<String, EditText> e : inputs.entrySet()) {
                         String val = e.getValue().getText().toString().trim();
                         if (val.isEmpty()) continue;
+                        if (NetdiskStore.DRIVE_UC_TV.equals(e.getKey())) {
+                            if (NetdiskStore.parseUcTvCredential(val, "") == null) {
+                                a.toast("UC TV 多端加速 Token 格式无效");
+                                return;
+                            }
+                            submittedUcTv = val;
+                            continue;
+                        }
                         if (!NetdiskStore.isCredentialUsable(e.getKey(), val)) {
                             a.toast(NetdiskStore.displayName(e.getKey()) + " 凭据格式无效");
                             return;
                         }
                         submitted.put(e.getKey(), val);
+                    }
+                    if (!submittedUcTv.isEmpty()) {
+                        NetdiskStore.setUcTvRawToken(a, submittedUcTv);
                     }
                     String orderText = orderEt.getText().toString().trim();
                     ConfigCenterBridge.applyUserSubmission(
@@ -727,8 +784,21 @@ final class PersonalNetdiskBrowser {
                             submitted,
                             orderText);
                     handle.dismiss();
-                    a.toast("网盘配置已保存并同步");
-                    if (onSaved != null) onSaved.run();
+                    if (!a.privateMode) {
+                        NetdiskCookieSync.syncAllSourcesAsync(
+                                a,
+                                true,
+                                report -> {
+                                    a.toast(
+                                            report != null && report.siteCount > 0
+                                                    ? "网盘配置已保存并同步到 " + report.siteCount + " 个源"
+                                                    : "网盘配置已保存并同步");
+                                    if (onSaved != null) onSaved.run();
+                                });
+                    } else {
+                        a.toast("网盘配置已保存");
+                        if (onSaved != null) onSaved.run();
+                    }
                 });
     }
 
@@ -754,8 +824,27 @@ final class PersonalNetdiskBrowser {
                                                 order);
                                 a.ui.post(
                                         () -> {
-                                            a.toast("已接收网页提交并同步网盘配置");
-                                            if (onSubmitted != null) onSubmitted.run();
+                                            if (!a.privateMode) {
+                                                NetdiskCookieSync.syncAllSourcesAsync(
+                                                        a,
+                                                        true,
+                                                        syncRep -> {
+                                                            a.toast(
+                                                                    syncRep != null
+                                                                                    && syncRep.siteCount
+                                                                                            > 0
+                                                                            ? "已接收网页提交并同步到 "
+                                                                                    + syncRep.siteCount
+                                                                                    + " 个源"
+                                                                            : "已接收网页提交并同步网盘配置");
+                                                            if (onSubmitted != null) {
+                                                                onSubmitted.run();
+                                                            }
+                                                        });
+                                            } else {
+                                                a.toast("已接收网页提交并保存网盘配置");
+                                                if (onSubmitted != null) onSubmitted.run();
+                                            }
                                         });
                                 return new NetdiskConfigWebServer.SubmissionResult(
                                         true, "配置已写入本机并同步至我的云盘与配置中心", rep.importedDrives);
@@ -1396,9 +1485,28 @@ final class PersonalNetdiskBrowser {
 
     static Bitmap renderLocalQr(String content, int sizePx) {
         if (content == null || content.trim().isEmpty()) return null;
+        String trimmed = content.trim();
+        if (trimmed.startsWith("data:image/")) {
+            int comma = trimmed.indexOf(',');
+            if (comma > 0 && comma + 1 < trimmed.length()) {
+                try {
+                    byte[] pngBytes =
+                            android.util.Base64.decode(
+                                    trimmed.substring(comma + 1), android.util.Base64.DEFAULT);
+                    if (pngBytes != null && pngBytes.length > 0) {
+                        Bitmap decoded =
+                                android.graphics.BitmapFactory.decodeByteArray(
+                                        pngBytes, 0, pngBytes.length);
+                        if (decoded != null) return decoded;
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return null;
+        }
         try {
             BitMatrix matrix =
-                    new QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, sizePx, sizePx);
+                    new QRCodeWriter().encode(trimmed, BarcodeFormat.QR_CODE, sizePx, sizePx);
             int[] pixels = new int[sizePx * sizePx];
             for (int y = 0; y < sizePx; y++) {
                 for (int x = 0; x < sizePx; x++) {

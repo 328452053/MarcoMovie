@@ -1,16 +1,21 @@
 package com.pilipala.marcomovie;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
+import android.content.Context;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 /**
  * Multi-platform ratings aggregator (TMDB, Douban, Bangumi, Trakt, IMDb / RottenTomatoes via
@@ -28,7 +33,45 @@ final class TrackingRatingService {
         double bangumi;
         double imdb;
         int rottenTomatoes;
+        int rtAudience;
+        int mdblistScore;
+        int metacritic;
         double trakt;
+        int resolvedTmdbId;
+        String imdbId = "";
+    }
+
+    static final class MdblistSearchHit {
+        final int tmdbId;
+        final String imdbId;
+        final int score;
+
+        MdblistSearchHit(int tmdbId, String imdbId, int score) {
+            this.tmdbId = tmdbId;
+            this.imdbId = imdbId == null ? "" : imdbId.trim();
+            this.score = score;
+        }
+    }
+
+    private static final long MDBLIST_CACHE_TTL_MS = 24L * 60L * 60L * 1000L;
+    private static final int MDBLIST_MEM_CACHE_MAX = 64;
+    private static final Map<String, CachedMdblist> MDBLIST_MEM_CACHE =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<String, CachedMdblist>(32, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(Map.Entry<String, CachedMdblist> e) {
+                            return size() > MDBLIST_MEM_CACHE_MAX;
+                        }
+                    });
+
+    private static final class CachedMdblist {
+        final String rawJson;
+        final long fetchedAtMs;
+
+        CachedMdblist(String rawJson, long fetchedAtMs) {
+            this.rawJson = rawJson;
+            this.fetchedAtMs = fetchedAtMs;
+        }
     }
 
     static final class CalendarEntry {
@@ -57,6 +100,15 @@ final class TrackingRatingService {
 
     private TrackingRatingService() {}
 
+    static boolean hasMdblistKey(MainActivity a) {
+        if (a == null) return false;
+        return !a.secretsPrefs().getString(Prefs.SECRET_MDBLIST_API_KEY, "").trim().isEmpty();
+    }
+
+    static String mdblistStatusSummary(MainActivity a) {
+        return hasMdblistKey(a) ? "已配置" : "未配置";
+    }
+
     static String buildMdblistUrl(String baseUrl, String apiKey, int tmdbId, boolean isTv)
             throws Exception {
         String base =
@@ -73,10 +125,102 @@ final class TrackingRatingService {
                 + (isTv ? "show" : "movie");
     }
 
+    static String buildMdblistImdbUrl(String baseUrl, String apiKey, String imdbId)
+            throws Exception {
+        String base =
+                baseUrl == null || baseUrl.trim().isEmpty()
+                        ? "https://api.mdblist.com/"
+                        : baseUrl.trim();
+        if (!base.endsWith("/") && !base.contains("?")) base = base + "/";
+        return base
+                + "?apikey="
+                + URLEncoder.encode(apiKey == null ? "" : apiKey.trim(), "UTF-8")
+                + "&i="
+                + URLEncoder.encode(imdbId == null ? "" : imdbId.trim(), "UTF-8");
+    }
+
+    static String buildMdblistSearchUrl(
+            String baseUrl, String apiKey, String query, String year, boolean isTv)
+            throws Exception {
+        String base =
+                baseUrl == null || baseUrl.trim().isEmpty()
+                        ? "https://api.mdblist.com/"
+                        : baseUrl.trim();
+        if (!base.endsWith("/") && !base.contains("?")) base = base + "/";
+        StringBuilder url = new StringBuilder();
+        url.append(base)
+                .append("?apikey=")
+                .append(URLEncoder.encode(apiKey == null ? "" : apiKey.trim(), "UTF-8"))
+                .append("&s=")
+                .append(URLEncoder.encode(query == null ? "" : query.trim(), "UTF-8"))
+                .append("&m=")
+                .append(isTv ? "show" : "movie");
+        if (year != null && year.trim().matches("(19|20)\\d{2}")) {
+            url.append("&y=").append(year.trim());
+        }
+        return url.toString();
+    }
+
+    static MdblistSearchHit parseMdblistSearchFirst(String raw, String expectedYear, boolean isTv) {
+        if (raw == null || !raw.trim().startsWith("{")) return null;
+        try {
+            JSONObject obj = new JSONObject(raw);
+            JSONArray list = obj.optJSONArray("search");
+            if (list == null || list.length() == 0) return null;
+            String wantType = isTv ? "show" : "movie";
+            int wantYear = 0;
+            if (expectedYear != null && expectedYear.trim().matches("(19|20)\\d{2}")) {
+                wantYear = Integer.parseInt(expectedYear.trim());
+            }
+            JSONObject best = null;
+            int bestRank = Integer.MIN_VALUE;
+            int limit = Math.min(list.length(), 8);
+            for (int i = 0; i < limit; i++) {
+                JSONObject item = list.optJSONObject(i);
+                if (item == null) continue;
+                int tm = item.optInt("tmdbid", 0);
+                String im = Cms.optSafeString(item, "imdbid");
+                if (tm <= 0 && !im.startsWith("tt")) continue;
+                int rank = 100 - i * 4;
+                String mt = Cms.optSafeString(item, "mediatype").toLowerCase(Locale.ROOT);
+                if (wantType.equals(mt)) rank += 25;
+                int yr = item.optInt("year", 0);
+                if (wantYear > 0 && yr > 0) {
+                    int diff = Math.abs(yr - wantYear);
+                    if (diff == 0) rank += 25;
+                    else if (diff == 1) rank += 12;
+                    else if (diff > 3) rank -= 15;
+                }
+                if (item.optInt("score", 0) > 0) rank += 6;
+                if (rank > bestRank) {
+                    bestRank = rank;
+                    best = item;
+                }
+            }
+            if (best == null) return null;
+            return new MdblistSearchHit(
+                    best.optInt("tmdbid", 0),
+                    Cms.optSafeString(best, "imdbid"),
+                    best.optInt("score", 0));
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
     static void parseMdblistResponse(String raw, MultiRating r) {
         if (raw == null || !raw.trim().startsWith("{") || r == null) return;
         try {
             JSONObject obj = new JSONObject(raw);
+            int topScore = obj.optInt("score", 0);
+            if (topScore <= 0) topScore = obj.optInt("score_average", 0);
+            if (topScore >= 1 && topScore <= 100) {
+                r.mdblistScore = topScore;
+            }
+            int tmdbId = obj.optInt("tmdbid", 0);
+            if (tmdbId > 0) r.resolvedTmdbId = tmdbId;
+            String imdbId = Cms.optSafeString(obj, "imdbid");
+            if (!imdbId.isEmpty()) r.imdbId = imdbId;
+
             JSONArray ratings = obj.optJSONArray("ratings");
             if (ratings == null) return;
             for (int i = 0; i < ratings.length(); i++) {
@@ -84,15 +228,274 @@ final class TrackingRatingService {
                 if (item == null) continue;
                 String src = item.optString("source", "").toLowerCase(Locale.ROOT);
                 double val = item.optDouble("value", 0.0);
-                if ("imdb".equals(src) && val > 0) r.imdb = val;
-                else if ("tomatoes".equals(src) && val > 0)
-                    r.rottenTomatoes = (int) Math.round(val);
-                else if ("trakt".equals(src) && val > 0) r.trakt = val > 10 ? val / 10.0 : val;
-                else if ("tmdb".equals(src) && val > 0 && r.tmdb <= 0)
+                if (Double.isNaN(val) || val <= 0) {
+                    double scoreField = item.optDouble("score", 0.0);
+                    if (!Double.isNaN(scoreField) && scoreField > 0) val = scoreField;
+                }
+                if ("imdb".equals(src) && val > 0) {
+                    r.imdb = val > 10 ? val / 10.0 : val;
+                } else if ("tomatoes".equals(src) && val > 0) {
+                    r.rottenTomatoes = Math.min(100, Math.max(1, (int) Math.round(val)));
+                } else if ("tomatoesaudience".equals(src) && val > 0) {
+                    r.rtAudience = Math.min(100, Math.max(1, (int) Math.round(val)));
+                } else if ("metacritic".equals(src) && val > 0) {
+                    r.metacritic = Math.min(100, Math.max(1, (int) Math.round(val)));
+                } else if ("mdblist".equals(src) && val > 0) {
+                    r.mdblistScore = Math.min(100, Math.max(1, (int) Math.round(val)));
+                } else if ("trakt".equals(src) && val > 0) {
+                    r.trakt = val > 10 ? val / 10.0 : val;
+                } else if ("tmdb".equals(src) && val > 0 && r.tmdb <= 0) {
                     r.tmdb = val > 10 ? val / 10.0 : val;
+                }
             }
         } catch (Exception ignored) {
         }
+    }
+
+    /**
+     * Tests user-provided MDBList API key against a stable known movie (TMDB #550). Never logs the
+     * URL or API key. Returns {@code null} on success or a concise Chinese error message.
+     */
+    static String testMdblistConnectivity(String apiKey) {
+        String key = apiKey == null ? "" : apiKey.trim();
+        if (key.isEmpty()) return "请先填写 MDBList API Key";
+        try {
+            String url = buildMdblistUrl("https://api.mdblist.com/", key, 550, false);
+            String raw = TmdbService.httpGet(url, Collections.emptyMap());
+            if (raw == null || raw.trim().isEmpty()) {
+                return "未收到 MDBList 响应，请检查网络";
+            }
+            String trimmed = raw.trim();
+            if (!trimmed.startsWith("{")) {
+                return "MDBList 返回内容异常，请稍后重试";
+            }
+            JSONObject obj = new JSONObject(trimmed);
+            String err = Cms.optSafeString(obj, "error");
+            if (!err.isEmpty()) {
+                String lower = err.toLowerCase(Locale.ROOT);
+                if (lower.contains("invalid") || lower.contains("key") || lower.contains("auth")) {
+                    return "API Key 无效或未启用，请检查是否复制完整";
+                }
+                if (lower.contains("limit") || lower.contains("rate")) {
+                    return "已达今日免费额度上限，次日自动恢复";
+                }
+                return "MDBList 校验失败，请检查密钥";
+            }
+            if (obj.has("response") && !obj.optBoolean("response", true)) {
+                return "API Key 校验未通过，请核对密钥";
+            }
+            MultiRating probe = new MultiRating();
+            parseMdblistResponse(trimmed, probe);
+            if (probe.mdblistScore > 0
+                    || probe.rottenTomatoes > 0
+                    || probe.imdb > 0
+                    || probe.tmdb > 0) {
+                return null;
+            }
+            return "连接成功但未解析到评分数据，请确认密钥有效";
+        } catch (Exception e) {
+            return "网络无法访问 api.mdblist.com，请检查网络连接";
+        }
+    }
+
+    static void clearMdblistCache(Context ctx) {
+        MDBLIST_MEM_CACHE.clear();
+        if (ctx == null) return;
+        try {
+            File dir = new File(ctx.getCacheDir(), "mdblist_ratings_v1");
+            File[] files = dir.isDirectory() ? dir.listFiles() : null;
+            if (files != null) {
+                for (File f : files) {
+                    if (f != null && f.isFile()) f.delete();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String readMdblistCache(Context ctx, String cacheKey) {
+        long now = System.currentTimeMillis();
+        CachedMdblist mem = MDBLIST_MEM_CACHE.get(cacheKey);
+        if (mem != null && now - mem.fetchedAtMs < MDBLIST_CACHE_TTL_MS) {
+            return mem.rawJson;
+        }
+        if (ctx == null) return null;
+        try {
+            File f = new File(new File(ctx.getCacheDir(), "mdblist_ratings_v1"), cacheKey + ".json");
+            if (!f.isFile() || now - f.lastModified() >= MDBLIST_CACHE_TTL_MS || f.length() > 256 * 1024) {
+                return null;
+            }
+            try (FileInputStream in = new FileInputStream(f)) {
+                byte[] data = new byte[(int) f.length()];
+                int off = 0;
+                while (off < data.length) {
+                    int n = in.read(data, off, data.length - off);
+                    if (n < 0) break;
+                    off += n;
+                }
+                String txt = new String(data, 0, off, StandardCharsets.UTF_8);
+                if (txt.trim().startsWith("{")) {
+                    MDBLIST_MEM_CACHE.put(cacheKey, new CachedMdblist(txt, f.lastModified()));
+                    return txt;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static void writeMdblistCache(Context ctx, String cacheKey, String rawJson) {
+        if (rawJson == null || !rawJson.trim().startsWith("{")) return;
+        long now = System.currentTimeMillis();
+        MDBLIST_MEM_CACHE.put(cacheKey, new CachedMdblist(rawJson, now));
+        if (ctx == null) return;
+        try {
+            File dir = new File(ctx.getCacheDir(), "mdblist_ratings_v1");
+            if (!dir.exists()) dir.mkdirs();
+            File f = new File(dir, cacheKey + ".json");
+            try (FileOutputStream out = new FileOutputStream(f, false)) {
+                out.write(rawJson.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    /**
+     * Fetches MDBList + Rotten Tomatoes (+ IMDb / Trakt / TMDB) ratings for Detail pages. Uses
+     * direct {@code tmdbId} when available, and gracefully falls back to MDBList title+year search
+     * when TMDB API is not configured.
+     */
+    static void lookupMdblistAsync(
+            final MainActivity a,
+            final String rawTitle,
+            final String originalTitle,
+            final String year,
+            final int tmdbId,
+            final boolean isTv,
+            final Callback<MultiRating> callback) {
+        if (a == null || callback == null) return;
+        final String mdbKey = a.secretsPrefs().getString(Prefs.SECRET_MDBLIST_API_KEY, "").trim();
+        if (mdbKey.isEmpty()) {
+            callback.onResult(new MultiRating());
+            return;
+        }
+        final int ticket = a.generation;
+        final String cleanPrimary =
+                EpisodeNameCleaner.cleanSearchTitle(
+                        SeasonParser.parseSeasonMeta(rawTitle == null ? "" : rawTitle).baseTitle);
+        final String cleanOrig = originalTitle == null ? "" : originalTitle.trim();
+        final String cleanYear = year == null ? "" : year.trim();
+        final String cacheKey =
+                tmdbId > 0
+                        ? ((isTv ? "tv_" : "mv_") + tmdbId)
+                        : ("q_"
+                                + Integer.toHexString(
+                                        ((isTv ? "tv|" : "mv|")
+                                                        + cleanOrig
+                                                        + "|"
+                                                        + cleanPrimary
+                                                        + "|"
+                                                        + cleanYear)
+                                                .toLowerCase(Locale.ROOT)
+                                                .hashCode()));
+        final Context cacheCtx = a.privateMode ? null : a.getApplicationContext();
+
+        a.worker.execute(
+                () -> {
+                    final MultiRating r = new MultiRating();
+                    try {
+                        String cached = readMdblistCache(cacheCtx, cacheKey);
+                        if (cached != null) {
+                            parseMdblistResponse(cached, r);
+                        } else {
+                            String raw = null;
+                            if (tmdbId > 0) {
+                                String url =
+                                        buildMdblistUrl(
+                                                "https://api.mdblist.com/", mdbKey, tmdbId, isTv);
+                                raw = TmdbService.httpGet(url, Collections.emptyMap());
+                                if ((raw == null || !raw.trim().startsWith("{"))
+                                        || raw.contains("\"response\":false")) {
+                                    // Retry alternate media type in case source metadata mis-tagged
+                                    // a miniseries or movie.
+                                    String altUrl =
+                                            buildMdblistUrl(
+                                                    "https://api.mdblist.com/",
+                                                    mdbKey,
+                                                    tmdbId,
+                                                    !isTv);
+                                    String altRaw =
+                                            TmdbService.httpGet(altUrl, Collections.emptyMap());
+                                    if (altRaw != null
+                                            && altRaw.trim().startsWith("{")
+                                            && !altRaw.contains("\"response\":false")) {
+                                        raw = altRaw;
+                                    }
+                                }
+                            } else {
+                                // Search fallback when TMDB API is not configured.
+                                String[] queries =
+                                        !cleanOrig.isEmpty() && !cleanOrig.equalsIgnoreCase(cleanPrimary)
+                                                ? new String[] {cleanOrig, cleanPrimary}
+                                                : new String[] {cleanPrimary};
+                                MdblistSearchHit hit = null;
+                                for (String q : queries) {
+                                    if (q == null || q.trim().isEmpty()) continue;
+                                    String sUrl =
+                                            buildMdblistSearchUrl(
+                                                    "https://api.mdblist.com/",
+                                                    mdbKey,
+                                                    q,
+                                                    cleanYear,
+                                                    isTv);
+                                    String sRaw = TmdbService.httpGet(sUrl, Collections.emptyMap());
+                                    hit = parseMdblistSearchFirst(sRaw, cleanYear, isTv);
+                                    if (hit != null) break;
+                                }
+                                if (hit != null) {
+                                    if (hit.tmdbId > 0) {
+                                        String dUrl =
+                                                buildMdblistUrl(
+                                                        "https://api.mdblist.com/",
+                                                        mdbKey,
+                                                        hit.tmdbId,
+                                                        isTv);
+                                        raw = TmdbService.httpGet(dUrl, Collections.emptyMap());
+                                    } else if (hit.imdbId.startsWith("tt")) {
+                                        String dUrl =
+                                                buildMdblistImdbUrl(
+                                                        "https://api.mdblist.com/",
+                                                        mdbKey,
+                                                        hit.imdbId);
+                                        raw = TmdbService.httpGet(dUrl, Collections.emptyMap());
+                                    }
+                                    if (hit.score >= 1 && hit.score <= 100) {
+                                        r.mdblistScore = hit.score;
+                                    }
+                                }
+                            }
+                            if (raw != null
+                                    && raw.trim().startsWith("{")
+                                    && !raw.contains("\"error\"")) {
+                                parseMdblistResponse(raw, r);
+                                if (r.mdblistScore > 0
+                                        || r.rottenTomatoes > 0
+                                        || r.imdb > 0
+                                        || r.tmdb > 0) {
+                                    writeMdblistCache(cacheCtx, cacheKey, raw);
+                                }
+                            }
+                        }
+                    } catch (Exception ignored) {
+                        // Never log URL or exception message that might carry apikey.
+                    }
+                    a.ui.post(
+                            () -> {
+                                if (!a.isFinishing() && ticket == a.generation) {
+                                    callback.onResult(r);
+                                }
+                            });
+                });
     }
 
     static void lookupRatingsAsync(

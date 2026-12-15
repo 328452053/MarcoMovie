@@ -328,7 +328,7 @@ public final class MobilePostureLayout {
                         false,
                         titleMaxW,
                         detailTitleMaxH,
-                        preferLand,
+                        w > h || preferLand,
                         true,
                         false,
                         0,
@@ -653,9 +653,14 @@ public final class MobilePostureLayout {
                     false);
         }
 
-        // Priority 5: Near-square inner screen (600dp <= w < 840dp, aspect in [0.80, 1.25]) with
-        // real per-column capacity check.
-        if (wDp >= 600f && wDp < 840f && aspect >= 0.80f && aspect <= 1.25f) {
+        // A flat fold reported by the OS can be wider than the geometry-only foldable band.
+        // When the OEM does not report a fold, use the compact near-square window heuristic.
+        boolean flatInnerHint =
+                ff.present
+                        && ff.state == FoldFeatureInfo.STATE_FLAT
+                        && !ff.isActiveFoldOrHinge()
+                        && !safeSnap.inMultiWindow;
+        if (wDp >= 600f && (wDp < 840f || flatInnerHint) && aspect >= 0.80f && aspect <= 1.25f) {
             final float colCapacityDp = (usableWDp - 16f) / 2f;
             final boolean fitsDualCabin = colCapacityDp >= 316f && usableHDp >= 500f;
 
@@ -740,7 +745,7 @@ public final class MobilePostureLayout {
                         false,
                         titleMaxW,
                         detailTitleMaxH,
-                        false,
+                        w > h,
                         true,
                         false,
                         0,
@@ -824,7 +829,7 @@ public final class MobilePostureLayout {
                     centered,
                     titleMaxW,
                     detailTitleMaxH,
-                    preferLand,
+                    w > h || preferLand,
                     false,
                     false,
                     0,
@@ -838,8 +843,20 @@ public final class MobilePostureLayout {
         if ((wDp >= 840f || (wDp >= 600f && aspect > 1.25f)) && w >= h && hDp >= 480f) {
             int stageW = safeRect.width();
             int true16x9H = Math.round(stageW * 9f / 16f);
-            int homeHeroH = clampSafe(true16x9H, dpToPx(400f, density), Math.round(h * 0.72f));
-            int detailHeroH = clampSafe(true16x9H, dpToPx(380f, density), Math.round(h * 0.74f));
+            // On very wide windows, reserve space for a whole shelf header plus
+            // a visible row; the 16:9 artwork crops inside this stage.
+            int homeHeroH =
+                    stageW / density >= 1050f
+                            ? Math.min(
+                                    true16x9H,
+                                    Math.min(dpToPx(520f, density), Math.round(h * 0.64f)))
+                            : clampSafe(true16x9H, dpToPx(400f, density), Math.round(h * 0.72f));
+            int detailHeroH =
+                    stageW / density >= 1050f
+                            ? Math.min(
+                                    true16x9H,
+                                    Math.min(dpToPx(500f, density), Math.round(h * 0.66f)))
+                            : clampSafe(true16x9H, dpToPx(380f, density), Math.round(h * 0.74f));
             int titleMaxW =
                     boundTitleWidth(
                             dpToPx(480f, density),
@@ -1046,13 +1063,14 @@ public final class MobilePostureLayout {
                     false);
         }
 
-        // Priority 9: Standard phone & narrow cover screen (e.g. 344x882dp) — portrait centered.
+        // Priority 9: Standard phone & narrow cover screen (e.g. 344x882dp) — extended portrait
+        // hero (~70% height) so artistic title & Watch CTA sit below baked-in poster lettering.
         int homeHeroH =
                 capToSafeHeight(
                         clampSafe(
-                                Math.round(h * 0.60f),
-                                dpToPx(400f, density),
-                                dpToPx(540f, density)),
+                                Math.round(h * 0.70f),
+                                dpToPx(480f, density),
+                                dpToPx(650f, density)),
                         safeRect.height(),
                         density);
         int detailHeroH =
@@ -1302,6 +1320,143 @@ public final class MobilePostureLayout {
         int minUseful = Math.min(hardMax, dpToPx(140f, density));
         int candidate = Math.min(ceilingPx, Math.max(minUseful, preferredPx));
         return Math.min(hardMax, Math.max(1, candidate));
+    }
+
+    /**
+     * Pure-JVM adaptive layout descriptor for Android phones, narrow/wide foldable covers,
+     * unfolded near-square foldables, book/tabletop hinges, and portrait/landscape tablets.
+     */
+    public static final class AdaptiveShellSpec {
+        public final Posture posture;
+        public final float widthDp;
+        public final float heightDp;
+        public final int topBarHeightDp;
+        public final int horizontalPaddingDp;
+        public final int dynamicPillMaxWidthDp;
+        public final int dynamicPillHeightDp;
+        public final boolean liveTwoPaneLandscape;
+        public final boolean libraryWideHeader;
+        public final int contentMaxWidthDp;
+        public final int settingsColumns;
+        public final int listHistoryCols;
+        public final int gridHistoryCols;
+        public final int cardsHistoryCols;
+        public final int timelineHistoryCols;
+
+        public AdaptiveShellSpec(
+                Posture posture,
+                float widthDp,
+                float heightDp,
+                int topBarHeightDp,
+                int horizontalPaddingDp,
+                int dynamicPillMaxWidthDp,
+                int dynamicPillHeightDp,
+                boolean liveTwoPaneLandscape,
+                boolean libraryWideHeader,
+                int contentMaxWidthDp,
+                int settingsColumns,
+                int listHistoryCols,
+                int gridHistoryCols,
+                int cardsHistoryCols,
+                int timelineHistoryCols) {
+            this.posture = posture;
+            this.widthDp = widthDp;
+            this.heightDp = heightDp;
+            this.topBarHeightDp = topBarHeightDp;
+            this.horizontalPaddingDp = horizontalPaddingDp;
+            this.dynamicPillMaxWidthDp = dynamicPillMaxWidthDp;
+            this.dynamicPillHeightDp = dynamicPillHeightDp;
+            this.liveTwoPaneLandscape = liveTwoPaneLandscape;
+            this.libraryWideHeader = libraryWideHeader;
+            this.contentMaxWidthDp = contentMaxWidthDp;
+            this.settingsColumns = settingsColumns;
+            this.listHistoryCols = listHistoryCols;
+            this.gridHistoryCols = gridHistoryCols;
+            this.cardsHistoryCols = cardsHistoryCols;
+            this.timelineHistoryCols = timelineHistoryCols;
+        }
+
+        public int historyColumnsForMode(int layoutMode) {
+            switch (layoutMode) {
+                case 1:
+                    return gridHistoryCols;
+                case 2:
+                    return cardsHistoryCols;
+                case 3:
+                    return timelineHistoryCols;
+                case 0:
+                default:
+                    return listHistoryCols;
+            }
+        }
+    }
+
+    /** Computes the adaptive shell & page layout geometry for any Android phone / foldable / tablet ratio. */
+    public static AdaptiveShellSpec computeAdaptiveShell(WindowSnapshot snap) {
+        Spec base = compute(snap, 0, 0, 0, 0);
+        return computeAdaptiveShellForPosture(base.posture, base.windowWidthDp, base.windowHeightDp);
+    }
+
+    public static AdaptiveShellSpec computeAdaptiveShellForPosture(
+            Posture posture, float widthDp, float heightDp) {
+        Posture p = posture != null ? posture : Posture.COMPACT_PORTRAIT;
+        float w = Math.max(240f, widthDp);
+        float h = Math.max(240f, heightDp);
+        if (p == Posture.TABLET_LANDSCAPE || (w >= 840f && w >= h)) {
+            return new AdaptiveShellSpec(
+                    p, w, h, 52, 28, 520, 70, true, true, 1080, 2, 2, 5, 4, 2);
+        }
+        if (p == Posture.BOOK_VERTICAL_HINGE) {
+            return new AdaptiveShellSpec(
+                    p, w, h, 50, 22, 480, 70, true, true, 920, 2, 2, 4, 3, 2);
+        }
+        if (p == Posture.NEAR_SQUARE_INNER) {
+            boolean wideEnoughForLiveSplit = w >= 660f;
+            return new AdaptiveShellSpec(
+                    p,
+                    w,
+                    h,
+                    50,
+                    22,
+                    480,
+                    70,
+                    wideEnoughForLiveSplit,
+                    true,
+                    860,
+                    w >= 700f ? 2 : 1,
+                    2,
+                    4,
+                    3,
+                    2);
+        }
+        if (p == Posture.TABLET_PORTRAIT || (w >= 600f && h > w)) {
+            return new AdaptiveShellSpec(
+                    p, w, h, 52, 24, 500, 70, false, true, 880, w >= 720f ? 2 : 1, 2, 4, 3, 2);
+        }
+        if (p == Posture.LOW_HEIGHT_LANDSCAPE) {
+            return new AdaptiveShellSpec(
+                    p,
+                    w,
+                    h,
+                    44,
+                    18,
+                    440,
+                    58,
+                    w >= 560f,
+                    w >= 600f,
+                    920,
+                    w >= 720f ? 2 : 1,
+                    w >= 600f ? 2 : 1,
+                    w >= 640f ? 4 : 3,
+                    w >= 600f ? 3 : 2,
+                    w >= 600f ? 2 : 1);
+        }
+        if (p == Posture.WIDE_COVER_SINGLE) {
+            return new AdaptiveShellSpec(
+                    p, w, h, 48, 16, 444, 68, false, false, -1, 1, 1, 4, 2, 1);
+        }
+        return new AdaptiveShellSpec(
+                p, w, h, 48, 14, 428, 68, false, false, -1, 1, 1, 3, 2, 1);
     }
 
     private static int boundTitleHeight(int desiredPx, int ratioCapPx, int containerHeightPx) {

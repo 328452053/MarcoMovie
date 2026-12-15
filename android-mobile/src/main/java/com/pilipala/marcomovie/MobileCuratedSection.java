@@ -953,12 +953,17 @@ final class MobileCuratedSection {
                 tile.setBackground(a.bg(0x16FFFFFF, 7));
                 if (items != null && idx < items.size()) {
                     Cms.Video v = items.get(idx);
+                    TextView label = a.text(v.title, 9.5f, 0xCCFFFFFF);
+                    label.setGravity(Gravity.CENTER);
+                    label.setMaxLines(3);
+                    label.setEllipsize(TextUtils.TruncateAt.END);
+                    label.setPadding(a.dp(3), a.dp(2), a.dp(3), a.dp(2));
+                    tile.addView(label, new FrameLayout.LayoutParams(-1, -1));
+
                     ImageView iv = new ImageView(a);
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    if (v.poster != null && !v.poster.isEmpty()) {
-                        ImageLoader.posterCompact(a, v.poster, iv, a.dp(72), a.dp(96));
-                    }
                     tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                    ImageLoader.posterWithTitleFallback(a, v, iv, true, a.dp(72), a.dp(96));
                 }
                 LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(a.dp(48), a.dp(62));
                 tLp.setMargins(a.dp(3), a.dp(3), a.dp(3), a.dp(3));
@@ -987,12 +992,16 @@ final class MobileCuratedSection {
         LinearLayout emblem = a.vertical();
         emblem.setGravity(Gravity.CENTER_VERTICAL);
         emblem.setPadding(a.dp(15), a.dp(10), a.dp(10), a.dp(10));
+        int filmCount = items == null ? 0 : items.size();
+        String countSuffix = filmCount > 0 ? (" · 共 " + filmCount + " 部") : "";
         if (brandKind == 0) {
             emblem.addView(new DisneyArcView(a), new LinearLayout.LayoutParams(a.dp(74), a.dp(14)));
             TextView dTitle = a.text("Disney+", 20f, Color.WHITE);
             dTitle.setTypeface(Typeface.SERIF, Typeface.BOLD_ITALIC);
             emblem.addView(dTitle);
-            TextView dSub = a.text("PIXAR · 动画经典", 10f, 0xB8FFFFFF);
+            TextView dSub = a.text("PIXAR" + countSuffix, 10f, 0xB8FFFFFF);
+            dSub.setSingleLine(true);
+            dSub.setEllipsize(TextUtils.TruncateAt.END);
             dSub.setPadding(0, a.dp(2), 0, 0);
             emblem.addView(dSub);
         } else if (brandKind == 1) {
@@ -1001,7 +1010,9 @@ final class MobileCuratedSection {
             mBadge.setPadding(a.dp(8), a.dp(3), a.dp(8), a.dp(3));
             mBadge.setBackground(a.bg(0xFFE62429, 5));
             emblem.addView(mBadge, new LinearLayout.LayoutParams(-2, -2));
-            TextView mSub = a.text("超级英雄宇宙", 10.5f, 0xC4FFFFFF);
+            TextView mSub = a.text("超英宇宙" + countSuffix, 10.5f, 0xC4FFFFFF);
+            mSub.setSingleLine(true);
+            mSub.setEllipsize(TextUtils.TruncateAt.END);
             mSub.setPadding(0, a.dp(6), 0, 0);
             emblem.addView(mSub);
         } else {
@@ -1012,7 +1023,9 @@ final class MobileCuratedSection {
             dcRing.setStroke(a.dp(1.5f), 0xCCFFFFFF);
             dcBadge.setBackground(dcRing);
             emblem.addView(dcBadge, new LinearLayout.LayoutParams(a.dp(40), a.dp(40)));
-            TextView dcSub = a.text("哥谭暗黑史诗", 10.5f, 0xC4FFFFFF);
+            TextView dcSub = a.text("暗黑史诗" + countSuffix, 10.5f, 0xC4FFFFFF);
+            dcSub.setSingleLine(true);
+            dcSub.setEllipsize(TextUtils.TruncateAt.END);
             dcSub.setPadding(0, a.dp(5), 0, 0);
             emblem.addView(dcSub);
         }
@@ -1029,7 +1042,8 @@ final class MobileCuratedSection {
                                 spec.accentColor,
                                 items,
                                 hasUserSources,
-                                entranceStyle));
+                                entranceStyle,
+                                spec.id));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(218), a.dp(112));
         lp.rightMargin = a.dp(12);
         row.addView(card, lp);
@@ -1090,12 +1104,16 @@ final class MobileCuratedSection {
                 tile.setBackground(a.bg(0xFF232630, 7));
                 if (previewItems != null && !previewItems.isEmpty()) {
                     Cms.Video v = previewItems.get((r * 4 + c) % previewItems.size());
+                    TextView label = a.text(v.title, 9.5f, 0xCCFFFFFF);
+                    label.setGravity(Gravity.CENTER);
+                    label.setMaxLines(3);
+                    label.setEllipsize(TextUtils.TruncateAt.END);
+                    tile.addView(label, new FrameLayout.LayoutParams(-1, -1));
+
                     ImageView iv = new ImageView(a);
                     iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    if (v.poster != null && !v.poster.isEmpty()) {
-                        ImageLoader.posterCompact(a, v.poster, iv, a.dp(72), a.dp(96));
-                    }
                     tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                    ImageLoader.posterWithTitleFallback(a, v, iv, true, a.dp(72), a.dp(96));
                 }
                 LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(0, -1, 1f);
                 if (c > 0) tLp.leftMargin = a.dp(5);

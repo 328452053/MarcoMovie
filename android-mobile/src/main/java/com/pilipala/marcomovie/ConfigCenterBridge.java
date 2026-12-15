@@ -110,20 +110,32 @@ final class ConfigCenterBridge {
 
         if (pullFromExternal) {
             Map<String, String> discovered = new LinkedHashMap<>();
+            Map<String, Long> discoveredMtime = new LinkedHashMap<>();
             List<String> discoveredOrder = null;
 
             // 1. Prefer fresher local plugin / CatPaw runtime files over static subscription ext.
             if (readableDirs != null) {
                 for (File dir : readableDirs) {
                     if (dir == null || !dir.isDirectory()) continue;
-                    Map<String, String> fromFiles = readCredentialsFromDirectory(dir);
+                    Map<String, Long> dirMtimes = new LinkedHashMap<>();
+                    Map<String, String> fromFiles =
+                            readCredentialsWithMtimeFromDirectory(dir, dirMtimes);
                     for (Map.Entry<String, String> e : fromFiles.entrySet()) {
                         if ("order".equals(e.getKey())) {
                             if (discoveredOrder == null) {
                                 discoveredOrder = NetdiskStore.parseOrder(e.getValue());
                             }
-                        } else if (!discovered.containsKey(e.getKey())) {
-                            discovered.put(e.getKey(), e.getValue());
+                        } else {
+                            long mtime =
+                                    dirMtimes.containsKey(e.getKey())
+                                            ? dirMtimes.get(e.getKey())
+                                            : 0L;
+                            Long prevMtime = discoveredMtime.get(e.getKey());
+                            if (!discovered.containsKey(e.getKey())
+                                    || mtime > (prevMtime != null ? prevMtime : 0L)) {
+                                discovered.put(e.getKey(), e.getValue());
+                                discoveredMtime.put(e.getKey(), mtime);
+                            }
                         }
                     }
                 }
@@ -142,18 +154,25 @@ final class ConfigCenterBridge {
                         }
                     } else if (!discovered.containsKey(e.getKey())) {
                         discovered.put(e.getKey(), e.getValue());
+                        discoveredMtime.put(e.getKey(), 0L);
                     }
                 }
             }
 
             // 3. Apply conflict-protected import: never overwrite an existing valid account unless
-            // overwriteExisting is explicitly requested.
+            // overwriteExisting is explicitly requested, and never resurrect an explicitly logged-
+            // out drive from stale external files or static subscription ext.
             for (Map.Entry<String, String> e : discovered.entrySet()) {
                 String drive = NetdiskStore.normalizeDriveKey(e.getKey());
                 String val = e.getValue();
                 if (drive.isEmpty() || !NetdiskStore.isCredentialUsable(drive, val)) continue;
                 if (NetdiskStore.isLoggedIn(store, drive) && !overwriteExisting) {
                     report.skippedExistingDrives.add(drive);
+                    continue;
+                }
+                long loggedOutAt = NetdiskStore.loggedOutAt(store, drive);
+                long fileMtime = discoveredMtime.containsKey(e.getKey()) ? discoveredMtime.get(e.getKey()) : 0L;
+                if (loggedOutAt > 0L && !overwriteExisting && fileMtime <= loggedOutAt + 1000L) {
                     continue;
                 }
                 if (NetdiskStore.setCredential(store, drive, val, "")) {
@@ -305,6 +324,26 @@ final class ConfigCenterBridge {
                 }
             }
 
+            String ucTvToken = NetdiskStore.getUcTvRefreshToken(store);
+            if (!ucTvToken.isEmpty()
+                    && (drivesToUpdate == null
+                            || drivesToUpdate.isEmpty()
+                            || effective.contains(NetdiskStore.DRIVE_UC)
+                            || drivesToUpdate.contains(NetdiskStore.DRIVE_UC)
+                            || drivesToUpdate.contains(NetdiskStore.DRIVE_UC_TV))) {
+                JSONObject ucObj = pan.optJSONObject(NetdiskStore.DRIVE_UC);
+                if (ucObj == null) {
+                    ucObj = new JSONObject();
+                    pan.put(NetdiskStore.DRIVE_UC, ucObj);
+                }
+                ucObj.put("token", ucTvToken);
+                ucObj.put("tv_token", ucTvToken);
+                root.put("uc_token", ucTvToken);
+                root.put("uc_tv_token", ucTvToken);
+                root.put("uctv_token", ucTvToken);
+                root.put("uc_ut", ucTvToken);
+            }
+
             boolean shouldWriteOrder =
                     updateOrder
                             || (!hadExisting
@@ -351,7 +390,15 @@ final class ConfigCenterBridge {
             boolean updateOrder,
             SyncReport report) {
         java.util.Set<String> effective = collectEffectiveAuthorizedDrives(store, drivesFilter);
-        if (effective.isEmpty() && !updateOrder) {
+        String ucTvToken = NetdiskStore.getUcTvRefreshToken(store);
+        boolean pushUcTv =
+                !ucTvToken.isEmpty()
+                        && (drivesFilter == null
+                                || drivesFilter.isEmpty()
+                                || effective.contains(NetdiskStore.DRIVE_UC)
+                                || drivesFilter.contains(NetdiskStore.DRIVE_UC)
+                                || drivesFilter.contains(NetdiskStore.DRIVE_UC_TV));
+        if (effective.isEmpty() && !pushUcTv && !updateOrder) {
             return;
         }
         List<String> order = NetdiskStore.getOrder(store);
@@ -398,6 +445,11 @@ final class ConfigCenterBridge {
                         writeCompatFileIfPresent(new File(dir, "token.txt"), aliBare, report);
                     }
                 }
+                if (pushUcTv) {
+                    writeCompatFileIfPresent(new File(dir, "uc_token.txt"), ucTvToken, report);
+                    writeCompatFileIfPresent(new File(dir, "uctv.txt"), ucTvToken, report);
+                    writeCompatFileIfPresent(new File(dir, "uc_tv_token.txt"), ucTvToken, report);
+                }
                 if (updateOrder && !orderText.isEmpty()) {
                     writeCompatFileIfPresent(new File(dir, "pan_order.txt"), orderText, report);
                 }
@@ -411,6 +463,10 @@ final class ConfigCenterBridge {
 
     static String lastPushedPayload() {
         return lastPushedJson;
+    }
+
+    static void resetLastPushedPayload() {
+        lastPushedJson = "";
     }
 
     private static void writeCompatFileIfPresent(File file, String content, SyncReport report)
@@ -492,6 +548,11 @@ final class ConfigCenterBridge {
     }
 
     static Map<String, String> readCredentialsFromDirectory(File dir) {
+        return readCredentialsWithMtimeFromDirectory(dir, null);
+    }
+
+    static Map<String, String> readCredentialsWithMtimeFromDirectory(
+            File dir, Map<String, Long> outMtimes) {
         Map<String, String> out = new LinkedHashMap<>();
         if (dir == null || !dir.isDirectory()) return out;
 
@@ -500,9 +561,13 @@ final class ConfigCenterBridge {
             File f = new File(dir, name);
             String txt = readSmallText(f);
             if (!txt.isEmpty()) {
+                long mtime = f.lastModified();
                 Map<String, String> parsed = extractCredentialsFromPayload(txt);
                 for (Map.Entry<String, String> e : parsed.entrySet()) {
-                    if (!out.containsKey(e.getKey())) out.put(e.getKey(), e.getValue());
+                    if (!out.containsKey(e.getKey())) {
+                        out.put(e.getKey(), e.getValue());
+                        if (outMtimes != null) outMtimes.put(e.getKey(), mtime);
+                    }
                 }
             }
         }
@@ -511,6 +576,7 @@ final class ConfigCenterBridge {
         readCompatDrive(
                 dir,
                 out,
+                outMtimes,
                 NetdiskStore.DRIVE_QUARK,
                 "quark_cookie.txt",
                 "quark.txt",
@@ -519,6 +585,7 @@ final class ConfigCenterBridge {
         readCompatDrive(
                 dir,
                 out,
+                outMtimes,
                 NetdiskStore.DRIVE_UC,
                 "uc_cookie.txt",
                 "uc.txt",
@@ -528,6 +595,7 @@ final class ConfigCenterBridge {
         readCompatDrive(
                 dir,
                 out,
+                outMtimes,
                 NetdiskStore.DRIVE_BAIDU,
                 "baidu_cookie.txt",
                 "baidu.txt",
@@ -536,6 +604,7 @@ final class ConfigCenterBridge {
         readCompatDrive(
                 dir,
                 out,
+                outMtimes,
                 NetdiskStore.DRIVE_ALI,
                 "ali_token.txt",
                 "ali.txt",
@@ -552,12 +621,18 @@ final class ConfigCenterBridge {
     }
 
     private static void readCompatDrive(
-            File dir, Map<String, String> out, String driveKey, String... names) {
+            File dir,
+            Map<String, String> out,
+            Map<String, Long> outMtimes,
+            String driveKey,
+            String... names) {
         if (out.containsKey(driveKey)) return;
         for (String name : names) {
-            String raw = readSmallText(new File(dir, name));
+            File f = new File(dir, name);
+            String raw = readSmallText(f);
             if (NetdiskStore.isCredentialUsable(driveKey, raw)) {
                 out.put(driveKey, NetdiskStore.normalizeCredential(driveKey, raw));
+                if (outMtimes != null) outMtimes.put(driveKey, f.lastModified());
                 return;
             }
         }

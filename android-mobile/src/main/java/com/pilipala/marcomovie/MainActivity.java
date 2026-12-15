@@ -658,21 +658,200 @@ public final class MainActivity extends Activity {
         return MobileTheme.of(this);
     }
 
+    private View activeThemeDissolveView;
+    private Bitmap activeThemeDissolveBitmap;
+    private MotionLoop.Step activeThemeDissolveStep;
+    private int themeSwitchSeq;
+
+    private void cancelActiveThemeDissolve() {
+        if (activeThemeDissolveStep != null) {
+            MotionLoop.remove(activeThemeDissolveStep);
+            activeThemeDissolveStep = null;
+        }
+        if (activeThemeDissolveView != null) {
+            if (activeThemeDissolveView.getParent() instanceof ViewGroup) {
+                ((ViewGroup) activeThemeDissolveView.getParent())
+                        .removeView(activeThemeDissolveView);
+            }
+            activeThemeDissolveView = null;
+        }
+        if (activeThemeDissolveBitmap != null) {
+            if (!activeThemeDissolveBitmap.isRecycled()) {
+                activeThemeDissolveBitmap.recycle();
+            }
+            activeThemeDissolveBitmap = null;
+        }
+    }
+
+    private Bitmap captureFastThemeSnapshot(View source) {
+        if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) return null;
+        int sw = Math.max(1, source.getWidth() / 2);
+        int sh = Math.max(1, source.getHeight() / 2);
+        try {
+            Bitmap bmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.RGB_565);
+            Canvas c = new Canvas(bmp);
+            c.scale(0.5f, 0.5f);
+            source.draw(c);
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private ImageView mountThemeDissolveOverlay(final Bitmap snapshot) {
+        if (snapshot == null || snapshot.isRecycled()) return null;
+        final ViewGroup content = findViewById(android.R.id.content);
+        if (content == null) {
+            snapshot.recycle();
+            return null;
+        }
+        final ImageView overlay = new ImageView(this);
+        overlay.setTag("mobile-theme-dissolve-overlay");
+        overlay.setScaleType(ImageView.ScaleType.FIT_XY);
+        overlay.setImageBitmap(snapshot);
+        overlay.setClickable(false);
+        overlay.setFocusable(false);
+        overlay.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        UiCompat.setElevation(overlay, dp(64f));
+        if (Build.VERSION.SDK_INT >= 21) {
+            overlay.setTranslationZ(dp(64f));
+        }
+        content.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+        overlay.bringToFront();
+        activeThemeDissolveView = overlay;
+        activeThemeDissolveBitmap = snapshot;
+        return overlay;
+    }
+
+    private void animateMountedThemeDissolve(final ImageView overlay) {
+        if (overlay == null) return;
+        // Wait one layout/draw pass so the newly themed UI + cached posters are 100% ready
+        // underneath, then smoothly melt the old-theme snapshot away at locked 120fps.
+        final View targetRoot = root != null ? root : overlay;
+        targetRoot.post(
+                () -> {
+                    if (activeThemeDissolveView != overlay || isFinishing()) {
+                        return;
+                    }
+                    final float[] elapsed = {0f};
+                    final float durationSec = 0.28f;
+                    activeThemeDissolveStep =
+                            dt -> {
+                                if (activeThemeDissolveView != overlay
+                                        || !UiCompat.isAttached(overlay)
+                                        || isFinishing()) {
+                                    cancelActiveThemeDissolve();
+                                    return false;
+                                }
+                                elapsed[0] += Math.min(0.032f, Math.max(0.004f, dt));
+                                float t = Math.min(1f, elapsed[0] / durationSec);
+                                // Smooth cubic ease-in-out dissolve with whisper-soft scale drift
+                                float ease =
+                                        t < 0.5f
+                                                ? 4f * t * t * t
+                                                : 1f - (float) Math.pow(-2f * t + 2f, 3) * 0.5f;
+                                overlay.setAlpha(1f - ease);
+                                float sc = 1f + 0.012f * ease;
+                                overlay.setScaleX(sc);
+                                overlay.setScaleY(sc);
+                                if (t >= 1f) {
+                                    cancelActiveThemeDissolve();
+                                    return false;
+                                }
+                                return true;
+                            };
+                    MotionLoop.add(activeThemeDissolveStep);
+                });
+    }
+
+    private void commitMobileThemeRender() {
+        applyMobileSystemBars(false);
+        if (current == null) return;
+        if (current.home && mobileShell != null) {
+            mobileShell.captureStateForThemeSwitch();
+            mobileShell.render(true);
+        } else if (current.mobileDetail) {
+            MobileDetailScreen.relayoutForCurrentPosture(this);
+        } else if (inlinePlayer == null) {
+            refresh();
+        }
+    }
+
     void applyMobileThemeNow() {
         if (isTvDevice() || isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
         for (Screen s : back) {
             s.mobileHome = null;
         }
         boolean inPlayer = current != null && current.player && !miniMode;
-        applyMobileSystemBars(inPlayer);
-        if (!layoutReady || current == null || inPlayer) return;
-        if (current.home && mobileShell != null) {
-            MobileHomePage.captureHeroStateForRelayout();
-            mobileShell.render();
-        } else if (current.mobileDetail) {
-            MobileDetailScreen.relayoutForCurrentPosture(this);
-        } else if (inlinePlayer == null) {
-            refresh();
+        if (!layoutReady || current == null || inPlayer) {
+            applyMobileSystemBars(inPlayer);
+            return;
+        }
+        final int seq = ++themeSwitchSeq;
+        cancelActiveThemeDissolve();
+        boolean animate = !reduced && !MobileMotion.isReduced(this);
+        if (!animate) {
+            commitMobileThemeRender();
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 26
+                && getWindow() != null
+                && root != null
+                && root.getWidth() > 0
+                && root.getHeight() > 0) {
+            int sw = Math.max(1, root.getWidth() / 2);
+            int sh = Math.max(1, root.getHeight() / 2);
+            try {
+                final Bitmap bmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
+                final boolean[] settled = {false};
+                final Runnable fallback =
+                        () -> {
+                            if (settled[0] || seq != themeSwitchSeq || isFinishing()) {
+                                if (!bmp.isRecycled()) bmp.recycle();
+                                return;
+                            }
+                            settled[0] = true;
+                            if (!bmp.isRecycled()) bmp.recycle();
+                            commitMobileThemeRender();
+                        };
+                ui.postDelayed(fallback, 65L);
+                android.view.PixelCopy.request(
+                        getWindow(),
+                        bmp,
+                        copyResult -> {
+                            ui.removeCallbacks(fallback);
+                            if (settled[0]
+                                    || seq != themeSwitchSeq
+                                    || isFinishing()
+                                    || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
+                                if (!bmp.isRecycled()) bmp.recycle();
+                                return;
+                            }
+                            settled[0] = true;
+                            if (copyResult == android.view.PixelCopy.SUCCESS) {
+                                // Commit new theme FIRST (setContentView wipes android.R.id.content),
+                                // then immediately mount the old-theme snapshot on top in the same
+                                // frame before Choreographer draws so it dissolves at locked 120fps!
+                                commitMobileThemeRender();
+                                ImageView overlay = mountThemeDissolveOverlay(bmp);
+                                if (overlay != null) {
+                                    animateMountedThemeDissolve(overlay);
+                                }
+                            } else {
+                                if (!bmp.isRecycled()) bmp.recycle();
+                                commitMobileThemeRender();
+                            }
+                        },
+                        ui);
+                return;
+            } catch (Throwable ignored) {
+            }
+        }
+        final Bitmap snapshot = captureFastThemeSnapshot(root);
+        commitMobileThemeRender();
+        ImageView overlay = mountThemeDissolveOverlay(snapshot);
+        if (overlay != null) {
+            animateMountedThemeDissolve(overlay);
         }
     }
 
@@ -686,6 +865,7 @@ public final class MainActivity extends Activity {
             android.app.PictureInPictureParams.Builder b =
                     new android.app.PictureInPictureParams.Builder();
             b.setAspectRatio(new android.util.Rational(16, 9));
+            if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(canAutoPip());
             return enterPictureInPictureMode(b.build());
         } catch (Throwable ignored) {
             return false;
@@ -1092,16 +1272,63 @@ public final class MainActivity extends Activity {
     }
 
     boolean lastMobileForceLightStatusIcons;
+    boolean mobileSystemBarsInitialized;
     boolean suppressTransitionContentView;
 
     void applyMobileSystemBars(boolean fullscreenPlayer) {
         applyMobileSystemBars(fullscreenPlayer, false);
     }
 
+    /**
+     * Lightweight scroll-safe status bar icon polarity update. Unlike {@link
+     * #applyMobileSystemBars(boolean, boolean)}, this never replaces the window background, never
+     * calls {@code setDecorFitsSystemWindows} or {@code controller.show(systemBars())}, and never
+     * triggers a DecorView relayout / WindowInsets storm during vertical scroll.
+     */
+    void updateMobileStatusBarIconPolarity(boolean forceLightStatusIcons) {
+        if (isTvDevice()) return;
+        if (mobileSystemBarsInitialized
+                && lastMobileForceLightStatusIcons == forceLightStatusIcons) {
+            return;
+        }
+        lastMobileForceLightStatusIcons = forceLightStatusIcons;
+        try {
+            Window w = getWindow();
+            if (w == null) return;
+            MobileTheme.Palette p = mobilePalette();
+            boolean darkStatusIcons = !p.isDark && !forceLightStatusIcons;
+            if (Build.VERSION.SDK_INT >= 30) {
+                WindowInsetsController controller = w.getInsetsController();
+                if (controller != null) {
+                    int flag =
+                            darkStatusIcons
+                                    ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS
+                                    : 0;
+                    controller.setSystemBarsAppearance(
+                            flag, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+                }
+            } else if (Build.VERSION.SDK_INT >= 23) {
+                View decor = w.getDecorView();
+                int cur = decor.getSystemUiVisibility();
+                int next =
+                        darkStatusIcons
+                                ? (cur | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                                : (cur & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                if (next != cur) {
+                    decor.setSystemUiVisibility(next);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     void applyMobileSystemBars(boolean fullscreenPlayer, boolean forceLightStatusIcons) {
         if (isTvDevice()) return;
         if (!fullscreenPlayer) {
             lastMobileForceLightStatusIcons = forceLightStatusIcons;
+            mobileSystemBarsInitialized = true;
+        } else {
+            mobileSystemBarsInitialized = false;
         }
         try {
             Window w = getWindow();
@@ -2665,6 +2892,14 @@ public final class MainActivity extends Activity {
             return;
         }
         if (PlaybackController.returnToPortraitInline(this)) return;
+        if (!isTvDevice()
+                && current != null
+                && current.mobileDetail
+                && inlinePlayer != null
+                && !inlinePlayer.isClosed()) {
+            inlinePlayer.closeAndNotify();
+            return;
+        }
         if (playbackLoading != null) {
             changingMiniEpisode = false;
             clearPlaybackLoading();
@@ -4023,9 +4258,52 @@ public final class MainActivity extends Activity {
         return super.dispatchKeyEvent(event);
     }
 
+    private FrameLayout fullscreenHudRestorePending;
+
+    private boolean shouldRestoreFullscreenHud(FrameLayout candidate, PlayerChrome chrome) {
+        return candidate != null
+                && candidate == root
+                && chrome != null
+                && chrome == playerChrome
+                && current != null
+                && current.player
+                && !miniMode
+                && !isTvDevice()
+                && foreground
+                && !isFinishing()
+                && !isDestroyed()
+                && (Build.VERSION.SDK_INT < 24 || !isInPictureInPictureMode());
+    }
+
+    private void restoreFullscreenHudOnWindowReturn() {
+        final FrameLayout candidate = root;
+        final PlayerChrome chrome = playerChrome;
+        if (!shouldRestoreFullscreenHud(candidate, chrome)
+                || fullscreenHudRestorePending == candidate) return;
+        fullscreenHudRestorePending = candidate;
+        candidate.postOnAnimation(
+                () -> {
+                    if (fullscreenHudRestorePending == candidate)
+                        fullscreenHudRestorePending = null;
+                    if (!shouldRestoreFullscreenHud(candidate, chrome) || !hasWindowFocus()) return;
+                    // Unlock can leave bars in an old orientation without changing the root's
+                    // bounds.
+                    // Refresh insets and re-layout the existing controls without touching playback.
+                    applyMobileSystemBars(true);
+                    candidate.requestApplyInsets();
+                    chrome.scheduleLayout();
+                });
+    }
+
     @Override
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
+        if (focus) restoreFullscreenHudOnWindowReturn();
+        if (focus
+                || appDialog != null
+                || (playbackControls != null && playbackControls.dialogOpen)) {
+            syncAutoPip();
+        }
         if (!focus) {
             if (markerHost != null) markerHost.abort();
             if (playerChrome != null) playerChrome.cancelEpisodeHoldSwitch();
@@ -4042,6 +4320,9 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(level);
         MobileClearLogoResolver.trimMemory(level);
         MobileHeroArtworkResolver.trimMemory(level);
+        if (level >= TRIM_MEMORY_RUNNING_LOW) {
+            SourceController.trimIdleSearchEngines(this);
+        }
     }
 
     @Override
@@ -4051,6 +4332,7 @@ public final class MainActivity extends Activity {
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
         MobileClearLogoResolver.trimMemory(TRIM_MEMORY_COMPLETE);
         MobileHeroArtworkResolver.trimMemory(TRIM_MEMORY_COMPLETE);
+        SourceController.trimIdleSearchEngines(this);
     }
 
     @Override
@@ -4082,8 +4364,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        externalActivityPending = false;
         activeActivity = this;
         foreground = true;
+        restoreFullscreenHudOnWindowReturn();
+        syncAutoPip();
         if (inlinePlayer != null) inlinePlayer.onActivityStart();
         if (foldableTabletop != null) foldableTabletop.onResume();
         CspEngine.syncAllPluginActivities(this);
@@ -4094,6 +4379,9 @@ public final class MainActivity extends Activity {
         if (!isTvDevice() && config != null) {
             final Cms.Config snap = config;
             worker.execute(() -> ConfigCenterBridge.syncAll(this, snap, true, false, false));
+            if (!privateMode) {
+                NetdiskCookieSync.syncIfActiveConfigNeedsGrantAsync(this);
+            }
         }
         if (layoutReady && !privateMode) {
             SourceController.runDailyAutoUpdateIfNeeded(this, false);
@@ -4114,14 +4402,94 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean externalActivityPending;
+    private Boolean autoPipArmed = Boolean.FALSE;
+
+    // Includes chooser, account login and settings launches; these are not Home gestures.
+    @Override
+    public void startActivityForResult(Intent intent, int requestCode, Bundle options) {
+        externalActivityPending = true;
+        syncAutoPip();
+        try {
+            super.startActivityForResult(intent, requestCode, options);
+        } catch (RuntimeException failure) {
+            externalActivityPending = false;
+            syncAutoPip();
+            throw failure;
+        }
+    }
+
+    private boolean canAutoPip() {
+        if (Build.VERSION.SDK_INT < 26
+                || current == null
+                || !foreground
+                || isFinishing()
+                || isDestroyed()
+                || isInPictureInPictureMode()) return false;
+        boolean enabled = mobilePrefs().getBoolean(Prefs.AUTO_PIP, false);
+        if (!enabled) return false;
+        boolean active;
+        try {
+            active = current.player && prepared && player != null && playing && player.isPlaying();
+            if (!active && current.mobileDetail && inlinePlayer != null) {
+                active = inlinePlayer.isActiveForPip();
+            }
+        } catch (IllegalStateException unavailable) {
+            return false;
+        }
+        return MobilePlaybackPolicy.autoPip(
+                Build.VERSION.SDK_INT,
+                enabled,
+                active,
+                privateMode
+                        || switchingPrivacy
+                        || externalActivityPending
+                        || (appDialog != null && appDialog.isShowing())
+                        || (playbackControls != null && playbackControls.dialogOpen)
+                        || playbackLoading != null);
+    }
+
+    void syncAutoPip() {
+        if (Build.VERSION.SDK_INT < 31 || isInPictureInPictureMode()) return;
+        boolean enable = canAutoPip();
+        if (autoPipArmed != null && enable == autoPipArmed) return;
+        try {
+            setPictureInPictureParams(
+                    new android.app.PictureInPictureParams.Builder()
+                            .setAspectRatio(new android.util.Rational(16, 9))
+                            .setAutoEnterEnabled(enable)
+                            .build());
+            autoPipArmed = enable;
+        } catch (IllegalStateException
+                | IllegalArgumentException
+                | UnsupportedOperationException
+                | SecurityException unsupported) {
+            // Unsupported device or PiP disabled by the system. Never override background audio.
+        }
+    }
+
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (playing
-                && current != null
-                && current.player
-                && mobilePrefs().getBoolean(Prefs.AUTO_PIP, true)) {
+        if (Build.VERSION.SDK_INT < 31
+                && MobilePlaybackPolicy.enterOnLeave(Build.VERSION.SDK_INT, canAutoPip()))
             enterAppPip();
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(
+            boolean inPip, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(inPip, config);
+        if (inPip) {
+            TouchPlayerGesture.followSystemBrightness(this);
+            if (current != null && current.mobileDetail && inlinePlayer != null) {
+                inlinePlayer.expandForPip();
+            }
+            if (playerChrome != null) showControls(false);
+        } else {
+            // Manual entry and platform restoration can replace the last published parameters.
+            autoPipArmed = null;
+            syncAutoPip();
         }
     }
 
@@ -4176,6 +4544,7 @@ public final class MainActivity extends Activity {
             CloudSyncDialog.pushOnExit(this);
         }
         foreground = false;
+        syncAutoPip();
         if (windowTracker != null) windowTracker.stop();
         AiAuthManager.notifyActivityBackgrounded();
         if (!isTvDevice()) {
@@ -4219,7 +4588,10 @@ public final class MainActivity extends Activity {
             VideoMarkerRepository.clearPrivate();
             PrivacySpace.active = false;
         }
-        if (activeActivity == this) activeActivity = null;
+        if (activeActivity == this) {
+            if (!isTvDevice()) MobileSearchPage.invalidateSession();
+            activeActivity = null;
+        }
         if (!isTvDevice()) {
             MobilePosterTransition.clearSavedState(this);
         }

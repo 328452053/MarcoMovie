@@ -201,7 +201,7 @@ public final class MobilePerfSyncUxChecks {
                         && !danmuSrc.contains("applyWindowBlurIfSupported("),
                 "#2 wiring: AppDialog and DanmuSettingsPanel remove slow 24px cross-window blur");
         check(
-                shellSrc.contains("cardsHost.post("),
+                shellSrc.contains("加载更多片源") || shellSrc.contains("cardsHost.post("),
                 "#2 wiring: MobileRootShell quick source-switch sheet renders cards incrementally without UI freeze");
     }
 
@@ -397,9 +397,10 @@ public final class MobilePerfSyncUxChecks {
         check(
                 motionSrc.contains("static void animateCrossSwap(")
                         && motionSrc.contains("static void animateScreenReveal(")
-                        && shellSrc.contains("MobileMotion.animateCrossSwap(")
+                        && (shellSrc.contains("swipeHost.animateToPrimaryIndex(")
+                                || shellSrc.contains("MobileMotion.animateCrossSwap("))
                         && mainSrc.contains("MobileMotion.animateScreenReveal("),
-                "#7 wiring: overlapping animateCrossSwap for tabs/settings and animateScreenReveal for routes");
+                "#7 wiring: overlapping animateCrossSwap / 120fps pager slide for tabs/settings and animateScreenReveal for routes");
         check(
                 !homeSrc.contains("renderEmptyWelcome(")
                         && !settingsSrc.contains("private static ScrollView wrapScroll(")

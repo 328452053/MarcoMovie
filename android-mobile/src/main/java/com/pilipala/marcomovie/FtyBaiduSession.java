@@ -19,7 +19,7 @@ final class FtyBaiduSession {
     static synchronized void restore(
             Context context, Cms.Config config, Cms.Site site, Class<?> type) {
         MainActivity activity = MainActivity.activeActivity;
-        if (activity == null || activity.privateMode || !"csp_WoGGGuard".equalsIgnoreCase(site.api))
+        if (activity == null || activity.privateMode || site == null || site.api == null)
             return;
         ClassLoader loader = type.getClassLoader();
         while (type != null && !"com.github.catvod.spider.BaseSpiderGuard".equals(type.getName()))

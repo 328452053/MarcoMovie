@@ -77,6 +77,9 @@ public final class MediaDiskCache {
 
     private final File rootDir;
     private volatile long maxBytes;
+    private volatile String latestRegisteredKey = "";
+    private final ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>
+            activeServingKeys = new ConcurrentHashMap<>();
     private final Map<String, Session> sessions =
             Collections.synchronizedMap(
                     new LinkedHashMap<String, Session>(32, 0.75f, true) {
@@ -151,6 +154,7 @@ public final class MediaDiskCache {
         String key = sha256(url);
         Session session = new Session(sid, url, headers, key);
         sessions.put(sid, session);
+        latestRegisteredKey = key;
         String tok = ProxyAddress.token;
         StringBuilder sb = new StringBuilder(ProxyAddress.base()).append("/kcache/").append(sid);
         if (tok != null && !tok.isEmpty()) {
@@ -216,6 +220,53 @@ public final class MediaDiskCache {
     }
 
     boolean serveSession(Session session, String method, String rangeHeader, OutputStream out)
+            throws IOException {
+        if (session == null) return false;
+        acquireActiveKey(session.cacheKey);
+        try {
+            return serveSessionLocked(session, method, rangeHeader, out);
+        } finally {
+            releaseActiveKey(session.cacheKey);
+        }
+    }
+
+    private void acquireActiveKey(String cacheKey) {
+        if (cacheKey == null || cacheKey.isEmpty()) return;
+        java.util.concurrent.atomic.AtomicInteger existing = activeServingKeys.get(cacheKey);
+        if (existing == null) {
+            java.util.concurrent.atomic.AtomicInteger created =
+                    new java.util.concurrent.atomic.AtomicInteger(0);
+            existing = activeServingKeys.putIfAbsent(cacheKey, created);
+            if (existing == null) existing = created;
+        }
+        existing.incrementAndGet();
+    }
+
+    private void releaseActiveKey(String cacheKey) {
+        if (cacheKey == null || cacheKey.isEmpty()) return;
+        java.util.concurrent.atomic.AtomicInteger ref = activeServingKeys.get(cacheKey);
+        if (ref != null && ref.decrementAndGet() <= 0) {
+            activeServingKeys.remove(cacheKey, ref);
+        }
+    }
+
+    private java.util.Set<String> collectProtectedCacheKeys() {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Map.Entry<String, java.util.concurrent.atomic.AtomicInteger> entry :
+                activeServingKeys.entrySet()) {
+            if (entry.getValue() != null && entry.getValue().get() > 0) {
+                out.add(entry.getKey());
+            }
+        }
+        String latest = latestRegisteredKey;
+        if (latest != null && !latest.isEmpty()) {
+            out.add(latest);
+        }
+        return out;
+    }
+
+    private boolean serveSessionLocked(
+            Session session, String method, String rangeHeader, OutputStream out)
             throws IOException {
         File entryDir = new File(rootDir, session.cacheKey);
         if (!entryDir.exists()) entryDir.mkdirs();
@@ -1191,12 +1242,58 @@ public final class MediaDiskCache {
                         return Long.compare(entryLastUsed(a), entryLastUsed(b));
                     }
                 });
+        java.util.Set<String> protectedKeys = collectProtectedCacheKeys();
+        // Pass 1: evict inactive entries oldest-first.
         for (File dir : dirs) {
             if (total <= maxBytes) break;
+            if (protectedKeys.contains(dir.getName())) continue;
             long size = directoryBytes(dir);
             deleteRecursive(dir);
             total -= size;
         }
+        // Pass 2: if an active playback entry alone exceeds maxBytes (e.g., >20 min of 1080p under
+        // the 256 MB cap), prune only its oldest cached b_<index>.bin blocks while keeping
+        // meta.json and the active directory intact so ongoing playback never breaks mid-stream.
+        if (total > maxBytes) {
+            for (File dir : dirs) {
+                if (total <= maxBytes) break;
+                if (!protectedKeys.contains(dir.getName())) continue;
+                total -= pruneOldestBlocksInDir(dir, total - maxBytes);
+            }
+        }
+    }
+
+    private long pruneOldestBlocksInDir(File entryDir, long bytesToFree) {
+        if (entryDir == null || !entryDir.isDirectory() || bytesToFree <= 0L) return 0L;
+        File[] files = entryDir.listFiles();
+        if (files == null || files.length == 0) return 0L;
+        List<long[]> blockFiles = new ArrayList<>();
+        List<File> indexedFiles = new ArrayList<>();
+        for (File f : files) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            if (!name.startsWith("b_") || !name.endsWith(".bin")) continue;
+            try {
+                long idx = Long.parseLong(name.substring(2, name.length() - 4));
+                if (pendingBlocks.containsKey(pendingBlockKey(entryDir, idx))) continue;
+                int slot = indexedFiles.size();
+                indexedFiles.add(f);
+                blockFiles.add(new long[] {idx, slot});
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (blockFiles.isEmpty()) return 0L;
+        Collections.sort(blockFiles, (a, b) -> Long.compare(a[0], b[0]));
+        long freed = 0L;
+        for (long[] pair : blockFiles) {
+            if (freed >= bytesToFree) break;
+            File f = indexedFiles.get((int) pair[1]);
+            long len = f.length();
+            if (f.delete()) {
+                freed += len;
+            }
+        }
+        return freed;
     }
 
     public synchronized void clear() {
