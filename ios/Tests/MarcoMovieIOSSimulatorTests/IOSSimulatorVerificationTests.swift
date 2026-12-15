@@ -2417,14 +2417,14 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             )
         }
 
-        // Verify Home Hero Tri-Rating Branded Nameplates (豆瓣 / TMDB / 烂番茄) & Taxonomy Pills (剧集类别 / 国家地区 / 剧集类型)
-        let expectedHeroBadges: [(id: String, expectedToken: String)] = [
-            ("marco.home.hero.rating.douban", "9.1"),
-            ("marco.home.hero.rating.tmdb", "8.7"),
-            ("marco.home.hero.rating.rt", "95%"),
-            ("marco.home.hero.taxonomy.category", "剧集"),
-            ("marco.home.hero.taxonomy.area", "国际合拍"),
-            ("marco.home.hero.taxonomy.genre", "科幻"),
+        // Verify Home Hero Frameless Tri-Rating Brand Emblems (豆瓣 / TMDB / 烂番茄) & Taxonomy Metadata (剧集类别 / 国家地区 / 剧集类型)
+        let expectedHeroBadges: [(id: String, expectedToken: String, mustBeFrameless: Bool)] = [
+            ("marco.home.hero.rating.douban", "9.1", true),
+            ("marco.home.hero.rating.tmdb", "8.7", true),
+            ("marco.home.hero.rating.rt", "95%", true),
+            ("marco.home.hero.taxonomy.category", "剧集", false),
+            ("marco.home.hero.taxonomy.area", "国际合拍", true),
+            ("marco.home.hero.taxonomy.genre", "科幻", true),
         ]
         heroCell.layoutIfNeeded()
         for entry in expectedHeroBadges {
@@ -2437,6 +2437,21 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 badgeView.accessibilityLabel?.contains(entry.expectedToken) == true,
                 "Home Hero badge \(entry.id) accessibilityLabel (\(badgeView.accessibilityLabel ?? "nil")) must contain \(entry.expectedToken)"
             )
+            if entry.mustBeFrameless {
+                XCTAssertEqual(
+                    badgeView.layer.borderWidth,
+                    0.0,
+                    accuracy: 0.01,
+                    "Home Hero frameless badge \(entry.id) must have zero border box"
+                )
+                let bgAlpha = badgeView.backgroundColor?.cgColor.alpha ?? 0.0
+                XCTAssertEqual(
+                    bgAlpha,
+                    0.0,
+                    accuracy: 0.01,
+                    "Home Hero frameless badge \(entry.id) must have transparent background (no filled box)"
+                )
+            }
             let badgeFrameInCell = badgeView.convert(badgeView.bounds, to: heroCell.contentView)
             XCTAssertGreaterThan(badgeFrameInCell.width, 24.0, "Home Hero badge \(entry.id) width collapsed: \(badgeFrameInCell)")
             XCTAssertGreaterThan(badgeFrameInCell.height, 16.0, "Home Hero badge \(entry.id) height collapsed: \(badgeFrameInCell)")
@@ -3195,6 +3210,51 @@ final class IOSSimulatorVerificationTests: XCTestCase {
                 "AppearanceSettingsViewController section \(section) must have ZERO Ambient Glow header (got '\(header)')"
             )
         }
+
+        // 3B. Dedicated HeroRatingsSettingsViewController (3 rating toggles + 4 taxonomy toggles + 7 data-source/guide rows)
+        let heroRatingsEntryCell = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 1, section: 1))
+        XCTAssertEqual(heroRatingsEntryCell.accessibilityIdentifier, "marco.settings.home.hero_ratings")
+        let heroRatingsVC = HeroRatingsSettingsViewController(store: AppStateStore.shared)
+        heroRatingsVC.loadViewIfNeeded()
+        heroRatingsVC.view.layoutIfNeeded()
+        XCTAssertEqual(heroRatingsVC.numberOfSections(in: heroRatingsVC.tableView), 3)
+        XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 0), 3)
+        XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 1), 4)
+        XCTAssertEqual(heroRatingsVC.tableView(heroRatingsVC.tableView, numberOfRowsInSection: 2), 7)
+        let expectedHeroToggleIds = [
+            (0, 0, "marco.settings.hero.toggle.douban"),
+            (0, 1, "marco.settings.hero.toggle.tmdb"),
+            (0, 2, "marco.settings.hero.toggle.rt"),
+            (1, 0, "marco.settings.hero.toggle.category"),
+            (1, 1, "marco.settings.hero.toggle.area"),
+            (1, 2, "marco.settings.hero.toggle.genres"),
+            (1, 3, "marco.settings.hero.toggle.year"),
+            (2, 1, "marco.settings.hero.tmdb_key"),
+            (2, 4, "marco.settings.hero.mdblist_key"),
+            (2, 6, "marco.settings.hero.datasource_guide"),
+        ]
+        for (sec, row, expectedId) in expectedHeroToggleIds {
+            let cell = heroRatingsVC.tableView(heroRatingsVC.tableView, cellForRowAt: IndexPath(row: row, section: sec))
+            XCTAssertEqual(cell.accessibilityIdentifier, expectedId)
+        }
+
+        // 3C. ConfigCenterViewController top summary card must be opaque cardSurface (never dark smoky MarcoGlassSurfaceView)
+        let cfgContrastVC = ConfigCenterViewController(store: AppStateStore.shared)
+        cfgContrastVC.loadViewIfNeeded()
+        cfgContrastVC.view.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        cfgContrastVC.view.layoutIfNeeded()
+        let summaryCardView = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.config_center.summary_card", in: cfgContrastVC.view),
+            "ConfigCenterViewController must mount opaque marco.config_center.summary_card"
+        )
+        XCTAssertFalse(
+            summaryCardView is MarcoGlassSurfaceView,
+            "ConfigCenterViewController top summary card must NOT use dark smoky MarcoGlassSurfaceView"
+        )
+        let lightBg = summaryCardView.backgroundColor?.resolvedColor(
+            with: UITraitCollection(userInterfaceStyle: .light)
+        )
+        XCTAssertEqual(lightBg?.cgColor.alpha ?? 0.0, 1.0, accuracy: 0.01, "ConfigCenter summary card must be opaque in Light Mode")
 
         // 4. Mine Profile KPI & Route Card Visual Hierarchy
         coordinator.presentDemoScreen("library")

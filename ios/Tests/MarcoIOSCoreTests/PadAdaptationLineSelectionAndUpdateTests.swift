@@ -878,6 +878,196 @@ final class PadAdaptationLineSelectionAndUpdateTests: XCTestCase {
             8.2
         )
     }
+
+    func testHeroMetadataDisplayPreferencesAndMdblistKeychainIsolation() throws {
+        // 1. Legacy preferences JSON missing all 7 `heroShow*` fields defaults every switch to `true`
+        let legacyJson = #"{"playSpeed":1.25,"showHeroBanner":true}"#
+        let decodedLegacy = try JSONDecoder().decode(PlaybackPreferences.self, from: Data(legacyJson.utf8))
+        let legacyOpts = decodedLegacy.heroMetadataDisplayOptions
+        XCTAssertTrue(legacyOpts.showDoubanRating)
+        XCTAssertTrue(legacyOpts.showTmdbRating)
+        XCTAssertTrue(legacyOpts.showRottenTomatoesRating)
+        XCTAssertTrue(legacyOpts.showMediaCategory)
+        XCTAssertTrue(legacyOpts.showCountryArea)
+        XCTAssertTrue(legacyOpts.showGenres)
+        XCTAssertTrue(legacyOpts.showYear)
+        XCTAssertTrue(legacyOpts.anyRatingEnabled)
+        XCTAssertTrue(legacyOpts.anyTaxonomyEnabled)
+
+        // 2. Individual toggle persistence & round-trip Codable fidelity
+        var custom = PlaybackPreferences()
+        custom.heroShowDoubanRating = true
+        custom.heroShowTmdbRating = false
+        custom.heroShowRottenTomatoesRating = false
+        custom.heroShowMediaCategory = false
+        custom.heroShowCountryArea = true
+        custom.heroShowGenres = false
+        custom.heroShowYear = false
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTripped = try JSONDecoder().decode(PlaybackPreferences.self, from: encoded)
+        XCTAssertEqual(roundTripped.heroMetadataDisplayOptions, custom.heroMetadataDisplayOptions)
+        XCTAssertTrue(roundTripped.heroShowDoubanRating)
+        XCTAssertFalse(roundTripped.heroShowTmdbRating)
+        XCTAssertFalse(roundTripped.heroShowRottenTomatoesRating)
+        XCTAssertFalse(roundTripped.heroShowMediaCategory)
+        XCTAssertTrue(roundTripped.heroShowCountryArea)
+        XCTAssertFalse(roundTripped.heroShowGenres)
+        XCTAssertFalse(roundTripped.heroShowYear)
+
+        // 3. Keychain-backed MDBList API Key public/private space isolation + reset cleanup
+        let tmpDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("MarcoMdblistKey_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        let storage = IOSStorageManager(storageDirectory: tmpDir, keychain: InMemoryKeychainStore())
+        XCTAssertFalse(storage.hasMdblistApiKey)
+        storage.savePublicMdblistApiKey("  mdb_public_key_123  ")
+        XCTAssertEqual(storage.publicMdblistApiKey(), "mdb_public_key_123")
+        XCTAssertEqual(storage.mdblistApiKey(), "mdb_public_key_123")
+        XCTAssertTrue(storage.hasMdblistApiKey)
+        XCTAssertEqual(storage.privateMdblistApiKey(), "")
+
+        storage.savePrivateMdblistApiKey("mdb_private_key_456")
+        XCTAssertEqual(storage.privateMdblistApiKey(), "mdb_private_key_456")
+        XCTAssertEqual(storage.publicMdblistApiKey(), "mdb_public_key_123")
+
+        try storage.resetAllData()
+        XCTAssertEqual(storage.publicMdblistApiKey(), "")
+        XCTAssertEqual(storage.privateMdblistApiKey(), "")
+        XCTAssertFalse(storage.hasMdblistApiKey)
+    }
+
+    func testTmdbKeylessDetailHtmlParserMdblistJsonAndQrConfigCardGuard() throws {
+        // 1. Keyless TMDB detail HTML parsing (no API key required)
+        let tmdbDetailHtml = """
+        <section class="header">
+          <h2><a>沙丘2</a> <span class="tag release_date">(2024)</span></h2>
+          <div class="facts">
+            <span class="release">03/08/2024 (US)</span>
+            <span class="genres">
+              <a href="/genre/878-science-fiction">科幻</a>,
+              <a href="/genre/12-adventure">冒险</a>
+            </span>
+          </div>
+          <div class="user_score_chart" data-percent="83.0"></div>
+          <div class="overview"><p>保罗·厄崔迪与弗雷曼人联手踏上复仇之路。</p></div>
+          <p class="wrap"><strong>Original Title</strong> Dune: Part Two</p>
+        </section>
+        """
+        let parsed = try XCTUnwrap(
+            TmdbNetworkCoordinator.parseReadOnlyTmdbDetailMetadata(
+                html: tmdbDetailHtml,
+                mediaType: "movie",
+                tmdbId: 693134
+            )
+        )
+        XCTAssertEqual(parsed.tmdbId, 693134)
+        XCTAssertEqual(parsed.tmdbScore, 8.3)
+        XCTAssertEqual(parsed.year, "2024")
+        XCTAssertEqual(parsed.area, "美国")
+        XCTAssertEqual(parsed.mediaCategory, "电影")
+        XCTAssertEqual(parsed.genres, "科幻 / 冒险")
+        XCTAssertEqual(parsed.originalTitle, "Dune: Part Two")
+        XCTAssertTrue(parsed.overview.contains("保罗"))
+
+        // 2. Official MDBList JSON parser extracts Rotten Tomatoes Tomatometer + TMDB + IMDb
+        let mdblistPayload = """
+        {
+          "title": "Dune: Part Two",
+          "year": 2024,
+          "response": true,
+          "ratings": [
+            {"source": "imdb", "value": 8.5, "score": 85},
+            {"source": "tmdb", "value": 83, "score": 83},
+            {"source": "tomatoes", "value": 92, "score": 92},
+            {"source": "tomatoesaudience", "value": 95, "score": 95}
+          ]
+        }
+        """
+        let mdb = try XCTUnwrap(StylizedTitleLogoService.parseMdblistJson(Data(mdblistPayload.utf8)))
+        XCTAssertEqual(mdb.rtScore, 92)
+        XCTAssertEqual(mdb.rtAudienceScore, 95)
+        XCTAssertEqual(mdb.tmdbScore, 8.3)
+        XCTAssertEqual(mdb.imdbScore, 8.5)
+
+        let invalidMdb = #"{"response":false,"error":"Invalid API key"}"#
+        XCTAssertNil(StylizedTitleLogoService.parseMdblistJson(Data(invalidMdb.utf8)))
+
+        // 3. CspBridge.isConfigCenterItem intercepts QR login remarks card when lines are empty
+        let qrCard = CmsVideo(id: "pan_qr_1", title: "夸克网盘", remarks: "点击扫码登录", lines: [])
+        XCTAssertTrue(CspBridge.isConfigCenterItem(qrCard))
+        let playableVideo = CmsVideo(
+            id: "vod_1",
+            title: "某剧集",
+            remarks: "点击扫码登录",
+            lines: [CmsLine(name: "主线", episodes: [CmsEpisode(name: "第1集", url: "https://cdn.example/1.m3u8")])]
+        )
+        XCTAssertFalse(CspBridge.isConfigCenterItem(playableVideo))
+    }
+
+    func testAppUpdateServiceStaleMirrorAutoProbesGithubReleasesForNewerVersion() async throws {
+        let staleMirrorJson = """
+        {
+          "version": "0.8.13",
+          "buildNumber": 120,
+          "releaseNotes": "- 旧版镜像缓存",
+          "downloadUrl": "https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v0.8.13/MarcoMovie-0.8.13-ios-unsigned.ipa",
+          "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        }
+        """
+        let expectedGithubSha = String(repeating: "b", count: 64)
+        let freshGithubJson = """
+        [
+          {
+            "tag_name": "ios-v0.8.14",
+            "name": "Marco Movie iOS / iPadOS 0.8.14 (Build 121)",
+            "body": "- 修复配置中心对比度与无框品牌铭牌",
+            "draft": false,
+            "prerelease": false,
+            "assets": [
+              {
+                "name": "MarcoMovie-0.8.14-ios-iphone-ipad-unsigned.ipa",
+                "browser_download_url": "https://github.com/Pilipala9919/MarcoMovie/releases/download/ios-v0.8.14/MarcoMovie-0.8.14-ios-iphone-ipad-unsigned.ipa",
+                "digest": "sha256:\(expectedGithubSha)",
+                "size": 12345678
+              }
+            ]
+          }
+        ]
+        """
+        let urlsVisited = UpdateTestLockedBox<[String]>([])
+        UpdateResumeMockURLProtocol.setHandler { req in
+            let urlStr = req.url?.absoluteString ?? ""
+            urlsVisited.mutate { $0.append(urlStr) }
+            if urlStr.contains("api.github.com") {
+                return UpdateMockSegmentResponse(
+                    statusCode: 200,
+                    headers: ["Content-Type": "application/json"],
+                    body: Data(freshGithubJson.utf8)
+                )
+            }
+            return UpdateMockSegmentResponse(
+                statusCode: 200,
+                headers: ["Content-Type": "application/json"],
+                body: Data(staleMirrorJson.utf8)
+            )
+        }
+
+        let service = AppUpdateService(
+            manifestUrl: AppUpdateService.defaultManifestUrl,
+            fallbackReleasesUrl: AppUpdateService.githubReleasesUrl,
+            session: makeUpdateMockSession()
+        )
+        let (relation, release) = try await service.checkForUpdate(
+            currentVersion: "0.8.13",
+            currentBuild: 120,
+            preferIos14: false
+        )
+        XCTAssertEqual(relation, .updateAvailable)
+        XCTAssertEqual(release.version, "0.8.14")
+        XCTAssertEqual(release.sha256, expectedGithubSha)
+        XCTAssertTrue(urlsVisited.value.contains(where: { $0 == AppUpdateService.defaultManifestUrl }))
+        XCTAssertTrue(urlsVisited.value.contains(where: { $0.contains("api.github.com") }))
+    }
 }
 
 

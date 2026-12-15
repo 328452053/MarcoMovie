@@ -357,13 +357,15 @@ public final class AppUpdateService: @unchecked Sendable {
         }
 
         var lastError: Error = MarcoError.networkFailure("暂时无法检查更新，请稍后重试")
+        var mirrorFallback: (relation: UpdateVersionRelation, release: AppUpdateRelease)?
         for candidate in candidates {
             try Task.checkCancellation()
             guard let url = URL(string: candidate.url) else {
                 lastError = MarcoError.invalidFormat("更新清单地址无效")
                 continue
             }
-            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: candidate.timeout)
+            let effectiveTimeout = mirrorFallback != nil ? min(candidate.timeout, 10.0) : candidate.timeout
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: effectiveTimeout)
             req.httpMethod = "GET"
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             req.setValue("MarcoMovie-Updater", forHTTPHeaderField: "User-Agent")
@@ -387,12 +389,45 @@ public final class AppUpdateService: @unchecked Sendable {
                     remoteVersion: release.version,
                     remoteBuild: release.buildNumber
                 )
+                if !candidate.isGithub && relation != .updateAvailable {
+                    // Mirror may lag behind GitHub Releases right after a new release; retain as fallback
+                    // and still probe GitHub Releases so users immediately see newly published builds.
+                    if let existing = mirrorFallback {
+                        let cmp = Self.compareVersion(
+                            currentVersion: existing.release.version,
+                            currentBuild: existing.release.buildNumber,
+                            remoteVersion: release.version,
+                            remoteBuild: release.buildNumber
+                        )
+                        if cmp == .updateAvailable {
+                            mirrorFallback = (relation, release)
+                        }
+                    } else {
+                        mirrorFallback = (relation, release)
+                    }
+                    continue
+                }
+                if let existing = mirrorFallback {
+                    let cmp = Self.compareVersion(
+                        currentVersion: existing.release.version,
+                        currentBuild: existing.release.buildNumber,
+                        remoteVersion: release.version,
+                        remoteBuild: release.buildNumber
+                    )
+                    if cmp == .updateAvailable {
+                        return (relation, release)
+                    }
+                    return existing
+                }
                 return (relation, release)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
                 lastError = error
             }
+        }
+        if let fallback = mirrorFallback {
+            return fallback
         }
         throw lastError
     }

@@ -844,10 +844,11 @@ public final class ConfigCenterViewController: UIViewController {
     private let privacyImportBanner = UIView()
     private let privacyImportButton = UIButton(type: .system)
 
-    // Top Summary Card
-    private let summaryGlass = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
+    // Top Summary Card (high-contrast opaque cardSurface so Light & Dark readability always exceeds WCAG AA/AAA)
+    private let summaryCard = UIView()
     private let summaryTitleLabel = UILabel()
     private let summaryStatsLabel = UILabel()
+    private let priorityStripView = UIView()
     private let prioritySummaryLabel = UILabel()
     private let syncAllButton = UIButton(type: .system)
     private let syncReceiptBanner = UIView()
@@ -1024,6 +1025,11 @@ public final class ConfigCenterViewController: UIViewController {
         }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             updateFilterPillStyles()
+            summaryCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+            priorityStripView.applyHairlineBorder(color: Self.priorityStripBorderColor)
+            priorityButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+            lanTransferButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+            validateAllButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
             syncReceiptBanner.applyHairlineBorder(color: MarcoColors.success.withAlphaComponent(0.36))
             privacyImportBanner.applyHairlineBorder(color: MarcoColors.ratingGold.withAlphaComponent(0.45))
             sourceCentersContainer.applyHairlineBorder(color: MarcoColors.hairlineBorder)
@@ -1215,14 +1221,18 @@ public final class ConfigCenterViewController: UIViewController {
         ])
         contentStack.addArrangedSubview(privacyImportBanner)
 
-        summaryGlass.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.addArrangedSubview(summaryGlass)
+        summaryCard.translatesAutoresizingMaskIntoConstraints = false
+        summaryCard.accessibilityIdentifier = "marco.config_center.summary_card"
+        summaryCard.backgroundColor = MarcoColors.cardSurface
+        summaryCard.applyContinuousCorners(MarcoRadii.card)
+        summaryCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        contentStack.addArrangedSubview(summaryCard)
 
         let vStack = UIStackView()
         vStack.translatesAutoresizingMaskIntoConstraints = false
         vStack.axis = .vertical
         vStack.spacing = 10
-        summaryGlass.contentView.addSubview(vStack)
+        summaryCard.addSubview(vStack)
 
         let headerRow = UIStackView()
         headerRow.axis = .horizontal
@@ -1247,12 +1257,25 @@ public final class ConfigCenterViewController: UIViewController {
         headerRow.addArrangedSubview(summaryTitleLabel)
 
         summaryStatsLabel.font = MarcoTypography.cardSubtitle
-        summaryStatsLabel.textColor = MarcoColors.secondaryText
+        summaryStatsLabel.textColor = Self.highContrastBodyInk
         summaryStatsLabel.numberOfLines = 0
 
-        prioritySummaryLabel.font = MarcoTypography.caption
-        prioritySummaryLabel.textColor = MarcoColors.accentTint
+        priorityStripView.translatesAutoresizingMaskIntoConstraints = false
+        priorityStripView.backgroundColor = Self.priorityStripFillColor
+        priorityStripView.applyContinuousCorners(10)
+        priorityStripView.applyHairlineBorder(color: Self.priorityStripBorderColor)
+
+        prioritySummaryLabel.translatesAutoresizingMaskIntoConstraints = false
+        prioritySummaryLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        prioritySummaryLabel.textColor = Self.priorityStripInkColor
         prioritySummaryLabel.numberOfLines = 2
+        priorityStripView.addSubview(prioritySummaryLabel)
+        NSLayoutConstraint.activate([
+            prioritySummaryLabel.topAnchor.constraint(equalTo: priorityStripView.topAnchor, constant: 8),
+            prioritySummaryLabel.leadingAnchor.constraint(equalTo: priorityStripView.leadingAnchor, constant: 10),
+            prioritySummaryLabel.trailingAnchor.constraint(equalTo: priorityStripView.trailingAnchor, constant: -10),
+            prioritySummaryLabel.bottomAnchor.constraint(equalTo: priorityStripView.bottomAnchor, constant: -8),
+        ])
 
         // Chain C Prominent One-Tap Full-Chain Cookie Sync CTA
         syncAllButton.translatesAutoresizingMaskIntoConstraints = false
@@ -1327,22 +1350,47 @@ public final class ConfigCenterViewController: UIViewController {
 
         vStack.addArrangedSubview(headerRow)
         vStack.addArrangedSubview(summaryStatsLabel)
-        vStack.addArrangedSubview(prioritySummaryLabel)
+        vStack.addArrangedSubview(priorityStripView)
         vStack.addArrangedSubview(syncAllButton)
         vStack.addArrangedSubview(syncReceiptBanner)
         vStack.addArrangedSubview(btnRow)
 
         NSLayoutConstraint.activate([
-            vStack.topAnchor.constraint(equalTo: summaryGlass.contentView.topAnchor, constant: 14),
-            vStack.leadingAnchor.constraint(equalTo: summaryGlass.contentView.leadingAnchor, constant: 16),
-            vStack.trailingAnchor.constraint(equalTo: summaryGlass.contentView.trailingAnchor, constant: -16),
-            vStack.bottomAnchor.constraint(equalTo: summaryGlass.contentView.bottomAnchor, constant: -14),
+            vStack.topAnchor.constraint(equalTo: summaryCard.topAnchor, constant: 14),
+            vStack.leadingAnchor.constraint(equalTo: summaryCard.leadingAnchor, constant: 16),
+            vStack.trailingAnchor.constraint(equalTo: summaryCard.trailingAnchor, constant: -16),
+            vStack.bottomAnchor.constraint(equalTo: summaryCard.bottomAnchor, constant: -14),
         ])
     }
 
+    internal static let highContrastBodyInk: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.247, green: 0.278, blue: 0.345, alpha: 1.0),
+        dark: UIColor(red: 0.761, green: 0.796, blue: 0.867, alpha: 1.0)
+    )
+
+    internal static let secondaryPillFillColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.933, green: 0.945, blue: 0.969, alpha: 1.0),
+        dark: UIColor(red: 0.141, green: 0.157, blue: 0.212, alpha: 1.0)
+    )
+
+    private static let priorityStripFillColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.929, green: 0.961, blue: 1.000, alpha: 1.0),
+        dark: UIColor(red: 0.114, green: 0.161, blue: 0.247, alpha: 1.0)
+    )
+
+    private static let priorityStripBorderColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.000, green: 0.353, blue: 0.780, alpha: 0.18),
+        dark: UIColor(red: 0.431, green: 0.714, blue: 1.000, alpha: 0.26)
+    )
+
+    private static let priorityStripInkColor: UIColor = MarcoColors.dynamic(
+        light: UIColor(red: 0.000, green: 0.314, blue: 0.698, alpha: 1.0),
+        dark: UIColor(red: 0.576, green: 0.792, blue: 1.000, alpha: 1.0)
+    )
+
     private func configureSummaryPill(_ button: UIButton, title: String, symbol: String, primary: Bool) {
         let fg = primary ? MarcoColors.primaryActionForeground : MarcoColors.primaryText
-        let bg = primary ? MarcoColors.primaryActionFill : MarcoColors.subtleFill
+        let bg = primary ? MarcoColors.primaryActionFill : Self.secondaryPillFillColor
         button.setTitle(" \(title)", for: .normal)
         button.setTitleColor(fg, for: .normal)
         button.tintColor = fg
@@ -1354,8 +1402,11 @@ public final class ConfigCenterViewController: UIViewController {
         button.setImage(MarcoSymbols.image(symbol, pointSize: 12, weight: .semibold, hierarchicalColor: fg), for: .normal)
         button.backgroundColor = bg
         button.applyContinuousCorners(10)
+        if !primary {
+            button.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+        }
         button.contentEdgeInsets = UIEdgeInsets(top: 7, left: 6, bottom: 7, right: 6)
-        button.heightAnchor.constraint(equalToConstant: 34).isActive = true
+        button.heightAnchor.constraint(equalToConstant: 36).isActive = true
     }
 
     private func buildSourceConfigCentersSection() {
@@ -2499,8 +2550,8 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
     private var contentLeadingConstraint: NSLayoutConstraint?
     private var contentTrailingConstraint: NSLayoutConstraint?
 
-    // 1. Source Overview & Sync CTA Card
-    private let headerCard = MarcoGlassSurfaceView(style: .chrome, cornerRadius: MarcoRadii.card)
+    // 1. Source Overview & Sync CTA Card (high-contrast opaque cardSurface)
+    private let headerCard = UIView()
     private let titleLabel = UILabel()
     private let badgeRow = UIStackView()
     private let kindBadgeLabel = UILabel()
@@ -2625,6 +2676,8 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
             updateHorizontalMargins()
         }
         if previousTraitCollection?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            headerCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
+            openGlobalNetdiskButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
             matrixCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
             liveItemsCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
             diagnosticsCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
@@ -2703,13 +2756,17 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
 
     private func buildHeaderCard() {
         headerCard.translatesAutoresizingMaskIntoConstraints = false
+        headerCard.accessibilityIdentifier = "marco.source_config_center.header_card"
+        headerCard.backgroundColor = MarcoColors.cardSurface
+        headerCard.applyContinuousCorners(MarcoRadii.card)
+        headerCard.applyHairlineBorder(color: MarcoColors.hairlineBorder)
         contentStack.addArrangedSubview(headerCard)
 
         let vStack = UIStackView()
         vStack.translatesAutoresizingMaskIntoConstraints = false
         vStack.axis = .vertical
         vStack.spacing = 9
-        headerCard.contentView.addSubview(vStack)
+        headerCard.addSubview(vStack)
 
         titleLabel.font = MarcoTypography.sectionHeader
         titleLabel.textColor = MarcoColors.primaryText
@@ -2742,11 +2799,11 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
         subscriptionLabel.numberOfLines = 0
 
         mechanismLabel.font = MarcoTypography.caption
-        mechanismLabel.textColor = MarcoColors.secondaryText
+        mechanismLabel.textColor = ConfigCenterViewController.highContrastBodyInk
         mechanismLabel.numberOfLines = 0
 
         apiLabel.font = UIFont.monospacedSystemFont(ofSize: 11, weight: .regular)
-        apiLabel.textColor = MarcoColors.secondaryText
+        apiLabel.textColor = ConfigCenterViewController.highContrastBodyInk
         apiLabel.numberOfLines = 2
         apiLabel.lineBreakMode = .byTruncatingMiddle
 
@@ -2775,8 +2832,9 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
             MarcoSymbols.image("externaldrive.fill.badge.icloud", pointSize: 13.5, weight: .semibold, hierarchicalColor: MarcoColors.accentTint),
             for: .normal
         )
-        openGlobalNetdiskButton.backgroundColor = MarcoColors.subtleFill
+        openGlobalNetdiskButton.backgroundColor = ConfigCenterViewController.secondaryPillFillColor
         openGlobalNetdiskButton.applyContinuousCorners(11)
+        openGlobalNetdiskButton.applyHairlineBorder(color: MarcoColors.hairlineBorder)
         openGlobalNetdiskButton.contentEdgeInsets = UIEdgeInsets(top: 9, left: 14, bottom: 9, right: 14)
         openGlobalNetdiskButton.heightAnchor.constraint(equalToConstant: 38).isActive = true
         openGlobalNetdiskButton.addTarget(self, action: #selector(openGlobalConfigCenterTapped), for: .touchUpInside)
@@ -2810,10 +2868,10 @@ public final class SourceConfigCenterDetailViewController: UIViewController {
         vStack.addArrangedSubview(syncReceiptBanner)
 
         NSLayoutConstraint.activate([
-            vStack.topAnchor.constraint(equalTo: headerCard.contentView.topAnchor, constant: 14),
-            vStack.leadingAnchor.constraint(equalTo: headerCard.contentView.leadingAnchor, constant: 14),
-            vStack.trailingAnchor.constraint(equalTo: headerCard.contentView.trailingAnchor, constant: -14),
-            vStack.bottomAnchor.constraint(equalTo: headerCard.contentView.bottomAnchor, constant: -14),
+            vStack.topAnchor.constraint(equalTo: headerCard.topAnchor, constant: 14),
+            vStack.leadingAnchor.constraint(equalTo: headerCard.leadingAnchor, constant: 14),
+            vStack.trailingAnchor.constraint(equalTo: headerCard.trailingAnchor, constant: -14),
+            vStack.bottomAnchor.constraint(equalTo: headerCard.bottomAnchor, constant: -14),
         ])
     }
 

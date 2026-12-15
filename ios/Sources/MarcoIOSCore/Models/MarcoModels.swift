@@ -4434,6 +4434,13 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var showContinueWatching: Bool
     public var showCuratedDiscovery: Bool
     public var showMountedLibraries: Bool
+    public var heroShowDoubanRating: Bool
+    public var heroShowTmdbRating: Bool
+    public var heroShowRottenTomatoesRating: Bool
+    public var heroShowMediaCategory: Bool
+    public var heroShowCountryArea: Bool
+    public var heroShowGenres: Bool
+    public var heroShowYear: Bool
     public var homeSectionOrder: [String]
     public var homeSectionHidden: [String]
     public var iosPlayerToolbarItems: [String]
@@ -4452,6 +4459,19 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var playerClearLogoScale: Double
     public var playerClearLogoOffsetX: Double
     public var playerClearLogoOffsetY: Double
+
+    /// Aggregated visibility configuration for Home immersive Hero brand emblems & metadata tags.
+    public var heroMetadataDisplayOptions: HeroMetadataDisplayOptions {
+        HeroMetadataDisplayOptions(
+            showDoubanRating: heroShowDoubanRating,
+            showTmdbRating: heroShowTmdbRating,
+            showRottenTomatoesRating: heroShowRottenTomatoesRating,
+            showMediaCategory: heroShowMediaCategory,
+            showCountryArea: heroShowCountryArea,
+            showGenres: heroShowGenres,
+            showYear: heroShowYear
+        )
+    }
 
     public static let playerClearLogoMinScale: Double = 0.5
     public static let playerClearLogoMaxScale: Double = 1.8
@@ -4507,6 +4527,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case hlsAdStripEnabled, diskCacheMaxMb, defaultAspectMode, playerAlwaysShowClock
         case gridDensity, cardSubtitleMode
         case showHeroBanner, showContinueWatching, showCuratedDiscovery, showMountedLibraries
+        case heroShowDoubanRating, heroShowTmdbRating, heroShowRottenTomatoesRating
+        case heroShowMediaCategory, heroShowCountryArea, heroShowGenres, heroShowYear
         case homeSectionOrder, homeSectionHidden, iosPlayerToolbarItems
         case netdiskDriveOrder, prioritizeLoggedInDrives, liveAutoCategorize, liveHideUnreachable
         case doubleTapLeftAction, doubleTapCenterAction, doubleTapRightAction
@@ -4642,6 +4664,13 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         showContinueWatching: Bool = true,
         showCuratedDiscovery: Bool = true,
         showMountedLibraries: Bool = true,
+        heroShowDoubanRating: Bool = true,
+        heroShowTmdbRating: Bool = true,
+        heroShowRottenTomatoesRating: Bool = true,
+        heroShowMediaCategory: Bool = true,
+        heroShowCountryArea: Bool = true,
+        heroShowGenres: Bool = true,
+        heroShowYear: Bool = true,
         homeSectionOrder: [String] = PlaybackPreferences.defaultHomeSectionOrder,
         homeSectionHidden: [String] = [],
         iosPlayerToolbarItems: [String] = PlaybackPreferences.defaultToolbarItems,
@@ -4713,6 +4742,13 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.showContinueWatching = showContinueWatching
         self.showCuratedDiscovery = showCuratedDiscovery
         self.showMountedLibraries = showMountedLibraries
+        self.heroShowDoubanRating = heroShowDoubanRating
+        self.heroShowTmdbRating = heroShowTmdbRating
+        self.heroShowRottenTomatoesRating = heroShowRottenTomatoesRating
+        self.heroShowMediaCategory = heroShowMediaCategory
+        self.heroShowCountryArea = heroShowCountryArea
+        self.heroShowGenres = heroShowGenres
+        self.heroShowYear = heroShowYear
         self.homeSectionOrder = homeSectionOrder.isEmpty ? Self.defaultHomeSectionOrder : homeSectionOrder
         self.homeSectionHidden = homeSectionHidden
         self.iosPlayerToolbarItems = Self.normalizeToolbarItems(iosPlayerToolbarItems)
@@ -4782,6 +4818,13 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             showContinueWatching: try c.decodeIfPresent(Bool.self, forKey: .showContinueWatching) ?? true,
             showCuratedDiscovery: try c.decodeIfPresent(Bool.self, forKey: .showCuratedDiscovery) ?? true,
             showMountedLibraries: try c.decodeIfPresent(Bool.self, forKey: .showMountedLibraries) ?? true,
+            heroShowDoubanRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowDoubanRating) ?? true,
+            heroShowTmdbRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowTmdbRating) ?? true,
+            heroShowRottenTomatoesRating: try c.decodeIfPresent(Bool.self, forKey: .heroShowRottenTomatoesRating) ?? true,
+            heroShowMediaCategory: try c.decodeIfPresent(Bool.self, forKey: .heroShowMediaCategory) ?? true,
+            heroShowCountryArea: try c.decodeIfPresent(Bool.self, forKey: .heroShowCountryArea) ?? true,
+            heroShowGenres: try c.decodeIfPresent(Bool.self, forKey: .heroShowGenres) ?? true,
+            heroShowYear: try c.decodeIfPresent(Bool.self, forKey: .heroShowYear) ?? true,
             homeSectionOrder: try c.decodeIfPresent([String].self, forKey: .homeSectionOrder) ?? Self.defaultHomeSectionOrder,
             homeSectionHidden: try c.decodeIfPresent([String].self, forKey: .homeSectionHidden) ?? [],
             iosPlayerToolbarItems: try c.decodeIfPresent([String].self, forKey: .iosPlayerToolbarItems) ?? Self.defaultToolbarItems,
@@ -4806,6 +4849,45 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             playerClearLogoOffsetX: decodedClearLogoOffsetX,
             playerClearLogoOffsetY: decodedClearLogoOffsetY
         )
+    }
+}
+
+/// Customizable visibility switches for Home immersive Hero brand emblems & editorial taxonomy metadata.
+public struct HeroMetadataDisplayOptions: Equatable, Hashable, Sendable {
+    public var showDoubanRating: Bool
+    public var showTmdbRating: Bool
+    public var showRottenTomatoesRating: Bool
+    public var showMediaCategory: Bool
+    public var showCountryArea: Bool
+    public var showGenres: Bool
+    public var showYear: Bool
+
+    public init(
+        showDoubanRating: Bool = true,
+        showTmdbRating: Bool = true,
+        showRottenTomatoesRating: Bool = true,
+        showMediaCategory: Bool = true,
+        showCountryArea: Bool = true,
+        showGenres: Bool = true,
+        showYear: Bool = true
+    ) {
+        self.showDoubanRating = showDoubanRating
+        self.showTmdbRating = showTmdbRating
+        self.showRottenTomatoesRating = showRottenTomatoesRating
+        self.showMediaCategory = showMediaCategory
+        self.showCountryArea = showCountryArea
+        self.showGenres = showGenres
+        self.showYear = showYear
+    }
+
+    public static let allEnabled = HeroMetadataDisplayOptions()
+
+    public var anyRatingEnabled: Bool {
+        showDoubanRating || showTmdbRating || showRottenTomatoesRating
+    }
+
+    public var anyTaxonomyEnabled: Bool {
+        showMediaCategory || showCountryArea || showGenres || showYear
     }
 }
 

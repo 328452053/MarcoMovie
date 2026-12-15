@@ -342,6 +342,10 @@ public final class CspBridge: @unchecked Sendable {
         if video.lines.isEmpty && lowerId.hasPrefix("{") && lowerId.contains("\"actionid\"") {
             return true
         }
+        let trimmedRemarks = video.remarks.trimmingCharacters(in: .whitespacesAndNewlines)
+        if video.lines.isEmpty && (trimmedRemarks.contains("点击扫码登录") || trimmedRemarks.contains("扫码登录")) {
+            return true
+        }
         return false
     }
 
