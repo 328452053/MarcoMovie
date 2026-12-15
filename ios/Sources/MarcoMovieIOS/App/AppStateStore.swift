@@ -379,11 +379,14 @@ public final class AppStateStore {
         async let catpawReboundTask = CatpawSourceHost.shared.onAppResumed()
         async let pythonReboundTask = PythonSourceHost.shared.onAppResumed()
 
-        let anyRebound = await headerReboundTask
-            || rangeReboundTask
-            || smbReboundTask
-            || catpawReboundTask
-            || pythonReboundTask
+        let (headerRebound, rangeRebound, smbRebound, catpawRebound, pythonRebound) = await (
+            headerReboundTask,
+            rangeReboundTask,
+            smbReboundTask,
+            catpawReboundTask,
+            pythonReboundTask
+        )
+        let anyRebound = headerRebound || rangeRebound || smbRebound || catpawRebound || pythonRebound
         if rotatePools || anyRebound {
             cmsClientRef.resetNetworkConnectionsAndPools(drainScriptHosts: false)
             PlaybackStreamPrewarmer.shared.invalidateAll()

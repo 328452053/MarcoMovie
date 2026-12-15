@@ -108,7 +108,7 @@ final class BackgroundRecoveryMdblistAndOfflineAutoNextTests: XCTestCase {
     }
 
     func testHeaderProxyAutoRebindsAfterSimulatedBackgroundDeathAndDiscardsStalePrewarmerLease() async throws {
-        let proxy = LocalHeaderProxyServer(upstreamFetcher: { _, _, _, _ in
+        let proxy = LocalHeaderProxyServer(upstreamFetcher: { _, _, _ in
             ProxyUpstreamResponse(
                 statusCode: 200,
                 headers: ["Content-Type": "video/mp4"],
@@ -452,8 +452,8 @@ final class BackgroundRecoveryMdblistAndOfflineAutoNextTests: XCTestCase {
         let spiderSite = CmsSite(
             key: "py_test_spider",
             name: "测试 Python 源",
-            api: "https://unreachable.invalid/spider.py",
-            type: 3
+            type: 3,
+            api: "https://unreachable.invalid/spider.py"
         )
         let localEp = CmsEpisode(name: "第2集", url: "/tmp/marco_offline_ep2.mp4")
         let resolved = try await client.resolvePlayableStream(
