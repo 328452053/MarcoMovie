@@ -549,6 +549,7 @@ final class MarcoRemoteServer {
         ActiveSession ownedSession = null;
         try {
             socket.setTcpNoDelay(true);
+            socket.setKeepAlive(true);
             socket.setEnabledProtocols(
                     MarcoRemoteCert.filterTls12Plus(socket.getSupportedProtocols()));
             socket.setSoTimeout(Math.min(idleTimeoutMs, 10000));
@@ -782,6 +783,7 @@ final class MarcoRemoteServer {
         String credHash = MarcoRemoteCodec.sha256Hex((String) rawCred);
 
         ActiveSession created = null;
+        ActiveSession superseded = null;
         String rejectCode = null;
         synchronized (stateLock) {
             PairedClient stored = pairedClients.get(clientId);
@@ -790,14 +792,23 @@ final class MarcoRemoteServer {
                         revokedClientIds.contains(clientId) ? "credential_revoked" : "unauthorized";
             } else if (!MarcoRemoteCodec.constantTimeEquals(stored.credentialSha256, credHash)) {
                 rejectCode = "unauthorized";
-            } else if (activeSession != null && !activeSession.closed) {
+            } else if (activeSession != null
+                    && !activeSession.closed
+                    && !clientId.equals(activeSession.clientId)) {
                 rejectCode = "busy";
             } else {
+                if (activeSession != null && !activeSession.closed) {
+                    superseded = activeSession;
+                    superseded.closed = true;
+                }
                 epochCounter++;
                 String sid = MarcoRemoteCodec.randomHex128();
                 created = new ActiveSession(sid, epochCounter, clientId, clientName, socket, out);
                 activeSession = created;
             }
+        }
+        if (superseded != null) {
+            closeQuietlyAsync(superseded.socket);
         }
         if (rejectCode != null) {
             sendReject(out, "auth.rejected", rejectCode);
