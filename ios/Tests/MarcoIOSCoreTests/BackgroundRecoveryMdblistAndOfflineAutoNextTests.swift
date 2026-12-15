@@ -52,7 +52,7 @@ private final class IsolatedMdblistMockURLProtocol: URLProtocol, @unchecked Send
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return
         }
-        let result = activeHandler?(request) ?? (404, Data())
+        let result: (status: Int, body: Data) = activeHandler?(request) ?? (status: 404, body: Data())
         let response = HTTPURLResponse(
             url: url,
             statusCode: result.status,
@@ -340,17 +340,16 @@ final class BackgroundRecoveryMdblistAndOfflineAutoNextTests: XCTestCase {
             }
             return (404, Data())
         }
-        let fetched = try XCTUnwrap(
-            await StylizedTitleLogoService.fetchMdblistRatings(
-                tmdbId: nil,
-                mediaType: "movie",
-                title: "肖申克的救赎",
-                originalTitle: "The Shawshank Redemption",
-                year: "1994",
-                apiKey: "valid_free_key",
-                session: searchFetchSession
-            )
+        let fetchedOptional = await StylizedTitleLogoService.fetchMdblistRatings(
+            tmdbId: nil,
+            mediaType: "movie",
+            title: "肖申克的救赎",
+            originalTitle: "The Shawshank Redemption",
+            year: "1994",
+            apiKey: "valid_free_key",
+            session: searchFetchSession
         )
+        let fetched = try XCTUnwrap(fetchedOptional)
         XCTAssertEqual(fetched.rtScore, 89)
         XCTAssertEqual(fetched.rtAudienceScore, 98)
         XCTAssertEqual(fetched.imdbScore, 9.3)
