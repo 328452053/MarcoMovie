@@ -3,6 +3,7 @@
 - 修复播放中切后台返回后画面卡顿、刷新/换源无法恢复播放的问题：为 `LoopbackTcpListener` 与 6 大本地代理/宿主服务器（请求头代理、网盘 Range 代理、SMB 流代理、Python 本地代理、离线 HLS 租约、CatPaw 运行时及预热器）新增后台挂起后的 Socket 存活探活与自动重建绑定，并轮换失效的上游 `URLSession`；补齐 libmpv 后台同步暂停 OpenGL ES / 排空 Metal 渲染队列、前台自动恢复音频会话与解码管线，以及全屏与分屏小窗播放器的前后台联动自愈。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.15.md)
 - 修复 MDBList（烂番茄评分）API Key 验证失败：全面迁移至 MDBList API v2 官方端点（`/tmdb/{movie|show}/{id}`、`/imdb/{movie|show}/{id}`、`/search/{movie|show|any}` 嵌套 `ids` 与 `/user` 连通性检测兜底），修复旧根路径返回 HTML 文档导致验证误判，并在保存与测试时自动清洗首尾空白及 `apikey=` 粘贴前缀。
 - 优化本地缓存视频播放体验，支持自动连播下一集：新增 `OfflineDownloadPlaylistBuilder` 自动按剧集自然序组装同剧集已缓存分集播放列表，播放时支持直接切集与自动下一集；在 `CmsClient.resolvePlayableStream` 顶部增加本地文件零网络直通快路径，并修复 MPV 在 `keep-open=yes` 下播放至末尾（`eof-reached`）未触发自动下一集的问题。
+- 修复 AI 实验室 ChatGPT / Codex 订阅 OAuth 无法登录（打开授权页显示原始错误代码 JSON）的问题：将内置 Codex 客户端回调对齐官方白名单 `http://localhost:1455/auth/callback` 并补齐 `codex_cli_simplified_flow` / `originator` / `id_token_add_organizations` 参数，内置 `AiOAuthLoopbackCallbackServer` 自动将本地 `localhost:1455` 回调 302 桥接回 `marcomovie://oauth/callback` 实现一键返回，同时接入 ChatGPT Codex 后端 `/backend-api/codex/models` 与 `/responses` SSE 协议及手动粘贴回调 URL / `auth.json` 兜底。
 
 ## 2026-12-15 Windows x64 0.7.7
 

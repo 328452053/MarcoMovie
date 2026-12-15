@@ -13,6 +13,10 @@
 - **优化本地已缓存视频播放，支持自动下一集连播**：
   - 新增 `OfflineDownloadPlaylistBuilder` 自动归组同一剧集已完成缓存的分集并按自然剧集序排序，`LibraryViewController` 点击任意本地缓存分集即可带入完整离线播放列表，支持自动连播下一集与手动切集。
   - 在 `CmsClient.resolvePlayableStream` 入口增加本地文件零网络直通快路径，彻底避免离线切集触发网络/爬虫解析；修复 `MarcoMpvMetalView` 在 `keep-open=yes` 模式下播完末尾触发 `eof-reached` 时未回调 `mpvMetalViewDidComplete` 的问题，使 AVPlayer 与 libmpv 双内核均能稳定自动下一集。
+- **修复 AI 实验室 ChatGPT / Codex 订阅登录打开网页显示错误代码的问题**：
+  - 将 Codex OAuth 回调地址修正为 OpenAI 官方白名单 `http://localhost:1455/auth/callback` 并补齐 `codex_cli_simplified_flow=true`、`originator=codex_cli_rs`、`id_token_add_organizations=true` 参数，彻底解决此前使用 `marcomovie://` 回调导致 `auth.openai.com` 返回原始 JSON 错误代码无法登录的问题。
+  - 新增本地回环桥接服务 `AiOAuthLoopbackCallbackServer`（监听 `127.0.0.1:1455` 与 `[::1]:1455`），授权完成后自动捕获回调并 302 跳转 `marcomovie://oauth/callback` 一键关闭认证页返回应用；同时支持手动粘贴 `localhost:1455` 回调链接或 Codex CLI `auth.json`。
+  - 完整适配 ChatGPT Codex 订阅后端（`/backend-api/codex`：自动解析 JWT `chatgpt_account_id` / 套餐邮箱、支持 `/models?client_version=...` 模型拉取与 `/responses` SSE 流式响应解析，并自动迁移旧版遗留的 `api.openai.com` 配置）。
 
 ## 下载
 

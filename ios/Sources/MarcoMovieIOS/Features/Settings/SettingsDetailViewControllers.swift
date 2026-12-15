@@ -2925,6 +2925,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private var modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
     private var oauthStatusNote = "支持官方 PKCE / 设备码，及第三方订阅账号登录"
     private var activeAuthSession: ASWebAuthenticationSession?
+    private var codexLoopbackServer: AiOAuthLoopbackCallbackServer?
     private var pendingPkceFlow: PendingPkceContext?
     private var deviceCodePollTask: Task<Void, Never>?
     private var activeDeviceFlowProvider: AiOAuthProviderKind?
@@ -2941,6 +2942,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     deinit {
         deviceCodePollTask?.cancel()
         activeAuthSession?.cancel()
+        codexLoopbackServer?.stop()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -3798,12 +3800,19 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 baseUrl: provider.defaultBaseUrl,
                 model: provider.defaultModel,
                 fastModel: provider.defaultFastModel,
-                appendV1Suffix: provider.defaultProtocol == .openaiCompatible,
+                appendV1Suffix: provider.defaultProtocol == .openaiCompatible && provider != .codex,
                 oauthProviderId: provider.rawValue
             )
         }
         target.authMode = provider.authMode
         target.oauthProviderId = provider.rawValue
+        if provider == .codex {
+            target.appendV1Suffix = false
+            let lowerBase = target.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerBase.isEmpty || lowerBase == "https://api.openai.com/v1" || lowerBase == "https://api.openai.com" {
+                target.baseUrl = provider.defaultBaseUrl
+            }
+        }
         if target.baseUrl.isEmpty { target.baseUrl = provider.defaultBaseUrl }
         if target.model.isEmpty { target.model = provider.defaultModel }
         if target.fastModel.isEmpty { target.fastModel = provider.defaultFastModel }
@@ -3961,7 +3970,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         do {
             let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
                 provider: provider,
-                callbackUrl: "marcomovie://oauth/callback",
+                callbackUrl: provider.defaultCallbackUrl,
                 clientId: customClientId ?? (instance.oauthClientId.isEmpty ? nil : instance.oauthClientId),
                 termsRiskConfirmed: termsConfirmed,
                 isPrivateSpace: store.isPrivacySpaceUnlocked
@@ -3971,6 +3980,34 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 instanceId: instance.id,
                 termsConfirmed: termsConfirmed
             )
+            codexLoopbackServer?.stop()
+            codexLoopbackServer = nil
+            if provider == .codex {
+                let bridge = AiOAuthLoopbackCallbackServer(
+                    port: AiOAuthCoordinator.codexLoopbackPort,
+                    redirectToAppScheme: "marcomovie://oauth/callback"
+                ) { [weak self] callbackURL in
+                    DispatchQueue.main.async {
+                        guard let self = self, let pending = self.pendingPkceFlow,
+                              pending.request.state == pkceReq.state
+                        else { return }
+                        self.pendingPkceFlow = nil
+                        self.activeAuthSession?.cancel()
+                        self.activeAuthSession = nil
+                        self.codexLoopbackServer?.stop()
+                        self.codexLoopbackServer = nil
+                        self.completePendingPkceCallback(
+                            url: callbackURL,
+                            request: pending.request,
+                            instanceId: pending.instanceId,
+                            termsConfirmed: pending.termsConfirmed
+                        )
+                    }
+                }
+                if bridge.start() {
+                    codexLoopbackServer = bridge
+                }
+            }
             activeAuthSession?.cancel()
             let authSession = ASWebAuthenticationSession(
                 url: pkceReq.authorizationUrl,
@@ -3979,7 +4016,10 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.activeAuthSession = nil
+                    self.codexLoopbackServer?.stop()
+                    self.codexLoopbackServer = nil
                     if let url = callbackURL {
+                        guard self.pendingPkceFlow?.request.state == pkceReq.state else { return }
                         self.pendingPkceFlow = nil
                         self.completePendingPkceCallback(
                             url: url,
@@ -3989,6 +4029,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                         )
                         return
                     }
+                    // If the loopback callback server already captured and consumed the code, do not prompt again.
+                    guard self.pendingPkceFlow?.request.state == pkceReq.state else { return }
                     if let authErr = error as? ASWebAuthenticationSessionError,
                        authErr.code == .canceledLogin
                     {
@@ -3998,7 +4040,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     let errMsg = AiService.redactSecret(error?.localizedDescription ?? "未收到 OAuth 回调地址")
                     self.promptManualCallbackFallback(
                         title: "\(provider.displayNameZh) 浏览器回调未完成",
-                        message: "\(errMsg)\n\n如果您已在浏览器中获得完整回调 URL，可直接粘贴到下方完成授权。",
+                        message: provider == .codex
+                            ? "\(errMsg)\n\n如果浏览器已跳转到 localhost:1455 回调页，可复制地址栏完整 URL（或 Codex auth.json）粘贴到下方完成登录。"
+                            : "\(errMsg)\n\n如果您已在浏览器中获得完整回调 URL，可直接粘贴到下方完成授权。",
                         request: pkceReq,
                         instanceId: instance.id,
                         termsConfirmed: termsConfirmed
@@ -4032,7 +4076,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         do {
             let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
                 provider: provider,
-                callbackUrl: "marcomovie://oauth/callback",
+                callbackUrl: provider.defaultCallbackUrl,
                 clientId: customClientId ?? (instance.oauthClientId.isEmpty ? nil : instance.oauthClientId),
                 termsRiskConfirmed: termsConfirmed,
                 isPrivateSpace: store.isPrivacySpaceUnlocked
@@ -4042,10 +4086,38 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 instanceId: instance.id,
                 termsConfirmed: termsConfirmed
             )
+            codexLoopbackServer?.stop()
+            codexLoopbackServer = nil
+            if provider == .codex {
+                let bridge = AiOAuthLoopbackCallbackServer(
+                    port: AiOAuthCoordinator.codexLoopbackPort,
+                    redirectToAppScheme: "marcomovie://oauth/callback"
+                ) { [weak self] callbackURL in
+                    DispatchQueue.main.async {
+                        guard let self = self, let pending = self.pendingPkceFlow,
+                              pending.request.state == pkceReq.state
+                        else { return }
+                        self.pendingPkceFlow = nil
+                        self.codexLoopbackServer?.stop()
+                        self.codexLoopbackServer = nil
+                        self.completePendingPkceCallback(
+                            url: callbackURL,
+                            request: pending.request,
+                            instanceId: pending.instanceId,
+                            termsConfirmed: pending.termsConfirmed
+                        )
+                    }
+                }
+                if bridge.start() {
+                    codexLoopbackServer = bridge
+                }
+            }
             UIApplication.shared.open(pkceReq.authorizationUrl, options: [:], completionHandler: nil)
             promptManualCallbackFallback(
                 title: "粘贴 \(provider.displayNameZh) 回调 URL",
-                message: "已在浏览器打开授权页面。登录完成后，将包含 code 与 state 的完整回调 URL 粘贴到下方即可完成本地换取令牌。",
+                message: provider == .codex
+                    ? "已在浏览器打开授权页面。登录完成后若未自动返回应用，请复制浏览器地址栏完整的 http://localhost:1455/auth/callback?code=... 链接（或粘贴 Codex auth.json）到下方即可完成登录。"
+                    : "已在浏览器打开授权页面。登录完成后，将包含 code 与 state 的完整回调 URL 粘贴到下方即可完成本地换取令牌。",
                 request: pkceReq,
                 instanceId: instance.id,
                 termsConfirmed: termsConfirmed
@@ -4064,7 +4136,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     ) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addTextField {
-            $0.placeholder = "marcomovie://oauth/callback?code=...&state=..."
+            $0.placeholder = request.provider == .codex
+                ? "http://localhost:1455/auth/callback?code=... 或 auth.json"
+                : "marcomovie://oauth/callback?code=...&state=..."
             $0.keyboardType = .URL
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
@@ -4081,15 +4155,32 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
             self?.pendingPkceFlow = nil
+            self?.codexLoopbackServer?.stop()
+            self?.codexLoopbackServer = nil
         })
         alert.addAction(UIAlertAction(title: "提交回调完成授权", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard let url = URL(string: raw), !raw.isEmpty else {
-                self.showMessage(title: "回调地址无效", message: "请粘贴包含 code 参数的完整回调 URL。")
+            guard !raw.isEmpty else {
+                self.showMessage(title: "回调内容为空", message: "请粘贴包含 code 参数的完整回调 URL。")
                 return
             }
             self.pendingPkceFlow = nil
+            self.codexLoopbackServer?.stop()
+            self.codexLoopbackServer = nil
+            if request.provider == .codex {
+                self.completeManualCodexCallback(
+                    rawInput: raw,
+                    request: request,
+                    instanceId: instanceId,
+                    termsConfirmed: termsConfirmed
+                )
+                return
+            }
+            guard let url = URL(string: raw) else {
+                self.showMessage(title: "回调地址无效", message: "请粘贴包含 code 参数的完整回调 URL。")
+                return
+            }
             self.completePendingPkceCallback(
                 url: url,
                 request: request,
@@ -4100,6 +4191,40 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         presentAlertSafely(alert)
     }
 
+    private func completeManualCodexCallback(
+        rawInput: String,
+        request: AiPkceAuthorizationRequest,
+        instanceId: String,
+        termsConfirmed: Bool
+    ) {
+        oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let bundle = try await self.store.aiService.oauthCoordinator.completeManualCodexInput(
+                    rawInput,
+                    pendingRequest: request,
+                    instanceId: instanceId,
+                    termsRiskConfirmed: termsConfirmed,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                self.applyCompletedOAuthTokenBundle(
+                    bundle,
+                    provider: request.provider,
+                    instanceId: instanceId,
+                    termsConfirmed: termsConfirmed
+                )
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.oauthStatusNote = "授权失败：\(msg)"
+                MarcoHaptics.error()
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
+            }
+        }
+    }
+
     @objc private func handleOAuthCallbackNotification(_ note: Notification) {
         let callbackUrl: URL? = (note.object as? URL)
             ?? (note.userInfo?["url"] as? URL)
@@ -4108,6 +4233,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         pendingPkceFlow = nil
         activeAuthSession?.cancel()
         activeAuthSession = nil
+        codexLoopbackServer?.stop()
+        codexLoopbackServer = nil
         completePendingPkceCallback(
             url: url,
             request: pending.request,
@@ -4276,6 +4403,20 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
         if !bundle.apiBaseUrlOverride.isEmpty {
             target.baseUrl = bundle.apiBaseUrlOverride
+        }
+        if provider == .codex {
+            target.appendV1Suffix = false
+            let lowerBase = target.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerBase.isEmpty || lowerBase == "https://api.openai.com/v1" || lowerBase == "https://api.openai.com" {
+                target.baseUrl = AiOAuthCoordinator.codexBackendBaseUrl
+            }
+            let legacyPlaceholderModels: Set<String> = ["", "gpt-4o-mini", "gpt-4o", "o3-mini"]
+            if legacyPlaceholderModels.contains(target.model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                target.model = provider.defaultModel
+            }
+            if legacyPlaceholderModels.contains(target.fastModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                target.fastModel = provider.defaultFastModel
+            }
         }
         if termsConfirmed && target.oauthTermsAcceptedAtMs <= 0 {
             target.oauthTermsAcceptedAtMs = Int64(Date().timeIntervalSince1970 * 1000)

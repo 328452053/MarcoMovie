@@ -5274,8 +5274,49 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "testMdblistApiV2ConnectivityCheckAndRatingsFetchEndToEnd",
             "testOfflineDownloadPlaylistBuilderGroupsSortsAndIndexesSeriesForAutoNext",
             "testCmsClientResolvePlayableStreamFastPathsLocalFilesOffline",
+            "testCodexPkceAuthorizeUrlUsesLocalhost1455AndCliParams",
+            "testCodexLoopbackCallbackServerBridgesLocalhostToAppSchemeAndFiresCallback",
+            "testCodexJwtClaimsManualAuthJsonAndResponsesSseParser",
         ):
             self.assertIn(token, new_test_src, f"BackgroundRecoveryMdblistAndOfflineAutoNextTests.swift missing {token}")
+
+        # 4. ChatGPT / Codex OAuth localhost:1455 redirect, CLI params, loopback bridge & Codex Responses SSE backend.
+        oauth_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiOAuthCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            'codexRedirectUri = "http://localhost:1455/auth/callback"',
+            "public static var codexBackendBaseUrl: String",
+            'comps.path = "/backend-api/codex"',
+            "codex_cli_simplified_flow",
+            "codex_cli_rs",
+            "id_token_add_organizations",
+            "public final class AiOAuthLoopbackCallbackServer:",
+            "public func completeManualCodexInput(",
+            "public static func extractCodexJwtClaims(",
+        ):
+            self.assertIn(token, oauth_src, f"AiOAuthCoordinator.swift missing {token}")
+
+        ai_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static func isCodexBackendBaseUrl(",
+            "private func callCodexResponses(",
+            "public static func parseCodexResponsesPayload(",
+            "Chatgpt-Account-Id",
+        ):
+            self.assertIn(token, ai_svc_src, f"AiService.swift missing {token}")
+
+        settings_detail_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "AiOAuthLoopbackCallbackServer(",
+            "provider.defaultCallbackUrl",
+            "completeManualCodexInput(",
+        ):
+            self.assertIn(token, settings_detail_src, f"SettingsDetailViewControllers.swift missing {token}")
 
 
 if __name__ == "__main__":

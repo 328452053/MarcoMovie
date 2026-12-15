@@ -465,4 +465,171 @@ final class BackgroundRecoveryMdblistAndOfflineAutoNextTests: XCTestCase {
         XCTAssertEqual(resolved.playableUrl.path, "/tmp/marco_offline_ep2.mp4")
         XCTAssertEqual(resolved.kernelLabel, "本地离线直放")
     }
+
+    // MARK: - Bug 4: ChatGPT / Codex OAuth PKCE, Loopback Bridge & Responses SSE
+
+    private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
+    func testCodexPkceAuthorizeUrlUsesLocalhost1455AndCliParams() throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_codex_pkce_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let storage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
+        defer {
+            storage.flushPendingDiskWrites()
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let coord = AiOAuthCoordinator(storage: storage, passcodeGate: { true })
+
+        // Both default (nil) and legacy marcomovie:// callback must normalize to http://localhost:1455/auth/callback
+        // for the built-in Codex OAuth client ID so auth.openai.com renders the login page instead of raw error JSON.
+        for suppliedCallback in [nil, "marcomovie://oauth/callback"] as [String?] {
+            let req = try coord.buildPkceRequest(
+                provider: .codex,
+                callbackUrl: suppliedCallback,
+                termsRiskConfirmed: true,
+                isPrivateSpace: false
+            )
+            XCTAssertEqual(req.callbackUrl, "http://localhost:1455/auth/callback")
+            XCTAssertEqual(req.callbackScheme, "marcomovie")
+            XCTAssertEqual(req.authorizationUrl.host, "auth.openai.com")
+            XCTAssertEqual(req.authorizationUrl.path, "/oauth/authorize")
+
+            let comps = try XCTUnwrap(URLComponents(url: req.authorizationUrl, resolvingAgainstBaseURL: false))
+            let query = Dictionary(uniqueKeysWithValues: (comps.queryItems ?? []).map { ($0.name, $0.value ?? "") })
+            XCTAssertEqual(query["redirect_uri"], "http://localhost:1455/auth/callback")
+            XCTAssertEqual(query["client_id"], "app_EMoamEEZ73f0CkXaXp7hrann")
+            XCTAssertEqual(query["codex_cli_simplified_flow"], "true")
+            XCTAssertEqual(query["originator"], "codex_cli_rs")
+            XCTAssertEqual(query["id_token_add_organizations"], "true")
+            XCTAssertEqual(query["code_challenge_method"], "S256")
+            XCTAssertEqual(query["state"], req.state)
+        }
+    }
+
+    private final class LockedUrlBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var url: URL?
+
+        func set(_ value: URL) {
+            lock.lock()
+            url = value
+            lock.unlock()
+        }
+
+        func get() -> URL? {
+            lock.lock()
+            defer { lock.unlock() }
+            return url
+        }
+    }
+
+    func testCodexLoopbackCallbackServerBridgesLocalhostToAppSchemeAndFiresCallback() async throws {
+        let cbExp = expectation(description: "codex-loopback-callback")
+        let capturedUrl = LockedUrlBox()
+
+        let server = AiOAuthLoopbackCallbackServer(
+            port: 0,
+            redirectToAppScheme: "marcomovie://oauth/callback"
+        ) { url in
+            capturedUrl.set(url)
+            cbExp.fulfill()
+        }
+        XCTAssertTrue(server.start(), "Loopback callback server must bind an ephemeral port")
+        defer { server.stop() }
+        XCTAssertGreaterThan(server.boundPort, 0)
+
+        let delegate = NoRedirectDelegate()
+        let session = URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+
+        let targetUrl = try XCTUnwrap(
+            URL(string: "http://127.0.0.1:\(server.boundPort)/auth/callback?code=codex_code_99&state=st_abc")
+        )
+        let (_, resp) = try await session.marcoData(for: URLRequest(url: targetUrl))
+        let http = try XCTUnwrap(resp as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 302)
+        XCTAssertEqual(
+            http.value(forHTTPHeaderField: "Location"),
+            "marcomovie://oauth/callback?code=codex_code_99&state=st_abc"
+        )
+
+        await fulfillment(of: [cbExp], timeout: 2.0)
+        let gotUrl = capturedUrl.get()
+        XCTAssertEqual(gotUrl?.path, "/auth/callback")
+        XCTAssertTrue(gotUrl?.query?.contains("code=codex_code_99") == true)
+        XCTAssertTrue(gotUrl?.query?.contains("state=st_abc") == true)
+    }
+
+    func testCodexJwtClaimsManualAuthJsonAndResponsesSseParser() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_codex_jwt_\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let storage = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
+        defer {
+            storage.flushPendingDiskWrites()
+            try? FileManager.default.removeItem(at: tempDir)
+        }
+
+        let headerB64 = Data(#"{"alg":"RS256"}"#.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let payloadJson = #"{"email":"viewer@example.test","https://api.openai.com/auth":{"chatgpt_account_id":"acct_codex_777","chatgpt_plan_type":"plus"}}"#
+        let payloadB64 = Data(payloadJson.utf8).base64EncodedString()
+            .replacingOccurrences(of: "+", with: "-")
+            .replacingOccurrences(of: "/", with: "_")
+            .replacingOccurrences(of: "=", with: "")
+        let fakeJwt = "\(headerB64).\(payloadB64).sig"
+
+        let claims = AiOAuthCoordinator.extractCodexJwtClaims(idToken: fakeJwt, accessToken: fakeJwt)
+        XCTAssertEqual(claims.email, "viewer@example.test")
+        XCTAssertEqual(claims.accountId, "acct_codex_777")
+        XCTAssertEqual(claims.planType, "plus")
+
+        let coord = AiOAuthCoordinator(storage: storage, passcodeGate: { true })
+        let authJson = #"{"tokens":{"access_token":"\#(fakeJwt)","refresh_token":"rt_codex_1","id_token":"\#(fakeJwt)"}}"#
+        let bundle = try await coord.completeManualCodexInput(
+            authJson,
+            pendingRequest: nil,
+            instanceId: "inst-codex-manual",
+            termsRiskConfirmed: true,
+            isPrivateSpace: false
+        )
+        XCTAssertEqual(bundle.providerId, "codex")
+        XCTAssertEqual(bundle.apiBaseUrlOverride, AiOAuthCoordinator.codexBackendBaseUrl)
+        XCTAssertEqual(bundle.accountLabel, "viewer@example.test (plus)")
+        XCTAssertEqual(bundle.refreshToken, "rt_codex_1")
+
+        XCTAssertTrue(AiService.isCodexBackendBaseUrl(AiOAuthCoordinator.codexBackendBaseUrl))
+        XCTAssertFalse(AiService.isCodexBackendBaseUrl("https://api.openai.com/v1"))
+
+        let sseBody = """
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","delta":"OK"}
+
+        event: response.output_text.delta
+        data: {"type":"response.output_text.delta","delta":"!"}
+
+        event: response.completed
+        data: {"type":"response.completed","response":{"usage":{"input_tokens":11,"output_tokens":3}}}
+
+        data: [DONE]
+        """
+        let parsed = try AiService.parseCodexResponsesPayload(sseBody, fallbackPromptChars: 12)
+        XCTAssertEqual(parsed.text, "OK!")
+        XCTAssertEqual(parsed.promptTokens, 11)
+        XCTAssertEqual(parsed.completionTokens, 3)
+    }
 }

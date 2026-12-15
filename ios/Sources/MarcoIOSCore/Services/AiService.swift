@@ -691,10 +691,10 @@ public final class AiService: @unchecked Sendable {
             description: "通过 OAuth PKCE 登录已有 ChatGPT 订阅（实验性，需确认条款风险）",
             protocolType: .openaiCompatible,
             authMode: .codexOAuth,
-            defaultBaseUrl: "https://api.openai.com/v1",
-            defaultModel: "gpt-4o-mini",
-            defaultFastModel: "gpt-4o-mini",
-            suggestedModels: ["gpt-4o-mini", "gpt-4o", "o3-mini"]
+            defaultBaseUrl: AiOAuthCoordinator.codexBackendBaseUrl,
+            defaultModel: "gpt-5.3-codex",
+            defaultFastModel: "gpt-5.1-codex-mini",
+            suggestedModels: ["gpt-5.3-codex", "gpt-5.2-codex", "gpt-5.1-codex-mini", "codex-mini-latest"]
         ),
         AiProviderPreset(
             id: "claude_oauth",
@@ -896,6 +896,18 @@ public final class AiService: @unchecked Sendable {
         return storage.aiSecret(forProfileId: instance.id).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    public static func isCodexBackendBaseUrl(_ baseUrl: String) -> Bool {
+        let trimmed = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let url = URL(string: trimmed), let host = url.host?.lowercased() else {
+            return false
+        }
+        let path = url.path.lowercased()
+        if (host == "chatgpt.com" || host == "chat.openai.com") && path.contains("/backend-api/codex") {
+            return true
+        }
+        return path.contains("/codex/responses") || path.contains("/codex/models")
+    }
+
     private func resolvedBaseUrl(for instance: AiProviderInstance, overrideBaseUrl: String?) -> String {
         let trimTrailingSlash: (String) -> String = { raw in
             var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -907,16 +919,19 @@ public final class AiService: @unchecked Sendable {
         let isCopilot = instance.authMode == .githubCopilotDeviceFlow
             || instance.baseUrl.lowercased().contains("githubcopilot.com")
             || (overrideBaseUrl?.lowercased().contains("githubcopilot.com") == true)
+        let isCodexBackend = Self.isCodexBackendBaseUrl(overrideBaseUrl ?? "")
+            || Self.isCodexBackendBaseUrl(instance.baseUrl)
+        let preserveExactPath = isCopilot || isCodexBackend
         if let overrideUrl = overrideBaseUrl?.trimmingCharacters(in: .whitespacesAndNewlines),
            !overrideUrl.isEmpty
         {
-            return isCopilot
+            return preserveExactPath
                 ? trimTrailingSlash(overrideUrl)
                 : instance.resolvedBaseUrlString(overrideBaseUrl: overrideUrl)
         }
         let trimmedRaw = instance.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmedRaw.isEmpty {
-            return isCopilot ? trimTrailingSlash(trimmedRaw) : instance.resolvedBaseUrlString()
+            return preserveExactPath ? trimTrailingSlash(trimmedRaw) : instance.resolvedBaseUrlString()
         }
         if instance.authMode.isOAuthMode,
            let provider = AiOAuthProviderKind.from(authMode: instance.authMode, providerId: instance.oauthProviderId)
@@ -1039,12 +1054,28 @@ public final class AiService: @unchecked Sendable {
 
             switch target.protocolType {
             case .openaiCompatible:
+                let isCodexBackend = target.authMode == .codexOAuth && Self.isCodexBackendBaseUrl(authCtx.baseUrl)
                 var cleanBase = authCtx.baseUrl
-                if cleanBase.lowercased().hasSuffix("/chat/completions") {
-                    cleanBase = String(cleanBase.dropLast("/chat/completions".count))
+                for suffix in ["/chat/completions", "/responses"] {
+                    if cleanBase.lowercased().hasSuffix(suffix) {
+                        cleanBase = String(cleanBase.dropLast(suffix.count))
+                        break
+                    }
                 }
                 while cleanBase.hasSuffix("/") { cleanBase.removeLast() }
-                let endpoint = cleanBase.lowercased().hasSuffix("/models") ? cleanBase : "\(cleanBase)/models"
+                let baseEndpoint = cleanBase.lowercased().hasSuffix("/models") ? cleanBase : "\(cleanBase)/models"
+                let endpoint: String
+                if isCodexBackend {
+                    var comps = URLComponents(string: baseEndpoint)
+                    var items = comps?.queryItems ?? []
+                    if !items.contains(where: { $0.name == "client_version" }) {
+                        items.append(URLQueryItem(name: "client_version", value: AiOAuthCoordinator.codexClientVersion))
+                    }
+                    comps?.queryItems = items
+                    endpoint = comps?.url?.absoluteString ?? baseEndpoint
+                } else {
+                    endpoint = baseEndpoint
+                }
                 guard let url = URL(string: endpoint) else {
                     throw MarcoError.invalidFormat("AI 模型列表接口地址无效")
                 }
@@ -1059,7 +1090,7 @@ public final class AiService: @unchecked Sendable {
                 }
                 let (data, resp) = try await self.session.marcoData(for: req)
                 try self.validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowRetry)
-                return Self.parseOpenAiModelsList(from: data)
+                return Self.parseOpenAiModelsList(from: data, isCodex: isCodexBackend)
 
             case .anthropicMessages:
                 let cleanBase = authCtx.baseUrl
@@ -1196,6 +1227,18 @@ public final class AiService: @unchecked Sendable {
             }
             switch instance.protocolType {
             case .openaiCompatible:
+                if instance.authMode == .codexOAuth && Self.isCodexBackendBaseUrl(authCtx.baseUrl) {
+                    return try await self.callCodexResponses(
+                        baseUrl: authCtx.baseUrl,
+                        model: model,
+                        apiKey: authCtx.token,
+                        extraHeaders: authCtx.extraHeaders,
+                        systemPrompt: systemPrompt,
+                        userPrompt: userPrompt,
+                        timeout: timeout,
+                        allowUnauthorizedRetry: allowRetry
+                    )
+                }
                 return try await self.callOpenAi(
                     baseUrl: authCtx.baseUrl,
                     model: model,
@@ -1268,6 +1311,16 @@ public final class AiService: @unchecked Sendable {
                 isPrivateSpace: isPrivateSpace
             )
             let effectiveBase = resolvedBaseUrl(for: instance, overrideBaseUrl: baseOverride)
+            if instance.authMode == .codexOAuth && Self.isCodexBackendBaseUrl(effectiveBase) {
+                extraHeaders["Originator"] = "codex_cli_rs"
+                if extraHeaders["User-Agent"] == nil {
+                    extraHeaders["User-Agent"] = "codex_cli_rs/\(AiOAuthCoordinator.codexClientVersion) (iOS; arm64)"
+                }
+                let claims = AiOAuthCoordinator.extractCodexJwtClaims(accessToken: token)
+                if !claims.accountId.isEmpty {
+                    extraHeaders["Chatgpt-Account-Id"] = claims.accountId
+                }
+            }
             return ResolvedAiAuthContext(
                 token: token,
                 baseUrl: effectiveBase,
@@ -1594,6 +1647,211 @@ public final class AiService: @unchecked Sendable {
         )
     }
 
+    private func callCodexResponses(
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        extraHeaders: [String: String],
+        systemPrompt: String,
+        userPrompt: String,
+        timeout: TimeInterval,
+        allowUnauthorizedRetry: Bool
+    ) async throws -> AiCompletionResult {
+        var cleanBase = baseUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        while cleanBase.hasSuffix("/") { cleanBase.removeLast() }
+        if cleanBase.lowercased().hasSuffix("/chat/completions") {
+            cleanBase = String(cleanBase.dropLast("/chat/completions".count))
+        }
+        let endpoint = cleanBase.lowercased().hasSuffix("/responses") ? cleanBase : "\(cleanBase)/responses"
+        guard let url = URL(string: endpoint) else {
+            throw MarcoError.invalidFormat("ChatGPT / Codex 接口地址格式无效")
+        }
+
+        let trimmedSys = systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let instructions = trimmedSys.isEmpty ? "You are a helpful assistant." : trimmedSys
+
+        func makeRequest(includeOptionalFields: Bool) throws -> URLRequest {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+            req.httpMethod = "POST"
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue("text/event-stream, application/json", forHTTPHeaderField: "Accept")
+            req.setValue(AiOAuthCoordinator.codexClientVersion, forHTTPHeaderField: "Version")
+            req.setValue("responses=experimental", forHTTPHeaderField: "Openai-Beta")
+            req.setValue("codex_cli_rs", forHTTPHeaderField: "Originator")
+            req.setValue("model=\(model)", forHTTPHeaderField: "x-codex-routing-hint")
+            if !apiKey.isEmpty {
+                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            }
+            for (k, v) in extraHeaders {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            var body: [String: Any] = [
+                "model": model,
+                "stream": true,
+                "store": false,
+                "instructions": instructions,
+                "input": [
+                    [
+                        "type": "message",
+                        "role": "user",
+                        "content": [
+                            [
+                                "type": "input_text",
+                                "text": userPrompt,
+                            ]
+                        ],
+                    ]
+                ],
+            ]
+            if includeOptionalFields {
+                body["parallel_tool_calls"] = true
+                body["reasoning"] = ["effort": "low", "summary": "auto"]
+            }
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            return req
+        }
+
+        var (data, resp) = try await session.marcoData(for: try makeRequest(includeOptionalFields: true))
+        if let http = resp as? HTTPURLResponse, http.statusCode == 400 {
+            let errText = String(decoding: data.prefix(512), as: UTF8.self).lowercased()
+            if errText.contains("reasoning") || errText.contains("effort") || errText.contains("parallel_tool_calls") {
+                (data, resp) = try await session.marcoData(for: try makeRequest(includeOptionalFields: false))
+            }
+        }
+        try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
+
+        let rawText = String(decoding: data, as: UTF8.self)
+        return try Self.parseCodexResponsesPayload(
+            rawText,
+            fallbackPromptChars: instructions.count + userPrompt.count
+        )
+    }
+
+    /// Parses SSE (`text/event-stream`) or JSON Responses payloads returned by
+    /// `chatgpt.com/backend-api/codex/responses` or OpenAI `/v1/responses`.
+    public static func parseCodexResponsesPayload(
+        _ rawBody: String,
+        fallbackPromptChars: Int = 0
+    ) throws -> AiCompletionResult {
+        let trimmed = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw MarcoError.invalidFormat("ChatGPT / Codex 返回了空响应")
+        }
+
+        var deltaParts: [String] = []
+        var completedFallbackText = ""
+        var promptTok: Int?
+        var completionTok: Int?
+
+        func extractFromResponseObj(_ respObj: [String: Any]) {
+            if let usage = respObj["usage"] as? [String: Any] {
+                if promptTok == nil {
+                    promptTok = (usage["input_tokens"] as? NSNumber)?.intValue
+                        ?? (usage["prompt_tokens"] as? NSNumber)?.intValue
+                }
+                if completionTok == nil {
+                    completionTok = (usage["output_tokens"] as? NSNumber)?.intValue
+                        ?? (usage["completion_tokens"] as? NSNumber)?.intValue
+                }
+            }
+            if let direct = respObj["output_text"] as? String {
+                let clean = direct.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty {
+                    completedFallbackText = clean
+                }
+            }
+            if let output = respObj["output"] as? [[String: Any]] {
+                var outParts: [String] = []
+                for item in output {
+                    guard let content = item["content"] as? [[String: Any]] else { continue }
+                    for part in content {
+                        if let text = part["text"] as? String, !text.isEmpty {
+                            outParts.append(text)
+                        }
+                    }
+                }
+                let joined = outParts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+                if !joined.isEmpty {
+                    completedFallbackText = joined
+                }
+            }
+        }
+
+        if trimmed.hasPrefix("{") {
+            guard let data = trimmed.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else {
+                throw MarcoError.invalidFormat("ChatGPT / Codex 返回了非标准 JSON 响应")
+            }
+            if let errVal = obj["error"] {
+                let errMsg: String
+                if let errDict = errVal as? [String: Any], let m = errDict["message"] as? String {
+                    errMsg = m
+                } else {
+                    errMsg = "\(errVal)"
+                }
+                throw MarcoError.networkFailure("ChatGPT / Codex 响应异常：\(redactSecret(errMsg))")
+            }
+            extractFromResponseObj(obj)
+        } else {
+            let normalized = trimmed
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            for rawLine in normalized.components(separatedBy: "\n") {
+                let line = rawLine.trimmingCharacters(in: .whitespaces)
+                guard line.hasPrefix("data:") else { continue }
+                var payload = String(line.dropFirst(5))
+                if payload.hasPrefix(" ") {
+                    payload.removeFirst()
+                }
+                if payload.isEmpty || payload == "[DONE]" { continue }
+                guard let payloadData = payload.data(using: .utf8),
+                      let ev = (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any]
+                else { continue }
+                let type = (ev["type"] as? String) ?? ""
+                if type == "response.output_text.delta" {
+                    if let d = ev["delta"] as? String, !d.isEmpty {
+                        deltaParts.append(d)
+                    }
+                } else if type == "response.output_text.done" && deltaParts.isEmpty {
+                    if let t = ev["text"] as? String {
+                        let clean = t.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !clean.isEmpty {
+                            completedFallbackText = clean
+                        }
+                    }
+                } else if type == "response.completed" || type == "response.done" {
+                    if let respObj = ev["response"] as? [String: Any] {
+                        extractFromResponseObj(respObj)
+                    }
+                } else if type == "response.failed" || type == "error" {
+                    let errObj = ev["error"] ?? (ev["response"] as? [String: Any])?["error"]
+                    var msg = ""
+                    if let errDict = errObj as? [String: Any], let m = errDict["message"] as? String {
+                        msg = m.trimmingCharacters(in: .whitespacesAndNewlines)
+                    } else if let m = ev["message"] as? String {
+                        msg = m.trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                    throw MarcoError.networkFailure(
+                        msg.isEmpty ? "ChatGPT / Codex 响应中断，请稍后重试" : "ChatGPT / Codex 响应异常：\(redactSecret(msg))"
+                    )
+                }
+            }
+        }
+
+        let finalText = deltaParts.isEmpty
+            ? completedFallbackText.trimmingCharacters(in: .whitespacesAndNewlines)
+            : deltaParts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !finalText.isEmpty else {
+            throw MarcoError.invalidFormat("ChatGPT / Codex 未返回有效文本内容")
+        }
+        return AiCompletionResult(
+            text: finalText,
+            promptTokens: promptTok ?? max(0, fallbackPromptChars / 3),
+            completionTokens: completionTok ?? max(1, finalText.count / 3)
+        )
+    }
+
     private func callAnthropic(
         baseUrl: String,
         model: String,
@@ -1729,13 +1987,13 @@ public final class AiService: @unchecked Sendable {
         }
     }
 
-    private static func parseOpenAiModelsList(from data: Data) -> [AiRemoteModelInfo] {
+    private static func parseOpenAiModelsList(from data: Data, isCodex: Bool = false) -> [AiRemoteModelInfo] {
         guard let json = try? JSONSerialization.jsonObject(with: data) else { return [] }
         var rawItems: [[String: Any]] = []
         if let dict = json as? [String: Any] {
-            if let arr = dict["data"] as? [[String: Any]] {
+            if let arr = dict["models"] as? [[String: Any]] {
                 rawItems = arr
-            } else if let arr = dict["models"] as? [[String: Any]] {
+            } else if let arr = dict["data"] as? [[String: Any]] {
                 rawItems = arr
             }
         } else if let arr = json as? [[String: Any]] {
@@ -1744,12 +2002,32 @@ public final class AiService: @unchecked Sendable {
         var seen = Set<String>()
         var result: [AiRemoteModelInfo] = []
         for item in rawItems {
-            let id = ((item["id"] as? String) ?? (item["name"] as? String) ?? "")
+            if isCodex {
+                if (item["is_deprecated"] as? Bool) == true || (item["deprecated"] as? Bool) == true {
+                    continue
+                }
+                let vis = ((item["visibility"] as? String) ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if vis == "internal" || vis == "hide" || vis == "hidden" {
+                    continue
+                }
+            }
+            let id = ((item["slug"] as? String) ?? (item["id"] as? String) ?? (item["name"] as? String) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !id.isEmpty, seen.insert(id).inserted else { continue }
-            let name = ((item["name"] as? String) ?? (item["display_name"] as? String) ?? id)
+            let lowerId = id.lowercased()
+            if isCodex && (lowerId.hasSuffix("-wm")
+                || lowerId.contains("auto-review")
+                || lowerId.hasPrefix("text-embedding")
+                || lowerId.hasPrefix("whisper-")
+                || lowerId.hasPrefix("tts-")
+                || lowerId.hasPrefix("dall-e")
+                || lowerId.hasPrefix("sora-"))
+            {
+                continue
+            }
+            guard !id.isEmpty, seen.insert(lowerId).inserted else { continue }
+            let name = ((item["display_name"] as? String) ?? (item["name"] as? String) ?? id)
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            let owner = ((item["owned_by"] as? String) ?? (item["provider"] as? String) ?? "")
+            let owner = ((item["owned_by"] as? String) ?? (item["provider"] as? String) ?? (isCodex ? "codex" : ""))
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             result.append(AiRemoteModelInfo(id: id, displayName: name, ownedBy: owner))
         }
