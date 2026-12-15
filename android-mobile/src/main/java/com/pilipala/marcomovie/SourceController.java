@@ -402,6 +402,7 @@ final class SourceController {
             if (a.homeData != null) a.homeData.clear();
         } catch (Throwable ignored) {
         }
+        CspEngine.evictPureDexLoadersForCookieSync();
         if (a.spiderGateway != null) {
             a.spiderGateway.clearCachedEngines();
         }
@@ -473,6 +474,7 @@ final class SourceController {
         String api = site.api == null ? "" : site.api.toLowerCase(java.util.Locale.ROOT);
         String key = site.key == null ? "" : site.key.toLowerCase(java.util.Locale.ROOT);
         String name = site.name == null ? "" : site.name;
+        String normName = name.replaceAll("[\\s┃|丨｜·•\\-_/\\\\]+", "");
         return api.contains("mydrive")
                 || api.contains("config")
                 || api.contains("panconfig")
@@ -482,18 +484,28 @@ final class SourceController {
                 || api.contains("localconfig")
                 || api.contains("csp_pan")
                 || api.contains("csp_token")
+                || api.contains("csp_aiwex")
+                || api.contains("csp_setting")
+                || api.contains("aiwex")
+                || api.contains("wexfnw")
                 || key.contains("mydrive")
                 || key.contains("config")
                 || key.contains("panconfig")
                 || key.contains("wexconfig")
                 || key.contains("pconfig")
-                || name.contains("配置中心")
-                || name.contains("配置┃中心")
-                || name.contains("设置中心")
-                || name.contains("账号配置")
-                || name.contains("玩偶配置")
-                || (name.contains("云盘") && (name.contains("配置") || name.contains("设置")))
-                || (name.contains("网盘") && (name.contains("配置") || name.contains("设置")));
+                || key.contains("aiwex")
+                || key.contains("wexfnw")
+                || normName.contains("配置中心")
+                || normName.contains("设置中心")
+                || normName.contains("账号配置")
+                || normName.contains("玩偶配置")
+                || normName.contains("参数设置")
+                || normName.contains("网盘配置")
+                || normName.contains("云盘配置")
+                || normName.contains("网盘设置")
+                || normName.contains("云盘设置")
+                || (normName.contains("云盘") && (normName.contains("配置") || normName.contains("设置")))
+                || (normName.contains("网盘") && (normName.contains("配置") || normName.contains("设置")));
     }
 
     static boolean isConfigOrNetdiskSite(Cms.Site site) {
@@ -995,7 +1007,10 @@ final class SourceController {
         }
         if (pendingConfigRefreshOnFocus) {
             pendingConfigRefreshOnFocus = false;
-            a.ui.postDelayed(() -> refreshCurrentConfigCategory(a, null), 250);
+            if (!a.privateMode) {
+                NetdiskCookieSync.syncAllSourcesAsync(a, false, null);
+            }
+            a.ui.postDelayed(() -> refreshCurrentConfigCategory(a, null), 260);
         }
     }
 
@@ -1070,6 +1085,9 @@ final class SourceController {
                                             },
                                             550);
                                     if (resp == null || resp.trim().isEmpty()) return;
+                                    if (ConfigActionDialog.tryShowFromPayload(a, site, resp, 0)) {
+                                        return;
+                                    }
                                     try {
                                         org.json.JSONObject obj = new org.json.JSONObject(resp);
                                         String msg =
@@ -1090,13 +1108,25 @@ final class SourceController {
     }
 
     static void sourceAction(MainActivity a, Cms.Site site, String action) {
-        sourceAction(a, site, action, false);
+        sourceAction(a, site, action, false, 0);
     }
 
     static void sourceAction(MainActivity a, Cms.Site site, String action, boolean preferDetail) {
+        sourceAction(a, site, action, preferDetail, 0);
+    }
+
+    static void sourceAction(
+            MainActivity a, Cms.Site site, String action, boolean preferDetail, int chainDepth) {
         a.detailCache.clear();
         lastConfigActionAt = SystemClock.elapsedRealtime();
         pendingConfigRefreshOnFocus = false;
+        // If a card directly embeds a TVBox/OK JSON Action prompt spec (e.g. type=edit/menu/multiInput),
+        // present the interactive Mobile/TV dialog first and submit the collected JSON on confirm.
+        if (chainDepth == 0 && ConfigActionDialog.isCardPromptSpec(action)) {
+            if (ConfigActionDialog.tryShowFromPayload(a, site, action, 0)) {
+                return;
+            }
+        }
         CspEngine.syncAllPluginActivities(a);
         PluginDialogStyler.watch(a);
         final int ticket = a.generation;
@@ -1108,8 +1138,22 @@ final class SourceController {
                         CspEngine.syncAllPluginActivities(a);
                         String actResp;
                         boolean detailFallback = false;
-                        if (eng.supportsCustomAction()) {
-                            actResp = eng.action(action);
+                        boolean callDetailFirst =
+                                (preferDetail && chainDepth == 0) || !eng.supportsCustomAction();
+                        if (!callDetailFirst) {
+                            try {
+                                actResp = eng.action(action);
+                            } catch (Throwable actErr) {
+                                String errMsg =
+                                        actErr.getMessage() == null ? "" : actErr.getMessage();
+                                if (errMsg.contains("没有提供交互接口")
+                                        || errMsg.contains("Spider API is missing")) {
+                                    actResp = eng.detailAction(action);
+                                    detailFallback = true;
+                                } else {
+                                    throw actErr;
+                                }
+                            }
                         } else {
                             actResp = eng.detailAction(action);
                             detailFallback = true;
@@ -1123,90 +1167,32 @@ final class SourceController {
                                             () -> {
                                                 if (a.isFinishing() || ticket != a.generation)
                                                     return;
-                                                if (!a.hasWindowFocus()) {
+                                                if (!a.hasWindowFocus()
+                                                        || PluginDialogStyler
+                                                                .hasVisiblePluginDialog(a)) {
                                                     pendingConfigRefreshOnFocus = true;
-                                                } else if (usedDetailFallback) {
+                                                } else if (usedDetailFallback
+                                                        || isConfigOrNetdiskSite(site)) {
+                                                    if (!a.privateMode) {
+                                                        NetdiskCookieSync.syncAllSourcesAsync(
+                                                                a, false, null);
+                                                    }
                                                     refreshCurrentConfigCategory(a, site);
                                                 }
                                             },
                                             550);
                                     if (response == null || response.trim().isEmpty()) return;
+                                    if (ConfigActionDialog.tryShowFromPayload(
+                                            a, site, response, chainDepth)) {
+                                        return;
+                                    }
                                     try {
                                         org.json.JSONObject result =
                                                 new org.json.JSONObject(response);
                                         if (result.has("list")) {
                                             Cms.Listing list = Cms.listing(response);
                                             if (usedDetailFallback) {
-                                                if (list.videos.size() == 1) {
-                                                    Cms.Video v = list.videos.get(0);
-                                                    for (Cms.Line line : v.lines) {
-                                                        if ("Config".equalsIgnoreCase(line.name)
-                                                                && !line.episodes.isEmpty()) {
-                                                            if (line.episodes.size() == 1) {
-                                                                invokeConfigPlayerAction(
-                                                                        a,
-                                                                        site,
-                                                                        line.name,
-                                                                        line.episodes.get(0).url);
-                                                            } else {
-                                                                String[] epNames =
-                                                                        new String
-                                                                                [line.episodes
-                                                                                        .size()];
-                                                                for (int i = 0;
-                                                                        i < line.episodes.size();
-                                                                        i++) {
-                                                                    epNames[i] =
-                                                                            line.episodes.get(i)
-                                                                                    .name;
-                                                                }
-                                                                String actionTitle =
-                                                                        v.title != null
-                                                                                        && !v.title
-                                                                                                .isEmpty()
-                                                                                ? v.title
-                                                                                : site.name;
-                                                                if (!a.isTvDevice()) {
-                                                                    MobileBottomSheet.showPicker(
-                                                                            a,
-                                                                            actionTitle,
-                                                                            null,
-                                                                            epNames,
-                                                                            0,
-                                                                            idx ->
-                                                                                    invokeConfigPlayerAction(
-                                                                                            a,
-                                                                                            site,
-                                                                                            line.name,
-                                                                                            line
-                                                                                                    .episodes
-                                                                                                    .get(
-                                                                                                            idx)
-                                                                                                    .url));
-                                                                } else {
-                                                                    new AppDialog.Builder(a)
-                                                                            .setTitle(actionTitle)
-                                                                            .setItems(
-                                                                                    epNames,
-                                                                                    (d, idx) ->
-                                                                                            invokeConfigPlayerAction(
-                                                                                                    a,
-                                                                                                    site,
-                                                                                                    line.name,
-                                                                                                    line
-                                                                                                            .episodes
-                                                                                                            .get(
-                                                                                                                    idx)
-                                                                                                            .url))
-                                                                            .setNegativeButton(
-                                                                                    "关闭", null)
-                                                                            .show();
-                                                                }
-                                                            }
-                                                            return;
-                                                        }
-                                                    }
-                                                }
+                                                handleDetailActionFallback(a, site, list);
                                                 return;
                                             }
                                             if (list.videos.size() == 1
@@ -1215,8 +1201,10 @@ final class SourceController {
                                                                     .equals(
                                                                             list.videos.get(0)
                                                                                     .remarks))) {
+                                                refreshCurrentConfigCategory(a, site);
                                                 return;
                                             }
+                                            if (list.videos.isEmpty()) return;
                                             String[] titles = new String[list.videos.size()];
                                             for (int i = 0; i < list.videos.size(); i++)
                                                 titles[i] = list.videos.get(i).title;
@@ -1270,6 +1258,113 @@ final class SourceController {
                                 });
                     }
                 });
+    }
+
+    private static void handleDetailActionFallback(
+            MainActivity a, Cms.Site site, Cms.Listing list) {
+        if (list == null || list.videos.isEmpty()) return;
+        if (list.videos.size() > 1) {
+            String[] titles = new String[list.videos.size()];
+            for (int i = 0; i < list.videos.size(); i++) titles[i] = list.videos.get(i).title;
+            if (!a.isTvDevice()) {
+                MobileBottomSheet.showPicker(
+                        a,
+                        site.name,
+                        null,
+                        titles,
+                        0,
+                        index -> a.openListing(site, list.videos.get(index)));
+            } else {
+                new AppDialog.Builder(a)
+                        .setTitle(site.name)
+                        .setItems(titles, (d, idx) -> a.openListing(site, list.videos.get(idx)))
+                        .setNegativeButton("关闭", null)
+                        .show();
+            }
+            return;
+        }
+        Cms.Video v = list.videos.get(0);
+        // Prefer explicit "Config" line first (classic PanConfig/WexConfig convention), then fall
+        // back to any non-empty play line on Config Center sites so non-"Config" line names never
+        // silently drop user clicks!
+        List<Cms.Line> targetLines = new ArrayList<>();
+        for (Cms.Line line : v.lines) {
+            if ("Config".equalsIgnoreCase(line.name) && !line.episodes.isEmpty()) {
+                targetLines.add(line);
+                break;
+            }
+        }
+        if (targetLines.isEmpty() && isConfigOrNetdiskSite(site)) {
+            for (Cms.Line line : v.lines) {
+                if (line != null && !line.episodes.isEmpty()) {
+                    targetLines.add(line);
+                }
+            }
+        }
+        if (targetLines.isEmpty()) {
+            if (v.action != null && !v.action.isEmpty()) {
+                sourceAction(a, site, v.action, false, 1);
+                return;
+            }
+            if (isConfigOrNetdiskSite(site)
+                    && !PluginDialogStyler.hasVisiblePluginDialog(a)
+                    && v.description != null
+                    && !v.description.trim().isEmpty()) {
+                String title =
+                        v.title != null && !v.title.trim().isEmpty() ? v.title.trim() : site.name;
+                if (!a.isTvDevice()) {
+                    ConfigActionDialog.showInfoText(a, title, v.description.trim());
+                } else {
+                    new AppDialog.Builder(a)
+                            .setTitle(title)
+                            .setMessage(v.description.trim())
+                            .setPositiveButton("确定", null)
+                            .show();
+                }
+            }
+            return;
+        }
+        final List<String> optionLabels = new ArrayList<>();
+        final List<String> optionFlags = new ArrayList<>();
+        final List<String> optionUrls = new ArrayList<>();
+        boolean multiLine = targetLines.size() > 1;
+        for (Cms.Line line : targetLines) {
+            for (Cms.Episode ep : line.episodes) {
+                String epName =
+                        ep.name == null || ep.name.trim().isEmpty() ? "执行操作" : ep.name.trim();
+                optionLabels.add(multiLine ? (line.name + " · " + epName) : epName);
+                optionFlags.add(line.rawName());
+                optionUrls.add(ep.url);
+            }
+        }
+        if (optionUrls.isEmpty()) return;
+        if (optionUrls.size() == 1) {
+            invokeConfigPlayerAction(a, site, optionFlags.get(0), optionUrls.get(0));
+            return;
+        }
+        String actionTitle = v.title != null && !v.title.isEmpty() ? v.title : site.name;
+        String[] labelsArr = optionLabels.toArray(new String[0]);
+        if (!a.isTvDevice()) {
+            MobileBottomSheet.showPicker(
+                    a,
+                    actionTitle,
+                    null,
+                    labelsArr,
+                    0,
+                    idx ->
+                            invokeConfigPlayerAction(
+                                    a, site, optionFlags.get(idx), optionUrls.get(idx)));
+        } else {
+            new AppDialog.Builder(a)
+                    .setTitle(actionTitle)
+                    .setItems(
+                            labelsArr,
+                            (d, idx) ->
+                                    invokeConfigPlayerAction(
+                                            a, site, optionFlags.get(idx), optionUrls.get(idx)))
+                    .setNegativeButton("关闭", null)
+                    .show();
+        }
     }
 
     static void pickDocument(MainActivity a, int requestCode, String missingPickerNotice) {

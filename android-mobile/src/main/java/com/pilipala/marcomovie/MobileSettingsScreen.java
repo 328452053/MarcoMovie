@@ -92,10 +92,11 @@ final class MobileSettingsScreen {
 
         final LinearLayout body = a.vertical();
         final MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
+        int stageW = shell.getContentStageWidthPx();
         int padH = a.dp(adaptive.horizontalPaddingDp);
         if (adaptive.contentMaxWidthDp > 0) {
             int maxW = a.dp(adaptive.contentMaxWidthDp);
-            int extraSide = Math.max(0, (a.windowWidth() - maxW) / 2);
+            int extraSide = Math.max(0, (stageW - maxW) / 2);
             padH = Math.max(padH, extraSide);
         }
         body.setPadding(
@@ -471,7 +472,8 @@ final class MobileSettingsScreen {
                                                         "")),
                                 "ms-grp-5"),
                         tmdbPersonalApiRow(shell, sv),
-                        detailRatingsRow(shell, sv)));
+                        detailRatingsRow(shell, sv),
+                        mediaBadgesRow(shell, sv)));
 
         // Cluster 3 — 互联与系统
         String syncVal = CloudSyncDialog.compactSettingsBadge(a);
@@ -695,8 +697,25 @@ final class MobileSettingsScreen {
         final MobileTheme.Palette p = MobileTheme.of(a);
 
         // Section ①: 订阅与默认片源
-        boolean hasMultiDepots =
-                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
+        int activeDepots =
+                (a.config != null && a.config.depots != null) ? a.config.depots.length() : 0;
+        int removedDepots = a.config != null ? SourcePicker.countRemovedDepots(a, a.config) : 0;
+        boolean hasMultiDepots = activeDepots > 1 || (activeDepots > 0 && removedDepots > 0);
+        int activeSites =
+                (a.config != null && a.config.sites != null) ? a.config.sites.size() : 0;
+        int removedSites = a.config != null ? SourcePicker.countRemovedSites(a, a.config) : 0;
+        String routesSummary =
+                a.config == null
+                        ? "未导入"
+                        : (removedSites > 0
+                                ? (activeSites + " 条 · 已删 " + removedSites)
+                                : (activeSites + " 条线路"));
+        String depotsSummary =
+                hasMultiDepots
+                        ? (removedDepots > 0
+                                ? (activeDepots + " 子仓 · 已删 " + removedDepots)
+                                : (activeDepots + " 个子仓"))
+                        : "历史订阅";
         String lastAuto = a.prefs.getString(Prefs.SUBSCRIPTION_LAST_AUTO_STATUS, "").trim();
         List<View> cfgRows = new ArrayList<>();
         cfgRows.add(
@@ -723,10 +742,20 @@ final class MobileSettingsScreen {
                 tagged(
                         MobileSectionGroup.navRow(
                                 a,
+                                MobileIcons.IC_SLIDERS,
+                                TINT_VIOLET,
+                                "片源与线路管理",
+                                routesSummary,
+                                () -> SourcePicker.showMobileFullSourceSheet(a, "全部")),
+                        "ms-manage-sources"));
+        cfgRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
                                 MobileIcons.IC_FOLDER,
                                 TINT_AMBER,
                                 "订阅源与多仓管理",
-                                hasMultiDepots ? (a.config.depots.length() + " 个子仓") : "历史订阅",
+                                depotsSummary,
                                 () ->
                                         SourcePicker.showMobileDepotCardsSheet(
                                                 a, hasMultiDepots ? 0 : 1)),
@@ -1120,7 +1149,7 @@ final class MobileSettingsScreen {
                         "播放时返回桌面自动画中画",
                         Prefs.AUTO_PIP,
                         false,
-                        null));
+                        () -> a.syncAutoPip()));
         addSection(a, body, "触控手势与状态栏", null, hudGestureRows);
 
         // Section ④: 进阶观影调校 (2 concise entries opening focused bottom sheets)
@@ -1964,6 +1993,7 @@ final class MobileSettingsScreen {
         trackerRows.add(tmdbPersonalApiRow(shell, sv));
         trackerRows.add(detailRatingsRow(shell, sv));
         trackerRows.add(mdblistApiRow(shell, sv));
+        trackerRows.add(mediaBadgesRow(shell, sv));
         addSection(a, body, "追剧日历与影片资料", null, trackerRows);
 
         // Section ③: AI 观影实验室
@@ -3582,16 +3612,25 @@ final class MobileSettingsScreen {
             a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)
                     & MobilePlayerOverlay.REAL_CORNER_HUD_MASK
         };
-        final int[] flags = {Prefs.HUD_CLOCK, Prefs.HUD_BATTERY, Prefs.HUD_NET_SPEED};
-        final int[] icons = {
-            MobileIcons.IC_TIMER, MobileIcons.IC_BATTERY, MobileIcons.IC_SPEED
+        final int[] flags = {
+            Prefs.HUD_CLOCK, Prefs.HUD_PROGRESS, Prefs.HUD_BATTERY, Prefs.HUD_NET_SPEED
         };
-        final int[] tints = {TINT_BLUE, TINT_GREEN, TINT_TEAL};
-        final String[] names = {"电视同款时间 (HH:mm)", "实时电池电量 (%)", "实时网速 (KB/s · MB/s)"};
+        final int[] icons = {
+            MobileIcons.IC_TIMER, MobileIcons.IC_PLAY, MobileIcons.IC_BATTERY, MobileIcons.IC_SPEED
+        };
+        final int[] tints = {TINT_BLUE, TINT_VIOLET, TINT_GREEN, TINT_TEAL};
+        final String[] names = {
+            "电视同款时间 (HH:mm)",
+            "播放时间进度 (00:00 / 00:00)",
+            "实时电池电量 (%)",
+            "实时网速 (KB/s · MB/s)"
+        };
 
         final UiWidgets.IosSwitchView[] masterSwRef = new UiWidgets.IosSwitchView[1];
         final UiWidgets.IosSwitchView[] subSwRefs = new UiWidgets.IosSwitchView[flags.length];
         final View[] previewRowRef = new View[1];
+        final TextView[] previewProgressRef = new TextView[1];
+        final View[] previewSep0Ref = new View[1];
         final TextView[] previewSpeedRef = new TextView[1];
         final View[] previewSep1Ref = new View[1];
         final MobileIcons.IconView[] previewBatIcRef = new MobileIcons.IconView[1];
@@ -3603,17 +3642,23 @@ final class MobileSettingsScreen {
         final Runnable updatePreviewPillText =
                 () -> {
                     if (previewRowRef[0] == null) return;
+                    boolean showProg = (mask[0] & Prefs.HUD_PROGRESS) != 0;
                     boolean showNet = (mask[0] & Prefs.HUD_NET_SPEED) != 0;
                     boolean showBat = (mask[0] & Prefs.HUD_BATTERY) != 0;
                     boolean showClk = (mask[0] & Prefs.HUD_CLOCK) != 0;
-                    boolean any = showNet || showBat || showClk;
+                    boolean any = showProg || showNet || showBat || showClk;
                     previewEmptyRef[0].setVisibility(any ? View.GONE : View.VISIBLE);
+                    previewProgressRef[0].setVisibility(showProg ? View.VISIBLE : View.GONE);
+                    previewSep0Ref[0].setVisibility(showProg && showNet ? View.VISIBLE : View.GONE);
                     previewSpeedRef[0].setVisibility(showNet ? View.VISIBLE : View.GONE);
-                    previewSep1Ref[0].setVisibility(showNet && showBat ? View.VISIBLE : View.GONE);
+                    previewSep1Ref[0].setVisibility(
+                            (showProg || showNet) && showBat ? View.VISIBLE : View.GONE);
                     previewBatIcRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
                     previewBatTvRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
                     previewSep2Ref[0].setVisibility(
-                            (showNet || showBat) && showClk ? View.VISIBLE : View.GONE);
+                            (showProg || showNet || showBat) && showClk
+                                    ? View.VISIBLE
+                                    : View.GONE);
                     previewClockRef[0].setVisibility(showClk ? View.VISIBLE : View.GONE);
                 };
 
@@ -3692,23 +3737,6 @@ final class MobileSettingsScreen {
             rows.add(subRow);
         }
 
-        rows.add(
-                MobileSectionGroup.toggleRow(
-                        a,
-                        MobileIcons.IC_EXIT_FULLSCREEN,
-                        TINT_SLATE,
-                        "隐藏播放栏时同步隐藏状态栏",
-                        a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false),
-                        checked -> {
-                            a.mobilePrefs()
-                                    .edit()
-                                    .putBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, checked)
-                                    .apply();
-                            if (a.mobilePlayerOverlay != null) {
-                                a.mobilePlayerOverlay.syncControlsVisibility();
-                            }
-                        }));
-
         final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
         LinearLayout content = a.vertical();
         TextView desc = a.text("开启总开关可一键切换全部状态项（含电量），下方可自定义显示角落与坐标偏移。", 12.5f, p.textSecondary);
@@ -3743,36 +3771,49 @@ final class MobileSettingsScreen {
         previewPill.setBackground(null);
         previewPill.setPadding(0, 0, 0, 0);
 
-        TextView pvNet = a.text("12.4 MB/s", 11f, 0xDCE6EEF9);
+        TextView pvProg = a.text("", 10.5f, MobilePlayerOverlay.HUD_PROGRESS_COLOR_IDLE);
+        pvProg.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
+        pvProg.setFontFeatureSettings("tnum");
+        pvProg.setShadowLayer(a.dp(1.8f), 0, a.dp(0.8f), 0x92000000);
+        pvProg.setText(PlayerChrome.formatMobileHudProgress("12:34", "45:00"));
+        previewPill.addView(pvProg);
+
+        View pvSep0 = PlayerChrome.createHudHairlineDivider(a, 10f);
+        previewPill.addView(pvSep0);
+
+        TextView pvNet = a.text("12.4 MB/s", 10.5f, MobilePlayerOverlay.HUD_META_COLOR_IDLE);
         pvNet.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
         pvNet.setFontFeatureSettings("tnum");
-        pvNet.setShadowLayer(a.dp(2f), 0, a.dp(0.8f), 0xC4000000);
+        pvNet.setShadowLayer(a.dp(1.8f), 0, a.dp(0.8f), 0x92000000);
         previewPill.addView(pvNet);
 
-        View pvSep1 = PlayerChrome.createHudHairlineDivider(a, 10.5f);
+        View pvSep1 = PlayerChrome.createHudHairlineDivider(a, 10f);
         previewPill.addView(pvSep1);
 
-        MobileIcons.IconView pvBatIc = MobileIcons.create(a, MobileIcons.IC_BATTERY, 13.5f, 0xE6F4F7FC);
-        pvBatIc.setStrokeWidthUnits(1.6f);
+        MobileIcons.IconView pvBatIc =
+                MobileIcons.create(
+                        a, MobileIcons.IC_BATTERY, 13f, MobilePlayerOverlay.HUD_META_COLOR_IDLE);
+        pvBatIc.setStrokeWidthUnits(1.5f);
         pvBatIc.setLevel(86, false);
-        LinearLayout.LayoutParams pvBatLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
+        LinearLayout.LayoutParams pvBatLp = new LinearLayout.LayoutParams(a.dp(13f), a.dp(13f));
         pvBatLp.rightMargin = a.dp(3);
         previewPill.addView(pvBatIc, pvBatLp);
 
-        TextView pvBatTv = a.text("86%", 11f, 0xE6EEF3FA);
-        pvBatTv.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
+        TextView pvBatTv = a.text("86%", 10.5f, MobilePlayerOverlay.HUD_META_COLOR_IDLE);
+        pvBatTv.setTypeface(
+                Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
         pvBatTv.setFontFeatureSettings("tnum");
-        pvBatTv.setShadowLayer(a.dp(2f), 0, a.dp(0.8f), 0xC4000000);
+        pvBatTv.setShadowLayer(a.dp(1.8f), 0, a.dp(0.8f), 0x92000000);
         previewPill.addView(pvBatTv);
 
-        View pvSep2 = PlayerChrome.createHudHairlineDivider(a, 10.5f);
+        View pvSep2 = PlayerChrome.createHudHairlineDivider(a, 10f);
         previewPill.addView(pvSep2);
 
-        TextView pvClock = a.text("", 16f, 0xFAFFFFFF);
+        TextView pvClock = a.text("", 15f, MobilePlayerOverlay.HUD_CLOCK_COLOR_IDLE);
         pvClock.setTypeface(Typeface.create(PlayerChrome.HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
         pvClock.setFontFeatureSettings("tnum");
         if (Build.VERSION.SDK_INT >= 21) pvClock.setLetterSpacing(0.04f);
-        pvClock.setShadowLayer(a.dp(2.6f), 0, a.dp(1f), 0xD4000000);
+        pvClock.setShadowLayer(a.dp(2.2f), 0, a.dp(0.9f), 0x9A000000);
         pvClock.setText(PlayerChrome.styledWallTime("20:30"));
         previewPill.addView(pvClock);
 
@@ -3781,6 +3822,8 @@ final class MobileSettingsScreen {
         previewPill.addView(pvEmpty);
 
         previewRowRef[0] = previewPill;
+        previewProgressRef[0] = pvProg;
+        previewSep0Ref[0] = pvSep0;
         previewSpeedRef[0] = pvNet;
         previewSep1Ref[0] = pvSep1;
         previewBatIcRef[0] = pvBatIc;
@@ -4145,6 +4188,21 @@ final class MobileSettingsScreen {
                                 MobileRatingBadges.showMdblistApiSheet(
                                         a, () -> reloadPreservingScroll(shell, sv))),
                 "ms-mdblist-key");
+    }
+
+    private static View mediaBadgesRow(MobileRootShell shell, ScrollView sv) {
+        MainActivity a = shell.a;
+        return tagged(
+                MobileSectionGroup.navRow(
+                        a,
+                        MobileIcons.IC_SPARKLE,
+                        TINT_TEAL,
+                        "媒体徽章",
+                        MobileMediaBadgePacks.settingsSummary(a),
+                        () ->
+                                MobileMediaBadgePacks.showMediaBadgeSettingsSheet(
+                                        a, () -> reloadPreservingScroll(shell, sv))),
+                "ms-media-badges");
     }
 
     private static View tmdbPersonalApiRow(MobileRootShell shell, ScrollView sv) {
@@ -4937,11 +4995,13 @@ final class MobileSettingsScreen {
     private static String describeHudMaskCompact(int mask) {
         int visible =
                 mask
-                        & (Prefs.HUD_CLOCK
+                        & (Prefs.HUD_PROGRESS
+                                | Prefs.HUD_CLOCK
                                 | Prefs.HUD_BATTERY
                                 | Prefs.HUD_NET_SPEED);
         if (visible <= 0) return "已关闭";
         List<String> on = new ArrayList<>();
+        if ((visible & Prefs.HUD_PROGRESS) != 0) on.add("进度");
         if ((visible & Prefs.HUD_CLOCK) != 0) on.add("时间");
         if ((visible & Prefs.HUD_BATTERY) != 0) on.add("电量");
         if ((visible & Prefs.HUD_NET_SPEED) != 0) on.add("网速");

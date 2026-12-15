@@ -25,12 +25,134 @@ import org.json.JSONObject;
  * without stretching or cropping subjects.
  */
 final class MobileHeroArtworkResolver {
-    static final int MEMORY_CACHE_MAX_BYTES = 8 * 1024 * 1024;
+    static final int MEMORY_CACHE_MAX_BYTES = 24 * 1024 * 1024;
     static final int MEMORY_CACHE_LOW_RAM_BYTES = 4 * 1024 * 1024;
-    private static final int MAX_IMAGE_BYTES = 8 * 1024 * 1024;
-    private static final int MAX_PIXELS_STANDARD = 1_650_000;
+    private static final int MAX_IMAGE_BYTES = 14 * 1024 * 1024;
+    private static final int MAX_PIXELS_STANDARD = 4_608_000; // crisp 2.5K+ for tablets without halving
     private static final int MAX_PIXELS_LOW_RAM = 921_600;
+    private static final long MAX_TRANSIENT_DECODE_PIXELS = 16_777_216L;
     private static final float LANDSCAPE_RATIO_THRESHOLD = 1.15f;
+    private static final float SLOT_ORIENTATION_HYSTERESIS = 1.12f;
+
+    static final class DecodePlan {
+        final int sampleSize;
+        final int targetWidth;
+        final int targetHeight;
+
+        DecodePlan(int sampleSize, int targetWidth, int targetHeight) {
+            this.sampleSize = sampleSize;
+            this.targetWidth = targetWidth;
+            this.targetHeight = targetHeight;
+        }
+    }
+
+    /**
+     * Pure-JVM slot-bounded decode plan: avoids power-of-2 halving of 2.6K-3.8K tablet backdrops
+     * down to ~1300px (which looks blurry when upscaled back to 2560-3000px tablets). Instead keeps
+     * {@code inSampleSize} coarse-safe against OOM and computes exact aspect-preserving downscale
+     * dimensions when needed.
+     */
+    static DecodePlan computeDecodePlan(
+            int srcW, int srcH, int slotWidthPx, int slotHeightPx, boolean lowMemoryDecode) {
+        if (srcW <= 0 || srcH <= 0) return new DecodePlan(1, 0, 0);
+        int maxEdge = lowMemoryDecode ? 1440 : 2560;
+        long pixelCap = lowMemoryDecode ? MAX_PIXELS_LOW_RAM : MAX_PIXELS_STANDARD;
+        int desiredW = slotWidthPx > 0 ? Math.min(maxEdge, Math.max(480, slotWidthPx)) : 1280;
+        int desiredH = slotHeightPx > 0 ? Math.min(maxEdge, Math.max(480, slotHeightPx)) : 1280;
+
+        int targetW = srcW;
+        int targetH = srcH;
+        double scale = 1.0d;
+        if (targetW > maxEdge) scale = Math.min(scale, maxEdge / (double) targetW);
+        if (targetH > maxEdge) scale = Math.min(scale, maxEdge / (double) targetH);
+        long scaledPixels =
+                (long) Math.max(1, Math.round(targetW * scale))
+                        * (long) Math.max(1, Math.round(targetH * scale));
+        if (scaledPixels > pixelCap) {
+            scale *= Math.sqrt(pixelCap / (double) scaledPixels);
+        }
+        if (scale < 0.995d) {
+            targetW = Math.max(1, (int) Math.round(srcW * scale));
+            targetH = Math.max(1, (int) Math.round(srcH * scale));
+        }
+
+        int sampleFloorW = Math.max(desiredW, targetW);
+        int sampleFloorH = Math.max(desiredH, targetH);
+        int sample = 1;
+        while ((srcW / (sample * 2)) >= sampleFloorW && (srcH / (sample * 2)) >= sampleFloorH) {
+            sample *= 2;
+        }
+        long transientCap = lowMemoryDecode ? MAX_PIXELS_LOW_RAM : MAX_TRANSIENT_DECODE_PIXELS;
+        while ((long) Math.max(1, srcW / sample) * (long) Math.max(1, srcH / sample)
+                > transientCap) {
+            sample *= 2;
+        }
+        return new DecodePlan(sample, targetW, targetH);
+    }
+
+    static boolean isCrispLandscapeForSlot(int bmpW, int bmpH, int slotWidthPx) {
+        if (bmpW <= 0 || bmpH <= 0 || bmpW <= bmpH * LANDSCAPE_RATIO_THRESHOLD) return false;
+        if (slotWidthPx <= 0) return true;
+        return bmpW >= MobileImmersiveBackdropView.minCrispLandscapeWidth(slotWidthPx)
+                && bmpH >= MobileImmersiveBackdropView.minCrispLandscapeHeight(slotWidthPx);
+    }
+
+    /**
+     * Resolves whether an immersive hero slot should fetch a 16:9 landscape backdrop or a 2:3
+     * portrait poster based on the live rendered slot geometry, seamlessly switching when foldables
+     * unfold/fold or tablets rotate.
+     */
+    static boolean shouldPreferLandscapeForSlot(
+            boolean posturePreferLandscape, int slotWidthPx, int slotHeightPx) {
+        if (slotWidthPx > 0 && slotHeightPx > 0) {
+            float aspect = (float) slotWidthPx / (float) slotHeightPx;
+            if (aspect >= SLOT_ORIENTATION_HYSTERESIS) return true;
+            if (aspect <= 1f / SLOT_ORIENTATION_HYSTERESIS) return false;
+        }
+        return posturePreferLandscape;
+    }
+
+    /** Selects the TMDB landscape backdrop tier matched to the live physical pixel width. */
+    static String selectTmdbBackdropSize(int slotWidthPx, boolean lowRam) {
+        if (lowRam) return "w780";
+        if (slotWidthPx >= 1440) return "original";
+        if (slotWidthPx >= 860) return "w1280";
+        return "w780";
+    }
+
+    /** Selects the TMDB portrait poster tier matched to the live physical hero slot size. */
+    static String selectTmdbPosterSize(int slotWidthPx, int slotHeightPx, boolean lowRam) {
+        if (lowRam) return "w500";
+        if (slotWidthPx >= 860 || slotHeightPx >= 1260) return "original";
+        if (slotWidthPx >= 520 || slotHeightPx >= 780) return "w780";
+        return "w500";
+    }
+
+    /**
+     * Upgrades a direct poster/backdrop URL to the high-resolution tier appropriate for the target
+     * device hero slot (e.g., TMDB w500/w780 -> w1280/original on tablets & foldables).
+     */
+    static String upgradeUrlForHeroSlot(
+            String rawUrl,
+            boolean preferLandscape,
+            int slotWidthPx,
+            int slotHeightPx,
+            boolean lowRam) {
+        if (rawUrl == null || rawUrl.trim().isEmpty()) return "";
+        String upgraded = ImageLoader.upgradePosterUrl(rawUrl, true);
+        if (upgraded.isEmpty()) upgraded = rawUrl.trim();
+        int tpIdx = upgraded.indexOf("/t/p/");
+        if (tpIdx >= 0) {
+            String tier =
+                    preferLandscape
+                            ? selectTmdbBackdropSize(slotWidthPx, lowRam)
+                            : selectTmdbPosterSize(slotWidthPx, slotHeightPx, lowRam);
+            upgraded =
+                    upgraded.replaceAll(
+                            "/t/p/(?:w185|w300|w342|w500|w780|w1280)/", "/t/p/" + tier + "/");
+        }
+        return upgraded;
+    }
 
     static final class HeroArtRequest {
         final int boundTmdbId;
@@ -395,12 +517,21 @@ final class MobileHeroArtworkResolver {
         String sourceTag = "";
 
         if (req.preferLandscape) {
-            // 1. Direct landscape backdrop URL if explicitly provided.
+            // 1. Direct landscape backdrop URL upgraded to slot-matched HD tier (w1280/original).
             if (!req.backdropUrl.isEmpty() && Cms.isHttp(req.backdropUrl)) {
+                String upgradedBd =
+                        upgradeUrlForHeroSlot(
+                                req.backdropUrl,
+                                true,
+                                req.slotWidthPx,
+                                req.slotHeightPx,
+                                lowRamBudget);
                 Bitmap directBd =
                         downloadAndDecodeSlotBounded(
-                                a, req.backdropUrl, req.slotWidthPx, req.slotHeightPx);
-                if (directBd != null && isLandscapeBitmap(directBd)) {
+                                a, upgradedBd, req.slotWidthPx, req.slotHeightPx);
+                if (directBd != null
+                        && isCrispLandscapeForSlot(
+                                directBd.getWidth(), directBd.getHeight(), req.slotWidthPx)) {
                     bmp = directBd;
                     sourceTag = "direct_backdrop";
                 } else if (directBd != null) {
@@ -408,14 +539,16 @@ final class MobileHeroArtworkResolver {
                 }
             }
 
-            // 2. TMDB landscape backdrop (w1280 / w780) when allowed & non-private.
+            // 2. TMDB landscape backdrop (w780 / w1280 / original) when allowed & non-private.
             if (bmp == null && !effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
                 String tmdbBdUrl = resolveTmdbBackdropUrl(a, req);
                 if (!tmdbBdUrl.isEmpty()) {
                     Bitmap tmdbBd =
                             downloadAndDecodeSlotBounded(
                                     a, tmdbBdUrl, req.slotWidthPx, req.slotHeightPx);
-                    if (tmdbBd != null && isLandscapeBitmap(tmdbBd)) {
+                    if (tmdbBd != null
+                            && isCrispLandscapeForSlot(
+                                    tmdbBd.getWidth(), tmdbBd.getHeight(), req.slotWidthPx)) {
                         bmp = tmdbBd;
                         sourceTag = "tmdb_backdrop";
                     } else if (tmdbBd != null) {
@@ -424,38 +557,130 @@ final class MobileHeroArtworkResolver {
                 }
             }
 
-            // 3. Graceful fallback to complete portrait poster -> triggers portrait ambient
-            // extension mode on wide stages instead of stretching or cropping subjects.
-            if (bmp == null && !req.posterUrl.isEmpty()) {
-                String upgraded = ImageLoader.upgradePosterUrl(req.posterUrl, true);
-                bmp =
-                        downloadAndDecodeSlotBounded(
-                                a,
-                                upgraded.isEmpty() ? req.posterUrl : upgraded,
-                                req.slotWidthPx,
-                                req.slotHeightPx);
-                if (bmp != null) {
+            // 3. Graceful fallback to complete HD portrait poster -> triggers portrait ambient
+            // extension mode on wide stages instead of stretching or cropping subjects. Never
+            // downgrade a blurry CMS thumbnail over a crisp HD portrait: upgrade via TMDB portrait
+            // whenever the source poster is smaller than HD.
+            if (bmp == null) {
+                Bitmap fallbackPoster = null;
+                if (!req.posterUrl.isEmpty()) {
+                    String upgraded =
+                            upgradeUrlForHeroSlot(
+                                    req.posterUrl,
+                                    false,
+                                    req.slotWidthPx,
+                                    req.slotHeightPx,
+                                    lowRamBudget);
+                    Bitmap cand =
+                            downloadAndDecodeSlotBounded(
+                                    a,
+                                    upgraded.isEmpty() ? req.posterUrl : upgraded,
+                                    req.slotWidthPx,
+                                    req.slotHeightPx);
+                    if (cand != null) {
+                        boolean crispPortrait =
+                                !isLandscapeBitmap(cand)
+                                        && cand.getWidth() >= 680
+                                        && cand.getHeight() >= 960;
+                        if (crispPortrait
+                                || effectivePrivate
+                                || !TmdbService.isAllowedForArtwork(a)) {
+                            bmp = cand;
+                            sourceTag = "poster_fallback";
+                        } else {
+                            fallbackPoster = cand;
+                        }
+                    }
+                }
+                if (bmp == null && !effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
+                    String tmdbPortraitUrl = resolveTmdbPortraitUrl(a, req);
+                    if (!tmdbPortraitUrl.isEmpty()) {
+                        Bitmap tmdbPoster =
+                                downloadAndDecodeSlotBounded(
+                                        a, tmdbPortraitUrl, req.slotWidthPx, req.slotHeightPx);
+                        if (tmdbPoster != null && !isLandscapeBitmap(tmdbPoster)) {
+                            bmp = tmdbPoster;
+                            sourceTag = "tmdb_portrait_fallback";
+                            if (fallbackPoster != null && !fallbackPoster.isRecycled()) {
+                                fallbackPoster.recycle();
+                                fallbackPoster = null;
+                            }
+                        } else if (tmdbPoster != null) {
+                            tmdbPoster.recycle();
+                        }
+                    }
+                }
+                if (bmp == null && fallbackPoster != null && !fallbackPoster.isRecycled()) {
+                    bmp = fallbackPoster;
                     sourceTag = "poster_fallback";
                 }
             }
         } else {
-            // Portrait-preferred stage: use upgraded poster first, fallback to backdrop URL.
+            // Portrait-preferred stage (phone, wide foldable cover, book/dual-cabin vertical art):
+            // 1. Try slot-upgraded poster first; accept immediately if already crisp HD portrait.
+            Bitmap fallbackPoster = null;
             if (!req.posterUrl.isEmpty()) {
-                String upgraded = ImageLoader.upgradePosterUrl(req.posterUrl, true);
-                bmp =
+                String upgraded =
+                        upgradeUrlForHeroSlot(
+                                req.posterUrl,
+                                false,
+                                req.slotWidthPx,
+                                req.slotHeightPx,
+                                lowRamBudget);
+                Bitmap cand =
                         downloadAndDecodeSlotBounded(
                                 a,
                                 upgraded.isEmpty() ? req.posterUrl : upgraded,
                                 req.slotWidthPx,
                                 req.slotHeightPx);
-                if (bmp != null) {
-                    sourceTag = "poster";
+                if (cand != null) {
+                    boolean crispPortrait =
+                            !isLandscapeBitmap(cand)
+                                    && cand.getWidth() >= 680
+                                    && cand.getHeight() >= 960;
+                    if (crispPortrait || effectivePrivate || !TmdbService.isAllowedForArtwork(a)) {
+                        bmp = cand;
+                        sourceTag = "poster";
+                    } else {
+                        fallbackPoster = cand;
+                    }
                 }
             }
+            // 2. Upgrade blurry/small/landscape source poster via TMDB HD portrait poster.
+            if (bmp == null && !effectivePrivate && TmdbService.isAllowedForArtwork(a)) {
+                String tmdbPortraitUrl = resolveTmdbPortraitUrl(a, req);
+                if (!tmdbPortraitUrl.isEmpty()) {
+                    Bitmap tmdbPoster =
+                            downloadAndDecodeSlotBounded(
+                                    a, tmdbPortraitUrl, req.slotWidthPx, req.slotHeightPx);
+                    if (tmdbPoster != null && !isLandscapeBitmap(tmdbPoster)) {
+                        bmp = tmdbPoster;
+                        sourceTag = "tmdb_portrait";
+                        if (fallbackPoster != null && !fallbackPoster.isRecycled()) {
+                            fallbackPoster.recycle();
+                            fallbackPoster = null;
+                        }
+                    } else if (tmdbPoster != null) {
+                        tmdbPoster.recycle();
+                    }
+                }
+            }
+            // 3. Fall back to decoded source poster or upgraded backdrop if needed.
+            if (bmp == null && fallbackPoster != null && !fallbackPoster.isRecycled()) {
+                bmp = fallbackPoster;
+                sourceTag = "poster";
+            }
             if (bmp == null && !req.backdropUrl.isEmpty()) {
+                String upgradedBd =
+                        upgradeUrlForHeroSlot(
+                                req.backdropUrl,
+                                true,
+                                req.slotWidthPx,
+                                req.slotHeightPx,
+                                lowRamBudget);
                 bmp =
                         downloadAndDecodeSlotBounded(
-                                a, req.backdropUrl, req.slotWidthPx, req.slotHeightPx);
+                                a, upgradedBd, req.slotWidthPx, req.slotHeightPx);
                 if (bmp != null) {
                     sourceTag = "direct_backdrop";
                 }
@@ -479,62 +704,81 @@ final class MobileHeroArtworkResolver {
         return art;
     }
 
-    private static String resolveTmdbBackdropUrl(MainActivity a, HeroArtRequest req) {
+    private static final class TmdbWorkIdentity {
+        final int tmdbId;
+        final String mediaType;
+
+        TmdbWorkIdentity(int tmdbId, String mediaType) {
+            this.tmdbId = tmdbId;
+            this.mediaType = mediaType;
+        }
+    }
+
+    private static TmdbWorkIdentity resolveTmdbWorkIdentity(MainActivity a, HeroArtRequest req) {
         int tmdbId = req.boundTmdbId;
         String mediaType = req.mediaType;
-        if (tmdbId <= 0 || mediaType.isEmpty()) {
-            SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(req.title);
-            String cleanQuery = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
-            if (cleanQuery == null || cleanQuery.trim().isEmpty()) return "";
-            JSONObject searchJson = TmdbService.searchMultiSync(a, cleanQuery.trim());
-            if (searchJson == null) return "";
-            JSONArray results = searchJson.optJSONArray("results");
-            if (results == null || results.length() == 0) return "";
-            int bestScore = MobileClearLogoAudit.MIN_WORK_MATCH_SCORE - 1;
-            JSONObject best = null;
-            for (int i = 0; i < Math.min(10, results.length()); i++) {
-                JSONObject item = results.optJSONObject(i);
-                if (item == null) continue;
-                String mt =
-                        MobileClearLogoAudit.normalizeMediaType(item.optString("media_type", ""));
-                if (mt.isEmpty()) {
-                    if (item.has("first_air_date") || item.has("name")) mt = "tv";
-                    else if (item.has("release_date") || item.has("title")) mt = "movie";
-                    else continue;
-                }
-                if (item.optInt("id", 0) <= 0) continue;
-                String candTitle =
-                        "tv".equals(mt) ? item.optString("name", "") : item.optString("title", "");
-                String candOrig =
-                        "tv".equals(mt)
-                                ? item.optString("original_name", "")
-                                : item.optString("original_title", "");
-                String candDate =
-                        "tv".equals(mt)
-                                ? item.optString("first_air_date", "")
-                                : item.optString("release_date", "");
-                String candYear = candDate.length() >= 4 ? candDate.substring(0, 4) : "";
-                int score =
-                        MobileClearLogoAudit.scoreTmdbWorkMatch(
-                                req.title,
-                                req.year,
-                                req.mediaType,
-                                candTitle,
-                                candOrig,
-                                candYear,
-                                mt);
-                if (score > bestScore) {
-                    bestScore = score;
-                    best = item;
-                    mediaType = mt;
-                }
-            }
-            if (best == null) return "";
-            tmdbId = best.optInt("id", 0);
+        if (tmdbId > 0 && !mediaType.isEmpty()) {
+            return new TmdbWorkIdentity(tmdbId, mediaType);
         }
-        if (tmdbId <= 0 || mediaType.isEmpty()) return "";
+        SeasonParser.SeasonMeta sm = SeasonParser.parseSeasonMeta(req.title);
+        String cleanQuery = EpisodeNameCleaner.cleanSearchTitle(sm.baseTitle);
+        if (cleanQuery == null || cleanQuery.trim().isEmpty()) return null;
+        JSONObject searchJson = TmdbService.searchMultiSync(a, cleanQuery.trim());
+        if (searchJson == null) return null;
+        JSONArray results = searchJson.optJSONArray("results");
+        if (results == null || results.length() == 0) return null;
+        int bestScore = MobileClearLogoAudit.MIN_WORK_MATCH_SCORE - 1;
+        JSONObject best = null;
+        for (int i = 0; i < Math.min(10, results.length()); i++) {
+            JSONObject item = results.optJSONObject(i);
+            if (item == null) continue;
+            String mt =
+                    MobileClearLogoAudit.normalizeMediaType(item.optString("media_type", ""));
+            if (mt.isEmpty()) {
+                if (item.has("first_air_date") || item.has("name")) mt = "tv";
+                else if (item.has("release_date") || item.has("title")) mt = "movie";
+                else continue;
+            }
+            if (item.optInt("id", 0) <= 0) continue;
+            String candTitle =
+                    "tv".equals(mt) ? item.optString("name", "") : item.optString("title", "");
+            String candOrig =
+                    "tv".equals(mt)
+                            ? item.optString("original_name", "")
+                            : item.optString("original_title", "");
+            String candDate =
+                    "tv".equals(mt)
+                            ? item.optString("first_air_date", "")
+                            : item.optString("release_date", "");
+            String candYear = candDate.length() >= 4 ? candDate.substring(0, 4) : "";
+            int score =
+                    MobileClearLogoAudit.scoreTmdbWorkMatch(
+                            req.title,
+                            req.year,
+                            req.mediaType,
+                            candTitle,
+                            candOrig,
+                            candYear,
+                            mt);
+            if (score > bestScore) {
+                bestScore = score;
+                best = item;
+                mediaType = mt;
+            }
+        }
+        if (best == null) return null;
+        tmdbId = best.optInt("id", 0);
+        return (tmdbId > 0 && !mediaType.isEmpty())
+                ? new TmdbWorkIdentity(tmdbId, mediaType)
+                : null;
+    }
 
-        JSONObject images = TmdbService.fetchImagesJsonSync(a, tmdbId, "tv".equals(mediaType));
+    private static String resolveTmdbBackdropUrl(MainActivity a, HeroArtRequest req) {
+        TmdbWorkIdentity work = resolveTmdbWorkIdentity(a, req);
+        if (work == null) return "";
+
+        JSONObject images =
+                TmdbService.fetchImagesJsonSync(a, work.tmdbId, "tv".equals(work.mediaType));
         if (images == null) return "";
         JSONArray backdrops = images.optJSONArray("backdrops");
         if (backdrops == null || backdrops.length() == 0) return "";
@@ -574,7 +818,55 @@ final class MobileHeroArtworkResolver {
             }
         }
         if (bestPath.isEmpty()) return "";
-        String size = (req.slotWidthPx > 900 && !lowRamBudget) ? "w1280" : "w780";
+        String size = selectTmdbBackdropSize(req.slotWidthPx, lowRamBudget);
+        return TmdbService.imageUrl(a, bestPath, size);
+    }
+
+    private static String resolveTmdbPortraitUrl(MainActivity a, HeroArtRequest req) {
+        TmdbWorkIdentity work = resolveTmdbWorkIdentity(a, req);
+        if (work == null) return "";
+
+        JSONObject images =
+                TmdbService.fetchImagesJsonSync(a, work.tmdbId, "tv".equals(work.mediaType));
+        if (images == null) return "";
+        JSONArray posters = images.optJSONArray("posters");
+        if (posters == null || posters.length() == 0) return "";
+
+        String bestPath = "";
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (int i = 0; i < posters.length(); i++) {
+            JSONObject p = posters.optJSONObject(i);
+            if (p == null) continue;
+            String fp = Cms.optSafeString(p, "file_path", "").trim();
+            if (fp.isEmpty() || fp.toLowerCase(Locale.ROOT).endsWith(".svg")) continue;
+            int w = p.optInt("width", 0);
+            int h = p.optInt("height", 0);
+            double ar = h > 0 ? ((double) w / h) : p.optDouble("aspect_ratio", 0.0d);
+            if (w > 0 && w < 500) continue;
+            if (ar < 0.54d || ar > 0.78d) continue;
+
+            String lang = MobileClearLogoAudit.safeIso(Cms.optSafeString(p, "iso_639_1", ""));
+            double score = 0.0d;
+            if ("zh".equals(lang) || "cn".equals(lang) || lang.startsWith("zh-")) score += 42.0d;
+            else if (lang.isEmpty()) score += 38.0d;
+            else if ("en".equals(lang)) score += 22.0d;
+            else score += 6.0d;
+
+            if (w >= 1400) score += 28.0d;
+            else if (w >= 1000) score += 22.0d;
+            else score += 10.0d;
+
+            if (Math.abs(ar - 0.667d) <= 0.06d) score += 14.0d;
+            score += Math.min(18.0d, p.optDouble("vote_average", 0.0d) * 2.0d);
+            score += Math.min(10.0d, p.optInt("vote_count", 0) * 0.5d);
+
+            if (score > bestScore) {
+                bestScore = score;
+                bestPath = fp;
+            }
+        }
+        if (bestPath.isEmpty()) return "";
+        String size = selectTmdbPosterSize(req.slotWidthPx, req.slotHeightPx, lowRamBudget);
         return TmdbService.imageUrl(a, bestPath, size);
     }
 
@@ -601,29 +893,33 @@ final class MobileHeroArtworkResolver {
             int srcH = opts.outHeight;
             if (srcW <= 0 || srcH <= 0) return null;
 
-            int targetW = slotWidthPx > 0 ? Math.min(1440, Math.max(360, slotWidthPx)) : 960;
-            int targetH = slotHeightPx > 0 ? Math.min(1600, Math.max(360, slotHeightPx)) : 960;
-            int sample = 1;
-            while ((srcW / (sample * 2)) >= targetW && (srcH / (sample * 2)) >= targetH) {
-                sample *= 2;
-            }
             int sdk = 0;
             try {
                 sdk = Class.forName("android.os.Build$VERSION").getField("SDK_INT").getInt(null);
             } catch (Throwable ignored) {
             }
-            long pixelCap =
-                    (lowRamBudget || (sdk >= 14 && sdk <= 23))
-                            ? MAX_PIXELS_LOW_RAM
-                            : MAX_PIXELS_STANDARD;
-            while ((long) Math.max(1, srcW / sample) * (long) Math.max(1, srcH / sample)
-                    > pixelCap) {
-                sample *= 2;
-            }
+            boolean lowMemoryDecode = lowRamBudget || (sdk >= 14 && sdk <= 23);
+            DecodePlan plan =
+                    computeDecodePlan(srcW, srcH, slotWidthPx, slotHeightPx, lowMemoryDecode);
             opts.inJustDecodeBounds = false;
-            opts.inSampleSize = sample;
-            opts.inPreferredConfig = Bitmap.Config.RGB_565;
-            return BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            opts.inSampleSize = plan.sampleSize;
+            opts.inPreferredConfig =
+                    lowMemoryDecode ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
+            Bitmap decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, opts);
+            if (decoded == null || decoded.isRecycled()) return null;
+            if (plan.targetWidth > 0
+                    && plan.targetHeight > 0
+                    && (decoded.getWidth() > plan.targetWidth + 24
+                            || decoded.getHeight() > plan.targetHeight + 24)) {
+                Bitmap scaled =
+                        Bitmap.createScaledBitmap(
+                                decoded, plan.targetWidth, plan.targetHeight, true);
+                if (scaled != null && scaled != decoded) {
+                    decoded.recycle();
+                    return scaled;
+                }
+            }
+            return decoded;
         } catch (Throwable ignored) {
             return null;
         }

@@ -58,7 +58,35 @@ final class MobileCuratedSection {
             final boolean hasUserSources,
             final boolean firstUnderHero,
             final List<String> visibleCuratedIds) {
+        renderInto(
+                a,
+                host,
+                hasUserSources,
+                firstUnderHero,
+                visibleCuratedIds,
+                a != null ? a.windowWidth() : 1080);
+    }
+
+    static void renderInto(
+            final MainActivity a,
+            final LinearLayout host,
+            final boolean hasUserSources,
+            final boolean firstUnderHero,
+            final List<String> visibleCuratedIds,
+            final int stageWidthPx) {
         if (a == null || host == null) return;
+        final float density =
+                a.getResources() != null && a.getResources().getDisplayMetrics() != null
+                        ? Math.max(1f, a.getResources().getDisplayMetrics().density)
+                        : 1f;
+        final float stageWidthDp =
+                Math.max(300f, (stageWidthPx > 0 ? stageWidthPx : a.windowWidth()) / density);
+        final int padHDp = MobileLargeScreenPolicy.curatedHorizontalPaddingDp(stageWidthDp);
+        final int wideCardWDp = MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(stageWidthDp);
+        final int edCardWDp = MobileLargeScreenPolicy.curatedEditorialCardWidthDp(stageWidthDp);
+        final int rankCardWDp = MobileLargeScreenPolicy.curatedRankedCardWidthDp(stageWidthDp);
+        final int studioCardWDp = MobileLargeScreenPolicy.curatedStudioCardWidthDp(stageWidthDp);
+        final int mosaicCardWDp = MobileLargeScreenPolicy.curatedMosaicCardWidthDp(stageWidthDp);
         final List<String> enabledModules =
                 visibleCuratedIds == null ? new ArrayList<String>() : visibleCuratedIds;
         if (enabledModules.isEmpty()) {
@@ -104,6 +132,10 @@ final class MobileCuratedSection {
         String fp =
                 enabledModules.toString()
                         + "#"
+                        + padHDp
+                        + "x"
+                        + wideCardWDp
+                        + "#"
                         + buildCuratedRenderFingerprint(
                                 p.isDark,
                                 hasUserSources,
@@ -140,14 +172,16 @@ final class MobileCuratedSection {
                         trendingSpec,
                         spotlightItems.isEmpty() ? trendingItems : spotlightItems,
                         markFirst,
-                        hasUserSources);
+                        hasUserSources,
+                        padHDp,
+                        wideCardWDp);
                 firstRendered = false;
             } else if (MobileHomeSections.ID_EDITORIAL_PICKS.equals(modId)) {
-                addSectionHeader(a, host, "近期热榜策划", "实时更新", null, markFirst);
+                addSectionHeader(a, host, "近期热榜策划", "实时更新", null, markFirst, padHDp);
                 HorizontalScrollView edHsv = new HorizontalScrollView(a);
                 edHsv.setHorizontalScrollBarEnabled(false);
                 edHsv.setClipToPadding(false);
-                edHsv.setPadding(a.dp(16), a.dp(2), a.dp(16), a.dp(4));
+                edHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
                 LinearLayout edRow = a.row();
                 edRow.setGravity(Gravity.TOP);
                 edRow.setBaselineAligned(false);
@@ -162,7 +196,8 @@ final class MobileCuratedSection {
                         p.isDark ? 0xFF21312F : 0xFF3A5451,
                         cnHotSpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        edCardWDp);
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -173,7 +208,8 @@ final class MobileCuratedSection {
                         p.isDark ? 0xFF1A2A3B : 0xFF2E4966,
                         animeSpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        edCardWDp);
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -184,7 +220,8 @@ final class MobileCuratedSection {
                         p.isDark ? 0xFF3E3A32 : 0xFF70685A,
                         varietySpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        edCardWDp);
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -195,7 +232,8 @@ final class MobileCuratedSection {
                         p.isDark ? 0xFF372028 : 0xFF5D3542,
                         rtSpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        edCardWDp);
                 host.addView(edHsv, new LinearLayout.LayoutParams(-1, -2));
                 firstRendered = false;
             } else if (MobileHomeSections.ID_HOT_STREAM.equals(modId)) {
@@ -206,14 +244,16 @@ final class MobileCuratedSection {
                         "近期热播剧影榜",
                         cnHotSpec,
                         rankedItems.isEmpty() ? cnHotItems : rankedItems,
-                        hasUserSources);
+                        hasUserSources,
+                        padHDp,
+                        rankCardWDp);
                 firstRendered = false;
             } else if (MobileHomeSections.ID_MOOD_CAPSULES.equals(modId)) {
-                addSectionHeader(a, host, "热门分类片单", null, null, markFirst);
+                addSectionHeader(a, host, "热门分类片单", null, null, markFirst, padHDp);
                 HorizontalScrollView moodHsv = new HorizontalScrollView(a);
                 moodHsv.setHorizontalScrollBarEnabled(false);
                 moodHsv.setClipToPadding(false);
-                moodHsv.setPadding(a.dp(16), a.dp(2), a.dp(16), a.dp(4));
+                moodHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
                 LinearLayout moodRow = a.row();
                 moodRow.setGravity(Gravity.CENTER_VERTICAL);
                 moodHsv.addView(moodRow);
@@ -275,11 +315,17 @@ final class MobileCuratedSection {
                 firstRendered = false;
             } else if (MobileHomeSections.ID_STUDIO_GALLERIES.equals(modId)) {
                 addSectionHeader(
-                        a, host, "影业档案室", hasUserSources ? "点播自动匹配片源" : "需添加片源播放", null, markFirst);
+                        a,
+                        host,
+                        "影业档案室",
+                        hasUserSources ? "点播自动匹配片源" : "需添加片源播放",
+                        null,
+                        markFirst,
+                        padHDp);
                 HorizontalScrollView studioHsv = new HorizontalScrollView(a);
                 studioHsv.setHorizontalScrollBarEnabled(false);
                 studioHsv.setClipToPadding(false);
-                studioHsv.setPadding(a.dp(16), a.dp(2), a.dp(16), a.dp(4));
+                studioHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
                 LinearLayout studioRow = a.row();
                 studioRow.setGravity(Gravity.TOP);
                 studioRow.setBaselineAligned(false);
@@ -292,7 +338,8 @@ final class MobileCuratedSection {
                         disneySpec,
                         disneyItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        studioCardWDp);
                 addStudioFanCard(
                         a,
                         studioRow,
@@ -301,7 +348,8 @@ final class MobileCuratedSection {
                         marvelSpec,
                         marvelItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        studioCardWDp);
                 addStudioFanCard(
                         a,
                         studioRow,
@@ -310,15 +358,16 @@ final class MobileCuratedSection {
                         dcSpec,
                         dcItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        studioCardWDp);
                 host.addView(studioHsv, new LinearLayout.LayoutParams(-1, -2));
                 firstRendered = false;
             } else if (MobileHomeSections.ID_POSTER_MOSAICS.equals(modId)) {
-                addSectionHeader(a, host, "口碑典藏馆", null, null, markFirst);
+                addSectionHeader(a, host, "口碑典藏馆", null, null, markFirst, padHDp);
                 HorizontalScrollView mosaicHsv = new HorizontalScrollView(a);
                 mosaicHsv.setHorizontalScrollBarEnabled(false);
                 mosaicHsv.setClipToPadding(false);
-                mosaicHsv.setPadding(a.dp(16), a.dp(2), a.dp(16), a.dp(4));
+                mosaicHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
                 LinearLayout mosaicRow = a.row();
                 mosaicRow.setGravity(Gravity.TOP);
                 mosaicRow.setBaselineAligned(false);
@@ -332,7 +381,9 @@ final class MobileCuratedSection {
                         doubanItems,
                         doubanSpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        doubanItems,
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        mosaicCardWDp);
                 addMosaicCard(
                         a,
                         mosaicRow,
@@ -342,7 +393,9 @@ final class MobileCuratedSection {
                         rtItems,
                         rtSpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        rtItems,
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        mosaicCardWDp);
                 addMosaicCard(
                         a,
                         mosaicRow,
@@ -352,7 +405,9 @@ final class MobileCuratedSection {
                         animeItems,
                         animeSpec.accentColor,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        animeItems,
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        mosaicCardWDp);
                 List<Cms.Video> heroUniverse = new ArrayList<>();
                 for (int i = 0; i < Math.min(6, marvelItems.size()); i++)
                     heroUniverse.add(marvelItems.get(i));
@@ -370,7 +425,8 @@ final class MobileCuratedSection {
                         marvelSpec.accentColor,
                         hasUserSources,
                         heroUniverseAll,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        mosaicCardWDp);
                 host.addView(mosaicHsv, new LinearLayout.LayoutParams(-1, -2));
                 firstRendered = false;
             }
@@ -425,11 +481,12 @@ final class MobileCuratedSection {
             String title,
             String badgeText,
             Runnable onChevronTap,
-            boolean markAsFirstUnderHero) {
+            boolean markAsFirstUnderHero,
+            int padHDp) {
         MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout row = a.row();
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(a.dp(16), a.dp(4), a.dp(16), a.dp(10));
+        row.setPadding(a.dp(padHDp), a.dp(4), a.dp(padHDp), a.dp(10));
 
         TextView titleTv = a.text(title, 18f, p.textPrimary);
         titleTv.setTypeface(null, Typeface.BOLD);
@@ -476,7 +533,9 @@ final class MobileCuratedSection {
             final MobileCuratedDiscovery.ModuleSpec spec,
             final List<Cms.Video> items,
             boolean firstUnderHero,
-            final boolean hasUserSources) {
+            final boolean hasUserSources,
+            int padHDp,
+            int cardWDp) {
         if (items == null || items.isEmpty()) return;
         MobileTheme.Palette p = MobileTheme.of(a);
         addSectionHeader(
@@ -494,19 +553,20 @@ final class MobileCuratedSection {
                                 items,
                                 hasUserSources,
                                 MobileCuratedWallScreen.STYLE_GRAVITY_STACK),
-                firstUnderHero);
+                firstUnderHero,
+                padHDp);
 
         HorizontalScrollView hsv = new HorizontalScrollView(a);
         hsv.setHorizontalScrollBarEnabled(false);
         hsv.setClipToPadding(false);
-        hsv.setPadding(a.dp(16), 0, a.dp(16), a.dp(2));
+        hsv.setPadding(a.dp(padHDp), 0, a.dp(padHDp), a.dp(2));
         LinearLayout row = a.row();
         row.setGravity(Gravity.TOP);
         row.setBaselineAligned(false);
         hsv.addView(row);
 
-        int cardW = a.dp(208);
-        int imgH = a.dp(117);
+        int cardW = a.dp(cardWDp);
+        int imgH = Math.round(cardW * 9f / 16f);
         for (final Cms.Video v : items) {
             LinearLayout card = a.vertical();
             FrameLayout box = new FrameLayout(a);
@@ -580,7 +640,8 @@ final class MobileCuratedSection {
             int tintBase,
             final int accentColor,
             final boolean hasUserSources,
-            final int entranceStyle) {
+            final int entranceStyle,
+            int cardWDp) {
         if (items == null || items.isEmpty()) return;
         final Cms.Video heroItem = items.get(0);
         List<Cms.Video> subItems = new ArrayList<>();
@@ -591,7 +652,7 @@ final class MobileCuratedSection {
             for (int i = 0; i < Math.min(2, items.size()); i++) subItems.add(items.get(i));
         }
 
-        int cardW = a.dp(294);
+        int cardW = a.dp(cardWDp);
         LinearLayout card = a.vertical();
         GradientDrawable bg = a.bg(tintBase, 22);
         bg.setStroke(MobileTheme.hairlinePx(a), 0x26FFFFFF);
@@ -745,7 +806,9 @@ final class MobileCuratedSection {
             final String title,
             final MobileCuratedDiscovery.ModuleSpec spec,
             final List<Cms.Video> items,
-            final boolean hasUserSources) {
+            final boolean hasUserSources,
+            int padHDp,
+            int cardWDp) {
         if (items == null || items.isEmpty()) return;
         MobileTheme.Palette p = MobileTheme.of(a);
         addSectionHeader(
@@ -763,19 +826,20 @@ final class MobileCuratedSection {
                                 items,
                                 hasUserSources,
                                 MobileCuratedWallScreen.STYLE_GRAVITY_STACK),
-                false);
+                false,
+                padHDp);
 
         HorizontalScrollView hsv = new HorizontalScrollView(a);
         hsv.setHorizontalScrollBarEnabled(false);
         hsv.setClipToPadding(false);
-        hsv.setPadding(a.dp(16), 0, a.dp(16), a.dp(2));
+        hsv.setPadding(a.dp(padHDp), 0, a.dp(padHDp), a.dp(2));
         LinearLayout row = a.row();
         row.setGravity(Gravity.TOP);
         row.setBaselineAligned(false);
         hsv.addView(row);
 
-        int cardW = a.dp(112);
-        int posterH = a.dp(166);
+        int cardW = a.dp(cardWDp);
+        int posterH = Math.round(cardW * 1.48f);
         for (int i = 0; i < items.size(); i++) {
             final Cms.Video v = items.get(i);
             final int rank = i + 1;
@@ -928,7 +992,8 @@ final class MobileCuratedSection {
             final MobileCuratedDiscovery.ModuleSpec spec,
             final List<Cms.Video> items,
             final boolean hasUserSources,
-            final int entranceStyle) {
+            final int entranceStyle,
+            int cardWDp) {
         int cStart = brandKind == 0 ? 0xFF0E1B36 : (brandKind == 1 ? 0xFF221015 : 0xFF0D1729);
         int cEnd = brandKind == 0 ? 0xFF142A54 : (brandKind == 1 ? 0xFF3E131B : 0xFF102A56);
 
@@ -1044,7 +1109,9 @@ final class MobileCuratedSection {
                                 hasUserSources,
                                 entranceStyle,
                                 spec.id));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(218), a.dp(112));
+        int cardW = a.dp(cardWDp);
+        int cardH = Math.max(a.dp(112), Math.round(cardW * 0.51f));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, cardH);
         lp.rightMargin = a.dp(12);
         row.addView(card, lp);
     }
@@ -1052,29 +1119,6 @@ final class MobileCuratedSection {
     // -------------------------------------------------------------------------
     // 6. 口碑典藏馆 (3-Row Staggered Poster Mosaic Collector Card)
     // -------------------------------------------------------------------------
-    private static void addMosaicCard(
-            MainActivity a,
-            LinearLayout row,
-            Cms.Site curatedSite,
-            String title,
-            String subtitle,
-            List<Cms.Video> previewItems,
-            int accentColor,
-            boolean hasUserSources,
-            int entranceStyle) {
-        addMosaicCard(
-                a,
-                row,
-                curatedSite,
-                title,
-                subtitle,
-                previewItems,
-                accentColor,
-                hasUserSources,
-                previewItems,
-                entranceStyle);
-    }
-
     private static void addMosaicCard(
             final MainActivity a,
             LinearLayout row,
@@ -1085,7 +1129,8 @@ final class MobileCuratedSection {
             final int accentColor,
             final boolean hasUserSources,
             final List<Cms.Video> fullItems,
-            final int entranceStyle) {
+            final int entranceStyle,
+            int cardWDp) {
         FrameLayout card = new FrameLayout(a);
         card.setClipToOutline(true);
         GradientDrawable bg = a.bg(0xFF15171F, 22);
@@ -1172,7 +1217,9 @@ final class MobileCuratedSection {
                                 fullItems,
                                 hasUserSources,
                                 entranceStyle));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(234), a.dp(264));
+        int mW = a.dp(Math.max(234, Math.round(cardWDp * 0.82f)));
+        int mH = Math.round(mW * 1.12f);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(mW, mH);
         lp.rightMargin = a.dp(14);
         row.addView(card, lp);
     }

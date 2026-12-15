@@ -513,6 +513,8 @@ final class ConfigCenterBridge {
                 out.add(new File(files, "TV"));
                 out.add(new File(files, "catpaw"));
                 out.add(new File(new File(files, "catpaw"), "state"));
+                File aiWex = new File(files, "AiWex");
+                if (aiWex.isDirectory()) out.add(aiWex);
                 if (!forWrite) out.add(files);
             }
             File extFiles = app.getExternalFilesDir(null);
@@ -529,7 +531,7 @@ final class ConfigCenterBridge {
                 out.add(new File(app.getCacheDir(), "TV"));
             }
             // Best-effort external /sdcard/TV ONLY when already granted & writable — NEVER prompts!
-            if (!forWrite && CspEngine.hasGrantedAllFilesAccess()) {
+            if (CspEngine.hasGrantedAllFilesAccess()) {
                 try {
                     File extRoot = Environment.getExternalStorageDirectory();
                     if (extRoot != null) {

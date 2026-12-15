@@ -68,6 +68,7 @@ public final class MobileBugfixWave2Checks {
         checkBug4InlinePortraitAspect(srcRoot);
         checkBug5SearchSidebar();
         checkDonationQrInApp(repoRoot, srcRoot);
+        checkBug6AutoScrollCatalogPagination(srcRoot);
 
         System.out.println("ALL PASS (" + passed + " mobile bugfix wave-2 checks)");
     }
@@ -141,23 +142,52 @@ public final class MobileBugfixWave2Checks {
                         && "gpu".equals(MpvPlayer.selectVo(false, false)),
                 "Bug1: legacy selectVo contract remains intact");
 
-        // 1B: Local cached media disables stream cache & passes TS/HLS lavf fflags
+        // 1B: Local cached media uses zero-copy SDR hwdec, decoded loadfile paths, bounded async
+        // cache with cache-pause=no, and B-frame-safe lavf fflags (no +igndts)
+        check(
+                "mediacodec,mediacodec-copy"
+                                .equals(
+                                        MpvPlayer.selectInitialHwdecMode(
+                                                0, false, true, false, "", ""))
+                        && "mediacodec-copy"
+                                .equals(
+                                        MpvPlayer.selectInitialHwdecMode(
+                                                0, false, true, true, "", ""))
+                        && "mediacodec-copy"
+                                .equals(
+                                        MpvPlayer.selectInitialHwdecMode(
+                                                0, true, false, false, "", ""))
+                        && "no".equals(
+                                MpvPlayer.selectInitialHwdecMode(2, false, true, false, "", "")),
+                "Bug1: SDR cached/online streams start on zero-copy mediacodec while HDR/Anime4K/SW keep copy/no");
         check(
                 MpvPlayer.isLocalMediaUri("file:///storage/emulated/0/Android/data/cache/ep1.m3u8")
                         && MpvPlayer.isLocalMediaUri("/data/user/0/cache/video.ts")
-                        && MpvPlayer.shouldDisableMpvStreamCache("file:///cache/ep1.mp4")
-                        && !MpvPlayer.shouldDisableMpvStreamCache("https://cdn.example/ep1.mp4"),
-                "Bug1: local cached media detection disables MPV network stream cache");
+                        && MpvPlayer.shouldDisableMpvCachePause("file:///cache/ep1.mp4")
+                        && !MpvPlayer.shouldDisableMpvCachePause("https://cdn.example/ep1.mp4")
+                        && MpvPlayer.resolveLocalDemuxerBufferBytes(true) == 16 * 1024 * 1024
+                        && MpvPlayer.resolveLocalDemuxerBufferBytes(false) == 8 * 1024 * 1024,
+                "Bug1: local cached media keeps bounded async demuxer cache with cache-pause=no");
         check(
-                "fflags=+genpts+igndts+discardcorrupt"
+                "/storage/emulated/0/Movies/逐玉 第01集+特典.hls/master.m3u8"
+                                .equals(
+                                        MpvPlayer.resolveMpvLoadTarget(
+                                                "file:///storage/emulated/0/Movies/%E9%80%90%E7%8E%89%20%E7%AC%AC01%E9%9B%86+%E7%89%B9%E5%85%B8.hls/master.m3u8"))
+                        && "https://cdn.example/video%201.m3u8"
+                                .equals(
+                                        MpvPlayer.resolveMpvLoadTarget(
+                                                "https://cdn.example/video%201.m3u8")),
+                "Bug1: file:// URIs with CJK/spaces/plus decode to raw local paths for FFmpeg HLS/file demuxers");
+        check(
+                "fflags=+genpts+discardcorrupt"
                         .equals(
                                 MpvPlayer.resolveLavfDemuxerOptions(
                                         "file:///storage/emulated/0/offline/ep1/index.m3u8")),
-                "Bug1: local cached HLS sets genpts+igndts+discardcorrupt");
+                "Bug1: local cached HLS sets genpts+discardcorrupt without B-frame-breaking +igndts");
         check(
-                "fflags=+genpts+igndts+discardcorrupt"
+                "fflags=+genpts+discardcorrupt"
                         .equals(MpvPlayer.resolveLavfDemuxerOptions("/cache/offline/ep1.ts")),
-                "Bug1: local cached MPEG-TS sets genpts+igndts+discardcorrupt");
+                "Bug1: local cached MPEG-TS sets genpts+discardcorrupt without +igndts");
         check(
                 "skip_estimate_duration_from_pts=1"
                                 .equals(
@@ -277,10 +307,16 @@ public final class MobileBugfixWave2Checks {
         check(
                 mpvSrc.contains("MPVLib.setOptionString(\"framedrop\", \"vo\")")
                         && mpvSrc.contains("selectInitialVo(hdrToneMappingActive, anime4kActive")
+                        && mpvSrc.contains("selectInitialHwdecMode(")
+                        && mpvSrc.contains("rebindAttachedSurfaceVo(")
+                        && mpvSrc.contains("hasValidAttachedSurface()")
+                        && mpvSrc.contains("resolveMpvLoadTarget(mediaUri)")
+                        && !mpvSrc.contains("+igndts")
+                        && !mpvSrc.contains("largeViewportChange")
                         && mpvSrc.contains("MPVLib.observeProperty(\"estimated-vf-fps\"")
                         && mpvSrc.contains("MPVLib.observeProperty(\"vo-delayed-frame-count\"")
                         && mpvSrc.contains("MPV_VIDEO_FREEZE_DETECTED"),
-                "Bug1: MpvPlayer source wires framedrop, selectInitialVo, and freeze watchdog");
+                "Bug1: MpvPlayer wires framedrop, zero-copy SDR hwdec, decoded load target, safe EGL rebind, and freeze watchdog");
     }
 
     private static void checkBug2HomeFlicker(File srcRoot) throws Exception {
@@ -663,5 +699,120 @@ public final class MobileBugfixWave2Checks {
         check(
                 MobileLargeScreenPolicy.searchColumns(328 - 84 - 4, 1f) == 2,
                 "Bug5: 360dp phone with 84dp sidebar still renders 2 poster columns cleanly");
+    }
+
+    private static void checkBug6AutoScrollCatalogPagination(File srcRoot) throws Exception {
+        // 1. Cms.listing parses explicit pagecount, total/limit fallback, XML recordcount/pagesize, and omitted pagecount
+        Cms.Listing explicitJson =
+                Cms.listing("{\"page\":1,\"pagecount\":5,\"list\":[{\"vod_id\":\"1\",\"vod_name\":\"片1\"}]}");
+        Cms.Listing derivedJson =
+                Cms.listing("{\"page\":1,\"total\":95,\"limit\":20,\"list\":[{\"vod_id\":\"2\",\"vod_name\":\"片2\"}]}");
+        Cms.Listing omittedJson =
+                Cms.listing("{\"page\":1,\"list\":[{\"vod_id\":\"3\",\"vod_name\":\"片3\"}]}");
+        Cms.Listing derivedXml =
+                Cms.listing(
+                        "<?xml version=\"1.0\"?><rss><list page=\"1\" recordcount=\"45\" pagesize=\"20\">"
+                                + "<video><id>x1</id><name>片X</name></video></list></rss>");
+        check(
+                explicitJson.pageCount == 5
+                        && explicitJson.hasExplicitPageCount
+                        && derivedJson.pageCount == 5
+                        && derivedJson.hasExplicitPageCount
+                        && omittedJson.pageCount == 1
+                        && !omittedJson.hasExplicitPageCount
+                        && derivedXml.pageCount == 3
+                        && derivedXml.hasExplicitPageCount,
+                "Bug6: Cms.listing parses explicit pagecount, derives pages from total/limit & XML recordcount/pagesize, and flags omitted pagecount");
+
+        // 2. resolveHomeListingWithOrigin remembers first-category fallback ID for seamless page 2+ on 推荐
+        SourceEngine fallbackEng =
+                new SourceEngine() {
+                    @Override
+                    public String home() {
+                        return "{\"class\":[{\"type_id\":\"cat_movie\",\"type_name\":\"电影\"}]}";
+                    }
+
+                    @Override
+                    public String category(String categoryId, int page) {
+                        return "{\"page\":"
+                                + page
+                                + ",\"pagecount\":12,\"list\":[{\"vod_id\":\"m1\",\"vod_name\":\"示例电影\",\"vod_pic\":\"https://img.example/1.jpg\"}]}";
+                    }
+
+                    @Override
+                    public String detail(String videoId) {
+                        return "{\"list\":[]}";
+                    }
+
+                    @Override
+                    public String search(String keyword, int page) {
+                        return "{\"list\":[]}";
+                    }
+
+                    @Override
+                    public boolean requiresExternalRuntime() {
+                        return false;
+                    }
+                };
+        String fbHomeRaw = fallbackEng.home();
+        MobileHomePage.ResolvedHomeListing resolved =
+                MobileHomePage.resolveHomeListingWithOrigin(
+                        fallbackEng, fbHomeRaw, Cms.categories(fbHomeRaw));
+        check(
+                resolved.fromFirstCategoryFallback
+                        && "cat_movie".equals(resolved.effectiveCategoryId)
+                        && resolved.listing.pageCount == 12
+                        && resolved.listing.videos.size() == 1,
+                "Bug6: resolveHomeListingWithOrigin captures first-category fallback ID for infinite pagination on 推荐");
+
+        // 3. Auto-pagination decision gate & bottom scroll proximity
+        check(
+                MobileHomePage.canAutoLoadNextPage(false, true, false, false, false, 1, 5, true, false, 20)
+                        && !MobileHomePage.canAutoLoadNextPage(false, true, false, false, false, 5, 5, true, false, 20)
+                        && MobileHomePage.canAutoLoadNextPage(false, true, false, false, false, 1, 1, false, true, 12)
+                        && !MobileHomePage.canAutoLoadNextPage(false, true, false, false, false, 1, 1, false, false, 12)
+                        && !MobileHomePage.canAutoLoadNextPage(true, true, false, false, false, 1, 5, true, true, 20)
+                        && !MobileHomePage.canAutoLoadNextPage(false, true, true, false, false, 1, 5, true, true, 20)
+                        && !MobileHomePage.canAutoLoadNextPage(false, true, false, true, false, 1, 5, true, true, 20)
+                        && !MobileHomePage.canAutoLoadNextPage(false, true, false, false, true, 1, 5, true, true, 20),
+                "Bug6: canAutoLoadNextPage gates explicit pages, implicit spider probing, config sites, in-flight, exhausted, and failed states");
+
+        check(
+                !MobileHomePage.isNearScrollBottom(0, 800, 3000, 400)
+                        && MobileHomePage.isNearScrollBottom(1900, 800, 3000, 400)
+                        && MobileHomePage.isNearScrollBottom(0, 1400, 1100, 400)
+                        && !MobileHomePage.isNearScrollBottom(0, 0, 3000, 400),
+                "Bug6: isNearScrollBottom triggers near bottom and fills short viewports on tall tablets");
+
+        // 4. Cross-page deduplication stops looping spiders immediately
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        Cms.Video v1 = new Cms.Video();
+        v1.id = "v1";
+        v1.title = "片一";
+        Cms.Video v2 = new Cms.Video();
+        v2.id = "v2";
+        v2.title = "片二";
+        Cms.Video v1Dup = new Cms.Video();
+        v1Dup.id = "v1";
+        v1Dup.title = "片一";
+        List<Cms.Video> page1Fresh =
+                MobileHomePage.filterUnseenVideos(java.util.Arrays.asList(v1, v2), seen);
+        List<Cms.Video> page2Repeat =
+                MobileHomePage.filterUnseenVideos(java.util.Arrays.asList(v1Dup, v2), seen);
+        check(
+                page1Fresh.size() == 2 && page2Repeat.isEmpty(),
+                "Bug6: filterUnseenVideos deduplicates cross-page repeats so looping sources stop paginating");
+
+        // 5. Static wiring: no manual Load More buttons in MobileHomePage or PersonalNetdiskBrowser
+        String homeSrc = readUtf8(new File(srcRoot, "MobileHomePage.java"));
+        String netdiskSrc = readUtf8(new File(srcRoot, "PersonalNetdiskBrowser.java"));
+        check(
+                !homeSrc.contains("\"加载更多影片\"")
+                        && !homeSrc.contains("\"加载更多 (\"")
+                        && homeSrc.contains("maybeAutoLoadNextPageRef[0].run()")
+                        && homeSrc.contains("\"grid-row-spacer\"")
+                        && !netdiskSrc.contains("\"加载下一页（当前第 \"")
+                        && netdiskSrc.contains("MobileHomePage.isNearScrollBottom("),
+                "Bug6 wiring: MobileHomePage & PersonalNetdiskBrowser auto-paginate on downward scroll without manual load-more buttons and preserve flush multi-column rows");
     }
 }

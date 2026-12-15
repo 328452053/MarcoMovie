@@ -66,6 +66,9 @@ final class HomeScreen {
         final int pages;
         String filterSchema = "{}";
         boolean recommendationsPending;
+        String pagingCategoryId = "";
+        boolean fromFirstCategoryFallback;
+        boolean hasExplicitPageCount;
 
         Snapshot(List<Cms.Video> videos, List<Cms.Category> categories, String skip, int pages) {
             this.videos = videos;

@@ -870,11 +870,80 @@ public final class MobilePostureLayoutChecks {
                 "FoldableTabletopController fixes WindowExtensions v2 reflection and hinge sensor double-registration");
     }
 
+    private static void test4_FoldableAndTabletRefinements() {
+        float d = 3.0f;
+        InsetsPx stdBars = new InsetsPx(dp(28, d), dp(36, d), 0, dp(24, d));
+
+        // 1. Wide foldable (阔折叠 e.g. 16:10 440x707dp portrait)
+        WindowSnapshot wideFold =
+                snapDp(440, 707, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false);
+        MobilePostureLayout.AdaptiveShellSpec wideFoldShell =
+                MobilePostureLayout.computeAdaptiveShell(wideFold);
+        check(
+                wideFoldShell.posture == Posture.WIDE_COVER_SINGLE
+                        && wideFoldShell.horizontalPaddingDp == 18
+                        && MobileHomePage.resolvePosterColumns(440f, true, 0) == 5
+                        && MobileHomePage.resolvePosterColumns(440f, true, 1) == 4
+                        && MobileHomePage.resolvePosterColumns(440f, true, 2) == 3
+                        && MobileLargeScreenPolicy.curatedWallColumns(440f) == 4
+                        && MobileLargeScreenPolicy.detailEpisodeColumns(440f, false, false) == 4
+                        && !MobileBottomSheet.shouldUseCenteredSheetCard(
+                                dp(440, d), dp(707, d), d),
+                "Wide foldable (440x707dp) scales poster walls, episode cols, and curated padding");
+
+        // 2. Book-style big foldable unfolded (大折叠 e.g. 741x832dp)
+        WindowSnapshot bigFold =
+                snapDp(741, 832, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false);
+        MobilePostureLayout.AdaptiveShellSpec bigFoldShell =
+                MobilePostureLayout.computeAdaptiveShell(bigFold);
+        check(
+                bigFoldShell.posture == Posture.NEAR_SQUARE_INNER
+                        && bigFoldShell.settingsColumns == 2
+                        && bigFoldShell.contentMaxWidthDp == 880
+                        && MobileLargeScreenPolicy.splitDetailContent(700f, 1f)
+                        && MobileLargeScreenPolicy.curatedWallColumns(741f) == 5
+                        && MobileBottomSheet.shouldUseCenteredSheetCard(
+                                dp(741, d), dp(832, d), d)
+                        && MobilePostureLayout.deviceFormFactorLabel(
+                                        Posture.NEAR_SQUARE_INNER, 741f, 832f)
+                                .contains("大折叠"),
+                "Big foldable inner screen (741x832dp) enables 2-col settings, 5-col curated wall, centered sheets");
+
+        // 3. Android Tablet Portrait (800x1280dp) & Landscape (1280x800dp / 3:2 1280x853dp)
+        WindowSnapshot tabPort =
+                snapDp(800, 1280, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false);
+        MobilePostureLayout.AdaptiveShellSpec tabPortShell =
+                MobilePostureLayout.computeAdaptiveShell(tabPort);
+        WindowSnapshot tabLand =
+                snapDp(1280, 800, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false);
+        MobilePostureLayout.AdaptiveShellSpec tabLandShell =
+                MobilePostureLayout.computeAdaptiveShell(tabLand);
+        check(
+                tabPortShell.posture == Posture.TABLET_PORTRAIT
+                        && tabPortShell.settingsColumns == 2
+                        && tabPortShell.historyColumnsForMode(1) == 5
+                        && MobileBottomSheet.shouldUseCenteredSheetCard(
+                                dp(800, d), dp(1280, d), d)
+                        && tabLandShell.posture == Posture.TABLET_LANDSCAPE
+                        && tabLandShell.settingsColumns == 2
+                        && tabLandShell.contentMaxWidthDp == 1160
+                        && MobileLargeScreenPolicy.curatedWallColumns(1280f) >= 6
+                        && MobileLargeScreenPolicy.detailEpisodeColumns(760f, false, false) >= 5
+                        && MobileLargeScreenPolicy.detailEpisodeColumns(760f, true, false) == 1
+                        && MobileLargeScreenPolicy.detailEpisodeColumns(760f, false, true) == 2
+                        && MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(1180f)
+                                > MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(741f)
+                        && MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(741f)
+                                > MobileLargeScreenPolicy.curatedWidescreenCardWidthDp(390f),
+                "Tablet portrait & landscape scale history grids, curated cards, episode columns, and centered sheets");
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = args.length > 0 ? Paths.get(args[0]) : Paths.get(".").toAbsolutePath();
         test1_TargetViewportMatrix();
         test2_CapacityDegradationAndSafeArea();
         test3_CoordinateTranslationAndTrackerHelpers(root);
+        test4_FoldableAndTabletRefinements();
         System.out.println("OK " + passed + " mobile posture layout checks passed.");
     }
 }

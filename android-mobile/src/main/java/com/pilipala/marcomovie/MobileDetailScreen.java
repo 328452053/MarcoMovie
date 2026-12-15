@@ -447,6 +447,7 @@ final class MobileDetailScreen {
         int currentLayoutKind = -1;
         int lastTitleMaxWidthPx = 0;
         int lastHeroStageWidthPx = 0;
+        int lastHeroStageHeightPx = 0;
         int lastHeroCopyBaseLeftPad = 0;
         int lastHeroCopyBaseRightPad = 0;
         boolean lastHeroCentered = true;
@@ -877,6 +878,7 @@ final class MobileDetailScreen {
 
                     a.scroll = secondaryScrollView;
                     lastHeroStageWidthPx = leftW;
+                    lastHeroStageHeightPx = playingInline ? inlineLeftH : leftMediaH;
                     lastHeroCopyBaseLeftPad = leftPadL;
                     lastHeroCopyBaseRightPad = leftPadR;
                     lastHeroCentered = false;
@@ -1000,6 +1002,7 @@ final class MobileDetailScreen {
                     a.scroll = secondaryScrollView;
 
                     lastHeroStageWidthPx = spec.windowWidthPx;
+                    lastHeroStageHeightPx = topH;
                     lastHeroCopyBaseLeftPad = botPadL;
                     lastHeroCopyBaseRightPad = botPadR;
                     lastHeroCentered = spec.detailHeroTitleCentered;
@@ -1028,7 +1031,13 @@ final class MobileDetailScreen {
                     outerStack.addView(stageFrame, new LinearLayout.LayoutParams(-1, 0, 1f));
                     root.addView(outerStack, new FrameLayout.LayoutParams(-1, -1));
 
-                    // Backdrop Layer
+                    // Backdrop Layer: on wide tablets, MobileImmersiveBackdropView inside
+                    // heroStage owns the full sharp hero backdrop; keep PortraitBackdropView
+                    // GONE (still attached for return-transition tag lookup) so its 84x126
+                    // box-blurred layer never peeks behind or wastes GPU work.
+                    stageFrame.setBackgroundColor(p.bgCanvas);
+                    portraitBackdrop.setVisibility(
+                            wideTablet && immersiveBackdrop != null ? View.GONE : View.VISIBLE);
                     stageFrame.addView(portraitBackdrop, new FrameLayout.LayoutParams(-1, -1));
                     if (immersiveBackdrop != null) {
                         int initDisp =
@@ -1212,6 +1221,7 @@ final class MobileDetailScreen {
                     stageFrame.addView(topNavRow, topNavLp);
 
                     lastHeroStageWidthPx = spec.windowWidthPx;
+                    lastHeroStageHeightPx = heroH;
                     lastHeroCopyBaseLeftPad = padL;
                     lastHeroCopyBaseRightPad = padR;
                     lastHeroCentered = centered;
@@ -3373,11 +3383,6 @@ final class MobileDetailScreen {
                         }
                     }
                     if (immersiveBackdrop != null) {
-                        final boolean preferLand =
-                                curSpec != null && curSpec.detailHeroPreferLandscapeArt;
-                        final long artGen = immersiveBackdrop.nextBindGeneration();
-                        artworkBinding.begin(artGen, preferLand);
-                        final boolean isFixture = isQaFixture;
                         int slotW =
                                 h != null && h.lastHeroStageWidthPx > 0
                                         ? h.lastHeroStageWidthPx
@@ -3385,13 +3390,27 @@ final class MobileDetailScreen {
                                                 ? curSpec.windowWidthPx
                                                 : a.windowWidth());
                         int slotH =
-                                curSpec != null && curSpec.detailHeroHeightPx > 0
-                                        ? curSpec.detailHeroHeightPx
-                                        : foregroundHeroH;
+                                h != null && h.lastHeroStageHeightPx > 0
+                                        ? h.lastHeroStageHeightPx
+                                        : (curSpec != null && curSpec.detailHeroHeightPx > 0
+                                                ? curSpec.detailHeroHeightPx
+                                                : foregroundHeroH);
+                        final boolean preferLand =
+                                MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(
+                                        curSpec != null && curSpec.detailHeroPreferLandscapeArt,
+                                        slotW,
+                                        slotH);
+                        final long artGen = immersiveBackdrop.nextBindGeneration();
+                        artworkBinding.begin(artGen, preferLand);
+                        final boolean isFixture = isQaFixture;
+                        if (!preferLand && !isFixture && feedPortraitToImmersive[0] != null) {
+                            feedPortraitToImmersive[0].run();
+                        }
                         if (isFixture
                                 || preferLand
                                 || !activeTmdbBackdropUrl.isEmpty()
-                                || !isHttpUrl(displayPoster)) {
+                                || isHttpUrl(displayPoster)
+                                || !displayWork.isEmpty()) {
                             MobileHeroArtworkResolver.HeroArtRequest artReq =
                                     new MobileHeroArtworkResolver.HeroArtRequest(
                                             activeTmdbId,
@@ -3415,6 +3434,12 @@ final class MobileDetailScreen {
                                         }
                                         if (art == null
                                                 || !art.isValid()
+                                                || !immersiveBackdrop.canAcceptArtwork(
+                                                        artGen,
+                                                        art.bitmap,
+                                                        art.isLandscape,
+                                                        preferLand,
+                                                        slotW)
                                                 || !artworkBinding.accept(artGen, art.isLandscape))
                                             return;
                                         DetailPostureHost liveH = hostRef[0];
@@ -3509,10 +3534,27 @@ final class MobileDetailScreen {
                     DetailPostureHost liveH = hostRef[0];
                     MobilePostureLayout.Spec liveS =
                             liveH != null && liveH.activeSpec != null ? liveH.activeSpec : initSpec;
-                    boolean preferLand = liveS != null && liveS.detailHeroPreferLandscapeArt;
+                    int slotW =
+                            liveH != null && liveH.lastHeroStageWidthPx > 0
+                                    ? liveH.lastHeroStageWidthPx
+                                    : (liveS != null ? liveS.windowWidthPx : a.windowWidth());
+                    int slotH =
+                            liveH != null && liveH.lastHeroStageHeightPx > 0
+                                    ? liveH.lastHeroStageHeightPx
+                                    : (liveS != null && liveS.detailHeroHeightPx > 0
+                                            ? liveS.detailHeroHeightPx
+                                            : foregroundHeroH);
+                    boolean preferLand =
+                            MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(
+                                    liveS != null && liveS.detailHeroPreferLandscapeArt,
+                                    slotW,
+                                    slotH);
                     long artGen = artworkBinding.previewGeneration();
                     if (preferLand && artGen < 0) return;
                     boolean isLand = bmp.getWidth() > bmp.getHeight() * 1.15f;
+                    if (!immersiveBackdrop.canAcceptArtwork(artGen, bmp, isLand, preferLand, slotW)) {
+                        return;
+                    }
                     int amb = backdropView.getAmbientColor();
                     boolean reduced =
                             MobileMotion.isReduced(a)
@@ -5949,6 +5991,32 @@ final class MobileDetailScreen {
                     discoveredLabels);
         }
 
+        // 1c. Media Specification Badges Strip (honors MEDIA_BADGE_ENABLED & MEDIA_BADGE_SHOW_IN_CARDS)
+        if (MobileMediaBadgePacks.showInCards(a)) {
+            Cms.Episode sampleEp =
+                    (activeEpIdx >= 0 && activeEpIdx < total)
+                            ? line.episodes.get(activeEpIdx)
+                            : (total > 0 ? line.episodes.get(0) : null);
+            List<MediaBadges.Badge> lineSpecBadges =
+                    MobileMediaBadgePacks.extractRichBadges(
+                            line.name,
+                            sampleEp != null ? sampleEp.name : "",
+                            sampleEp != null ? sampleEp.url : "",
+                            video.remarks);
+            LinearLayout specStrip =
+                    MobileMediaBadgePacks.createBadgeStrip(
+                            a, lineSpecBadges, null, 22, 6, p.isDark);
+            if (specStrip.getChildCount() > 0) {
+                HorizontalScrollView specScroll = new HorizontalScrollView(a);
+                specScroll.setTag("detail-media-badges");
+                specScroll.setHorizontalScrollBarEnabled(false);
+                specScroll.addView(specStrip);
+                LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(-1, -2);
+                sLp.topMargin = a.dp(8);
+                bodyHost.addView(specScroll, sLp);
+            }
+        }
+
         int start = safePage * 50;
         int end = Math.min(start + 50, total);
         final EpisodeSelectionState selectionState = new EpisodeSelectionState(line.name);
@@ -6065,6 +6133,14 @@ final class MobileDetailScreen {
         cardScroll.addView(cardRow);
         bodyHost.addView(cardScroll, new LinearLayout.LayoutParams(-1, -2));
 
+        float detailScreenDp =
+                a.windowWidth()
+                        / Math.max(1f, a.getResources().getDisplayMetrics().density);
+        int epCardWidthDp =
+                detailScreenDp >= 720f ? 268 : (detailScreenDp >= 430f ? 248 : 232);
+        int epCardWidthPx = a.dp(epCardWidthDp);
+        int epCardHeightPx = Math.round(epCardWidthPx * 9f / 16f);
+
         final org.json.JSONObject boundWork = MobileSeriesScrape.load(a, site, video);
         for (int i = start; i < end; i++) {
             final int posIdx = descending ? (total - 1 - i) : i;
@@ -6150,7 +6226,22 @@ final class MobileDetailScreen {
             cardScrim.setBackground(scrimGd);
             frame.addView(cardScrim, new FrameLayout.LayoutParams(-1, -1));
 
-            if (disp.specBadge != null && !disp.specBadge.isEmpty()) {
+            boolean renderedPlaque = false;
+            if (MobileMediaBadgePacks.showInCards(a)) {
+                List<MediaBadges.Badge> cardBadges =
+                        MobileMediaBadgePacks.extractRichBadges(line.name, ep.name, ep.url);
+                LinearLayout cardBadgeStrip =
+                        MobileMediaBadgePacks.createBadgeStrip(
+                                a, cardBadges, null, 18, 2, true);
+                if (cardBadgeStrip.getChildCount() > 0) {
+                    FrameLayout.LayoutParams specLp =
+                            new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
+                    specLp.setMargins(a.dp(8), a.dp(8), a.dp(8), a.dp(8));
+                    frame.addView(cardBadgeStrip, specLp);
+                    renderedPlaque = true;
+                }
+            }
+            if (!renderedPlaque && disp.specBadge != null && !disp.specBadge.isEmpty()) {
                 TextView specTv = a.text(disp.specBadge, 10, Color.WHITE);
                 specTv.setTypeface(null, Typeface.BOLD);
                 specTv.setPadding(a.dp(7), a.dp(2), a.dp(7), a.dp(2));
@@ -6199,7 +6290,7 @@ final class MobileDetailScreen {
             activeRing.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
             frame.addView(activeRing, new FrameLayout.LayoutParams(-1, -1));
 
-            cardWrap.addView(frame, new LinearLayout.LayoutParams(a.dp(232), a.dp(130)));
+            cardWrap.addView(frame, new LinearLayout.LayoutParams(epCardWidthPx, epCardHeightPx));
 
             String yearPrefix =
                     (video.year != null && !video.year.trim().isEmpty())
@@ -6257,7 +6348,7 @@ final class MobileDetailScreen {
             holder.bindMetadata(a, video.title, activeTmdbEpisodes, boundWork);
             selectionState.cards.put(posIdx, holder);
 
-            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(a.dp(232), -2);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(epCardWidthPx, -2);
             cardLp.rightMargin = a.dp(12);
             cardRow.addView(cardWrap, cardLp);
         }
@@ -6508,6 +6599,14 @@ final class MobileDetailScreen {
         final boolean gridAiUnlocked = !a.isTvDevice() && AiBetaGate.isUnlocked(a);
         final int gridStoredCleanMode =
                 !a.isTvDevice() ? a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0) : 0;
+        float detailScreenDp =
+                a.windowWidth()
+                        / Math.max(1f, a.getResources().getDisplayMetrics().density);
+        int epCardWidthDp =
+                detailScreenDp >= 720f ? 268 : (detailScreenDp >= 430f ? 248 : 232);
+        int epCardWidthPx = a.dp(epCardWidthDp);
+        int epCardHeightPx = Math.round(epCardWidthPx * 9f / 16f);
+
         final org.json.JSONObject boundWork = MobileSeriesScrape.load(a, site, video);
         final int epOffset = boundWork == null ? 0 : boundWork.optInt("offset", 0);
         boolean hasRichEpisodeMeta = false;
@@ -6552,7 +6651,12 @@ final class MobileDetailScreen {
                 }
             }
         }
-        int cols = (hasRichEpisodeMeta || hasLongTitles) ? 1 : 3;
+        float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+        float sheetAvailDp =
+                Math.min(520f, Math.max(280f, a.windowWidth() / density - 36f));
+        int cols =
+                MobileLargeScreenPolicy.detailEpisodeColumns(
+                        sheetAvailDp, hasRichEpisodeMeta, hasLongTitles);
         final int precomputedGridMatchedIdx;
         if (selectedEpisodeIndex >= 0 && matchesSelectedEpisodeLine(lineIndex, line)) {
             precomputedGridMatchedIdx = selectedEpisodeIndex;

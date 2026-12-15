@@ -124,11 +124,13 @@ final class MobileLibraryPage {
         final MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
         if (selectedWeekday <= 0) selectedWeekday = TrackingRatingService.todayWeekday();
 
+        int stageW = shell.getContentStageWidthPx();
         int padH = a.dp(adaptive.horizontalPaddingDp);
         if (adaptive.contentMaxWidthDp > 0) {
-            int extraSide = Math.max(0, (a.windowWidth() - a.dp(adaptive.contentMaxWidthDp)) / 2);
+            int extraSide = Math.max(0, (stageW - a.dp(adaptive.contentMaxWidthDp)) / 2);
             padH = Math.max(padH, extraSide);
         }
+        final int effectiveContentW = Math.max(a.dp(240), stageW - padH * 2);
 
         LinearLayout page = a.vertical();
         page.setPadding(padH, shell.getPersistentTopBarHeightPx() + a.dp(8), padH, 0);
@@ -153,7 +155,7 @@ final class MobileLibraryPage {
                         lastRenderedSub[0] = cur;
                         listBody.removeAllViews();
                         if (cur == 0) {
-                            renderHistoryList(a, adaptive, listBody, this);
+                            renderHistoryList(a, adaptive, effectiveContentW, listBody, this);
                         } else if (cur == 1) {
                             renderFavoritesList(a, listBody, this);
                         } else if (cur == 2) {
@@ -325,6 +327,7 @@ final class MobileLibraryPage {
     private static void renderHistoryList(
             final MainActivity a,
             final MobilePostureLayout.AdaptiveShellSpec adaptive,
+            final int effectiveContentW,
             final LinearLayout parent,
             final Runnable reload) {
         final MobileTheme.Palette p = MobileTheme.of(a);
@@ -430,6 +433,7 @@ final class MobileLibraryPage {
                         rawItems,
                         availableSites,
                         adaptive.historyColumnsForMode(HISTORY_LAYOUT_GRID),
+                        effectiveContentW,
                         parent,
                         reload);
                 break;
@@ -614,11 +618,15 @@ final class MobileLibraryPage {
             List<WatchHistory.Entry> rawItems,
             List<Cms.Site> availableSites,
             int cols,
+            int effectiveContentW,
             LinearLayout parent,
             Runnable reload) {
         int safeCols = Math.max(2, cols);
         int gapPx = a.dp(10);
-        int availW = Math.max(a.dp(240), a.windowWidth() - a.dp(36));
+        int availW =
+                effectiveContentW > 0
+                        ? Math.max(a.dp(240), effectiveContentW)
+                        : Math.max(a.dp(240), a.windowWidth() - a.dp(36));
         int cellW = Math.max(a.dp(82), (availW - gapPx * (safeCols - 1)) / safeCols);
         int posterH = Math.round(cellW * 1.46f);
 

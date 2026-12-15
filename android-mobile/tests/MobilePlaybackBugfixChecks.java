@@ -1561,10 +1561,13 @@ public final class MobilePlaybackBugfixChecks {
                         && ghDl[1].startsWith(UpdatePolicy.MIRROR),
                 "Bug8 (#214): UpdatePolicy honors GitHub-first vs Mirror-first feed & download ordering");
 
-        // 8. UI & Wiring checks for iOS capsule switches, battery toggle in More menu,
-        // #246/#224/#214
+        // 8. UI & Wiring checks for iOS capsule switches, battery/progress/auto-PiP toggles,
+        // PiP adaptive scaling, softened fullscreen clock, #246/#224/#214
         String controlsSrc = readUtf8(new File(srcRoot, "PlaybackControls.java"));
         String settingsSrc = readUtf8(new File(srcRoot, "MobileSettingsScreen.java"));
+        String overlaySrc = readUtf8(new File(srcRoot, "MobilePlayerOverlay.java"));
+        String chromeSrc = readUtf8(new File(srcRoot, "PlayerChrome.java"));
+        String mainSrc = readUtf8(new File(srcRoot, "MainActivity.java"));
         String danmuSrc = readUtf8(new File(srcRoot, "DanmuSettingsPanel.java"));
         String stylerSrc = readUtf8(new File(srcRoot, "PluginDialogStyler.java"));
         String updateScreenSrc = readUtf8(new File(srcRoot, "UpdateScreen.java"));
@@ -1574,7 +1577,12 @@ public final class MobilePlaybackBugfixChecks {
                         && !controlsSrc.contains("stateBadge.setText(on ? \"显示\" : \"隐藏\")")
                         && controlsSrc.contains("\"显示电池电量\"")
                         && controlsSrc.contains("Prefs.HUD_BATTERY")
-                        && controlsSrc.contains("Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS")
+                        && controlsSrc.contains("\"显示播放时间进度\"")
+                        && controlsSrc.contains("Prefs.HUD_PROGRESS")
+                        && !controlsSrc.contains("\"随播放栏同步隐藏\"")
+                        && controlsSrc.contains("\"返回桌面自动画中画\"")
+                        && controlsSrc.contains("Prefs.AUTO_PIP")
+                        && controlsSrc.contains("danmaku.setPipMode(")
                         && controlsSrc.contains("\"透明艺术字\"")
                         && controlsSrc.contains("showMobileHudDisplaySubSheet")
                         && controlsSrc.contains("showMobileAvDisplaySubSheet")
@@ -1582,10 +1590,51 @@ public final class MobilePlaybackBugfixChecks {
                         && controlsSrc.contains("showMobileCastAndModeSubSheet")
                         && settingsSrc.contains("showArtisticWatermarkConfigSheet")
                         && settingsSrc.contains("toggleCornerHudMasterMask")
+                        && settingsSrc.contains("\"播放时间进度 (00:00 / 00:00)\"")
+                        && !settingsSrc.contains("\"隐藏播放栏时同步隐藏状态栏\"")
+                        && settingsSrc.contains("() -> a.syncAutoPip()")
                         && danmuSrc.contains("new UiWidgets.IosSwitchView")
                         && stylerSrc.contains("ensureMobileDialogScrollable")
                         && stylerSrc.contains("safeTextTop")
                         && updateScreenSrc.contains("pickDownloadSourcePriority"),
-                "Bug8 wiring: multi-level More menu, iOS capsule switches, battery/master/watermark toggles, #246 scrollable plugin dialog, #224 QR separation, and #214 interactive update priority wired");
+                "Bug8 wiring: multi-level More menu, iOS capsule switches, battery/progress/master/watermark/auto-PiP toggles, follow-controls switch removed, #246/#224/#214 wired");
+
+        // 9. PiP adaptive scaling (Danmaku + Watermark + Corner HUD) & softened fullscreen clock
+        int clockAlpha = (MobilePlayerOverlay.HUD_CLOCK_COLOR_IDLE >>> 24) & 0xFF;
+        float phonePipHudScale = MobilePlayerOverlay.computePipAdaptiveScale(true, 660, 372, 3f);
+        float tabletPipHudScale = MobilePlayerOverlay.computePipAdaptiveScale(true, 840, 480, 2f);
+        int[] wmFull = MobilePlayerOverlay.computeWatermarkBoxPx(100, 3f);
+        int[] wmPip = MobilePlayerOverlay.computeWatermarkBoxPx(100, 3f, 0.50f);
+        float phonePipDmScale = DanmakuView.computePipFontScale(true, 660, 372, 3f);
+        float tabletPipDmScale = DanmakuView.computePipFontScale(true, 840, 480, 2f);
+        check(
+                Prefs.HUD_PROGRESS == 32
+                        && (MobilePlayerOverlay.REAL_CORNER_HUD_MASK & Prefs.HUD_PROGRESS) != 0
+                        && clockAlpha > 0x90
+                        && clockAlpha <= 0xC4
+                        && !overlaySrc.contains("0xFAFFFFFF")
+                        && !chromeSrc.contains("0xFAFFFFFF")
+                        && chromeSrc.contains("formatMobileHudProgress")
+                        && MobilePlayerOverlay.computePipAdaptiveScale(false, 1920, 1080, 3f)
+                                == 1.0f
+                        && MobilePlayerOverlay.computePipAdaptiveScale(true, 0, 0, 3f) == 0.52f
+                        && phonePipHudScale >= 0.44f
+                        && phonePipHudScale <= 0.68f
+                        && tabletPipHudScale >= 0.44f
+                        && tabletPipHudScale <= 0.68f
+                        && wmPip[0] < wmFull[0]
+                        && wmPip[1] < wmFull[1]
+                        && wmPip[0] >= 32
+                        && wmPip[1] >= 14
+                        && DanmakuView.computePipFontScale(false, 1920, 1080, 3f) == 1.0f
+                        && DanmakuView.computePipFontScale(true, 0, 0, 3f) == 0.52f
+                        && phonePipDmScale >= 0.44f
+                        && phonePipDmScale <= 0.68f
+                        && tabletPipDmScale >= 0.44f
+                        && tabletPipDmScale <= 0.68f
+                        && mainSrc.contains("playbackControls.danmaku.setPipMode(inPip)")
+                        && mainSrc.contains("mobilePlayerOverlay.setPipMode(inPip)")
+                        && mainSrc.contains("resolvePipAspectRatio()"),
+                "Bug9: PiP adaptive scaling for Danmaku/Watermark/HUD, TV-style HUD_PROGRESS bit, and softened fullscreen clock brightness verified");
     }
 }

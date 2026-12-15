@@ -212,12 +212,12 @@ final class MobileArtisticTitleView extends FrameLayout {
             boolean alignTop,
             float scaleRatio,
             boolean reducedMotion) {
-        int nextW = Math.max(48, maxWidthPx);
-        int nextH = Math.max(18, maxHeightPx);
+        int nextW = Math.max(24, maxWidthPx);
+        int nextH = Math.max(12, maxHeightPx);
         float nextRatio =
                 (Float.isNaN(scaleRatio) || scaleRatio <= 0f)
                         ? 1.0f
-                        : Math.max(0.5f, Math.min(1.8f, scaleRatio));
+                        : Math.max(0.22f, Math.min(1.8f, scaleRatio));
 
         boolean changed =
                 this.maxWidthPx != nextW

@@ -763,6 +763,37 @@ final class PlaybackController {
                                                 clearPlaybackLoading(a);
                                                 if (url.isEmpty()) {
                                                     a.changingMiniEpisode = false;
+                                                    if (SourceController.isConfigOrNetdiskSite(s)) {
+                                                        String rawPlayJson =
+                                                                finalResult.toString();
+                                                        if (ConfigActionDialog.tryShowFromPayload(
+                                                                a, s, rawPlayJson, 0)) {
+                                                            return;
+                                                        }
+                                                        String cfgMsg =
+                                                                Cms.optSafeString(
+                                                                                finalResult,
+                                                                                "msg",
+                                                                                Cms.optSafeString(
+                                                                                        finalResult,
+                                                                                        "message",
+                                                                                        ""))
+                                                                        .trim();
+                                                        if (!cfgMsg.isEmpty()
+                                                                && !SourceController
+                                                                        .isInternalActionCode(
+                                                                                cfgMsg,
+                                                                                finalEp.url)) {
+                                                            a.notice(cfgMsg);
+                                                        }
+                                                        if (!a.privateMode) {
+                                                            NetdiskCookieSync.syncAllSourcesAsync(
+                                                                    a, false, null);
+                                                        }
+                                                        SourceController
+                                                                .refreshCurrentConfigCategory(a, s);
+                                                        return;
+                                                    }
                                                     if (finalResult.optBoolean(
                                                             "ucSharePlaceholder")) {
                                                         String message =

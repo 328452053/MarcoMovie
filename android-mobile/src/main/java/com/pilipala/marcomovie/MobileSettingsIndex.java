@@ -75,7 +75,13 @@ final class MobileSettingsIndex {
         // Cluster 2: 内容与观影 — 片源与直播 (subPage = 1)
         add(SUB_SOURCES, "ms-url-import", "片源与直播", "导入订阅或片源", "粘贴 剪贴板 多仓 zip 本地 文件 订阅源 导入 配置");
         add(SUB_SOURCES, "ms-switch-site", "片源与直播", "默认首页片源", "换源 站点 默认源 片源");
-        add(SUB_SOURCES, "ms-saved-configs", "片源与直播", "订阅源与多仓管理", "多仓 子仓 仓库 订阅 历史配置 合并");
+        add(
+                SUB_SOURCES,
+                "ms-manage-sources",
+                "片源与直播",
+                "片源与线路管理",
+                "片源管理 线路管理 删除线路 批量删除 恢复线路 分组 排序 编辑线路 站点");
+        add(SUB_SOURCES, "ms-saved-configs", "片源与直播", "订阅源与多仓管理", "多仓 子仓 删除子仓 恢复子仓 批量删除 仓库 订阅 历史配置 合并");
         add(SUB_SOURCES, "ms-sub-auto", "片源与直播", "每日自动更新订阅", "自动更新 刷新 订阅 静默");
         add(SUB_SOURCES, "ms-sub-refresh-now", "片源与直播", "立即刷新订阅源", "刷新 拉取 更新 订阅");
         add(SUB_SOURCES, "ms-live-import", "片源与直播", "电视直播源管理", "直播 频道 iptv m3u txt json");
@@ -127,7 +133,7 @@ final class MobileSettingsIndex {
                 "ms-corner-hud",
                 "播放与触控手势",
                 "播放状态与角落信息",
-                "网速 电量 时间 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭 同步隐藏");
+                "网速 电量 时间 播放进度 时间进度 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭");
         add(
                 SUB_PLAYBACK,
                 "ms-artistic-watermark",
@@ -144,7 +150,7 @@ final class MobileSettingsIndex {
                 "按钮 排序 工具栏 自定义 添减 添加 移除 隐藏 显示 hud");
         add(SUB_PLAYBACK, "ms-skip-intro", "播放与触控手势", "自动跳过剧集片头", "片头 theintrodb introdb 自动跳过");
         add(SUB_PLAYBACK, "ms-manual-skip", "播放与触控手势", "跳过片头 / 片尾秒数", "片头 片尾 秒数 跳过");
-        add(SUB_PLAYBACK, "ms-pip-bg", "播放与触控手势", "播放时返回桌面自动画中画", "悬浮小窗 画中画 pip home");
+        add(SUB_PLAYBACK, "ms-pip-bg", "播放与触控手势", "播放时返回桌面自动画中画", "悬浮小窗 画中画 pip home 自动 桌面");
         add(SUB_PLAYBACK, "ms-bg-audio", "播放与触控手势", "后台与锁屏继续听剧", "后台 锁屏 音频 听剧");
         add(SUB_PLAYBACK, "ms-tunneled", "播放与触控手势", "4K HDR 硬件直通", "隧道 4k hdr tunneled 直通 高级 调试");
         add(SUB_PLAYBACK, "ms-sw-audio", "播放与触控手势", "兼容音频软解码", "音频 软解 声音 无声 media3 高级 调试");
@@ -207,6 +213,12 @@ final class MobileSettingsIndex {
                 "网盘、追剧与 AI 助手",
                 "MDBList 评分 API",
                 "MDBList mdblist 烂番茄 rotten tomatoes imdb trakt 评分 密钥 API Key 免费");
+        add(
+                SUB_SERVICES,
+                "ms-media-badges",
+                "网盘、追剧与 AI 助手",
+                "媒体徽章",
+                "媒体徽章 徽章包 4k hdr dolby vision atmos hevc web-dl bluray 导入 样式 预览 播放器 资源卡片");
         add(SUB_SERVICES, "ms-alist", "网盘、追剧与 AI 助手", "AList 网盘挂载", "alist webdav 挂载 网盘");
         add(SUB_SERVICES, "ms-emby", "网盘、追剧与 AI 助手", "Emby 私有媒体库", "emby 媒体库 服务器 挂载");
         add(

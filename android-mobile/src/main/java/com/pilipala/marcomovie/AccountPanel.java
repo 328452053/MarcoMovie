@@ -1301,6 +1301,32 @@ final class AccountPanel {
                             });
                 });
         banner.addView(syncAllBtn, new LinearLayout.LayoutParams(-1, -2));
+        if (!a.hasFullStoragePermission()) {
+            LinearLayout permRow = a.row();
+            permRow.setTag("netdisk-external-storage-optin");
+            permRow.setGravity(Gravity.CENTER_VERTICAL);
+            permRow.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
+            permRow.setBackground(MobileTheme.subtleBg(a, 10));
+            TextView permTv =
+                    a.text(
+                            "部分第三方配置中心会读取 /sdcard/TV 或 DuoDuo 目录，点击授权可同步到外置目录",
+                            11f,
+                            p.textSecondary);
+            permTv.setLineSpacing(a.dp(2), 1f);
+            permRow.addView(permTv, new LinearLayout.LayoutParams(0, -2, 1f));
+            TextView permAct = a.text("去授权", 11.5f, p.accent);
+            permAct.setTypeface(null, Typeface.BOLD);
+            permAct.setPadding(a.dp(8), a.dp(3), a.dp(2), a.dp(3));
+            permRow.addView(permAct, new LinearLayout.LayoutParams(-2, -2));
+            MobileMotion.bindPress(permRow, 0.98f);
+            permRow.setOnClickListener(
+                    v -> {
+                        a.openTvStoragePermissionSettings();
+                    });
+            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(-1, -2);
+            plp.topMargin = a.dp(8);
+            banner.addView(permRow, plp);
+        }
         return banner;
     }
 

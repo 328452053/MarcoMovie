@@ -86,6 +86,11 @@ final class CatPawEngine implements SourceEngine {
         return result.toString();
     }
 
+    @Override
+    public boolean supportsCustomAction() {
+        return false;
+    }
+
     private Object resolveLocal(Object value) throws Exception {
         if (value instanceof String && ((String) value).startsWith("catpaw://"))
             return host.resolve((String) value);
