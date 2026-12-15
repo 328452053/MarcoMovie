@@ -3269,6 +3269,291 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
         return result
     }
 
+    // MARK: - MDBList Official Ratings API (Rotten Tomatoes Tomatometer & TMDB/IMDb Aggregation)
+
+    public struct MdblistRatingResult: Equatable, Hashable, Sendable {
+        public let rtScore: Int?
+        public let rtAudienceScore: Int?
+        public let tmdbScore: Double?
+        public let imdbScore: Double?
+        public let title: String
+
+        public init(
+            rtScore: Int? = nil,
+            rtAudienceScore: Int? = nil,
+            tmdbScore: Double? = nil,
+            imdbScore: Double? = nil,
+            title: String = ""
+        ) {
+            self.rtScore = rtScore
+            self.rtAudienceScore = rtAudienceScore
+            self.tmdbScore = tmdbScore
+            self.imdbScore = imdbScore
+            self.title = title
+        }
+    }
+
+    private static let mdblistLock = NSLock()
+    private static var mdblistCache: [String: (result: MdblistRatingResult?, storedAt: Date)] = [:]
+    private static let mdblistCacheTtlSeconds: TimeInterval = 3600
+
+    public func clearMdblistCache() {
+        Self.clearMdblistCache()
+    }
+
+    public static func clearMdblistCache() {
+        mdblistLock.lock()
+        mdblistCache.removeAll()
+        mdblistLock.unlock()
+    }
+
+    /// Parses an MDBList item JSON payload (`https://api.mdblist.com/?apikey=...&tm=...` or `&i=...`)
+    /// into structured Rotten Tomatoes Tomatometer / Audience / TMDB / IMDb scores.
+    public static func parseMdblistJson(_ data: Data) -> MdblistRatingResult? {
+        guard !data.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        else {
+            return nil
+        }
+        if let responseFlag = root["response"] as? Bool, !responseFlag {
+            return nil
+        }
+        let title = (root["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard let ratings = root["ratings"] as? [[String: Any]] else {
+            return nil
+        }
+
+        func numericDouble(_ raw: Any?) -> Double? {
+            if let d = raw as? Double { return d }
+            if let i = raw as? Int { return Double(i) }
+            if let s = raw as? String { return Double(s.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            return nil
+        }
+
+        var rtCritic: Int?
+        var rtAudience: Int?
+        var tmdbScore: Double?
+        var imdbScore: Double?
+
+        for entry in ratings {
+            let source = (entry["source"] as? String)?
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+                .lowercased() ?? ""
+            let rawValue = numericDouble(entry["value"])
+            let rawScore = numericDouble(entry["score"])
+
+            switch source {
+            case "tomatoes", "rottentomatoes", "rotten_tomatoes":
+                let chosen = rawValue ?? rawScore
+                if let v = chosen, v >= 1.0, v <= 100.0 {
+                    rtCritic = Int(round(v))
+                }
+            case "tomatoesaudience", "popcornmeter":
+                let chosen = rawValue ?? rawScore
+                if let v = chosen, v >= 1.0, v <= 100.0 {
+                    rtAudience = Int(round(v))
+                }
+            case "tmdb":
+                if let v = rawValue ?? rawScore {
+                    let normalized = v > 10.0 ? (v / 10.0) : v
+                    if normalized >= 1.0, normalized <= 10.0 {
+                        tmdbScore = round(normalized * 10.0) / 10.0
+                    }
+                }
+            case "imdb":
+                if let v = rawValue {
+                    let normalized = v > 10.0 ? (v / 10.0) : v
+                    if normalized >= 1.0, normalized <= 10.0 {
+                        imdbScore = round(normalized * 10.0) / 10.0
+                    }
+                }
+            default:
+                break
+            }
+        }
+
+        guard rtCritic != nil || rtAudience != nil || tmdbScore != nil || imdbScore != nil else {
+            return nil
+        }
+        return MdblistRatingResult(
+            rtScore: rtCritic,
+            rtAudienceScore: rtAudience,
+            tmdbScore: tmdbScore,
+            imdbScore: imdbScore,
+            title: title
+        )
+    }
+
+    private static func pickMdblistSearchImdbId(from data: Data, targetYear: String) -> String? {
+        guard !data.isEmpty,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = root["search"] as? [[String: Any]],
+              !list.isEmpty
+        else {
+            return nil
+        }
+        let targetYearInt = Int(extractFourDigitYear(targetYear))
+        var bestId: String?
+        var bestRank = -1
+        for item in list.prefix(8) {
+            let imdb = (item["imdbid"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            guard !imdb.isEmpty else { continue }
+            var rank = 1
+            if let yInt = targetYearInt {
+                let itemYear = (item["year"] as? Int) ?? Int((item["year"] as? String) ?? "") ?? 0
+                if itemYear == yInt { rank += 5 }
+                else if itemYear > 0 && abs(itemYear - yInt) <= 1 { rank += 2 }
+            }
+            if rank > bestRank {
+                bestRank = rank
+                bestId = imdb
+            }
+        }
+        return bestId
+    }
+
+    /// Fetches official Rotten Tomatoes Tomatometer (and cross-checked TMDB/IMDb) ratings via
+    /// the allowlisted free MDBList REST API (`https://api.mdblist.com`), preferring exact TMDB ID
+    /// lookup when available and falling back to title/year lookup.
+    public static func fetchMdblistRatings(
+        tmdbId: Int? = nil,
+        mediaType: String = "movie",
+        title: String = "",
+        originalTitle: String = "",
+        year: String = "",
+        apiKey: String,
+        session: URLSession? = nil,
+        timeoutSeconds: TimeInterval = 3.2
+    ) async -> MdblistRatingResult? {
+        let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedKey.isEmpty, !Task.isCancelled else { return nil }
+
+        let normMedia = mediaType.lowercased() == "tv" || mediaType.lowercased() == "show" ? "show" : "movie"
+        let cleanTitle = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveTitle = cleanTitle.isEmpty ? title.trimmingCharacters(in: .whitespacesAndNewlines) : cleanTitle
+        let cleanOrig = originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanYear = extractFourDigitYear(year)
+
+        let cacheKey: String
+        if let tid = tmdbId, tid > 0 {
+            cacheKey = "tmdb:\(normMedia):\(tid)"
+        } else {
+            let titleKey = CuratedDiscoveryService.normalizeMatchKey(!cleanOrig.isEmpty ? cleanOrig : effectiveTitle)
+            guard !titleKey.isEmpty else { return nil }
+            cacheKey = "title:\(titleKey)|\(cleanYear)"
+        }
+
+        if session == nil {
+            mdblistLock.lock()
+            let cached = mdblistCache[cacheKey]
+            mdblistLock.unlock()
+            if let cached = cached, Date().timeIntervalSince(cached.storedAt) < mdblistCacheTtlSeconds {
+                return cached.result
+            }
+        }
+
+        let targetSession = session ?? sharedApiSession
+        let safeTimeout = max(1.2, min(timeoutSeconds, 8.0))
+
+        func requestData(_ queryItems: [URLQueryItem]) async -> Data? {
+            guard !Task.isCancelled,
+                  var comps = URLComponents(string: "https://api.mdblist.com/")
+            else { return nil }
+            comps.queryItems = [URLQueryItem(name: "apikey", value: trimmedKey)] + queryItems
+            guard let url = comps.url else { return nil }
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: safeTimeout)
+            req.httpMethod = "GET"
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+            guard let (data, resp) = try? await targetSession.marcoData(for: req),
+                  let http = resp as? HTTPURLResponse,
+                  (200...299).contains(http.statusCode)
+            else {
+                return nil
+            }
+            return data
+        }
+
+        var resolved: MdblistRatingResult?
+        if let tid = tmdbId, tid > 0 {
+            if let data = await requestData([
+                URLQueryItem(name: "tm", value: String(tid)),
+                URLQueryItem(name: "m", value: normMedia),
+            ]) {
+                resolved = parseMdblistJson(data)
+            }
+        }
+        if resolved == nil {
+            let queryTitle = !cleanOrig.isEmpty ? cleanOrig : effectiveTitle
+            if !queryTitle.isEmpty {
+                var items = [URLQueryItem(name: "s", value: queryTitle)]
+                if !cleanYear.isEmpty {
+                    items.append(URLQueryItem(name: "y", value: cleanYear))
+                }
+                if let searchData = await requestData(items),
+                   let imdbId = pickMdblistSearchImdbId(from: searchData, targetYear: cleanYear),
+                   let detailData = await requestData([URLQueryItem(name: "i", value: imdbId)])
+                {
+                    resolved = parseMdblistJson(detailData)
+                }
+            }
+        }
+
+        if session == nil {
+            mdblistLock.lock()
+            if mdblistCache.count > 512 {
+                mdblistCache.removeAll()
+            }
+            mdblistCache[cacheKey] = (result: resolved, storedAt: Date())
+            mdblistLock.unlock()
+        }
+        return resolved
+    }
+
+    /// One-tap connectivity & quota check for user-configured MDBList API Key (Settings page).
+    public static func testMdblistConnectivity(
+        apiKey: String,
+        session: URLSession? = nil
+    ) async -> (ok: Bool, message: String) {
+        let trimmed = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return (false, "请先填写 MDBList API Key")
+        }
+        guard var comps = URLComponents(string: "https://api.mdblist.com/") else {
+            return (false, "接口地址初始化失败")
+        }
+        comps.queryItems = [
+            URLQueryItem(name: "apikey", value: trimmed),
+            URLQueryItem(name: "i", value: "tt0111161"),
+        ]
+        guard let url = comps.url else {
+            return (false, "请求 URL 构造失败")
+        }
+        let targetSession = session ?? sharedApiSession
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8.0)
+        req.httpMethod = "GET"
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(desktopUserAgent, forHTTPHeaderField: "User-Agent")
+        do {
+            let (data, resp) = try await targetSession.marcoData(for: req)
+            if let http = resp as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
+                if http.statusCode == 401 || http.statusCode == 403 {
+                    return (false, "API Key 无效或已失效 (HTTP \(http.statusCode))")
+                }
+                if http.statusCode == 429 {
+                    return (false, "今日免费请求额度已达上限 (HTTP 429)")
+                }
+                return (false, "服务返回 HTTP \(http.statusCode)")
+            }
+            if let parsed = parseMdblistJson(data), let rt = parsed.rtScore {
+                return (true, "连接正常 · 已获取官方烂番茄评分（测试片《肖申克的救赎》\(rt)%）")
+            }
+            return (false, "API Key 验证未通过，请核对 Key 是否复制完整")
+        } catch {
+            return (false, "网络请求失败：\(error.localizedDescription)")
+        }
+    }
+
     /// Evaluates match strength of a Douban subject against `targetTitle` using official title,
     /// `originalTitle`, `aka` aliases (e.g. `被杀的那天` -> `诱拐之日`), and 4-char `之`/`的` equivalence.
     public static func doubanMetadataMatchScore(
@@ -3933,6 +4218,7 @@ public final class StylizedTitleLogoService: @unchecked Sendable {
     }
 
     public func clearAllCaches() {
+        Self.clearMdblistCache()
         publicMemoryCache.removeAllObjects()
         privateMemoryCache.removeAllObjects()
         var uniqueEntries: [CoalescedLogoEntry] = []

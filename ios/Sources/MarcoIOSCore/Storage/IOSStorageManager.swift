@@ -1010,6 +1010,8 @@ public final class IOSStorageManager: @unchecked Sendable {
     private static let accountPrivateDanmuAppSecret = "private_danmu_app_secret_v1"
     private static let tmdbApiKeyAccount = "marco_tmdb_api_key_v1"
     private static let privateTmdbApiKeyAccount = "private_marco_tmdb_api_key_v1"
+    private static let mdblistApiKeyAccount = "marco_mdblist_api_key_v1"
+    private static let privateMdblistApiKeyAccount = "private_marco_mdblist_api_key_v1"
 
     public static func privateNetdiskKeychainAccount(for normalizedKey: String) -> String {
         let clean = normalizedKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -4048,6 +4050,60 @@ public final class IOSStorageManager: @unchecked Sendable {
         !tmdbApiKey().isEmpty
     }
 
+    public func publicMdblistApiKey() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.mdblistApiKeyAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePublicMdblistApiKey(_ rawKey: String) {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.mdblistApiKeyAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.mdblistApiKeyAccount)
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearMdblistCache()
+        }
+    }
+
+    public func privateMdblistApiKey() -> String {
+        guard let raw = cachedKeychainString(forAccount: Self.privateMdblistApiKeyAccount) else {
+            return ""
+        }
+        return raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func savePrivateMdblistApiKey(_ rawKey: String) {
+        let trimmed = rawKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
+        } else {
+            try? setCachedKeychainString(trimmed, forAccount: Self.privateMdblistApiKeyAccount)
+        }
+        if self === Self.shared {
+            StylizedTitleLogoService.shared.clearMdblistCache()
+        }
+    }
+
+    public func mdblistApiKey() -> String {
+        isPrivateSpaceActive ? privateMdblistApiKey() : publicMdblistApiKey()
+    }
+
+    public func saveMdblistApiKey(_ rawKey: String) {
+        if isPrivateSpaceActive {
+            savePrivateMdblistApiKey(rawKey)
+        } else {
+            savePublicMdblistApiKey(rawKey)
+        }
+    }
+
+    public var hasMdblistApiKey: Bool {
+        !mdblistApiKey().isEmpty
+    }
+
     public func tmdbApiMirror() -> String {
         preferences().tmdbApiMirror.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -4695,6 +4751,8 @@ public final class IOSStorageManager: @unchecked Sendable {
             _ = self.loadWebDavConfig()
             _ = self.cachedKeychainData(forAccount: Self.tmdbApiKeyAccount)
             _ = self.cachedKeychainData(forAccount: Self.privateTmdbApiKeyAccount)
+            _ = self.cachedKeychainData(forAccount: Self.mdblistApiKeyAccount)
+            _ = self.cachedKeychainData(forAccount: Self.privateMdblistApiKeyAccount)
             _ = self.cachedKeychainData(forAccount: Self.accountPrivacyPin)
             _ = self.cachedKeychainData(forAccount: Self.accountAiApiKey)
             _ = self.cachedKeychainData(forAccount: Self.accountAiOAuthSession)
@@ -5093,6 +5151,12 @@ public final class IOSStorageManager: @unchecked Sendable {
             return true
         }
 
+        func copyPublicMdblistKeyToPrivateLocked() throws {
+            let pubKey = publicMdblistApiKey()
+            guard !pubKey.isEmpty else { return }
+            try setCachedKeychainString(pubKey, forAccount: Self.privateMdblistApiKeyAccount)
+        }
+
         func copyPublicNetdiskCredentialsToPrivateLocked() throws -> Int {
             var copiedCount = 0
             for provider in NetdiskProvider.allCases {
@@ -5124,6 +5188,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             try copyPublicDanmuToPrivateLocked()
             try copyPublicSpiderGatewayToPrivateLocked()
             copiedTmdbKey = try copyPublicTmdbKeyToPrivateLocked()
+            try copyPublicMdblistKeyToPrivateLocked()
             copiedNetdiskCount = try copyPublicNetdiskCredentialsToPrivateLocked()
 
             if scope == .allSettingsAndCloneSources {
@@ -5267,6 +5332,13 @@ public final class IOSStorageManager: @unchecked Sendable {
             next.showContinueWatching = preferencesCache.showContinueWatching
             next.showCuratedDiscovery = preferencesCache.showCuratedDiscovery
             next.showMountedLibraries = preferencesCache.showMountedLibraries
+            next.heroShowDoubanRating = preferencesCache.heroShowDoubanRating
+            next.heroShowTmdbRating = preferencesCache.heroShowTmdbRating
+            next.heroShowRottenTomatoesRating = preferencesCache.heroShowRottenTomatoesRating
+            next.heroShowMediaCategory = preferencesCache.heroShowMediaCategory
+            next.heroShowCountryArea = preferencesCache.heroShowCountryArea
+            next.heroShowGenres = preferencesCache.heroShowGenres
+            next.heroShowYear = preferencesCache.heroShowYear
             next.homeSectionOrder = preferencesCache.homeSectionOrder
             next.homeSectionHidden = preferencesCache.homeSectionHidden
             privatePreferencesCache = next
@@ -5317,6 +5389,7 @@ public final class IOSStorageManager: @unchecked Sendable {
             try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
             try? deleteCachedKeychain(forAccount: Self.accountPrivateSpiderGatewaySecret)
             try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
+            try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
             for provider in NetdiskProvider.allCases {
                 try? deleteCachedKeychain(forAccount: Self.privateNetdiskKeychainAccount(for: provider.rawValue))
             }
@@ -5407,6 +5480,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         try? deleteCachedKeychain(forAccount: Self.accountPrivateDanmuAppSecret)
         try? deleteCachedKeychain(forAccount: Self.tmdbApiKeyAccount)
         try? deleteCachedKeychain(forAccount: Self.privateTmdbApiKeyAccount)
+        try? deleteCachedKeychain(forAccount: Self.mdblistApiKeyAccount)
+        try? deleteCachedKeychain(forAccount: Self.privateMdblistApiKeyAccount)
         for acc in embyAccountsToClear {
             try? deleteCachedKeychain(forAccount: "emby_token_\(acc.key)")
         }

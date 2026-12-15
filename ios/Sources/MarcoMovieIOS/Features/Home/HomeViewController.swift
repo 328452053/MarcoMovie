@@ -248,8 +248,230 @@ private final class PaddedBadgeLabel: UILabel {
 
 // MARK: - Home Hero Tri-Rating Nameplate & Taxonomy Pill Views
 
-/// Branded critic rating nameplate for Home Hero (`豆瓣` / `TMDB` / `烂番茄`):
-/// frosted brand-tinted outer capsule housing a high-contrast inner brand plaque + crisp monospaced score.
+/// Cached `@3x` CoreGraphics renderer for bespoke frameless Home Hero brand emblems:
+/// - 豆瓣: emerald rounded squircle (`#00B51D`) with crisp white `"豆"` monogram
+/// - TMDB: horizontal rounded plaque with official mint→cyan gradient (`#90CEA1` → `#01B4E4`) & deep navy `"TMDB"`
+/// - 烂番茄: vector glossy crimson tomato with 5-leaf emerald calyx (`>= 60%`), or vector green splat (`< 60%`)
+@MainActor
+private enum HeroBrandEmblemRenderer {
+    private static var cache: [String: UIImage] = [:]
+
+    static func doubanEmblem(compact: Bool) -> UIImage {
+        let key = "douban_\(compact ? 1 : 0)"
+        if let hit = cache[key] { return hit }
+        let side: CGFloat = compact ? 15.5 : 17.5
+        let size = CGSize(width: side, height: side)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(UIScreen.main.scale, 3.0)
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            let radius: CGFloat = compact ? 3.8 : 4.3
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+            cg.saveGState()
+            path.addClip()
+            let colors = [
+                UIColor(red: 0.000, green: 0.745, blue: 0.145, alpha: 1.0).cgColor,
+                UIColor(red: 0.000, green: 0.608, blue: 0.098, alpha: 1.0).cgColor,
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors,
+                locations: [0.0, 1.0]
+            ) {
+                cg.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: size.width * 0.5, y: 0),
+                    end: CGPoint(x: size.width * 0.5, y: size.height),
+                    options: []
+                )
+            }
+            cg.restoreGState()
+
+            // Crisp specular top rim
+            let innerStroke = UIBezierPath(roundedRect: rect.insetBy(dx: 0.4, dy: 0.4), cornerRadius: radius - 0.3)
+            UIColor.white.withAlphaComponent(0.24).setStroke()
+            innerStroke.lineWidth = 0.7
+            innerStroke.stroke()
+
+            let font = UIFont.systemFont(ofSize: compact ? 10.0 : 11.2, weight: .heavy)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: UIColor.white,
+            ]
+            let glyph = "豆" as NSString
+            let textSize = glyph.size(withAttributes: attrs)
+            let drawOrigin = CGPoint(
+                x: (size.width - textSize.width) * 0.5,
+                y: (size.height - textSize.height) * 0.5 - 0.25
+            )
+            glyph.draw(at: drawOrigin, withAttributes: attrs)
+        }
+        cache[key] = img
+        return img
+    }
+
+    static func tmdbEmblem(compact: Bool) -> UIImage {
+        let key = "tmdb_\(compact ? 1 : 0)"
+        if let hit = cache[key] { return hit }
+        let size = compact ? CGSize(width: 33.0, height: 14.5) : CGSize(width: 36.5, height: 16.0)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(UIScreen.main.scale, 3.0)
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let rect = CGRect(origin: .zero, size: size)
+            let radius: CGFloat = compact ? 3.5 : 4.0
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: radius)
+            cg.saveGState()
+            path.addClip()
+            // Official TMDB mint -> cyan gradient (#90CEA1 -> #01B4E4)
+            let colors = [
+                UIColor(red: 0.565, green: 0.808, blue: 0.631, alpha: 1.0).cgColor,
+                UIColor(red: 0.004, green: 0.706, blue: 0.894, alpha: 1.0).cgColor,
+            ] as CFArray
+            if let gradient = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: colors,
+                locations: [0.0, 1.0]
+            ) {
+                cg.drawLinearGradient(
+                    gradient,
+                    start: CGPoint(x: 0, y: size.height * 0.5),
+                    end: CGPoint(x: size.width, y: size.height * 0.5),
+                    options: []
+                )
+            }
+            cg.restoreGState()
+
+            let innerStroke = UIBezierPath(roundedRect: rect.insetBy(dx: 0.35, dy: 0.35), cornerRadius: radius - 0.25)
+            UIColor.white.withAlphaComponent(0.26).setStroke()
+            innerStroke.lineWidth = 0.65
+            innerStroke.stroke()
+
+            let navy = UIColor(red: 0.012, green: 0.145, blue: 0.255, alpha: 1.0)
+            let font = UIFont.systemFont(ofSize: compact ? 8.3 : 9.1, weight: .black)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font,
+                .foregroundColor: navy,
+                .kern: 0.25,
+            ]
+            let label = "TMDB" as NSString
+            let textSize = label.size(withAttributes: attrs)
+            let origin = CGPoint(
+                x: (size.width - textSize.width) * 0.5,
+                y: (size.height - textSize.height) * 0.5
+            )
+            label.draw(at: origin, withAttributes: attrs)
+        }
+        cache[key] = img
+        return img
+    }
+
+    static func rottenTomatoesEmblem(isFresh: Bool, compact: Bool) -> UIImage {
+        let key = "rt_\(isFresh ? "fresh" : "rotten")_\(compact ? 1 : 0)"
+        if let hit = cache[key] { return hit }
+        let side: CGFloat = compact ? 16.0 : 18.0
+        let size = CGSize(width: side, height: side)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = max(UIScreen.main.scale, 3.0)
+        format.opaque = false
+        let img = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            let cg = ctx.cgContext
+            let w = size.width
+            let h = size.height
+
+            if isFresh {
+                // Glossy crimson tomato body (slightly oblate for classic Tomatometer silhouette)
+                let bodyRect = CGRect(x: w * 0.07, y: h * 0.20, width: w * 0.86, height: h * 0.74)
+                let bodyPath = UIBezierPath(ovalIn: bodyRect)
+                cg.saveGState()
+                bodyPath.addClip()
+                let colors = [
+                    UIColor(red: 1.000, green: 0.294, blue: 0.141, alpha: 1.0).cgColor,
+                    UIColor(red: 0.961, green: 0.165, blue: 0.027, alpha: 1.0).cgColor,
+                    UIColor(red: 0.725, green: 0.075, blue: 0.008, alpha: 1.0).cgColor,
+                ] as CFArray
+                if let radial = CGGradient(
+                    colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                    colors: colors,
+                    locations: [0.0, 0.55, 1.0]
+                ) {
+                    cg.drawRadialGradient(
+                        radial,
+                        startCenter: CGPoint(x: w * 0.36, y: h * 0.42),
+                        startRadius: w * 0.04,
+                        endCenter: CGPoint(x: w * 0.52, y: h * 0.58),
+                        endRadius: w * 0.52,
+                        options: [.drawsAfterEndLocation]
+                    )
+                }
+                cg.restoreGState()
+
+                // Crisp specular highlight droplet on upper-left cheek
+                let highlight = UIBezierPath(ovalIn: CGRect(x: w * 0.22, y: h * 0.36, width: w * 0.20, height: h * 0.13))
+                UIColor.white.withAlphaComponent(0.42).setFill()
+                highlight.fill()
+
+                // 5-leaf vibrant emerald calyx star sitting atop tomato crown
+                let calyx = UIBezierPath()
+                let cx = w * 0.50
+                let cy = h * 0.24
+                calyx.move(to: CGPoint(x: cx, y: h * 0.04))
+                calyx.addLine(to: CGPoint(x: cx + w * 0.08, y: cy - h * 0.05))
+                calyx.addLine(to: CGPoint(x: cx + w * 0.31, y: cy - h * 0.08))
+                calyx.addLine(to: CGPoint(x: cx + w * 0.14, y: cy + h * 0.06))
+                calyx.addLine(to: CGPoint(x: cx + w * 0.21, y: cy + h * 0.19))
+                calyx.addLine(to: CGPoint(x: cx, y: cy + h * 0.09))
+                calyx.addLine(to: CGPoint(x: cx - w * 0.21, y: cy + h * 0.19))
+                calyx.addLine(to: CGPoint(x: cx - w * 0.14, y: cy + h * 0.06))
+                calyx.addLine(to: CGPoint(x: cx - w * 0.31, y: cy - h * 0.08))
+                calyx.addLine(to: CGPoint(x: cx - w * 0.08, y: cy - h * 0.05))
+                calyx.close()
+                UIColor(red: 0.149, green: 0.780, blue: 0.322, alpha: 1.0).setFill()
+                calyx.fill()
+                UIColor(red: 0.055, green: 0.440, blue: 0.165, alpha: 0.85).setStroke()
+                calyx.lineWidth = 0.55
+                calyx.stroke()
+            } else {
+                // Organic green splat emblem for Rotten (< 60%)
+                let center = CGPoint(x: w * 0.50, y: h * 0.52)
+                let splat = UIBezierPath()
+                let lobes = 7
+                let outerR = w * 0.44
+                let innerR = w * 0.22
+                for i in 0..<(lobes * 2) {
+                    let angle = (CGFloat(i) * .pi / CGFloat(lobes)) - (.pi * 0.5)
+                    let r = (i % 2 == 0) ? (outerR * (i % 4 == 0 ? 1.0 : 0.86)) : innerR
+                    let pt = CGPoint(x: center.x + cos(angle) * r, y: center.y + sin(angle) * r)
+                    if i == 0 {
+                        splat.move(to: pt)
+                    } else {
+                        splat.addLine(to: pt)
+                    }
+                }
+                splat.close()
+                UIColor(red: 0.412, green: 0.737, blue: 0.169, alpha: 1.0).setFill()
+                splat.fill()
+                UIColor(red: 0.239, green: 0.478, blue: 0.075, alpha: 0.90).setStroke()
+                splat.lineWidth = 0.65
+                splat.stroke()
+
+                // Two crisp splatter droplets
+                UIColor(red: 0.471, green: 0.808, blue: 0.204, alpha: 0.95).setFill()
+                UIBezierPath(ovalIn: CGRect(x: w * 0.78, y: h * 0.12, width: w * 0.14, height: h * 0.14)).fill()
+                UIBezierPath(ovalIn: CGRect(x: w * 0.08, y: h * 0.78, width: w * 0.12, height: h * 0.12)).fill()
+            }
+        }
+        cache[key] = img
+        return img
+    }
+}
+
+/// Frameless bespoke brand emblem + crisp luminous score for Home Hero (`豆瓣` / `TMDB` / `烂番茄`).
+/// Zero outer border or background box: renders the miniature brand emblem directly followed by
+/// shadowed monospaced numerals over the Hero gradient scrim.
 private final class HeroRatingNameplateView: UIView {
     enum Brand {
         case douban
@@ -258,24 +480,15 @@ private final class HeroRatingNameplateView: UIView {
     }
 
     private let brand: Brand
-    private let outerStack = UIStackView()
-    private let plaqueView = UIView()
-    private let plaqueStack = UIStackView()
-    private let plaqueIconView = UIImageView()
-    private let plaqueLabel = UILabel()
+    private let stack = UIStackView()
+    private let emblemImageView = UIImageView()
     private let valueLabel = UILabel()
 
-    private var outerTopConstraint: NSLayoutConstraint?
-    private var outerBottomConstraint: NSLayoutConstraint?
-    private var outerLeadingConstraint: NSLayoutConstraint?
-    private var outerTrailingConstraint: NSLayoutConstraint?
-    private var plaqueLeadingConstraint: NSLayoutConstraint?
-    private var plaqueTrailingConstraint: NSLayoutConstraint?
-    private var plaqueHeightConstraint: NSLayoutConstraint?
     private var heightConstraint: NSLayoutConstraint?
     private var isCompactStyle: Bool = false
     private var hasAppliedCompactStyle: Bool = false
     private var lastIsFreshRt: Bool = true
+    private var currentValueText: String?
 
     init(brand: Brand) {
         self.brand = brand
@@ -290,93 +503,56 @@ private final class HeroRatingNameplateView: UIView {
 
     private func setup() {
         overrideUserInterfaceStyle = .dark
-        layer.cornerCurve = .continuous
-        layer.borderWidth = 0.85
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        layer.borderColor = nil
+        clipsToBounds = false
         isAccessibilityElement = true
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        outerStack.translatesAutoresizingMaskIntoConstraints = false
-        outerStack.axis = .horizontal
-        outerStack.alignment = .center
-        outerStack.spacing = 5
-        addSubview(outerStack)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 5.5
+        addSubview(stack)
 
-        plaqueView.translatesAutoresizingMaskIntoConstraints = false
-        plaqueView.layer.cornerCurve = .continuous
-        plaqueView.clipsToBounds = true
-
-        plaqueStack.translatesAutoresizingMaskIntoConstraints = false
-        plaqueStack.axis = .horizontal
-        plaqueStack.alignment = .center
-        plaqueStack.spacing = 2.5
-        plaqueView.addSubview(plaqueStack)
-
-        plaqueIconView.translatesAutoresizingMaskIntoConstraints = false
-        plaqueIconView.contentMode = .scaleAspectFit
-        plaqueIconView.setContentHuggingPriority(.required, for: .horizontal)
-        plaqueIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        plaqueLabel.translatesAutoresizingMaskIntoConstraints = false
-        plaqueLabel.numberOfLines = 1
-        plaqueLabel.setContentHuggingPriority(.required, for: .horizontal)
-        plaqueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-
-        plaqueStack.addArrangedSubview(plaqueIconView)
-        plaqueStack.addArrangedSubview(plaqueLabel)
+        emblemImageView.translatesAutoresizingMaskIntoConstraints = false
+        emblemImageView.contentMode = .scaleAspectFit
+        emblemImageView.setContentHuggingPriority(.required, for: .horizontal)
+        emblemImageView.setContentCompressionResistancePriority(.required, for: .horizontal)
+        emblemImageView.layer.shadowColor = UIColor.black.cgColor
+        emblemImageView.layer.shadowOpacity = 0.50
+        emblemImageView.layer.shadowRadius = 2.4
+        emblemImageView.layer.shadowOffset = CGSize(width: 0, height: 1)
 
         valueLabel.translatesAutoresizingMaskIntoConstraints = false
         valueLabel.numberOfLines = 1
         valueLabel.setContentHuggingPriority(.required, for: .horizontal)
         valueLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-        outerStack.addArrangedSubview(plaqueView)
-        outerStack.addArrangedSubview(valueLabel)
+        stack.addArrangedSubview(emblemImageView)
+        stack.addArrangedSubview(valueLabel)
 
-        let oTop = outerStack.topAnchor.constraint(equalTo: topAnchor, constant: 3)
-        let oBottom = outerStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3)
-        let oLead = outerStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 3.5)
-        let oTrail = outerStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7.5)
-        let pLead = plaqueStack.leadingAnchor.constraint(equalTo: plaqueView.leadingAnchor, constant: 5.5)
-        let pTrail = plaqueStack.trailingAnchor.constraint(equalTo: plaqueView.trailingAnchor, constant: -5.5)
-        let pHeight = plaqueView.heightAnchor.constraint(equalToConstant: 18)
-        let hConst = heightAnchor.constraint(equalToConstant: 24)
-
-        outerTopConstraint = oTop
-        outerBottomConstraint = oBottom
-        outerLeadingConstraint = oLead
-        outerTrailingConstraint = oTrail
-        plaqueLeadingConstraint = pLead
-        plaqueTrailingConstraint = pTrail
-        plaqueHeightConstraint = pHeight
+        let hConst = heightAnchor.constraint(equalToConstant: 22)
         heightConstraint = hConst
 
         NSLayoutConstraint.activate([
             hConst,
-            oTop,
-            oBottom,
-            oLead,
-            oTrail,
-            pHeight,
-            plaqueStack.centerYAnchor.constraint(equalTo: plaqueView.centerYAnchor),
-            pLead,
-            pTrail,
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
         ])
 
         switch brand {
         case .douban:
             accessibilityIdentifier = "marco.home.hero.rating.douban"
-            plaqueLabel.text = "豆瓣"
         case .tmdb:
             accessibilityIdentifier = "marco.home.hero.rating.tmdb"
-            plaqueLabel.text = "TMDB"
         case .rottenTomatoes:
             accessibilityIdentifier = "marco.home.hero.rating.rt"
-            plaqueLabel.text = "烂番茄"
         }
 
-        applyPalette(isFreshRt: true)
         applyCompact(false)
         isHidden = true
     }
@@ -385,138 +561,96 @@ private final class HeroRatingNameplateView: UIView {
         if hasAppliedCompactStyle && compact == isCompactStyle { return }
         hasAppliedCompactStyle = true
         isCompactStyle = compact
-        outerStack.spacing = compact ? 4 : 5
-        outerLeadingConstraint?.constant = compact ? 3 : 3.5
-        outerTrailingConstraint?.constant = compact ? -6.5 : -7.5
-        plaqueLeadingConstraint?.constant = compact ? 4.5 : 5.5
-        plaqueTrailingConstraint?.constant = compact ? -4.5 : -5.5
-        plaqueHeightConstraint?.constant = compact ? 16 : 18
-        heightConstraint?.constant = compact ? 22 : 24
-        let plaqueFontSize: CGFloat = (brand == .tmdb) ? (compact ? 9.0 : 9.5) : (compact ? 9.5 : 10.0)
-        plaqueLabel.font = UIFont.systemFont(ofSize: plaqueFontSize, weight: .heavy)
-        valueLabel.font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 11.0 : 12.0, weight: .bold)
-        refreshSymbolImage()
+        stack.spacing = compact ? 4.5 : 5.5
+        heightConstraint?.constant = compact ? 20 : 22
+        refreshEmblemAndLabel()
         invalidateIntrinsicContentSize()
     }
 
     func configure(doubanScore: Double?) {
         guard brand == .douban, let score = doubanScore, score >= 2.0 && score <= 10.0 else {
-            valueLabel.text = nil
+            currentValueText = nil
+            valueLabel.attributedText = nil
             accessibilityLabel = nil
             isHidden = true
             return
         }
         let formatted = String(format: "%.1f", score)
-        valueLabel.text = formatted
+        currentValueText = formatted
         accessibilityLabel = "豆瓣评分 \(formatted)"
-        applyPalette(isFreshRt: true)
+        refreshEmblemAndLabel()
         isHidden = false
         invalidateIntrinsicContentSize()
     }
 
     func configure(tmdbScore: Double?) {
         guard brand == .tmdb, let score = tmdbScore, score >= 1.0 && score <= 10.0 else {
-            valueLabel.text = nil
+            currentValueText = nil
+            valueLabel.attributedText = nil
             accessibilityLabel = nil
             isHidden = true
             return
         }
         let formatted = String(format: "%.1f", score)
-        valueLabel.text = formatted
+        currentValueText = formatted
         accessibilityLabel = "TMDB评分 \(formatted)"
-        applyPalette(isFreshRt: true)
+        refreshEmblemAndLabel()
         isHidden = false
         invalidateIntrinsicContentSize()
     }
 
     func configure(rtScore: Int?) {
         guard brand == .rottenTomatoes, let pct = rtScore, (1...100).contains(pct) else {
-            valueLabel.text = nil
+            currentValueText = nil
+            valueLabel.attributedText = nil
             accessibilityLabel = nil
             isHidden = true
             return
         }
-        let isFresh = pct >= 60
-        lastIsFreshRt = isFresh
-        valueLabel.text = "\(pct)%"
-        accessibilityLabel = "烂番茄新鲜度 \(pct)%"
-        applyPalette(isFreshRt: isFresh)
+        lastIsFreshRt = pct >= 60
+        let formatted = "\(pct)%"
+        currentValueText = formatted
+        accessibilityLabel = "烂番茄新鲜度 \(formatted)"
+        refreshEmblemAndLabel()
         isHidden = false
         invalidateIntrinsicContentSize()
     }
 
-    private func refreshSymbolImage() {
-        let pt: CGFloat = isCompactStyle ? 8.0 : 8.5
-        let symbolName: String
+    private func refreshEmblemAndLabel() {
         switch brand {
         case .douban:
-            symbolName = "star.fill"
+            emblemImageView.image = HeroBrandEmblemRenderer.doubanEmblem(compact: isCompactStyle)
         case .tmdb:
-            symbolName = "film.fill"
+            emblemImageView.image = HeroBrandEmblemRenderer.tmdbEmblem(compact: isCompactStyle)
         case .rottenTomatoes:
-            symbolName = lastIsFreshRt ? "flame.fill" : "leaf.fill"
+            emblemImageView.image = HeroBrandEmblemRenderer.rottenTomatoesEmblem(
+                isFresh: lastIsFreshRt,
+                compact: isCompactStyle
+            )
         }
-        if let img = MarcoSymbols.image(symbolName, pointSize: pt, weight: .bold) {
-            plaqueIconView.image = img.withRenderingMode(.alwaysTemplate)
-            plaqueIconView.isHidden = false
-        } else {
-            plaqueIconView.image = nil
-            plaqueIconView.isHidden = true
+        guard let text = currentValueText, !text.isEmpty else {
+            valueLabel.attributedText = nil
+            return
         }
-    }
-
-    private func applyPalette(isFreshRt: Bool) {
-        let solid = UIAccessibility.isReduceTransparencyEnabled
-        switch brand {
-        case .douban:
-            backgroundColor = UIColor(red: 0.016, green: 0.145, blue: 0.063, alpha: solid ? 0.94 : 0.78)
-            layer.borderColor = UIColor(red: 0.243, green: 0.878, blue: 0.467, alpha: 0.62).cgColor
-            plaqueView.backgroundColor = UIColor(red: 0.000, green: 0.710, blue: 0.114, alpha: 0.98)
-            plaqueLabel.textColor = .white
-            plaqueIconView.tintColor = .white
-            valueLabel.textColor = UIColor(red: 0.482, green: 0.969, blue: 0.635, alpha: 1.0)
-        case .tmdb:
-            backgroundColor = UIColor(red: 0.012, green: 0.125, blue: 0.196, alpha: solid ? 0.94 : 0.80)
-            layer.borderColor = UIColor(red: 0.282, green: 0.843, blue: 0.973, alpha: 0.62).cgColor
-            plaqueView.backgroundColor = UIColor(red: 0.004, green: 0.706, blue: 0.894, alpha: 0.98)
-            let tmdbInk = UIColor(red: 0.012, green: 0.145, blue: 0.255, alpha: 1.0)
-            plaqueLabel.textColor = tmdbInk
-            plaqueIconView.tintColor = tmdbInk
-            valueLabel.textColor = UIColor(red: 0.620, green: 0.929, blue: 1.000, alpha: 1.0)
-        case .rottenTomatoes:
-            if isFreshRt {
-                backgroundColor = UIColor(red: 0.196, green: 0.043, blue: 0.035, alpha: solid ? 0.94 : 0.80)
-                layer.borderColor = UIColor(red: 1.000, green: 0.365, blue: 0.322, alpha: 0.62).cgColor
-                plaqueView.backgroundColor = UIColor(red: 0.980, green: 0.196, blue: 0.039, alpha: 0.98)
-                plaqueLabel.textColor = .white
-                plaqueIconView.tintColor = .white
-                valueLabel.textColor = UIColor(red: 1.000, green: 0.780, blue: 0.753, alpha: 1.0)
-            } else {
-                backgroundColor = UIColor(red: 0.094, green: 0.145, blue: 0.059, alpha: solid ? 0.94 : 0.80)
-                layer.borderColor = UIColor(red: 0.510, green: 0.765, blue: 0.353, alpha: 0.56).cgColor
-                plaqueView.backgroundColor = UIColor(red: 0.310, green: 0.541, blue: 0.165, alpha: 0.98)
-                plaqueLabel.textColor = .white
-                plaqueIconView.tintColor = .white
-                valueLabel.textColor = UIColor(red: 0.788, green: 0.910, blue: 0.682, alpha: 1.0)
-            }
-        }
-        refreshSymbolImage()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let outerR = bounds.height * 0.5
-        if abs(layer.cornerRadius - outerR) > 0.25 {
-            layer.cornerRadius = outerR
-        }
-        let innerR = plaqueView.bounds.height * 0.5
-        if abs(plaqueView.layer.cornerRadius - innerR) > 0.25 {
-            plaqueView.layer.cornerRadius = innerR
-        }
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.68)
+        shadow.shadowBlurRadius = 3.0
+        shadow.shadowOffset = CGSize(width: 0, height: 1.0)
+        let font = UIFont.monospacedDigitSystemFont(ofSize: isCompactStyle ? 13.0 : 14.2, weight: .bold)
+        valueLabel.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: UIColor.white.withAlphaComponent(0.98),
+                .shadow: shadow,
+            ]
+        )
     }
 }
 
-/// Frosted editorial taxonomy badge for Home Hero (`剧集类别` / `国家地区` / `剧集类型` / `年份`).
+/// Harmonized editorial taxonomy metadata view for Home Hero (`剧集类别` / `国家地区` / `剧集类型` / `年份`):
+/// `.categoryAccent` renders a refined minimal hairline micro-tag; `.glassMeta` and `.subtleYear`
+/// render frameless shadowed typography matching the frameless brand emblems above.
 private final class HeroTaxonomyPillView: UIView {
     enum Style {
         case categoryAccent
@@ -532,6 +666,7 @@ private final class HeroTaxonomyPillView: UIView {
     private var trailingConstraint: NSLayoutConstraint?
     private var heightConstraint: NSLayoutConstraint?
     private var currentSymbolName: String?
+    private var currentText: String?
     private var isCompactStyle: Bool = false
     private var hasAppliedCompactStyle: Bool = false
 
@@ -550,7 +685,6 @@ private final class HeroTaxonomyPillView: UIView {
     private func setup() {
         overrideUserInterfaceStyle = .dark
         layer.cornerCurve = .continuous
-        clipsToBounds = true
         isAccessibilityElement = true
         setContentHuggingPriority(.required, for: .horizontal)
         setContentCompressionResistancePriority(.required, for: .horizontal)
@@ -558,7 +692,7 @@ private final class HeroTaxonomyPillView: UIView {
         stack.translatesAutoresizingMaskIntoConstraints = false
         stack.axis = .horizontal
         stack.alignment = .center
-        stack.spacing = 4
+        stack.spacing = 3.5
         addSubview(stack)
 
         iconView.translatesAutoresizingMaskIntoConstraints = false
@@ -576,9 +710,10 @@ private final class HeroTaxonomyPillView: UIView {
         stack.addArrangedSubview(iconView)
         stack.addArrangedSubview(textLabel)
 
-        let lead = stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8.5)
-        let trail = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8.5)
-        let heightC = heightAnchor.constraint(equalToConstant: 22)
+        let horizontalPad: CGFloat = (style == .categoryAccent) ? 6.5 : 1.5
+        let lead = stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: horizontalPad)
+        let trail = stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -horizontalPad)
+        let heightC = heightAnchor.constraint(equalToConstant: 21)
         leadingConstraint = lead
         trailingConstraint = trail
         heightConstraint = heightC
@@ -599,26 +734,21 @@ private final class HeroTaxonomyPillView: UIView {
         if hasAppliedCompactStyle && compact == isCompactStyle { return }
         hasAppliedCompactStyle = true
         isCompactStyle = compact
-        leadingConstraint?.constant = compact ? 7 : 8.5
-        trailingConstraint?.constant = compact ? -7 : -8.5
-        heightConstraint?.constant = compact ? 20 : 22
-        stack.spacing = compact ? 3 : 4
-        switch style {
-        case .categoryAccent:
-            textLabel.font = UIFont.systemFont(ofSize: compact ? 10.5 : 11.5, weight: .bold)
-        case .glassMeta:
-            textLabel.font = UIFont.systemFont(ofSize: compact ? 10.5 : 11.5, weight: .medium)
-        case .subtleYear:
-            textLabel.font = UIFont.monospacedDigitSystemFont(ofSize: compact ? 10.5 : 11.0, weight: .semibold)
-        }
+        let pad: CGFloat = (style == .categoryAccent) ? (compact ? 5.5 : 6.5) : 1.5
+        leadingConstraint?.constant = pad
+        trailingConstraint?.constant = -pad
+        heightConstraint?.constant = compact ? 19.5 : 21
+        stack.spacing = compact ? 3.0 : 3.5
         refreshIcon()
+        refreshStyledText()
         invalidateIntrinsicContentSize()
     }
 
     func configure(text: String, symbolName: String? = nil, accessibilityPrefix: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            textLabel.text = nil
+            currentText = nil
+            textLabel.attributedText = nil
             currentSymbolName = nil
             iconView.image = nil
             iconView.isHidden = true
@@ -626,18 +756,19 @@ private final class HeroTaxonomyPillView: UIView {
             isHidden = true
             return
         }
-        textLabel.text = trimmed
+        currentText = trimmed
         currentSymbolName = symbolName
         accessibilityLabel = "\(accessibilityPrefix) \(trimmed)"
         applyStylePalette()
         refreshIcon()
+        refreshStyledText()
         isHidden = false
         invalidateIntrinsicContentSize()
     }
 
     private func refreshIcon() {
         guard let sym = currentSymbolName, !sym.isEmpty,
-              let img = MarcoSymbols.image(sym, pointSize: isCompactStyle ? 9.0 : 10.0, weight: .semibold)
+              let img = MarcoSymbols.image(sym, pointSize: isCompactStyle ? 9.5 : 10.5, weight: .semibold)
         else {
             iconView.image = nil
             iconView.isHidden = true
@@ -647,37 +778,64 @@ private final class HeroTaxonomyPillView: UIView {
         iconView.isHidden = false
     }
 
+    private func refreshStyledText() {
+        guard let text = currentText, !text.isEmpty else {
+            textLabel.attributedText = nil
+            return
+        }
+        let font: UIFont
+        let fg: UIColor
+        switch style {
+        case .categoryAccent:
+            font = UIFont.systemFont(ofSize: isCompactStyle ? 10.5 : 11.2, weight: .bold)
+            fg = .white
+        case .glassMeta:
+            font = UIFont.systemFont(ofSize: isCompactStyle ? 11.5 : 12.2, weight: .medium)
+            fg = UIColor.white.withAlphaComponent(0.92)
+        case .subtleYear:
+            font = UIFont.monospacedDigitSystemFont(ofSize: isCompactStyle ? 11.5 : 12.2, weight: .semibold)
+            fg = UIColor.white.withAlphaComponent(0.86)
+        }
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(style == .categoryAccent ? 0.35 : 0.65)
+        shadow.shadowBlurRadius = style == .categoryAccent ? 1.5 : 2.8
+        shadow.shadowOffset = CGSize(width: 0, height: 1.0)
+        textLabel.attributedText = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: fg,
+                .shadow: shadow,
+            ]
+        )
+    }
+
     private func applyStylePalette() {
         let solid = UIAccessibility.isReduceTransparencyEnabled
         switch style {
         case .categoryAccent:
+            clipsToBounds = true
+            layer.cornerRadius = 5.5
             backgroundColor = solid
-                ? UIColor(red: 0.18, green: 0.20, blue: 0.26, alpha: 0.94)
-                : UIColor.white.withAlphaComponent(0.22)
-            layer.borderColor = UIColor.white.withAlphaComponent(0.38).cgColor
-            layer.borderWidth = 0.8
-            textLabel.textColor = .white
+                ? UIColor(red: 0.16, green: 0.18, blue: 0.24, alpha: 0.92)
+                : UIColor.white.withAlphaComponent(0.15)
+            layer.borderColor = UIColor.white.withAlphaComponent(0.42).cgColor
+            layer.borderWidth = 0.75
             iconView.tintColor = UIColor.white.withAlphaComponent(0.95)
         case .glassMeta:
-            backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: solid ? 0.90 : 0.60)
-            layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-            layer.borderWidth = 0.75
-            textLabel.textColor = UIColor.white.withAlphaComponent(0.94)
+            clipsToBounds = false
+            layer.cornerRadius = 0
+            backgroundColor = .clear
+            layer.borderColor = nil
+            layer.borderWidth = 0
             iconView.tintColor = UIColor.white.withAlphaComponent(0.76)
         case .subtleYear:
-            backgroundColor = UIColor(red: 0.04, green: 0.05, blue: 0.08, alpha: solid ? 0.88 : 0.48)
-            layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
-            layer.borderWidth = 0.7
-            textLabel.textColor = UIColor.white.withAlphaComponent(0.88)
+            clipsToBounds = false
+            layer.cornerRadius = 0
+            backgroundColor = .clear
+            layer.borderColor = nil
+            layer.borderWidth = 0
             iconView.tintColor = UIColor.white.withAlphaComponent(0.72)
-        }
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        let r = bounds.height * 0.5
-        if abs(layer.cornerRadius - r) > 0.25 {
-            layer.cornerRadius = r
         }
     }
 }
@@ -920,6 +1078,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
     private var currentDoubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult?
     private var currentTmdbMeta: TmdbNetworkCoordinator.TmdbFastMetadataResult?
     private var currentRtScoreOverride: Int?
+    private var currentDisplayOptions: HeroMetadataDisplayOptions = .allEnabled
     private var trailingDockClearanceOverride: CGFloat = 0
     private var hasLoadedRealImage: Bool = false
     private var needsArtworkReload: Bool = false
@@ -1151,14 +1310,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
 
         heroRatingRow.translatesAutoresizingMaskIntoConstraints = false
         heroRatingRow.accessibilityIdentifier = "marco.home.hero.ratings"
-        heroRatingRow.horizontalSpacing = 6
+        heroRatingRow.horizontalSpacing = 14
         heroRatingRow.verticalSpacing = 5
         heroRatingRow.registerPills([doubanRatingBadge, tmdbRatingBadge, rtRatingBadge])
         heroRatingRow.isHidden = true
 
         heroTaxonomyRow.translatesAutoresizingMaskIntoConstraints = false
         heroTaxonomyRow.accessibilityIdentifier = "marco.home.hero.taxonomy"
-        heroTaxonomyRow.horizontalSpacing = 6
+        heroTaxonomyRow.horizontalSpacing = 10
         heroTaxonomyRow.verticalSpacing = 5
         heroTaxonomyRow.registerPills([
             categoryTaxonomyPill,
@@ -1721,8 +1880,8 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         areaTaxonomyPill.applyCompact(useCompactPills)
         genreTaxonomyPill.applyCompact(useCompactPills)
         yearTaxonomyPill.applyCompact(useCompactPills)
-        heroRatingRow.horizontalSpacing = useCompactPills ? 5 : 6
-        heroTaxonomyRow.horizontalSpacing = useCompactPills ? 5 : 6
+        heroRatingRow.horizontalSpacing = useCompactPills ? 11 : 14
+        heroTaxonomyRow.horizontalSpacing = useCompactPills ? 8 : 10
 
         if abs(depthTitleView.preferredFallbackMaxFontSize - titleSpec.fallbackMaxFont) > 0.1 {
             depthTitleView.preferredFallbackMaxFontSize = titleSpec.fallbackMaxFont
@@ -2708,6 +2867,14 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         }
     }
 
+    func updateDisplayOptions(_ options: HeroMetadataDisplayOptions) {
+        guard currentDisplayOptions != options else { return }
+        currentDisplayOptions = options
+        if let cfg = lastHeroConfig, currentVideoId == cfg.video.id {
+            applyEditorialMetadata(video: cfg.video)
+        }
+    }
+
     private func applyEditorialMetadata(video: CmsVideo) {
         let snapshot = resolvedPostureSnapshot()
         let textAlignment: NSTextAlignment = usesLeftAlignedEditorialHero(for: snapshot) ? .left : .center
@@ -2717,6 +2884,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         heroRatingRow.alignment = textAlignment
         heroTaxonomyRow.alignment = textAlignment
 
+        let options = currentDisplayOptions
         let cleanRemarks = video.sanitizedRemarks
         let curatedGenreFallback = Self.firstNonEmpty(
             CuratedDiscoveryService.genreFor(video),
@@ -2730,48 +2898,57 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             curatedGenreFallback: curatedGenreFallback
         )
 
-        // 1. Dedicated Tri-Rating Branded Nameplates (豆瓣 / TMDB / 烂番茄)
-        doubanRatingBadge.configure(doubanScore: heroMeta.doubanScore)
-        tmdbRatingBadge.configure(tmdbScore: heroMeta.tmdbScore)
-        rtRatingBadge.configure(rtScore: heroMeta.rtScore)
+        // 1. Frameless Branded Rating Emblems (豆瓣 / TMDB / 烂番茄), respecting Settings toggles
+        doubanRatingBadge.configure(doubanScore: options.showDoubanRating ? heroMeta.doubanScore : nil)
+        tmdbRatingBadge.configure(tmdbScore: options.showTmdbRating ? heroMeta.tmdbScore : nil)
+        rtRatingBadge.configure(rtScore: options.showRottenTomatoesRating ? heroMeta.rtScore : nil)
         heroRatingRow.refreshLayout()
 
         // Suppress legacy single golden pill so Douban score is never duplicated.
         ratingPill.text = nil
         ratingPill.isHidden = true
 
-        // 2. Editorial Taxonomy Pills (剧集类别 · 国家地区 · 剧集类型 · 年份)
+        // 2. Editorial Taxonomy Metadata (剧集类别 · 国家地区 · 剧集类型 · 年份), respecting Settings toggles
+        let shownCategory = options.showMediaCategory ? heroMeta.mediaCategory : ""
+        let shownArea = options.showCountryArea ? heroMeta.countryArea : ""
+        let shownGenres = options.showGenres ? heroMeta.genres.joined(separator: " · ") : ""
+        let shownYear = options.showYear ? heroMeta.year : ""
+
         categoryTaxonomyPill.configure(
-            text: heroMeta.mediaCategory,
-            symbolName: heroMeta.mediaCategory.isEmpty ? nil : Self.symbolName(forMediaCategory: heroMeta.mediaCategory),
+            text: shownCategory,
+            symbolName: shownCategory.isEmpty ? nil : Self.symbolName(forMediaCategory: shownCategory),
             accessibilityPrefix: "剧集类别"
         )
         areaTaxonomyPill.configure(
-            text: heroMeta.countryArea,
-            symbolName: heroMeta.countryArea.isEmpty ? nil : "globe",
+            text: shownArea,
+            symbolName: shownArea.isEmpty ? nil : "globe",
             accessibilityPrefix: "国家地区"
         )
-        let genreDisplay = heroMeta.genres.joined(separator: " · ")
         genreTaxonomyPill.configure(
-            text: genreDisplay,
-            symbolName: genreDisplay.isEmpty ? nil : "tag.fill",
+            text: shownGenres,
+            symbolName: shownGenres.isEmpty ? nil : "tag.fill",
             accessibilityPrefix: "剧集类型"
         )
         yearTaxonomyPill.configure(
-            text: heroMeta.year,
+            text: shownYear,
             symbolName: nil,
             accessibilityPrefix: "年份"
         )
         heroTaxonomyRow.refreshLayout()
 
-        // 3. Top Remarks Pill (hide pure-rating / pure-genre strings already shown as dedicated pills)
+        // 3. Top Remarks Pill: only hide pure-rating remarks when at least one rating emblem is shown
+        //    (or when the user intentionally turned off Douban/all ratings), preventing duplicate badges.
+        let suppressPureRatingRemarks = HeroEditorialMetadataResolver.isPureRatingRemarks(cleanRemarks)
+            && (heroRatingRow.hasVisiblePills || !options.showDoubanRating || !options.anyRatingEnabled)
+        let suppressPureGenreRemarks = Self.looksLikeGenreRemarks(cleanRemarks)
+            && (heroTaxonomyRow.hasVisiblePills || !options.showGenres)
         let hideRemarksAsDuplicate = cleanRemarks.isEmpty
-            || HeroEditorialMetadataResolver.isPureRatingRemarks(cleanRemarks)
-            || Self.looksLikeGenreRemarks(cleanRemarks)
+            || suppressPureRatingRemarks
+            || suppressPureGenreRemarks
         if !hideRemarksAsDuplicate {
             remarksPill.text = cleanRemarks
             remarksPill.isHidden = false
-        } else if !heroMeta.hasAnyRating && !heroTaxonomyRow.hasVisiblePills {
+        } else if !heroRatingRow.hasVisiblePills && !heroTaxonomyRow.hasVisiblePills && (options.anyRatingEnabled || options.anyTaxonomyEnabled) {
             remarksPill.text = "影院推荐"
             remarksPill.isHidden = false
         } else {
@@ -2790,7 +2967,7 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
             alignment: textAlignment
         )
         metaLabel.accessibilityLabel = metaText
-        metaLabel.isHidden = heroTaxonomyRow.hasVisiblePills
+        metaLabel.isHidden = heroTaxonomyRow.hasVisiblePills || !options.anyTaxonomyEnabled
 
         let rawActor = Self.firstNonEmpty(video.actor, cardSubParsed?.actor)
         let rawDirector = Self.firstNonEmpty(video.director, cardSubParsed?.director)
@@ -2858,9 +3035,11 @@ private final class HomeHeroSlideCell: UICollectionViewCell {
         forceReload: Bool = false,
         doubanMeta: StylizedTitleLogoService.DoubanFastMetadataResult? = nil,
         tmdbMeta: TmdbNetworkCoordinator.TmdbFastMetadataResult? = nil,
-        rtScoreOverride: Int? = nil
+        rtScoreOverride: Int? = nil,
+        displayOptions: HeroMetadataDisplayOptions = .allEnabled
     ) {
         trailingDockClearanceOverride = max(0.0, trailingDockInset)
+        currentDisplayOptions = displayOptions
         let snapshot = resolvedPostureSnapshot()
         let isDualCabin = snapshot.isDuoUnfoldedDualCabin
         let usesLeftAligned = usesLeftAlignedEditorialHero(for: snapshot)
@@ -5408,6 +5587,8 @@ public final class HomeViewController: UIViewController,
     private var lastLayoutBoundsWidth: CGFloat = 0
     private var lastAppliedGridDensity: String = ""
     private var lastAppliedCardSubtitleMode: String = ""
+    private var lastAppliedHeroDisplayOptions: HeroMetadataDisplayOptions = .allEnabled
+    private var lastAppliedRatingKeySignature: String = ""
 
     // Paging, Refresh & Silent Hero Metadata Enrichment State
     private var currentPage = 1
@@ -5903,7 +6084,8 @@ public final class HomeViewController: UIViewController,
             targetAspectRatio: aspectSpec.targetAspectRatio,
             doubanMeta: effectivePrivate ? nil : enrichedHeroDoubanMetaById[video.id],
             tmdbMeta: effectivePrivate ? nil : enrichedHeroTmdbMetaById[video.id],
-            rtScoreOverride: effectivePrivate ? nil : enrichedHeroRtScoreById[video.id]
+            rtScoreOverride: effectivePrivate ? nil : enrichedHeroRtScoreById[video.id],
+            displayOptions: store.storage.preferences().heroMetadataDisplayOptions
         )
         duoSplitHeroSlideView.onDominantColorResolved = { [weak self] videoId, color in
             self?.handleHeroSlideDominantColor(videoId: videoId, color: color)
@@ -8227,7 +8409,8 @@ public final class HomeViewController: UIViewController,
                     targetAspectRatio: aspectSpec.targetAspectRatio,
                     doubanMeta: effectivePrivate ? nil : self.enrichedHeroDoubanMetaById[video.id],
                     tmdbMeta: effectivePrivate ? nil : self.enrichedHeroTmdbMetaById[video.id],
-                    rtScoreOverride: effectivePrivate ? nil : self.enrichedHeroRtScoreById[video.id]
+                    rtScoreOverride: effectivePrivate ? nil : self.enrichedHeroRtScoreById[video.id],
+                    displayOptions: self.store.storage.preferences().heroMetadataDisplayOptions
                 )
                 let heroWidth = max(self.lastHeroPageWidth, collectionView.bounds.width, 1.0)
                 let initialRel: CGFloat
@@ -9073,6 +9256,11 @@ public final class HomeViewController: UIViewController,
             return
         }
 
+        let displayOpts = store.storage.preferences().heroMetadataDisplayOptions
+        guard displayOpts.anyRatingEnabled || displayOpts.anyTaxonomyEnabled else {
+            return
+        }
+
         let scopePrefix = isCuratedFallback ? "curated" : (activeSite?.key ?? "curated")
         // Enrich all top 6 Hero slides once per scope (even if CMS already filled year/area/actor)
         // so alias titles (`被杀的那天` -> `诱拐之日`, `神之乐团` -> `神的乐团`), foreign original
@@ -9091,8 +9279,15 @@ public final class HomeViewController: UIViewController,
         let expectedSiteKey = activeSite?.key
         let activeIsPrivate = activeSite?.isEffectivelyPrivate == true
         let session = heroEnrichmentSession
-        let tmdbApiKey = cachedTmdbApiKey.isEmpty ? store.storage.tmdbApiKey() : cachedTmdbApiKey
+        let tmdbApiKey = store.storage.tmdbApiKey()
+        cachedTmdbApiKey = tmdbApiKey
+        let mdblistApiKey = store.storage.mdblistApiKey()
         let storage = store.storage
+
+        let shouldQueryDouban = displayOpts.showDoubanRating || displayOpts.anyTaxonomyEnabled
+        let shouldQueryTmdb = displayOpts.showTmdbRating
+            || displayOpts.anyTaxonomyEnabled
+            || (displayOpts.showRottenTomatoesRating && !mdblistApiKey.isEmpty)
 
         heroEnrichmentTask?.cancel()
         heroEnrichmentTask = Task { [weak self] in
@@ -9115,28 +9310,32 @@ public final class HomeViewController: UIViewController,
 
                         let preferAnime = AnimeContextResolver.resolve(video: slide, override: nil).isAnime
 
-                        // Stage 1: Fetch Douban Rexxar + TMDB /3/search/multi concurrently
-                        async let doubanTask = StylizedTitleLogoService.resolveDoubanFastMetadata(
-                            title: slide.title,
-                            year: slide.year,
-                            subjectIdHint: subjectIdHint,
-                            session: session
-                        )
-                        async let tmdbTask = TmdbNetworkCoordinator.shared.fetchTmdbFastMetadata(
-                            title: slide.title,
-                            year: slide.year.isEmpty ? nil : slide.year,
-                            originalTitle: nil,
-                            apiKey: tmdbApiKey,
-                            session: session,
-                            storage: storage,
-                            preferAnime: preferAnime
-                        )
+                        // Stage 1: Fetch Douban Rexxar + TMDB (API key or keyless read-only web fallback) concurrently
+                        async let doubanTask: StylizedTitleLogoService.DoubanFastMetadataResult? = shouldQueryDouban
+                            ? StylizedTitleLogoService.resolveDoubanFastMetadata(
+                                title: slide.title,
+                                year: slide.year,
+                                subjectIdHint: subjectIdHint,
+                                session: session
+                            )
+                            : nil
+                        async let tmdbTask: TmdbNetworkCoordinator.TmdbFastMetadataResult? = shouldQueryTmdb
+                            ? TmdbNetworkCoordinator.shared.fetchTmdbFastMetadata(
+                                title: slide.title,
+                                year: slide.year.isEmpty ? nil : slide.year,
+                                originalTitle: nil,
+                                apiKey: tmdbApiKey,
+                                session: session,
+                                storage: storage,
+                                preferAnime: preferAnime
+                            )
+                            : nil
                         let (doubanMeta, initialTmdbMeta) = await (doubanTask, tmdbTask)
                         guard !Task.isCancelled else { return }
 
                         // If TMDB missed on a localized/alias title, retry once with Douban's canonical/original title
                         var resolvedTmdbMeta = initialTmdbMeta
-                        if resolvedTmdbMeta == nil, let dm = doubanMeta {
+                        if shouldQueryTmdb, resolvedTmdbMeta == nil, let dm = doubanMeta {
                             let canonical = dm.canonicalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                             let orig = dm.originalTitle.trimmingCharacters(in: .whitespacesAndNewlines)
                             let retryTitle = canonical.isEmpty ? slide.title : canonical
@@ -9189,37 +9388,89 @@ public final class HomeViewController: UIViewController,
                             rtScore: stage1KnownRt,
                             mediaCategory: stage1Category
                         )
-                        let stage1Video = Self.mergeEnrichedHeroVideo(base: slide, enriched: stage1Patch)
+                        var latestVideo = Self.mergeEnrichedHeroVideo(base: slide, enriched: stage1Patch)
+                        var latestRtScore = stage1KnownRt
                         if doubanMeta != nil || resolvedTmdbMeta != nil || stage1KnownRt != nil {
+                            let videoSnapshot = latestVideo
+                            let rtSnapshot = latestRtScore
                             await MainActor.run { [weak self] in
                                 guard let self = self, self.store.activeSite?.key == expectedSiteKey else { return }
                                 self.applyEnrichedHeroVideoInPlace(
-                                    stage1Video,
+                                    videoSnapshot,
                                     doubanMeta: doubanMeta,
                                     tmdbMeta: resolvedTmdbMeta,
-                                    rtScore: stage1KnownRt
+                                    rtScore: rtSnapshot
                                 )
                             }
                         }
 
                         guard !Task.isCancelled else { return }
 
-                        // Stage 2: Zero-VPN Bing Tri-Rating Bridge for Rotten Tomatoes + missing TMDB/Douban scores
-                        let resolvedAfterStage1 = HeroEditorialMetadataResolver.resolve(
-                            video: stage1Video,
-                            doubanMeta: doubanMeta,
-                            tmdbMeta: resolvedTmdbMeta,
-                            rtScoreOverride: stage1KnownRt
-                        )
-                        let needRt = (resolvedAfterStage1.rtScore == nil)
-                        let needTmdb = (resolvedAfterStage1.tmdbScore == nil)
-                        let needDouban = (resolvedAfterStage1.doubanScore == nil)
-                        guard needRt || needTmdb || needDouban else { return }
-
                         let originalForLookup = [
                             doubanMeta?.originalTitle ?? "",
                             resolvedTmdbMeta?.originalTitle ?? "",
                         ].first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? ""
+
+                        // Stage 1.5: Official MDBList REST API when user configured a free MDBList API Key
+                        // (delivers authoritative Rotten Tomatoes Tomatometer + cross-checked TMDB score)
+                        var resolvedAfterStage1 = HeroEditorialMetadataResolver.resolve(
+                            video: latestVideo,
+                            doubanMeta: doubanMeta,
+                            tmdbMeta: resolvedTmdbMeta,
+                            rtScoreOverride: latestRtScore
+                        )
+                        let shouldTryMdblist = !mdblistApiKey.isEmpty && (
+                            (displayOpts.showRottenTomatoesRating && resolvedAfterStage1.rtScore == nil)
+                                || (displayOpts.showTmdbRating && resolvedAfterStage1.tmdbScore == nil)
+                        )
+                        if shouldTryMdblist {
+                            let mediaTypeHint = resolvedTmdbMeta?.mediaType ?? (stage1Category == "电影" ? "movie" : "tv")
+                            if let mdb = await StylizedTitleLogoService.fetchMdblistRatings(
+                                tmdbId: resolvedTmdbMeta?.tmdbId,
+                                mediaType: mediaTypeHint,
+                                title: canonicalForLookup,
+                                originalTitle: originalForLookup,
+                                year: resolvedAfterStage1.year,
+                                apiKey: mdblistApiKey,
+                                session: session
+                            ), !Task.isCancelled {
+                                if mdb.rtScore != nil || mdb.tmdbScore != nil {
+                                    let mdbPatch = CmsVideo(
+                                        id: slide.id,
+                                        title: slide.title,
+                                        tmdbScore: mdb.tmdbScore,
+                                        rtScore: mdb.rtScore
+                                    )
+                                    latestVideo = Self.mergeEnrichedHeroVideo(base: latestVideo, enriched: mdbPatch)
+                                    latestRtScore = mdb.rtScore ?? latestRtScore
+                                    let videoSnapshot = latestVideo
+                                    let rtSnapshot = latestRtScore
+                                    await MainActor.run { [weak self] in
+                                        guard let self = self, self.store.activeSite?.key == expectedSiteKey else { return }
+                                        self.applyEnrichedHeroVideoInPlace(
+                                            videoSnapshot,
+                                            doubanMeta: doubanMeta,
+                                            tmdbMeta: resolvedTmdbMeta,
+                                            rtScore: rtSnapshot
+                                        )
+                                    }
+                                    resolvedAfterStage1 = HeroEditorialMetadataResolver.resolve(
+                                        video: latestVideo,
+                                        doubanMeta: doubanMeta,
+                                        tmdbMeta: resolvedTmdbMeta,
+                                        rtScoreOverride: latestRtScore
+                                    )
+                                }
+                            }
+                        }
+
+                        guard !Task.isCancelled else { return }
+
+                        // Stage 2: Zero-VPN Bing Tri-Rating Bridge for still-missing enabled scores
+                        let needRt = displayOpts.showRottenTomatoesRating && (resolvedAfterStage1.rtScore == nil)
+                        let needTmdb = displayOpts.showTmdbRating && (resolvedAfterStage1.tmdbScore == nil)
+                        let needDouban = displayOpts.showDoubanRating && (resolvedAfterStage1.doubanScore == nil)
+                        guard needRt || needTmdb || needDouban else { return }
 
                         let fallback = await StylizedTitleLogoService.resolveRottenTomatoesAndFallbackScores(
                             title: canonicalForLookup,
@@ -9240,8 +9491,8 @@ public final class HomeViewController: UIViewController,
                                 tmdbScore: fallback.tmdbScore,
                                 rtScore: fallback.rtScore
                             )
-                            let stage2Video = Self.mergeEnrichedHeroVideo(base: stage1Video, enriched: stage2Patch)
-                            let finalRt = fallback.rtScore ?? stage1KnownRt
+                            let stage2Video = Self.mergeEnrichedHeroVideo(base: latestVideo, enriched: stage2Patch)
+                            let finalRt = fallback.rtScore ?? latestRtScore
                             await MainActor.run { [weak self] in
                                 guard let self = self, self.store.activeSite?.key == expectedSiteKey else { return }
                                 self.applyEnrichedHeroVideoInPlace(
@@ -9491,10 +9742,29 @@ public final class HomeViewController: UIViewController,
         let prefs = store.storage.preferences()
         let densityChanged = prefs.gridDensity != lastAppliedGridDensity
         let subtitleModeChanged = prefs.cardSubtitleMode != lastAppliedCardSubtitleMode
+        let heroDisplayOpts = prefs.heroMetadataDisplayOptions
+        let heroDisplayOptsChanged = heroDisplayOpts != lastAppliedHeroDisplayOptions
+        let latestTmdbKey = store.storage.tmdbApiKey()
+        let latestMdblistKey = store.storage.mdblistApiKey()
+        let keySig = "\(latestTmdbKey)|\(latestMdblistKey)|\(prefs.tmdbApiMirror)"
+        let ratingKeysChanged = !lastAppliedRatingKeySignature.isEmpty && keySig != lastAppliedRatingKeySignature
+        lastAppliedRatingKeySignature = keySig
+        cachedTmdbApiKey = latestTmdbKey
+
         if densityChanged || subtitleModeChanged {
             lastAppliedGridDensity = prefs.gridDensity
             lastAppliedCardSubtitleMode = prefs.cardSubtitleMode
             collectionView?.collectionViewLayout.invalidateLayout()
+        }
+
+        if heroDisplayOptsChanged {
+            lastAppliedHeroDisplayOptions = heroDisplayOpts
+            duoSplitHeroSlideView.updateDisplayOptions(heroDisplayOpts)
+            for cell in collectionView?.visibleCells ?? [] {
+                if let heroCell = cell as? HomeHeroSlideCell {
+                    heroCell.updateDisplayOptions(heroDisplayOpts)
+                }
+            }
         }
 
         let currentSiteKey = store.activeSite?.key
@@ -9522,6 +9792,10 @@ public final class HomeViewController: UIViewController,
             loadInitialData()
         } else {
             applySnapshot()
+            if heroDisplayOptsChanged || ratingKeysChanged {
+                enrichedHeroVideoKeys.removeAll()
+                enrichHeroSlidesMetadataIfNeeded()
+            }
             if subtitleModeChanged {
                 var reloadSnap = dataSource.snapshot()
                 let posterSections = reloadSnap.sectionIdentifiers.filter {

@@ -4809,7 +4809,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 3
-        case 1: return 4
+        case 1: return 5
         case 2: return 4
         case 3: return 1
         default: return 0
@@ -4840,6 +4840,17 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 }.count
                 return makeValueCell(title: "首页板块开关与顺序", detail: "已显示 \(visibleCount) 项", accessory: .disclosureIndicator)
             case 1:
+                let opts = prefs.heroMetadataDisplayOptions
+                let ratingsOn = [opts.showDoubanRating, opts.showTmdbRating, opts.showRottenTomatoesRating].filter { $0 }.count
+                let metaOn = [opts.showMediaCategory, opts.showCountryArea, opts.showGenres, opts.showYear].filter { $0 }.count
+                let cell = makeValueCell(
+                    title: "首页推荐铭牌与评分数据源",
+                    detail: "评分 \(ratingsOn)/3 · 信息 \(metaOn)/4",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.home.hero_ratings"
+                return cell
+            case 2:
                 let cell = makeToggleCell(
                     title: "首页显示「我的资源库」",
                     subtitle: "关闭后仍可在底部「我的」标签访问已挂载媒体库",
@@ -4855,7 +4866,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 }
                 cell.accessibilityIdentifier = "marco.settings.home.show_mounted_libraries"
                 return cell
-            case 2:
+            case 3:
                 let label = Self.gridDensityLabels.first(where: { $0.id == prefs.gridDensity })?.title ?? "标准（推荐）"
                 return makeValueCell(title: "海报网格密度", detail: label, accessory: .disclosureIndicator)
             default:
@@ -4935,9 +4946,13 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             navigationController?.pushViewController(orderVC, animated: true)
 
         case (1, 1):
-            break
+            let heroRatingsVC = HeroRatingsSettingsViewController(store: store)
+            navigationController?.pushViewController(heroRatingsVC, animated: true)
 
         case (1, 2):
+            break
+
+        case (1, 3):
             let sheet = UIAlertController(title: "选择海报网格密度", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for item in Self.gridDensityLabels {
@@ -4951,7 +4966,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             present(sheet, animated: true)
 
-        case (1, 3):
+        case (1, 4):
             let sheet = UIAlertController(title: "选择卡片副标题模式", message: nil, preferredStyle: .actionSheet)
             anchorActionSheet(sheet, to: tappedCell)
             for item in Self.cardSubtitleLabels {
@@ -5226,6 +5241,511 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
         })
         present(alert, animated: true)
+    }
+}
+
+// MARK: - 8B. 首页推荐铭牌与评分数据源（豆瓣 / TMDB / 烂番茄开关 + 剧集元数据开关 + 免费配置通道与指引）
+
+public final class HeroRatingsSettingsViewController: MarcoBaseSettingsTableController {
+    private var tmdbConnectivitySummary = "点击检测"
+    private var isTestingTmdbConnectivity = false
+    private var tmdbConnectivityTask: Task<Void, Never>?
+
+    private var mdblistConnectivitySummary = "点击检测"
+    private var isTestingMdblistConnectivity = false
+    private var mdblistConnectivityTask: Task<Void, Never>?
+
+    public init(store: AppStateStore = .shared) {
+        super.init(pageTitle: "首页铭牌与评分数据源", store: store)
+    }
+
+    deinit {
+        tmdbConnectivityTask?.cancel()
+        mdblistConnectivityTask?.cancel()
+    }
+
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        tableView.reloadData()
+    }
+
+    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
+
+    public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        switch section {
+        case 0: return "首页评分铭牌显示（专属小图标 + 指数）"
+        case 1: return "首页剧集信息展示"
+        case 2: return "评分数据源配置通道与获取指引"
+        default: return nil
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
+        switch section {
+        case 0:
+            return "首页沉浸式推荐海报以无边框专属铭牌图标直接呈现评分指数；关闭任意开关后立即隐藏对应铭牌，且不再发起多余联网查询。"
+        case 1:
+            return "可按个人偏好自由开关剧集类别、国家地区、剧集类型与上映年份。"
+        case 2:
+            return "豆瓣免登录开箱即用；TMDB 与烂番茄均内置免 Key 兜底，如遇网络受限或希望获得 100% 稳定官方指数，可在上方填写个人免费 Key（仅加密保存于 Apple Keychain，绝不上传第三方）。"
+        default:
+            return nil
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        switch section {
+        case 0: return 3
+        case 1: return 4
+        case 2: return 7
+        default: return 0
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+        let prefs = store.storage.preferences()
+
+        switch indexPath.section {
+        case 0:
+            switch indexPath.row {
+            case 0:
+                let cell = makeToggleCell(
+                    title: "豆瓣评分铭牌",
+                    subtitle: "免登录免 Key · 自动直连豆瓣公开元数据",
+                    isOn: prefs.heroShowDoubanRating
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowDoubanRating = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.douban"
+                return cell
+
+            case 1:
+                let subtitle = store.storage.hasTmdbApiKey
+                    ? "已配置个人 TMDB API Key（官方高速直连）"
+                    : "已启用免 Key 网页兜底；下方可填写免费 API Key 提升命中率"
+                let cell = makeToggleCell(
+                    title: "TMDB 评分铭牌",
+                    subtitle: subtitle,
+                    isOn: prefs.heroShowTmdbRating
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowTmdbRating = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.tmdb"
+                return cell
+
+            default:
+                let subtitle = store.storage.hasMdblistApiKey
+                    ? "已配置 MDBList 免费 Key（官方 Tomatometer 稳定直连）"
+                    : "默认免 Key 联网匹配；建议在下方填写免费 MDBList Key 提升稳定度"
+                let cell = makeToggleCell(
+                    title: "烂番茄新鲜度铭牌",
+                    subtitle: subtitle,
+                    isOn: prefs.heroShowRottenTomatoesRating
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowRottenTomatoesRating = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.rt"
+                return cell
+            }
+
+        case 1:
+            switch indexPath.row {
+            case 0:
+                let cell = makeToggleCell(
+                    title: "剧集类别",
+                    subtitle: "电影 / 剧集 / 动漫 / 综艺 / 纪录片 / 短剧",
+                    isOn: prefs.heroShowMediaCategory
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowMediaCategory = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.category"
+                return cell
+
+            case 1:
+                let cell = makeToggleCell(
+                    title: "国家地区",
+                    subtitle: "如：中国大陆 / 美国 / 日本 / 韩国 / 英国",
+                    isOn: prefs.heroShowCountryArea
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowCountryArea = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.area"
+                return cell
+
+            case 2:
+                let cell = makeToggleCell(
+                    title: "剧集类型",
+                    subtitle: "如：科幻 · 悬疑 · 动作 · 喜剧",
+                    isOn: prefs.heroShowGenres
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowGenres = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.genres"
+                return cell
+
+            default:
+                let cell = makeToggleCell(
+                    title: "上映年份",
+                    subtitle: "如：2026",
+                    isOn: prefs.heroShowYear
+                ) { [weak self] isOn in
+                    self?.store.savePlaybackPreferences { $0.heroShowYear = isOn }
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.toggle.year"
+                return cell
+            }
+
+        default:
+            switch indexPath.row {
+            case 0:
+                let cell = makeValueCell(
+                    title: "豆瓣评分通道",
+                    detail: "免登录 / 免 Key 已就绪",
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.textColor = MarcoColors.success
+                cell.accessibilityIdentifier = "marco.settings.hero.douban_status"
+                return cell
+
+            case 1:
+                let configured = store.storage.hasTmdbApiKey
+                let cell = makeValueCell(
+                    title: "TMDB API Key（官方免费）",
+                    detail: configured ? "已配置" : "未填写（免 Key 兜底）",
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
+                cell.accessibilityIdentifier = "marco.settings.hero.tmdb_key"
+                return cell
+
+            case 2:
+                let apiMirror = store.storage.tmdbApiMirror()
+                let cell = makeValueCell(
+                    title: "TMDB API 反代镜像（可选）",
+                    detail: apiMirror.isEmpty ? "官方直连" : apiMirror,
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+                cell.detailTextLabel?.textColor = apiMirror.isEmpty ? MarcoColors.secondaryText : MarcoColors.success
+                cell.accessibilityIdentifier = "marco.settings.hero.tmdb_mirror"
+                return cell
+
+            case 3:
+                let cell = makeValueCell(
+                    title: "测试 TMDB 数据源连通性",
+                    detail: isTestingTmdbConnectivity ? "检测中…" : tmdbConnectivitySummary,
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+                if tmdbConnectivitySummary.contains("✕") {
+                    cell.detailTextLabel?.textColor = MarcoColors.destructive
+                } else if tmdbConnectivitySummary.contains("✓") {
+                    cell.detailTextLabel?.textColor = MarcoColors.success
+                } else {
+                    cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.tmdb_test"
+                return cell
+
+            case 4:
+                let configured = store.storage.hasMdblistApiKey
+                let cell = makeValueCell(
+                    title: "烂番茄 · MDBList Key（官方免费）",
+                    detail: configured ? "已配置" : "未填写（免 Key 兜底）",
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.textColor = configured ? MarcoColors.success : MarcoColors.secondaryText
+                cell.accessibilityIdentifier = "marco.settings.hero.mdblist_key"
+                return cell
+
+            case 5:
+                let cell = makeValueCell(
+                    title: "测试烂番茄（MDBList）接口连通性",
+                    detail: isTestingMdblistConnectivity ? "检测中…" : mdblistConnectivitySummary,
+                    accessory: .disclosureIndicator
+                )
+                cell.detailTextLabel?.lineBreakMode = .byTruncatingMiddle
+                if mdblistConnectivitySummary.contains("✕") {
+                    cell.detailTextLabel?.textColor = MarcoColors.destructive
+                } else if mdblistConnectivitySummary.contains("✓") {
+                    cell.detailTextLabel?.textColor = MarcoColors.success
+                } else {
+                    cell.detailTextLabel?.textColor = MarcoColors.secondaryText
+                }
+                cell.accessibilityIdentifier = "marco.settings.hero.mdblist_test"
+                return cell
+
+            default:
+                let cell = makeValueCell(
+                    title: "免费 API Key 获取与网络指引",
+                    detail: "查看步骤",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.hero.datasource_guide"
+                return cell
+            }
+        }
+    }
+
+    public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        guard indexPath.section == 2 else { return }
+
+        switch indexPath.row {
+        case 0:
+            showMessage(
+                title: "豆瓣评分（免登录免 Key）",
+                message: "豆瓣评分通道已内置公开元数据直连，无需登录豆瓣账号也无需填写 API Key，会自动识别译名别名并补全豆瓣评分、国家地区、剧集类别与剧集类型。"
+            )
+        case 1:
+            promptTmdbApiKey()
+        case 2:
+            promptTmdbApiMirror()
+        case 3:
+            runTmdbConnectivityTest()
+        case 4:
+            promptMdblistApiKey()
+        case 5:
+            runMdblistConnectivityTest()
+        default:
+            showDataSourceGuide()
+        }
+    }
+
+    private func showDataSourceGuide() {
+        let guide = """
+        1. 豆瓣评分：完全免登录、免 API Key，开箱即用。
+
+        2. TMDB 评分与类型：
+        • 默认已内置免 Key 网页兜底与加密 DoH 解析。
+        • 若需更高命中率、更完整的中文字段与高清透明片名，可在浏览器访问 themoviedb.org 注册免费账号，依次进入「设置 → API → 创建 Developer Key」，复制 v3 API Key 填入本页。
+        • 如当前网络直连 TMDB 受限，可在「TMDB API 反代镜像」填入个人反代域名。
+
+        3. 烂番茄（Rotten Tomatoes）新鲜度：
+        • 烂番茄官方未向个人用户开放免费公开 API；应用默认内置免 Key 联网匹配兜底。
+        • 若需 100% 稳定获取官方 Tomatometer 专业新鲜度指数，推荐前往 mdblist.com 登录免费账号，进入「Preferences → API Key」新建免费密钥（每日 1000 次免费额度），复制粘贴至本页「烂番茄 · MDBList Key」并点击测通即可。
+        """
+        showMessage(title: "三大评分数据源配置指引", message: guide)
+    }
+
+    private func promptTmdbApiKey() {
+        let hasKey = store.storage.hasTmdbApiKey
+        let alert = UIAlertController(
+            title: "TMDB API Key（官方免费）",
+            message: "获取步骤：前往 themoviedb.org 注册免费账号 → 设置 → API → 申请 Developer Key 并复制 v3 API Key。留空将使用内置免 Key 兜底模式，密钥仅加密存储于本机 Keychain。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = hasKey ? "已配置（重新输入以覆盖）" : "粘贴 TMDB v3 API Key"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if hasKey {
+            alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.saveTmdbApiKey("")
+                self.tmdbConnectivitySummary = "点击检测"
+                DohResolver.shared.clearCache()
+                TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+                TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
+                StylizedTitleLogoService.shared.clearAllCaches()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.store.storage.saveTmdbApiKey(raw)
+            self.tmdbConnectivitySummary = "点击检测"
+            DohResolver.shared.clearCache()
+            TmdbNetworkCoordinator.shared.resetCircuitBreakers()
+            TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
+            StylizedTitleLogoService.shared.clearAllCaches()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadData()
+        })
+        present(alert, animated: true)
+    }
+
+    private func promptTmdbApiMirror() {
+        let current = store.storage.tmdbApiMirror()
+        let alert = UIAlertController(
+            title: "TMDB API 反代镜像（可选）",
+            message: "当所在网络无法直连 TMDB 时，可填写自建 TMDB API 反代域名（自动补全 https:// 并剔除多余 /3）；留空恢复官方直连。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = "https://tmdb-api.example"
+            field.text = current
+            field.keyboardType = .URL
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if !current.isEmpty {
+            alert.addAction(UIAlertAction(title: "恢复官方直连", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.setTmdbMirrors(
+                    apiMirror: "",
+                    imageMirror: self.store.storage.tmdbImageMirror()
+                )
+                self.tmdbConnectivitySummary = "点击检测"
+                TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            if raw.isEmpty {
+                self.store.storage.setTmdbMirrors(
+                    apiMirror: "",
+                    imageMirror: self.store.storage.tmdbImageMirror()
+                )
+            } else {
+                let candidate = raw.contains("://") ? raw : "https://\(raw)"
+                guard let comps = URLComponents(string: candidate),
+                      let scheme = comps.scheme?.lowercased(),
+                      (scheme == "http" || scheme == "https"),
+                      let host = comps.host?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !host.isEmpty,
+                      (host.contains(".") || host.contains(":") || host.lowercased() == "localhost")
+                else {
+                    self.showMessage(title: "镜像地址格式无效", message: "请输入有效的反代域名或 http(s):// 地址，或留空恢复官方直连。")
+                    return
+                }
+                let normalized = TmdbNetworkCoordinator.normalizeApiMirrorBaseUrl(candidate)
+                self.store.storage.setTmdbMirrors(
+                    apiMirror: normalized,
+                    imageMirror: self.store.storage.tmdbImageMirror()
+                )
+            }
+            self.tmdbConnectivitySummary = "点击检测"
+            TmdbNetworkCoordinator.clearTmdbFastMetadataCache()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadData()
+        })
+        present(alert, animated: true)
+    }
+
+    private func runTmdbConnectivityTest() {
+        guard !isTestingTmdbConnectivity else { return }
+        isTestingTmdbConnectivity = true
+        tmdbConnectivitySummary = "检测中…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        let apiKey = store.storage.tmdbApiKey()
+        let storage = store.storage
+        tmdbConnectivityTask?.cancel()
+        tmdbConnectivityTask = Task { [weak self] in
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 6
+            cfg.timeoutIntervalForResource = 12
+            let probeSession = URLSession(configuration: cfg)
+            defer { probeSession.finishTasksAndInvalidate() }
+
+            let report = await TmdbNetworkCoordinator.shared.testConnectivity(
+                apiKey: apiKey,
+                session: probeSession,
+                storage: storage
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.isTestingTmdbConnectivity = false
+                self.tmdbConnectivitySummary = report.summaryText
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                let title = (report.apiOk && report.imageOk) ? "TMDB 数据源连通正常" : "TMDB 连通性诊断"
+                let detail = """
+                API 通道：\(report.apiMessage)（\(report.apiRoute)，\(report.apiLatencyMs)ms）
+                图床通道：\(report.imageMessage)（\(report.imageRoute)，\(report.imageLatencyMs)ms）
+                """
+                self.showMessage(title: title, message: detail)
+            }
+        }
+    }
+
+    private func promptMdblistApiKey() {
+        let hasKey = store.storage.hasMdblistApiKey
+        let alert = UIAlertController(
+            title: "烂番茄 · MDBList Key（官方免费）",
+            message: "烂番茄官方无免费直连接口。推荐前往 mdblist.com 注册/登录免费账号 → Preferences → API Key 新建密钥（每日 1000 次免费额度），粘贴后即可稳定获取官方烂番茄新鲜度指数。密钥仅存于本机 Keychain。",
+            preferredStyle: .alert
+        )
+        alert.addTextField { field in
+            field.placeholder = hasKey ? "已配置（重新输入以覆盖）" : "粘贴 MDBList API Key"
+            field.isSecureTextEntry = true
+            field.autocapitalizationType = .none
+            field.autocorrectionType = .no
+            field.clearButtonMode = .whileEditing
+        }
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if hasKey {
+            alert.addAction(UIAlertAction(title: "清除", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                self.store.storage.saveMdblistApiKey("")
+                self.mdblistConnectivitySummary = "点击检测"
+                StylizedTitleLogoService.clearMdblistCache()
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+        }
+        alert.addAction(UIAlertAction(title: "保存", style: .default) { [weak self, weak alert] _ in
+            guard let self = self else { return }
+            let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            self.store.storage.saveMdblistApiKey(raw)
+            self.mdblistConnectivitySummary = "点击检测"
+            StylizedTitleLogoService.clearMdblistCache()
+            NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+            self.tableView.reloadData()
+        })
+        present(alert, animated: true)
+    }
+
+    private func runMdblistConnectivityTest() {
+        guard !isTestingMdblistConnectivity else { return }
+        let key = store.storage.mdblistApiKey()
+        guard !key.isEmpty else {
+            showMessage(
+                title: "尚未填写 MDBList Key",
+                message: "请先点击上方「烂番茄 · MDBList Key（官方免费）」填入从 mdblist.com 申请的免费 Key，再点击连通性检测。留空时首页仍会使用内置免 Key 联网匹配兜底。"
+            )
+            return
+        }
+        isTestingMdblistConnectivity = true
+        mdblistConnectivitySummary = "检测中…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+
+        mdblistConnectivityTask?.cancel()
+        mdblistConnectivityTask = Task { [weak self] in
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 8
+            cfg.timeoutIntervalForResource = 12
+            let probeSession = URLSession(configuration: cfg)
+            defer { probeSession.finishTasksAndInvalidate() }
+
+            let result = await StylizedTitleLogoService.testMdblistConnectivity(
+                apiKey: key,
+                session: probeSession
+            )
+            guard !Task.isCancelled else { return }
+            await MainActor.run { [weak self] in
+                guard let self = self else { return }
+                self.isTestingMdblistConnectivity = false
+                self.mdblistConnectivitySummary = result.ok ? "✓ 接口可用" : "✕ 检测失败"
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.showMessage(
+                    title: result.ok ? "烂番茄（MDBList）连通正常" : "烂番茄（MDBList）检测失败",
+                    message: result.message
+                )
+            }
+        }
     }
 }
 
@@ -5851,14 +6371,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.13"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.14"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 120
+        return 121
     }
 
     private var isBusy: Bool {

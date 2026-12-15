@@ -3888,8 +3888,274 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         )
     }
 
+    /// Parses a keyless read-only TMDB web detail HTML page (`/{movie|tv}/{id}?language=zh-CN`)
+    /// into `TmdbFastMetadataResult` (user score `data-percent`, Chinese genres, country/region,
+    /// media category, year, and overview) so users without a TMDB API key still get real ratings.
+    public static func parseReadOnlyTmdbDetailMetadata(
+        html: String,
+        mediaType: String,
+        tmdbId: Int,
+        fallbackTitle: String = "",
+        fallbackYear: String = "",
+        fallbackCountries: [String] = [],
+        fallbackOriginalLanguage: String = "",
+        fallbackGenreIds: [Int] = []
+    ) -> TmdbFastMetadataResult? {
+        guard !html.isEmpty else { return nil }
+        let fullRange = NSRange(html.startIndex..., in: html)
+
+        // 1. User score from `data-percent="78"` (or `"78.0"`) or JSON-LD `"ratingValue"`
+        var parsedScore: Double?
+        if let pctRegex = try? NSRegularExpression(
+            pattern: #"user_score_chart[^>]*?data-percent="([0-9]+(?:\.[0-9]+)?)"|data-percent="([0-9]+(?:\.[0-9]+)?)"[^>]*?user_score_chart"#,
+            options: [.caseInsensitive, .dotMatchesLineSeparators]
+        ), let match = pctRegex.firstMatch(in: html, range: fullRange) {
+            let cap = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+            if let r = Range(cap, in: html), let pct = Double(html[r]), pct >= 10.0, pct <= 100.0 {
+                parsedScore = round((pct / 10.0) * 10.0) / 10.0
+            }
+        }
+        if parsedScore == nil,
+           let genericPctRegex = try? NSRegularExpression(
+               pattern: #"data-percent="([0-9]+(?:\.[0-9]+)?)""#,
+               options: [.caseInsensitive]
+           ),
+           let match = genericPctRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(match.range(at: 1), in: html),
+           let pct = Double(html[r]), pct >= 10.0, pct <= 100.0
+        {
+            parsedScore = round((pct / 10.0) * 10.0) / 10.0
+        }
+        if parsedScore == nil,
+           let ldRegex = try? NSRegularExpression(
+               pattern: #""ratingValue"\s*:\s*"?([0-9]+(?:\.[0-9]+)?)"?"#,
+               options: [.caseInsensitive]
+           ),
+           let match = ldRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(match.range(at: 1), in: html),
+           let val = Double(html[r]), val >= 1.0, val <= 10.0
+        {
+            parsedScore = round(val * 10.0) / 10.0
+        }
+
+        // 2. Genres from `<span class="genres">...<a href="/genre/{id}-...">Name</a>...</span>`
+        var genreIds: [Int] = []
+        var genreNames: [String] = []
+        if let genresSpanRegex = try? NSRegularExpression(
+            pattern: #"<span\s+class="genres"[^>]*>([\s\S]*?)</span>"#,
+            options: [.caseInsensitive]
+        ), let spanMatch = genresSpanRegex.firstMatch(in: html, range: fullRange),
+           let spanRange = Range(spanMatch.range(at: 1), in: html)
+        {
+            let spanHtml = String(html[spanRange])
+            let spanNs = NSRange(spanHtml.startIndex..., in: spanHtml)
+            if let linkRegex = try? NSRegularExpression(
+                pattern: #"<a[^>]*href="/genre/(\d+)[^"]*"[^>]*>([^<]+)</a>"#,
+                options: [.caseInsensitive]
+            ) {
+                for m in linkRegex.matches(in: spanHtml, range: spanNs) {
+                    if let idR = Range(m.range(at: 1), in: spanHtml), let gid = Int(spanHtml[idR]) {
+                        if !genreIds.contains(gid) { genreIds.append(gid) }
+                        if let mapped = tmdbGenreName(forId: gid), !genreNames.contains(mapped) {
+                            genreNames.append(mapped)
+                            continue
+                        }
+                    }
+                    if let nameR = Range(m.range(at: 2), in: spanHtml) {
+                        let cleaned = decodeBasicHtmlEntities(String(spanHtml[nameR]))
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !cleaned.isEmpty && !genreNames.contains(cleaned) {
+                            genreNames.append(cleaned)
+                        }
+                    }
+                }
+            }
+        }
+        for gid in fallbackGenreIds {
+            if !genreIds.contains(gid) { genreIds.append(gid) }
+            if let mapped = tmdbGenreName(forId: gid), !genreNames.contains(mapped) {
+                genreNames.append(mapped)
+            }
+        }
+        let genres = Array(genreNames.prefix(3)).joined(separator: " / ")
+        let category = tmdbMediaCategory(mediaType: mediaType, genreIds: genreIds)
+
+        // 3. Origin country codes from release header `(US)` / `(CN)` or inline `"origin_country"`
+        var countryCodes: [String] = []
+        if let releaseCodeRegex = try? NSRegularExpression(
+            pattern: #"<span\s+class="release"[^>]*>[^<]*\(([A-Z]{2})\)[^<]*</span>"#,
+            options: [.caseInsensitive]
+        ), let m = releaseCodeRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(m.range(at: 1), in: html)
+        {
+            countryCodes.append(String(html[r]).uppercased())
+        }
+        if let originRegex = try? NSRegularExpression(
+            pattern: #""origin_country"\s*:\s*\[([^\]]+)\]"#,
+            options: [.caseInsensitive]
+        ), let m = originRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(m.range(at: 1), in: html)
+        {
+            let inner = String(html[r])
+            if let codeRegex = try? NSRegularExpression(pattern: #""([A-Z]{2})""#) {
+                for cm in codeRegex.matches(in: inner, range: NSRange(inner.startIndex..., in: inner)) {
+                    if let cr = Range(cm.range(at: 1), in: inner) {
+                        let code = String(inner[cr]).uppercased()
+                        if !countryCodes.contains(code) { countryCodes.append(code) }
+                    }
+                }
+            }
+        }
+        for code in fallbackCountries {
+            let up = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            if !up.isEmpty && !countryCodes.contains(up) { countryCodes.append(up) }
+        }
+        var countryNames: [String] = []
+        for code in countryCodes {
+            let mapped = tmdbCountryName(forIsoCode: code)
+            if !mapped.isEmpty && !countryNames.contains(mapped) {
+                countryNames.append(mapped)
+            }
+            if countryNames.count >= 2 { break }
+        }
+        if countryNames.isEmpty {
+            let langArea = tmdbAreaFromLanguage(fallbackOriginalLanguage)
+            if !langArea.isEmpty { countryNames.append(langArea) }
+        }
+        let area = countryNames.joined(separator: " / ")
+
+        // 4. Release year
+        var resolvedYear = extractFourDigitYear(fallbackYear).map(String.init) ?? ""
+        if resolvedYear.isEmpty,
+           let yrRegex = try? NSRegularExpression(
+               pattern: #"<span\s+class="tag\s+release_date"[^>]*>\s*\(((?:19|20)\d{2})\)\s*</span>"#,
+               options: [.caseInsensitive]
+           ),
+           let m = yrRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(m.range(at: 1), in: html)
+        {
+            resolvedYear = String(html[r])
+        }
+
+        // 5. Original title & overview
+        var resolvedOrig = fallbackTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let origRegex = try? NSRegularExpression(
+            pattern: #"<strong>(?:Original Title|原名|原始名称)</strong>\s*([^<]+)</p>"#,
+            options: [.caseInsensitive]
+        ), let m = origRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(m.range(at: 1), in: html)
+        {
+            let candidate = decodeBasicHtmlEntities(String(html[r])).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty { resolvedOrig = candidate }
+        }
+
+        var overview = ""
+        if let ovRegex = try? NSRegularExpression(
+            pattern: #"<div\s+class="overview"[^>]*>\s*<p>([\s\S]*?)</p>"#,
+            options: [.caseInsensitive]
+        ), let m = ovRegex.firstMatch(in: html, range: fullRange),
+           let r = Range(m.range(at: 1), in: html)
+        {
+            overview = decodeBasicHtmlEntities(String(html[r]))
+                .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
+        guard parsedScore != nil || !genres.isEmpty || !area.isEmpty || !overview.isEmpty else {
+            return nil
+        }
+        return TmdbFastMetadataResult(
+            tmdbId: tmdbId,
+            mediaType: mediaType,
+            tmdbScore: parsedScore,
+            year: resolvedYear,
+            area: area,
+            mediaCategory: category,
+            genres: genres,
+            originalTitle: resolvedOrig,
+            overview: overview
+        )
+    }
+
+    private func performReadOnlyWebSearchAndFetchDetailMetadata(
+        queryTitle: String,
+        originalTitle: String?,
+        year: String?,
+        session: URLSession,
+        preferAnime: Bool,
+        timeoutSeconds: TimeInterval
+    ) async -> TmdbFastMetadataResult? {
+        guard !Task.isCancelled, canAttemptDirect(host: .api) else { return nil }
+        let deadline = CFAbsoluteTimeGetCurrent() + max(2.2, min(timeoutSeconds * 1.6, 5.5))
+
+        func resolveMatch(for query: String) async -> ReadOnlyWebSearchMatch? {
+            let rem = Self.remainingTimeoutSeconds(until: deadline)
+            if let rem = rem, rem <= 0.15 { return nil }
+            guard let searchUrl = Self.makeOfficialWebUrl(
+                path: "/search",
+                queryItems: [
+                    URLQueryItem(name: "query", value: query),
+                    URLQueryItem(name: "language", value: "zh-CN"),
+                ]
+            ),
+                  let searchHtml = await fetchReadOnlyWebHtml(
+                      url: searchUrl,
+                      session: session,
+                      overrideTimeoutSeconds: rem
+                  ),
+                  !Task.isCancelled
+            else {
+                return nil
+            }
+            return Self.parseReadOnlyTmdbSearchMatchDetailed(
+                from: searchHtml,
+                title: query,
+                year: year,
+                preferAnime: preferAnime
+            )
+        }
+
+        var match = await resolveMatch(for: queryTitle)
+        if match == nil,
+           let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !orig.isEmpty,
+           orig.lowercased() != queryTitle.lowercased()
+        {
+            match = await resolveMatch(for: orig)
+        }
+        guard let matched = match, !Task.isCancelled else { return nil }
+
+        let detailTimeout = Self.remainingTimeoutSeconds(until: deadline)
+        if let rem = detailTimeout, rem <= 0.15 { return nil }
+        guard let detailUrl = Self.makeOfficialWebUrl(
+            path: "/\(matched.mediaType)/\(matched.id)",
+            queryItems: [URLQueryItem(name: "language", value: "zh-CN")]
+        ),
+              let detailHtml = await fetchReadOnlyWebHtml(
+                  url: detailUrl,
+                  session: session,
+                  overrideTimeoutSeconds: detailTimeout
+              ),
+              !Task.isCancelled
+        else {
+            return nil
+        }
+
+        return Self.parseReadOnlyTmdbDetailMetadata(
+            html: detailHtml,
+            mediaType: matched.mediaType,
+            tmdbId: matched.id,
+            fallbackTitle: matched.originalTitle,
+            fallbackYear: year ?? "",
+            fallbackCountries: matched.inferredOriginCountries,
+            fallbackOriginalLanguage: matched.inferredOriginalLanguage,
+            fallbackGenreIds: matched.inferredGenreIds
+        )
+    }
+
     /// Fetches TMDB rating (`vote_average`), country/region, media category, and genres via `/3/search/multi`
-    /// using the shared `TmdbNetworkCoordinator` mirror/DoH/circuit-breaker pipeline with a 1-hour in-memory cache.
+    /// using the shared `TmdbNetworkCoordinator` mirror/DoH/circuit-breaker pipeline with a 1-hour in-memory cache,
+    /// automatically falling back to keyless read-only TMDB web search/detail parsing when no API key is configured.
     public func fetchTmdbFastMetadata(
         title: String,
         year: String? = nil,
@@ -3918,10 +4184,7 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
         }
 
         let trimmedKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        let canQuery = !trimmedKey.isEmpty || hasCustomApiMirror(storage: storage)
-        guard canQuery, canAttemptApi(storage: storage) else {
-            return nil
-        }
+        let canQueryApi = (!trimmedKey.isEmpty || hasCustomApiMirror(storage: storage)) && canAttemptApi(storage: storage)
         let bearerToken: String? = Self.isV4BearerToken(trimmedKey) ? trimmedKey : nil
 
         func queryOnce(_ q: String) async -> TmdbFastMetadataResult? {
@@ -3951,13 +4214,29 @@ public final class TmdbNetworkCoordinator: @unchecked Sendable {
             return Self.parseTmdbFastMetadata(from: data, title: q, year: year, preferAnime: preferAnime)
         }
 
-        var resolved = await queryOnce(primaryQuery)
-        if resolved == nil,
-           let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !orig.isEmpty,
-           orig.lowercased() != primaryQuery.lowercased()
-        {
-            resolved = await queryOnce(orig)
+        var resolved: TmdbFastMetadataResult?
+        if canQueryApi {
+            resolved = await queryOnce(primaryQuery)
+            if resolved == nil,
+               let orig = originalTitle?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !orig.isEmpty,
+               orig.lowercased() != primaryQuery.lowercased()
+            {
+                resolved = await queryOnce(orig)
+            }
+        }
+
+        // Keyless fallback: fetch read-only TMDB web search + detail HTML so users without an API key
+        // still receive real TMDB score, country/region, category, and genres whenever TMDB is reachable.
+        if resolved == nil, !Task.isCancelled {
+            resolved = await performReadOnlyWebSearchAndFetchDetailMetadata(
+                queryTitle: primaryQuery,
+                originalTitle: originalTitle,
+                year: year,
+                session: session,
+                preferAnime: preferAnime,
+                timeoutSeconds: timeoutSeconds
+            )
         }
 
         if !cacheKey.isEmpty {
