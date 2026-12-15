@@ -70,12 +70,15 @@ final class MobileDetailScreen {
 
     private static int activeTmdbId = 0;
     private static boolean activeTmdbIsTv = true;
+    private static String activeTmdbVideoKey = "";
     private static String activeTmdbOriginalTitle = "";
     private static String activeTmdbOriginalLang = "";
     private static String activeTmdbOriginCountries = "";
     private static String activeTmdbBackdropUrl = "";
     private static String activeTmdbGenres = "";
     private static String activeTmdbYear = "";
+    private static String activeTmdbOverview = "";
+    private static String activeTmdbCast = "";
     private static final Map<Integer, TmdbService.EpisodeStill> activeTmdbEpisodes =
             new HashMap<>();
     private static final Map<String, String> activeAiEpisodeTitles = new HashMap<>();
@@ -273,17 +276,12 @@ final class MobileDetailScreen {
         return "";
     }
 
-    private static String preferredLanguageForDetail(Cms.Video v) {
-        if (!activeTmdbOriginalLang.isEmpty() && activeTmdbOriginalLang.startsWith("zh")) {
-            return "zh-cn";
+    private static String preferredLanguageForDetail(MainActivity a) {
+        if (a != null) {
+            String pref = safeTrim(a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN"));
+            if (!pref.isEmpty()) return pref;
         }
-        if (v != null) {
-            String area = safeTrim(v.area);
-            if (area.contains("台湾") || area.contains("香港") || area.contains("粤")) {
-                return "zh-tw";
-            }
-        }
-        return "zh-cn";
+        return "zh-CN";
     }
 
     private static void detachFromParent(View v) {
@@ -1088,6 +1086,47 @@ final class MobileDetailScreen {
                         heroCopyCol.addView(playBtnWrap, heroPlayLp);
                     }
 
+                    // Keep readable line lengths on a wide tablet; under the hero the
+                    // metadata and episode browser can share the same vertical viewport.
+                    int edgeLeft = padL;
+                    int edgeRight = padR;
+                    int rawInner = Math.max(0, spec.windowWidthPx - edgeLeft - edgeRight);
+                    int extra =
+                            wideTablet && !playingInline
+                                    ? Math.max(
+                                            0,
+                                            rawInner
+                                                    - a.dp(
+                                                            MobileLargeScreenPolicy
+                                                                    .DETAIL_CONTENT_MAX_DP))
+                                    : 0;
+                    int bodyLeft = edgeLeft + extra / 2;
+                    int bodyRight = edgeRight + extra - extra / 2;
+                    boolean splitBody =
+                            wideTablet
+                                    && !playingInline
+                                    && MobileLargeScreenPolicy.splitDetailContent(
+                                            (spec.windowWidthPx - bodyLeft - bodyRight)
+                                                    / spec.density,
+                                            spec.fontScale);
+                    LinearLayout detailMeta = lowerBody;
+                    LinearLayout detailEpisodes = lowerBody;
+                    if (splitBody) {
+                        LinearLayout bodyLanes = a.row();
+                        bodyLanes.setTag("detail-tablet-content-columns");
+                        bodyLanes.setBaselineAligned(false);
+                        bodyLanes.setGravity(Gravity.TOP);
+                        detailMeta = a.vertical();
+                        detailEpisodes = a.vertical();
+                        LinearLayout.LayoutParams metaLp =
+                                new LinearLayout.LayoutParams(0, -2, 0.36f);
+                        metaLp.rightMargin = a.dp(28);
+                        bodyLanes.addView(detailMeta, metaLp);
+                        bodyLanes.addView(
+                                detailEpisodes, new LinearLayout.LayoutParams(0, -2, 0.64f));
+                        lowerBody.addView(bodyLanes, new LinearLayout.LayoutParams(-1, -2));
+                    }
+
                     // Lower Body Surface
                     GradientDrawable lowerSheetBg = new GradientDrawable();
                     lowerSheetBg.setColor(p.bgCanvas);
@@ -1097,31 +1136,31 @@ final class MobileDetailScreen {
                     lowerBody.setBackground(lowerSheetBg);
                     disableClippingCompat(lowerBody);
                     lowerBody.setPadding(
-                            padL, playingInline ? 0 : a.dp(18), padR, safeB + a.dp(40));
+                            bodyLeft, playingInline ? 0 : a.dp(18), bodyRight, safeB + a.dp(40));
 
                     ratingScroll.setVisibility(playingInline ? View.GONE : View.VISIBLE);
                     LinearLayout.LayoutParams ratingLp = new LinearLayout.LayoutParams(-1, -2);
                     ratingLp.bottomMargin = a.dp(14);
-                    lowerBody.addView(ratingScroll, ratingLp);
+                    detailMeta.addView(ratingScroll, ratingLp);
 
                     if (!embedPlayInHero) {
                         playBtnWrap.setVisibility(playingInline ? View.GONE : View.VISIBLE);
-                        lowerBody.addView(playBtnWrap, new LinearLayout.LayoutParams(-1, -2));
+                        detailMeta.addView(playBtnWrap, new LinearLayout.LayoutParams(-1, -2));
                     }
 
                     LinearLayout.LayoutParams synLp = new LinearLayout.LayoutParams(-1, -2);
                     synLp.topMargin = a.dp(14);
                     if (!playingInline) {
-                        lowerBody.addView(synopsisWrap, synLp);
+                        detailMeta.addView(synopsisWrap, synLp);
                     }
 
                     if (!loadingDetached[0]) {
-                        lowerBody.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
+                        detailEpisodes.addView(loadingState, new LinearLayout.LayoutParams(-1, -2));
                     }
 
                     LinearLayout.LayoutParams detailsLp = new LinearLayout.LayoutParams(-1, -2);
-                    detailsLp.topMargin = playingInline ? 0 : a.dp(16);
-                    lowerBody.addView(detailsBody, detailsLp);
+                    detailsLp.topMargin = playingInline || splitBody ? 0 : a.dp(16);
+                    detailEpisodes.addView(detailsBody, detailsLp);
 
                     if (playingInline) {
                         lowerBody.addView(synopsisWrap, synLp);
@@ -1151,6 +1190,9 @@ final class MobileDetailScreen {
                         applyInlineSheetPosture(inlineSheetRef[0], spec);
                         stageFrame.addView(inlineSheetRef[0], new FrameLayout.LayoutParams(-1, -1));
                         inlineSheetRef[0].open(lowerBody);
+                        if (rebindArtworkAndLogo != null) {
+                            rebindArtworkAndLogo.run();
+                        }
                         a.scroll = inlineSheetRef[0].contentScroll;
                     } else {
                         inlineSlot.setVisibility(View.GONE);
@@ -1555,7 +1597,17 @@ final class MobileDetailScreen {
         final MobileIcons.IconView playIcon;
         final TextView epTagTv;
         final View activeRing;
+        final TextView subMetaTv;
         final TextView headlineTv;
+        final TextView overviewTv;
+        final int episodeNumber;
+        final int displayPos;
+        final boolean multiEpisode;
+        final String rawEpName;
+        final String yearPrefix;
+        final String specBadge;
+        final String fallbackHeadline;
+        final Runnable onPlay;
 
         EpisodeCardHolder(
                 View cardView,
@@ -1563,13 +1615,88 @@ final class MobileDetailScreen {
                 MobileIcons.IconView playIcon,
                 TextView epTagTv,
                 View activeRing,
-                TextView headlineTv) {
+                TextView subMetaTv,
+                TextView headlineTv,
+                TextView overviewTv,
+                int episodeNumber,
+                int displayPos,
+                boolean multiEpisode,
+                String rawEpName,
+                String yearPrefix,
+                String specBadge,
+                String fallbackHeadline,
+                Runnable onPlay) {
             this.cardView = cardView;
             this.ePill = ePill;
             this.playIcon = playIcon;
             this.epTagTv = epTagTv;
             this.activeRing = activeRing;
+            this.subMetaTv = subMetaTv;
             this.headlineTv = headlineTv;
+            this.overviewTv = overviewTv;
+            this.episodeNumber = episodeNumber;
+            this.displayPos = displayPos;
+            this.multiEpisode = multiEpisode;
+            this.rawEpName = rawEpName == null ? "" : rawEpName;
+            this.yearPrefix = yearPrefix == null ? "" : yearPrefix;
+            this.specBadge = specBadge;
+            this.fallbackHeadline = fallbackHeadline == null ? "" : fallbackHeadline;
+            this.onPlay = onPlay;
+        }
+
+        void bindMetadata(
+                MainActivity a,
+                String workTitle,
+                Map<Integer, TmdbService.EpisodeStill> episodes,
+                org.json.JSONObject boundWork) {
+            TmdbService.EpisodeStill tmdbEp =
+                    (episodeNumber > 0 && episodes != null) ? episodes.get(episodeNumber) : null;
+            String subMeta =
+                    formatEpisodeCardSubMeta(
+                            yearPrefix, displayPos, episodeNumber, multiEpisode, specBadge, tmdbEp);
+            if (subMetaTv != null && !subMeta.contentEquals(subMetaTv.getText())) {
+                subMetaTv.setText(subMeta);
+            }
+            String headline =
+                    resolveEpisodeDisplayTitle(
+                            episodeNumber,
+                            fallbackHeadline,
+                            multiEpisode,
+                            episodes,
+                            boundWork,
+                            workTitle,
+                            rawEpName);
+            if (headlineTv != null && !headline.contentEquals(headlineTv.getText())) {
+                headlineTv.setText(headline);
+            }
+            if (overviewTv != null) {
+                String overview =
+                        resolveEpisodeDisplayOverview(
+                                episodeNumber, episodes, boundWork, workTitle, rawEpName);
+                if (!overview.isEmpty()) {
+                    overviewTv.setText(overview);
+                    overviewTv.setVisibility(View.VISIBLE);
+                    final String sheetTitle =
+                            multiEpisode
+                                    ? ("第 "
+                                            + (episodeNumber > 0 ? episodeNumber : displayPos)
+                                            + " 集"
+                                            + (!headline.isEmpty() && !headline.startsWith("第")
+                                                    ? (" · " + headline)
+                                                    : ""))
+                                    : headline;
+                    final String sheetSub = subMeta;
+                    final String fullOverview = overview;
+                    overviewTv.setOnClickListener(
+                            v ->
+                                    showEpisodeSynopsisSheet(
+                                            a, sheetTitle, sheetSub, fullOverview, onPlay));
+                } else {
+                    overviewTv.setText("");
+                    overviewTv.setVisibility(View.GONE);
+                    overviewTv.setOnClickListener(null);
+                }
+            }
         }
     }
 
@@ -1885,7 +2012,10 @@ final class MobileDetailScreen {
             Cms.Episode ep,
             int epNumber,
             boolean forcePlay) {
-        int tapMode = a.mobilePrefs().getInt(Prefs.DETAIL_TAP_MODE, 0);
+        int tapMode =
+                MobilePlaybackPolicy.detailTapMode(
+                        a.mobilePrefs().getInt(Prefs.DETAIL_TAP_MODE, 0),
+                        a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer));
         if (!forcePlay && tapMode == 2) {
             awaitingExplicitReselection = false;
             userSelectedDetailTarget = true;
@@ -2280,7 +2410,8 @@ final class MobileDetailScreen {
                         small.getPixels(pixels, 0, bw, 0, 0, bw, bh);
                         if (small != bmp) small.recycle();
                         int[] tmp = new int[bw * bh];
-                        // 3-pass separable box blur: O(w*h*(2r+1)) instead of O(w*h*(2r+1)^2) (~8x faster)
+                        // 3-pass separable box blur: O(w*h*(2r+1)) instead of O(w*h*(2r+1)^2) (~8x
+                        // faster)
                         for (int pass = 0; pass < 3; pass++) {
                             for (int y = 0; y < bh; y++) {
                                 int row = y * bw;
@@ -2296,7 +2427,10 @@ final class MobileDetailScreen {
                                         sb += c & 0xFF;
                                     }
                                     tmp[row + x] =
-                                            0xFF000000 | ((sr / 9) << 16) | ((sg / 9) << 8) | (sb / 9);
+                                            0xFF000000
+                                                    | ((sr / 9) << 16)
+                                                    | ((sg / 9) << 8)
+                                                    | (sb / 9);
                                 }
                             }
                             for (int x = 0; x < bw; x++) {
@@ -2312,7 +2446,10 @@ final class MobileDetailScreen {
                                         sb += c & 0xFF;
                                     }
                                     pixels[y * bw + x] =
-                                            0xFF000000 | ((sr / 9) << 16) | ((sg / 9) << 8) | (sb / 9);
+                                            0xFF000000
+                                                    | ((sr / 9) << 16)
+                                                    | ((sg / 9) << 8)
+                                                    | (sb / 9);
                                 }
                             }
                         }
@@ -2491,6 +2628,29 @@ final class MobileDetailScreen {
         return newArea > Math.round(curArea * 1.05) || (newIsHd && newArea >= curArea);
     }
 
+    /** UI thread only. A preview must not supersede its own pending landscape request. */
+    static final class ArtworkBinding {
+        private long generation;
+        private boolean landscapeApplied;
+        private boolean wide;
+
+        void begin(long generation, boolean preferLandscape) {
+            this.generation = generation;
+            wide = preferLandscape;
+            if (!wide) landscapeApplied = false;
+        }
+
+        boolean accept(long candidate, boolean landscape) {
+            if (candidate != generation || (landscapeApplied && !landscape)) return false;
+            landscapeApplied = wide && landscape;
+            return true;
+        }
+
+        long previewGeneration() {
+            return landscapeApplied ? -1 : generation;
+        }
+    }
+
     static final class PosterHookImageView extends ImageView {
         private final PortraitBackdropView target;
         private final Runnable onLoaded;
@@ -2546,23 +2706,304 @@ final class MobileDetailScreen {
         }
     }
 
+    private static final Pattern STILL_EP_CN_PATTERN =
+            Pattern.compile(
+                    "(?i)^(?:第\\s*[一二三四五六七八九十百零两0-9]+\\s*季\\s*)?第\\s*([一二三四五六七八九十百零两0-9]{1,5})\\s*[集话期](?:$|\\W).*");
+    private static final Pattern STILL_EP_LATIN_PATTERN =
+            Pattern.compile("(?i)^(?:S\\d{1,2}\\s*[._ -]?)?EP?\\s*0*([1-9]\\d{0,3})(?:$|\\W).*");
+    private static final Pattern STILL_EP_BARE_PATTERN = Pattern.compile("^0*([1-9]\\d{0,2})$");
+    private static final Pattern STILL_EP_EMBED_SEASON_EP =
+            Pattern.compile("(?i)(?:^|[^a-z0-9])S\\d{1,2}\\s*[._ -]?E0*([1-9]\\d{0,3})(?:$|[^0-9])");
+    private static final Pattern STILL_EP_EMBED_EP =
+            Pattern.compile("(?i)(?:^|[^a-z0-9])EP?\\s*0*([1-9]\\d{0,3})(?:$|[^0-9a-z])");
+    private static final Pattern STILL_EP_EMBED_CN =
+            Pattern.compile("第\\s*([一二三四五六七八九十百零两0-9]{1,5})\\s*[集话期]");
+    private static final Pattern STILL_EP_MEDIA_EXT =
+            Pattern.compile("(?i)\\.(?:mp4|mkv|ts|m2ts|avi|mov|flv|wmv|webm|rmvb|mpg|mpeg)$");
+    private static final Pattern STILL_EP_TRAILING_TECH =
+            Pattern.compile(
+                    "(?i)(?:[\\s·:：._\\-]+(?:4k|2k|2160p|1080p|720p|480p|60fps|hdr10?\\+?|dv|hq|hd|uhd|web-?dl|bluray|remux|hevc|h265|h264|x265|x264|国语|粤语|中字|双语|超清|高清|臻彩|杜比|无水印))+$");
+    private static final Pattern STILL_EP_TRAILING_NUM =
+            Pattern.compile("(?:^|[\\s·:：._\\-】\\])）])0*([1-9]\\d{0,2})$");
+    private static final Pattern STILL_EP_SKIP_PATTERN =
+            Pattern.compile("(?i).*(预告|花絮|彩蛋|特辑|番外|先导|特别篇|SP\\d*|OVA|PV).*");
+    private static final Pattern GENERIC_EP_NAME_PATTERN =
+            Pattern.compile(
+                    "(?i)^(?:第\\s*[一二两三四五六七八九十百零〇0-9]+\\s*[集话期]|Episode\\s*\\d+|EP?\\s*0*\\d+|\\d+)$");
+
+    /**
+     * Pure-JVM episode number resolution for matching per-episode TMDB stills, titles, and
+     * overviews even when a line is sorted newest-first, offset, or uses netdisk prefixes such as
+     * {@code 【韩剧】 01} / {@code [1.74GB] F- 01.mp4}. Returns {@code -1} for previews/extras.
+     */
+    static int resolveEpisodeNumberForStill(Cms.Episode ep, int posIdx, int offset) {
+        String label = ep != null && ep.name != null ? ep.name.trim() : "";
+        if (!label.isEmpty()) {
+            if (STILL_EP_SKIP_PATTERN.matcher(label).matches()) return -1;
+            Matcher m1 = STILL_EP_CN_PATTERN.matcher(label);
+            if (m1.matches()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m1.group(1), 0);
+                if (n > 0) return Math.max(1, n + offset);
+            }
+            Matcher m2 = STILL_EP_LATIN_PATTERN.matcher(label);
+            if (m2.matches()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m2.group(1), 0);
+                if (n > 0) return Math.max(1, n + offset);
+            }
+            Matcher m3 = STILL_EP_BARE_PATTERN.matcher(label);
+            if (m3.matches()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m3.group(1), 0);
+                if (n > 0) return Math.max(1, n + offset);
+            }
+            Matcher m4 = STILL_EP_EMBED_SEASON_EP.matcher(label);
+            if (m4.find()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m4.group(1), 0);
+                if (n > 0) return Math.max(1, n + offset);
+            }
+            Matcher m5 = STILL_EP_EMBED_CN.matcher(label);
+            if (m5.find()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m5.group(1), 0);
+                if (n > 0) return Math.max(1, n + offset);
+            }
+            Matcher m6 = STILL_EP_EMBED_EP.matcher(label);
+            if (m6.find()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m6.group(1), 0);
+                if (n > 0) return Math.max(1, n + offset);
+            }
+            String stripped = STILL_EP_MEDIA_EXT.matcher(label).replaceFirst("").trim();
+            stripped = STILL_EP_TRAILING_TECH.matcher(stripped).replaceFirst("").trim();
+            Matcher m7 = STILL_EP_TRAILING_NUM.matcher(stripped);
+            if (m7.find()) {
+                int n = EpisodeNameCleaner.parseChineseInt(m7.group(1), 0);
+                if (n > 0 && n <= 999 && n != 720 && n != 480) {
+                    return Math.max(1, n + offset);
+                }
+            }
+        }
+        return Math.max(1, posIdx + 1 + offset);
+    }
+
+    static String tmdbVideoKey(Cms.Site site, Cms.Video video) {
+        String sKey = site != null && site.key != null ? site.key.trim() : "";
+        String vId = video != null && video.id != null ? video.id.trim() : "";
+        String vTitle = video != null && video.title != null ? video.title.trim() : "";
+        return sKey + "|" + vId + "|" + vTitle;
+    }
+
+    static String resolveEpisodeDisplayTitle(
+            int episodeNumber,
+            String fallbackHeadline,
+            boolean multiEpisode,
+            Map<Integer, TmdbService.EpisodeStill> episodes,
+            org.json.JSONObject boundWork,
+            String workTitle,
+            String rawEpName) {
+        String official = MobileSeriesScrape.episodeTitle(boundWork, workTitle, rawEpName);
+        if (!official.isEmpty() && !GENERIC_EP_NAME_PATTERN.matcher(official).matches()) {
+            return official;
+        }
+        if (episodeNumber > 0 && boundWork != null) {
+            org.json.JSONObject boundTitles = boundWork.optJSONObject("episodes");
+            if (boundTitles != null) {
+                String bt = Cms.optSafeString(boundTitles, String.valueOf(episodeNumber), "").trim();
+                if (!bt.isEmpty() && !GENERIC_EP_NAME_PATTERN.matcher(bt).matches()) {
+                    return bt;
+                }
+            }
+        }
+        if (episodeNumber > 0 && episodes != null) {
+            TmdbService.EpisodeStill tmdbEp = episodes.get(episodeNumber);
+            if (tmdbEp != null && tmdbEp.name != null) {
+                String name = tmdbEp.name.trim();
+                if (!name.isEmpty() && !GENERIC_EP_NAME_PATTERN.matcher(name).matches()) {
+                    return name;
+                }
+            }
+        }
+        return fallbackHeadline == null ? "" : fallbackHeadline;
+    }
+
+    static String resolveEpisodeDisplayOverview(
+            int episodeNumber,
+            Map<Integer, TmdbService.EpisodeStill> episodes,
+            org.json.JSONObject boundWork,
+            String workTitle,
+            String rawEpName) {
+        String official = MobileSeriesScrape.episodeOverview(boundWork, workTitle, rawEpName);
+        if (!official.isEmpty()) {
+            return sanitizeSynopsisText(official);
+        }
+        if (episodeNumber > 0 && boundWork != null) {
+            org.json.JSONObject boundOverviews = boundWork.optJSONObject("episodeOverviews");
+            if (boundOverviews != null) {
+                String bo =
+                        Cms.optSafeString(boundOverviews, String.valueOf(episodeNumber), "").trim();
+                if (!bo.isEmpty()) {
+                    return sanitizeSynopsisText(bo);
+                }
+            }
+        }
+        if (episodeNumber > 0 && episodes != null) {
+            TmdbService.EpisodeStill tmdbEp = episodes.get(episodeNumber);
+            if (tmdbEp != null && tmdbEp.overview != null && !tmdbEp.overview.trim().isEmpty()) {
+                return sanitizeSynopsisText(tmdbEp.overview);
+            }
+        }
+        return "";
+    }
+
+    static String formatEpisodeCardSubMeta(
+            String yearPrefix,
+            int displayPos,
+            int episodeNumber,
+            boolean multiEpisode,
+            String specBadge,
+            TmdbService.EpisodeStill tmdbEp) {
+        StringBuilder sb = new StringBuilder();
+        if (!multiEpisode) {
+            if (yearPrefix != null && !yearPrefix.isEmpty()) sb.append(yearPrefix);
+            sb.append("正片");
+        } else {
+            int shownNum = episodeNumber > 0 ? episodeNumber : Math.max(1, displayPos);
+            boolean hasDetailFact =
+                    tmdbEp != null
+                            && (tmdbEp.runtimeMinutes > 0
+                                    || (tmdbEp.airDate != null && !tmdbEp.airDate.trim().isEmpty()));
+            if (!hasDetailFact && yearPrefix != null && !yearPrefix.isEmpty()) {
+                sb.append(yearPrefix);
+            }
+            sb.append("第").append(shownNum).append("集");
+            if (tmdbEp != null && tmdbEp.runtimeMinutes > 0) {
+                sb.append(" · ").append(tmdbEp.runtimeMinutes).append("分钟");
+            } else if (tmdbEp != null && tmdbEp.airDate != null && !tmdbEp.airDate.trim().isEmpty()) {
+                sb.append(" · ").append(tmdbEp.airDate.trim());
+            }
+        }
+        if (specBadge != null && !specBadge.trim().isEmpty()) {
+            sb.append(" · ").append(specBadge.trim());
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Resolves the best available episode subtitle (manual scrape binding first, then live
+     * auto-scraped TMDB season metadata for the active work) for full-screen player header &
+     * episode switcher display.
+     */
+    static String resolveActiveEpisodeTitle(
+            MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode episode, int fallbackIdx) {
+        if (video == null || episode == null) return "";
+        org.json.JSONObject boundWork = a != null ? MobileSeriesScrape.load(a, site, video) : null;
+        int offset = boundWork == null ? 0 : boundWork.optInt("offset", 0);
+        int epNum = resolveEpisodeNumberForStill(episode, Math.max(0, fallbackIdx), offset);
+        Map<Integer, TmdbService.EpisodeStill> eps =
+                tmdbVideoKey(site, video).equals(activeTmdbVideoKey) ? activeTmdbEpisodes : null;
+        return resolveEpisodeDisplayTitle(
+                epNum, "", true, eps, boundWork, video.title, episode.name);
+    }
+
+    static String resolveEpisodeStillUrl(
+            int episodeNumber,
+            Map<Integer, TmdbService.EpisodeStill> episodes,
+            org.json.JSONObject boundWork) {
+        if (episodeNumber <= 0) return "";
+        if (episodes != null) {
+            TmdbService.EpisodeStill tmdbEp = episodes.get(episodeNumber);
+            if (tmdbEp != null && tmdbEp.stillUrl != null && !tmdbEp.stillUrl.trim().isEmpty()) {
+                return tmdbEp.stillUrl.trim();
+            }
+        }
+        if (boundWork != null) {
+            org.json.JSONObject stills = boundWork.optJSONObject("episodeStills");
+            if (stills != null) {
+                String url = stills.optString(String.valueOf(episodeNumber), "").trim();
+                if (!url.isEmpty()) return url;
+            }
+        }
+        return "";
+    }
+
+    static void refreshEpisodeTmdbStills(
+            MainActivity a,
+            View v,
+            Map<Integer, TmdbService.EpisodeStill> episodes,
+            org.json.JSONObject boundWork) {
+        refreshEpisodeTmdbStills(a, v, "", episodes, boundWork);
+    }
+
+    static void refreshEpisodeTmdbStills(
+            MainActivity a,
+            View v,
+            String workTitle,
+            Map<Integer, TmdbService.EpisodeStill> episodes,
+            org.json.JSONObject boundWork) {
+        if (a == null || v == null) return;
+        refreshEpisodeStillViews(a, v, episodes, boundWork);
+        View bodyHost = v.findViewWithTag("detail-episodes-body");
+        if (bodyHost != null) {
+            EpisodeSelectionState state = SELECTION_STATES.get(bodyHost);
+            if (state != null) {
+                for (EpisodeCardHolder holder : state.cards.values()) {
+                    if (holder != null) {
+                        holder.bindMetadata(a, workTitle, episodes, boundWork);
+                    }
+                }
+            }
+        }
+    }
+
+    private static void refreshEpisodeStillViews(
+            MainActivity a,
+            View v,
+            Map<Integer, TmdbService.EpisodeStill> episodes,
+            org.json.JSONObject boundWork) {
+        if (a == null || v == null) return;
+        if (v instanceof EpisodeStillCropView) {
+            EpisodeStillCropView cropView = (EpisodeStillCropView) v;
+            String url = resolveEpisodeStillUrl(cropView.getEpisodeNumber(), episodes, boundWork);
+            if (!url.isEmpty()) {
+                cropView.setCustomStillBound(true);
+                a.poster(url, cropView, false);
+            }
+            return;
+        }
+        if (v instanceof android.view.ViewGroup) {
+            android.view.ViewGroup vg = (android.view.ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                refreshEpisodeStillViews(a, vg.getChildAt(i), episodes, boundWork);
+            }
+        }
+    }
+
     /**
      * 16:9 Episode Still ImageView that crops a subtle per-episode camera pan from the series
-     * poster so each episode card in the horizontal strip has a rich cinematic 16:9 frame.
+     * poster as fallback and switches to crisp centered 16:9 framing once a real TMDB episode still
+     * is bound.
      */
     static final class EpisodeStillCropView extends ImageView {
         private final int epIndex;
+        private final int episodeNumber;
         private final Matrix cropMatrix = new Matrix();
         private boolean customStillBound;
 
         EpisodeStillCropView(MainActivity a, int epIndex) {
+            this(a, epIndex, epIndex + 1);
+        }
+
+        EpisodeStillCropView(MainActivity a, int epIndex, int episodeNumber) {
             super(a);
             this.epIndex = epIndex;
+            this.episodeNumber = episodeNumber;
             setScaleType(ScaleType.MATRIX);
+        }
+
+        int getEpisodeNumber() {
+            return episodeNumber;
         }
 
         void setCustomStillBound(boolean bound) {
             this.customStillBound = bound;
+            updateCropMatrix(getWidth(), getHeight());
         }
 
         boolean hasCustomStill() {
@@ -2589,12 +3030,19 @@ final class MobileDetailScreen {
             if (dw <= 0 || dh <= 0) return;
             cropMatrix.reset();
             float baseScale = Math.max((float) vw / dw, (float) vh / dh);
-            float zoom = 1.04f + (epIndex % 4) * 0.03f;
-            float scale = baseScale * zoom;
-            float[] yAnchors = {0.22f, 0.36f, 0.50f, 0.30f, 0.44f};
-            float[] xAnchors = {0.50f, 0.38f, 0.62f, 0.45f, 0.55f};
-            float ax = xAnchors[epIndex % xAnchors.length];
-            float ay = yAnchors[epIndex % yAnchors.length];
+            float scale =
+                    customStillBound ? baseScale : baseScale * (1.04f + (epIndex % 4) * 0.03f);
+            float ax;
+            float ay;
+            if (customStillBound) {
+                ax = 0.50f;
+                ay = 0.50f;
+            } else {
+                float[] yAnchors = {0.22f, 0.36f, 0.50f, 0.30f, 0.44f};
+                float[] xAnchors = {0.50f, 0.38f, 0.62f, 0.45f, 0.55f};
+                ax = xAnchors[Math.abs(epIndex) % xAnchors.length];
+                ay = yAnchors[Math.abs(epIndex) % yAnchors.length];
+            }
             float dx = (vw - dw * scale) * ax;
             float dy = (vh - dh * scale) * ay;
             cropMatrix.setScale(scale, scale);
@@ -2637,12 +3085,15 @@ final class MobileDetailScreen {
 
         activeTmdbId = 0;
         activeTmdbIsTv = true;
+        activeTmdbVideoKey = "";
         activeTmdbOriginalTitle = "";
         activeTmdbOriginalLang = "";
         activeTmdbOriginCountries = "";
         activeTmdbBackdropUrl = "";
         activeTmdbGenres = "";
         activeTmdbYear = "";
+        activeTmdbOverview = "";
+        activeTmdbCast = "";
         activeTmdbEpisodes.clear();
         activeAiEpisodeTitles.clear();
         resetDetailSelectionState();
@@ -2664,7 +3115,7 @@ final class MobileDetailScreen {
         final Cms.Video[] activeVideoRef = {listing};
         final DetailPostureHost[] hostRef = {null};
         final boolean[] loadingDetached = {false};
-        final boolean[] hasLandscapeBackdropApplied = {false};
+        final ArtworkBinding artworkBinding = new ArtworkBinding();
 
         LinearLayout outerStack = a.vertical();
         InlineSlot inlineSlot = new InlineSlot(a);
@@ -2776,37 +3227,84 @@ final class MobileDetailScreen {
         posterTitle.setMaxLines(3);
         posterTitle.setEllipsize(TextUtils.TruncateAt.END);
 
-        // Ratings + Site Badge Row (Day/Night adaptive semantic pills, zero white border!)
+        // Ratings + Site Badge Row (Custom vector-icon multi-platform rating badges + site pill)
         HorizontalScrollView ratingScroll = new HorizontalScrollView(a);
         ratingScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout ratingRow = a.row();
         ratingRow.setGravity(Gravity.CENTER_VERTICAL);
         ratingScroll.addView(ratingRow);
 
-        final TextView doubanBadge = a.text("", 11.5f, p.isDark ? 0xFF34D399 : 0xFF047857);
-        doubanBadge.setTag("detail-douban-rating");
-        doubanBadge.setTypeface(null, Typeface.BOLD);
-        doubanBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-        doubanBadge.setBackground(
-                a.bg(MobileTheme.withAlpha(p.success, p.isDark ? 0x2E : 0x1A), 999));
-        LinearLayout.LayoutParams dbLp = new LinearLayout.LayoutParams(-2, -2);
-        dbLp.rightMargin = a.dp(7);
-        ratingRow.addView(doubanBadge, dbLp);
-
-        final TextView rtBadge = a.text("", 11.5f, p.isDark ? 0xFFFCA5A5 : 0xFFDC2626);
-        rtBadge.setTag("detail-rt-rating");
-        rtBadge.setTypeface(null, Typeface.BOLD);
-        rtBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-        rtBadge.setBackground(a.bg(MobileTheme.withAlpha(p.danger, p.isDark ? 0x2E : 0x18), 999));
-        LinearLayout.LayoutParams rtLp = new LinearLayout.LayoutParams(-2, -2);
-        rtLp.rightMargin = a.dp(7);
-        ratingRow.addView(rtBadge, rtLp);
+        final LinearLayout ratingBadgesHost = a.row();
+        ratingBadgesHost.setTag("detail-ratings-bar");
+        ratingBadgesHost.setGravity(Gravity.CENTER_VERTICAL);
+        ratingRow.addView(ratingBadgesHost, new LinearLayout.LayoutParams(-2, -2));
 
         final TextView siteBadge = a.text(s.name, 11.5f, p.textSecondary);
         siteBadge.setTypeface(null, Typeface.BOLD);
         siteBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
         siteBadge.setBackground(MobileTheme.subtleBg(a, 999));
         ratingRow.addView(siteBadge);
+
+        final TextView scrapeBadge = a.text("刮削", 11.5f, p.accent);
+        scrapeBadge.setContentDescription("作品刮削与分集校正");
+        scrapeBadge.setTypeface(null, Typeface.BOLD);
+        scrapeBadge.setGravity(Gravity.CENTER);
+        scrapeBadge.setMinHeight(a.dp(28));
+        scrapeBadge.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+        scrapeBadge.setBackground(MobileTheme.subtleBg(a, 999));
+        scrapeBadge.setVisibility(View.GONE);
+        LinearLayout.LayoutParams scbLp = new LinearLayout.LayoutParams(-2, -2);
+        scbLp.rightMargin = a.dp(7);
+        ratingRow.addView(scrapeBadge, 0, scbLp);
+        final org.json.JSONObject[] binding = {null};
+        final MobileRatingBadges.State ratingState = new MobileRatingBadges.State();
+        final String[] mdblistLookupKey = {""};
+        final Runnable[] enrichVerifiedRef = {null};
+        final Runnable[] triggerMdblistRef = {null};
+        final Runnable[] rerenderRatingsRef = {null};
+
+        final Runnable onOpenTmdbApi =
+                () ->
+                        MobileSettingsScreen.openTmdbPersonalApiFromDetail(
+                                a,
+                                () -> {
+                                    if (a.isFinishing()
+                                            || ticket != a.generation
+                                            || a.current != screen) return;
+                                    mdblistLookupKey[0] = "";
+                                    if (rerenderRatingsRef[0] != null) rerenderRatingsRef[0].run();
+                                    if (enrichVerifiedRef[0] != null) enrichVerifiedRef[0].run();
+                                });
+        final Runnable onOpenMdblistApi =
+                () ->
+                        MobileRatingBadges.showMdblistApiSheet(
+                                a,
+                                () -> {
+                                    if (a.isFinishing()
+                                            || ticket != a.generation
+                                            || a.current != screen) return;
+                                    mdblistLookupKey[0] = "";
+                                    if (rerenderRatingsRef[0] != null) rerenderRatingsRef[0].run();
+                                    if (triggerMdblistRef[0] != null) triggerMdblistRef[0].run();
+                                });
+        final Runnable onRatingPrefsChanged =
+                () -> {
+                    if (a.isFinishing() || ticket != a.generation || a.current != screen) return;
+                    if (rerenderRatingsRef[0] != null) rerenderRatingsRef[0].run();
+                    if (triggerMdblistRef[0] != null) triggerMdblistRef[0].run();
+                };
+        rerenderRatingsRef[0] =
+                () -> {
+                    if (a.isFinishing() || ticket != a.generation || a.current != screen) return;
+                    MobileRatingBadges.renderDetailBar(
+                            a,
+                            ratingBadgesHost,
+                            activeVideoRef[0],
+                            ratingState,
+                            onOpenTmdbApi,
+                            onOpenMdblistApi,
+                            onRatingPrefsChanged);
+                };
 
         final Runnable rebindArtworkAndLogo =
                 () -> {
@@ -2827,6 +3325,14 @@ final class MobileDetailScreen {
                                     ? curSpec.detailHeroTitleMaxHeightPx
                                     : a.dp(80);
                     String mediaType = resolveDetailMediaType(curV);
+                    String displayWork =
+                            binding[0] == null
+                                    ? safeTrim(curV.title)
+                                    : binding[0].optString("title", safeTrim(curV.title));
+                    String displayPoster =
+                            binding[0] == null
+                                    ? safeTrim(curV.poster)
+                                    : binding[0].optString("poster", safeTrim(curV.poster));
                     String yearStr =
                             !activeTmdbYear.isEmpty() ? activeTmdbYear : safeTrim(curV.year);
                     String areaStr =
@@ -2843,25 +3349,34 @@ final class MobileDetailScreen {
                                     || (activeSiteRef[0] != null
                                             && "qa_fixture".equals(activeSiteRef[0].key));
                     final boolean effectivePrivateArt = a.privateMode || isQaFixture;
-                    if (artisticTitleView != null) {
+                    InlineDetailSheet activeInlineSheet =
+                            (h != null && h.inlineSheetRef != null) ? h.inlineSheetRef[0] : null;
+                    if (artisticTitleView != null || activeInlineSheet != null) {
                         MobileClearLogoResolver.LogoRequest logoReq =
                                 new MobileClearLogoResolver.LogoRequest(
                                         activeTmdbId,
                                         mediaType,
-                                        safeTrim(curV.title),
+                                        displayWork,
                                         activeTmdbOriginalTitle,
                                         yearStr,
-                                        preferredLanguageForDetail(curV),
+                                        preferredLanguageForDetail(a),
                                         areaStr,
                                         "",
                                         effectivePrivateArt,
                                         titleMaxW,
                                         titleMaxH);
-                        artisticTitleView.bindWork(a, logoReq, safeTrim(curV.title), genreHint);
+                        if (artisticTitleView != null) {
+                            artisticTitleView.bindWork(a, logoReq, displayWork, genreHint);
+                        }
+                        if (activeInlineSheet != null) {
+                            activeInlineSheet.bindArtisticTitle(a, logoReq, displayWork, genreHint);
+                        }
                     }
                     if (immersiveBackdrop != null) {
                         final boolean preferLand =
                                 curSpec != null && curSpec.detailHeroPreferLandscapeArt;
+                        final long artGen = immersiveBackdrop.nextBindGeneration();
+                        artworkBinding.begin(artGen, preferLand);
                         final boolean isFixture = isQaFixture;
                         int slotW =
                                 h != null && h.lastHeroStageWidthPx > 0
@@ -2876,15 +3391,14 @@ final class MobileDetailScreen {
                         if (isFixture
                                 || preferLand
                                 || !activeTmdbBackdropUrl.isEmpty()
-                                || !isHttpUrl(curV.poster)) {
-                            final long artGen = immersiveBackdrop.nextBindGeneration();
+                                || !isHttpUrl(displayPoster)) {
                             MobileHeroArtworkResolver.HeroArtRequest artReq =
                                     new MobileHeroArtworkResolver.HeroArtRequest(
                                             activeTmdbId,
                                             mediaType,
-                                            safeTrim(curV.title),
+                                            displayWork,
                                             yearStr,
-                                            safeTrim(curV.poster),
+                                            displayPoster,
                                             activeTmdbBackdropUrl,
                                             preferLand,
                                             effectivePrivateArt,
@@ -2899,7 +3413,10 @@ final class MobileDetailScreen {
                                                 || a.current != screen) {
                                             return;
                                         }
-                                        if (art == null || !art.isValid()) return;
+                                        if (art == null
+                                                || !art.isValid()
+                                                || !artworkBinding.accept(artGen, art.isLandscape))
+                                            return;
                                         DetailPostureHost liveH = hostRef[0];
                                         MobilePostureLayout.Spec liveS =
                                                 liveH != null && liveH.activeSpec != null
@@ -2925,6 +3442,12 @@ final class MobileDetailScreen {
                                                                     .MODE_WIDE_LANDSCAPE_16_9
                                                             : MobileImmersiveBackdropView
                                                                     .MODE_FULL_BLEED_PORTRAIT;
+                                            if (liveS.detailHeroPreferLandscapeArt
+                                                    && !art.isLandscape) {
+                                                dispMode =
+                                                        MobileImmersiveBackdropView
+                                                                .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
+                                            }
                                             scrimMode =
                                                     MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                                         } else if (liveS != null
@@ -2942,10 +3465,15 @@ final class MobileDetailScreen {
                                             dispMode =
                                                     MobileImmersiveBackdropView
                                                             .MODE_FULL_BLEED_PORTRAIT;
+                                            if (liveS.detailHeroPreferLandscapeArt
+                                                    && !art.isLandscape) {
+                                                dispMode =
+                                                        MobileImmersiveBackdropView
+                                                                .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
+                                            }
                                             scrimMode =
                                                     MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                                         }
-                                        hasLandscapeBackdropApplied[0] = art.isLandscape;
                                         immersiveBackdrop.configureAppearance(
                                                 dispMode, scrimMode, p.isDark, p.bgCanvas, reduced);
                                         immersiveBackdrop.setArtwork(
@@ -2982,7 +3510,8 @@ final class MobileDetailScreen {
                     MobilePostureLayout.Spec liveS =
                             liveH != null && liveH.activeSpec != null ? liveH.activeSpec : initSpec;
                     boolean preferLand = liveS != null && liveS.detailHeroPreferLandscapeArt;
-                    if (preferLand && hasLandscapeBackdropApplied[0]) return;
+                    long artGen = artworkBinding.previewGeneration();
+                    if (preferLand && artGen < 0) return;
                     boolean isLand = bmp.getWidth() > bmp.getHeight() * 1.15f;
                     int amb = backdropView.getAmbientColor();
                     boolean reduced =
@@ -2997,7 +3526,14 @@ final class MobileDetailScreen {
                         dispMode = MobileImmersiveBackdropView.MODE_TABLETOP_TOP_MEDIA;
                         scrimMode = MobileImmersiveBackdropView.SCRIM_NONE;
                     } else if (liveS != null && liveS.detailIsTwoPane) {
-                        dispMode = MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT;
+                        dispMode =
+                                !preferLand
+                                        ? MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT
+                                        : (isLand
+                                                ? MobileImmersiveBackdropView
+                                                        .MODE_WIDE_LANDSCAPE_16_9
+                                                : MobileImmersiveBackdropView
+                                                        .MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION);
                         scrimMode = MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                     } else if (preferLand && !isLand) {
                         dispMode = MobileImmersiveBackdropView.MODE_WIDE_PORTRAIT_AMBIENT_EXTENSION;
@@ -3012,7 +3548,6 @@ final class MobileDetailScreen {
                                         ? MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE
                                         : MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER;
                     }
-                    long artGen = immersiveBackdrop.nextBindGeneration();
                     immersiveBackdrop.configureAppearance(
                             dispMode, scrimMode, p.isDark, p.bgCanvas, reduced);
                     immersiveBackdrop.setArtwork(artGen, bmp, isLand, amb, amb, amb, 0.25f);
@@ -3022,95 +3557,167 @@ final class MobileDetailScreen {
         final boolean isOfflineQaFixture =
                 (s != null && "qa_fixture".equals(s.key))
                         || (listing.poster != null && listing.poster.startsWith("fixture://"));
-        if (TmdbService.isConfigured(a)) {
-            if (!isOfflineQaFixture) {
-                a.ui.postDelayed(
-                        () -> {
-                            if (a.isFinishing()
-                                    || a.isDestroyed()
-                                    || ticket != a.generation
-                                    || a.current != screen) {
-                                return;
-                            }
-                            TmdbService.enrichDetailAsync(
-                                    a,
-                                    initialDisplayTitle,
-                                    SeasonParser.parseSeasonMeta(initialDisplayTitle).seasonNumber,
-                                    meta -> {
-                                        if (meta == null
-                                                || a.isFinishing()
+        final Runnable[] refreshSynopsisFromTmdb = {null};
+        final Runnable triggerMdblistLookup =
+                () -> {
+                    if (isOfflineQaFixture
+                            || a.privateMode
+                            || a.isFinishing()
+                            || ticket != a.generation
+                            || a.current != screen) {
+                        return;
+                    }
+                    if (!TrackingRatingService.hasMdblistKey(a)) return;
+                    if (!MobileRatingBadges.isMdblistEnabled(a)
+                            && !MobileRatingBadges.isRtEnabled(a)
+                            && !MobileRatingBadges.isTmdbEnabled(a)) {
+                        return;
+                    }
+                    final Cms.Video target = activeVideoRef[0];
+                    if (target == null) return;
+                    final int tmdbIdSnap = activeTmdbId;
+                    final boolean isTvSnap =
+                            tmdbIdSnap > 0
+                                    ? activeTmdbIsTv
+                                    : !"movie".equals(resolveDetailMediaType(target));
+                    final String yearSnap =
+                            !activeTmdbYear.isEmpty()
+                                    ? activeTmdbYear
+                                    : safeTrim(target.year);
+                    final String origSnap = activeTmdbOriginalTitle;
+                    final String mKey =
+                            tmdbIdSnap
+                                    + "|"
+                                    + isTvSnap
+                                    + "|"
+                                    + safeTrim(target.title)
+                                    + "|"
+                                    + origSnap
+                                    + "|"
+                                    + yearSnap;
+                    if (mKey.equals(mdblistLookupKey[0])) return;
+                    mdblistLookupKey[0] = mKey;
+                    TrackingRatingService.lookupMdblistAsync(
+                            a,
+                            target.title,
+                            origSnap,
+                            yearSnap,
+                            tmdbIdSnap,
+                            isTvSnap,
+                            mr -> {
+                                if (mr == null
+                                        || a.isFinishing()
+                                        || ticket != a.generation
+                                        || a.current != screen
+                                        || target != activeVideoRef[0]) {
+                                    return;
+                                }
+                                if (mr.mdblistScore > 0) {
+                                    ratingState.mdblistScore = mr.mdblistScore;
+                                }
+                                if (mr.rottenTomatoes > 0) {
+                                    ratingState.rtPercent = mr.rottenTomatoes;
+                                }
+                                if (mr.rtAudience > 0) ratingState.rtAudience = mr.rtAudience;
+                                if (mr.metacritic > 0) ratingState.metacritic = mr.metacritic;
+                                if (mr.imdb > 0) ratingState.imdbScore = mr.imdb;
+                                if (mr.trakt > 0) ratingState.traktScore = mr.trakt;
+                                if (mr.tmdb > 0 && ratingState.tmdbScore <= 0) {
+                                    ratingState.tmdbScore = mr.tmdb;
+                                }
+                                ratingState.mdblistSettled = true;
+                                rerenderRatingsRef[0].run();
+                            });
+                };
+        triggerMdblistRef[0] = triggerMdblistLookup;
+
+        final Runnable enrichVerified =
+                () -> {
+                    final Cms.Video target = activeVideoRef[0];
+                    final org.json.JSONObject activeBindingSnapshot = binding[0];
+                    if (TmdbService.isConfigured(a)) {
+                        if (!isOfflineQaFixture) {
+                            a.ui.postDelayed(
+                                    () -> {
+                                        if (a.isFinishing()
+                                                || a.isDestroyed()
                                                 || ticket != a.generation
-                                                || a.current != screen) {
+                                                || a.current != screen
+                                                || binding[0] != activeBindingSnapshot
+                                                || target != activeVideoRef[0]) {
                                             return;
                                         }
-                                        activeTmdbId = meta.tmdbId;
-                                        activeTmdbIsTv = meta.isTv;
-                                        activeTmdbOriginalTitle = safeTrim(meta.originalTitle);
-                                        activeTmdbOriginalLang = safeTrim(meta.originalLanguage);
-                                        activeTmdbOriginCountries =
-                                                meta.originCountries != null
-                                                                && !meta.originCountries.isEmpty()
-                                                        ? TextUtils.join(",", meta.originCountries)
-                                                        : "";
-                                        activeTmdbBackdropUrl = safeTrim(meta.backdropUrl);
-                                        activeTmdbGenres = safeTrim(meta.genres);
-                                        activeTmdbYear = safeTrim(meta.releaseYear);
-                                        activeTmdbEpisodes.putAll(meta.episodes);
-                                        TextView tmdb =
-                                                a.text(
-                                                        meta.voteAverage > 0
-                                                                ? String.format(
-                                                                        Locale.US,
-                                                                        "TMDB %.1f",
-                                                                        meta.voteAverage)
-                                                                : "TMDB",
-                                                        11.5f,
-                                                        p.accent);
-                                        tmdb.setPadding(a.dp(7), a.dp(4), a.dp(7), a.dp(4));
-                                        ratingRow.addView(tmdb);
-                                        tmdb.setOnClickListener(
-                                                view -> {
-                                                    String tmdbTitle =
-                                                            meta.title
-                                                                    + (meta.releaseYear.isEmpty()
-                                                                            ? ""
-                                                                            : " · "
-                                                                                    + meta.releaseYear);
-                                                    StringBuilder tmdbBody = new StringBuilder();
-                                                    if (meta.genres != null
-                                                            && !meta.genres.trim().isEmpty()) {
-                                                        tmdbBody.append(meta.genres.trim())
-                                                                .append("\n\n");
+                                        TmdbService.Callback<TmdbService.EnrichedMeta> onMeta =
+                                                meta -> {
+                                                    if (a.isFinishing()
+                                                            || ticket != a.generation
+                                                            || a.current != screen
+                                                            || binding[0] != activeBindingSnapshot
+                                                            || target != activeVideoRef[0]) {
+                                                        return;
                                                     }
-                                                    if (meta.overview != null
-                                                            && !meta.overview.trim().isEmpty()) {
-                                                        tmdbBody.append(meta.overview.trim());
+                                                    if (meta == null) {
+                                                        ratingState.tmdbSettled = true;
+                                                        rerenderRatingsRef[0].run();
+                                                        triggerMdblistLookup.run();
+                                                        return;
                                                     }
-                                                    if (meta.castLine != null
-                                                            && !meta.castLine.trim().isEmpty()) {
-                                                        if (tmdbBody.length() > 0)
-                                                            tmdbBody.append("\n\n");
-                                                        tmdbBody.append(meta.castLine.trim());
+                                                    activeTmdbId = meta.tmdbId;
+                                                    activeTmdbIsTv = meta.isTv;
+                                                    activeTmdbVideoKey =
+                                                            tmdbVideoKey(activeSiteRef[0], target);
+                                                    activeTmdbOriginalTitle =
+                                                            safeTrim(meta.originalTitle);
+                                                    activeTmdbOriginalLang =
+                                                            safeTrim(meta.originalLanguage);
+                                                    activeTmdbOriginCountries =
+                                                            meta.originCountries != null
+                                                                            && !meta.originCountries
+                                                                                    .isEmpty()
+                                                                    ? TextUtils.join(
+                                                                            ",",
+                                                                            meta.originCountries)
+                                                                    : "";
+                                                    activeTmdbBackdropUrl =
+                                                            safeTrim(meta.backdropUrl);
+                                                    activeTmdbGenres = safeTrim(meta.genres);
+                                                    activeTmdbYear = safeTrim(meta.releaseYear);
+                                                    activeTmdbOverview = safeTrim(meta.overview);
+                                                    activeTmdbCast = safeTrim(meta.castLine);
+                                                    activeTmdbEpisodes.putAll(meta.episodes);
+                                                    ratingState.tmdbMeta = meta;
+                                                    if (meta.voteAverage > 0) {
+                                                        ratingState.tmdbScore = meta.voteAverage;
                                                     }
-                                                    showSynopsisBottomSheet(
+                                                    ratingState.tmdbSettled = true;
+                                                    rerenderRatingsRef[0].run();
+                                                    triggerMdblistLookup.run();
+                                                    rebindArtworkAndLogo.run();
+                                                    refreshEpisodeTmdbStills(
                                                             a,
-                                                            tmdbTitle,
-                                                            meta.voteAverage > 0
-                                                                    ? String.format(
-                                                                            Locale.US,
-                                                                            "TMDB %.1f 分",
-                                                                            meta.voteAverage)
-                                                                    : "TMDB 影片资料",
-                                                            tmdbBody.toString());
-                                                });
-                                        rebindArtworkAndLogo.run();
-                                    });
-                        },
-                        240L);
-            }
-        }
-
-        updateRatingBadges(doubanBadge, rtBadge, listing, 0.0);
+                                                            a.root,
+                                                            target.title,
+                                                            activeTmdbEpisodes,
+                                                            binding[0]);
+                                                    if (refreshSynopsisFromTmdb[0] != null) {
+                                                        refreshSynopsisFromTmdb[0].run();
+                                                    }
+                                                };
+                                        if (activeBindingSnapshot != null) {
+                                            TmdbService.enrichDetailByBindingAsync(
+                                                    a, activeBindingSnapshot, target, onMeta);
+                                        } else {
+                                            TmdbService.enrichDetailAsync(a, target, onMeta);
+                                        }
+                                    },
+                                    240L);
+                        }
+                    } else if (!isOfflineQaFixture) {
+                        a.ui.postDelayed(triggerMdblistLookup, 280L);
+                    }
+                };
+        enrichVerifiedRef[0] = enrichVerified;
+        rerenderRatingsRef[0].run();
 
         if (!isOfflineQaFixture && !a.privateMode) {
             a.ui.postDelayed(
@@ -3130,13 +3737,19 @@ final class MobileDetailScreen {
                             ImmersivePoster.resolveMediaRatings(
                                     a,
                                     listing,
-                                    ratings ->
-                                            updateRatingBadges(
-                                                    doubanBadge,
-                                                    rtBadge,
-                                                    listing,
-                                                    ratings.douban,
-                                                    ratings.rtPercent));
+                                    ratings -> {
+                                        if (a.isFinishing()
+                                                || ticket != a.generation
+                                                || a.current != screen) return;
+                                        if (ratings.douban >= 2.0) {
+                                            ratingState.doubanScore = ratings.douban;
+                                        }
+                                        if (ratings.rtPercent >= 1 && ratingState.rtPercent <= 0) {
+                                            ratingState.rtPercent = ratings.rtPercent;
+                                        }
+                                        ratingState.doubanSettled = true;
+                                        rerenderRatingsRef[0].run();
+                                    });
                         }
                     },
                     260L);
@@ -3179,6 +3792,7 @@ final class MobileDetailScreen {
         FrameLayout backBtn = new FrameLayout(a);
         backBtn.setTag("detail-back");
         a.glass(backBtn, 999);
+        backBtn.setBackground(MobileTheme.unifiedChromeBg(a, true, 999f));
         backBtn.setMinimumWidth(minTouchPx);
         backBtn.setMinimumHeight(minTouchPx);
         MobileIcons.IconView backIcon =
@@ -3199,7 +3813,7 @@ final class MobileDetailScreen {
         sourceTopPill.setGravity(Gravity.CENTER_VERTICAL);
         sourceTopPill.setMinimumHeight(minTouchPx);
         sourceTopPill.setPadding(a.dp(12), 0, a.dp(12), 0);
-        sourceTopPill.setBackground(glassBg(a, 0x5E10131C, 0x33FFFFFF, 999));
+        sourceTopPill.setBackground(MobileTheme.unifiedChromeBg(a, true, 999f));
         MobileMotion.bindPress(sourceTopPill, 0.94f);
 
         MobileIcons.IconView switchIcon =
@@ -3234,7 +3848,7 @@ final class MobileDetailScreen {
         rightActionPill.setGravity(Gravity.CENTER_VERTICAL);
         rightActionPill.setMinimumHeight(minTouchPx);
         rightActionPill.setPadding(a.dp(2), 0, a.dp(2), 0);
-        rightActionPill.setBackground(glassBg(a, 0x5E10131C, 0x33FFFFFF, 999));
+        rightActionPill.setBackground(MobileTheme.unifiedChromeBg(a, true, 999f));
         topNavRow.addView(rightActionPill, new LinearLayout.LayoutParams(-2, minTouchPx));
 
         final FrameLayout downloadTopBtn = new FrameLayout(a);
@@ -3401,6 +4015,12 @@ final class MobileDetailScreen {
                         && Objects.equals(a.historyFallbackBookmark.id, listing.id))) {
             a.historyFallbackBookmark = null;
         }
+        initBm =
+                CatalogScreen.preferNewerTvBookmark(
+                        a.config == null ? null : a.config.sites,
+                        s,
+                        initBm,
+                        a.historyFallbackBookmark);
         if (initBm == null && a.historyFallbackBookmark != null) {
             initBm = a.historyFallbackBookmark;
         }
@@ -3424,21 +4044,151 @@ final class MobileDetailScreen {
                     v.title = Cms.resolveBestTitle(v.title, listing.title);
                     activeVideoRef[0] = v;
                     syncFavStyle.run();
-                    titleView.setText(v.title);
-                    posterTitle.setText(v.title);
-                    syncInlineSheetTitle(inlineSheet[0], v.title);
-                    rebindArtworkAndLogo.run();
-                    if (!Objects.equals(v.poster, listing.poster)
-                            && v.poster != null
-                            && !v.poster.isEmpty()
-                            && !v.poster.startsWith("fixture://")) {
-                        a.poster(v.poster, posterHook, true);
+                    final Runnable refreshBinding =
+                            () -> {
+                                if (ticket != a.generation
+                                        || a.current != screen
+                                        || v != activeVideoRef[0]) return;
+                                binding[0] = MobileSeriesScrape.load(a, curSite, v);
+                                ratingState.tmdbScore = 0.0;
+                                ratingState.tmdbMeta = null;
+                                ratingState.mdblistScore = 0;
+                                ratingState.rtAudience = 0;
+                                ratingState.metacritic = 0;
+                                ratingState.imdbScore = 0.0;
+                                ratingState.traktScore = 0.0;
+                                ratingState.tmdbSettled = false;
+                                ratingState.mdblistSettled = false;
+                                mdblistLookupKey[0] = "";
+                                rerenderRatingsRef[0].run();
+                                activeTmdbId = 0;
+                                activeTmdbVideoKey = tmdbVideoKey(curSite, v);
+                                activeTmdbEpisodes.clear();
+                                activeTmdbOriginalTitle = "";
+                                activeTmdbOriginalLang = "";
+                                activeTmdbOriginCountries = "";
+                                activeTmdbBackdropUrl =
+                                        binding[0] == null
+                                                ? ""
+                                                : safeTrim(binding[0].optString("backdrop", ""));
+                                activeTmdbGenres = "";
+                                activeTmdbYear =
+                                        binding[0] == null ? "" : binding[0].optString("year", "");
+                                activeTmdbOverview = "";
+                                activeTmdbCast = "";
+                                if (binding[0] != null) {
+                                    org.json.JSONObject boundStills =
+                                            binding[0].optJSONObject("episodeStills");
+                                    org.json.JSONObject boundTitles =
+                                            binding[0].optJSONObject("episodes");
+                                    org.json.JSONObject boundOverviews =
+                                            binding[0].optJSONObject("episodeOverviews");
+                                    java.util.Set<Integer> epNums = new java.util.LinkedHashSet<>();
+                                    for (org.json.JSONObject srcObj :
+                                            new org.json.JSONObject[] {
+                                                boundTitles, boundOverviews, boundStills
+                                            }) {
+                                        if (srcObj == null) continue;
+                                        java.util.Iterator<String> keys = srcObj.keys();
+                                        while (keys.hasNext()) {
+                                            try {
+                                                int n = Integer.parseInt(keys.next());
+                                                if (n > 0) epNums.add(n);
+                                            } catch (NumberFormatException ignored) {
+                                            }
+                                        }
+                                    }
+                                    for (int epN : epNums) {
+                                        String k = String.valueOf(epN);
+                                        String epTitle =
+                                                boundTitles != null
+                                                        ? Cms.optSafeString(boundTitles, k, "")
+                                                                .trim()
+                                                        : "";
+                                        String epOverview =
+                                                boundOverviews != null
+                                                        ? Cms.optSafeString(boundOverviews, k, "")
+                                                                .trim()
+                                                        : "";
+                                        String stillUrl =
+                                                boundStills != null
+                                                        ? Cms.optSafeString(boundStills, k, "")
+                                                                .trim()
+                                                        : "";
+                                        if (!epTitle.isEmpty()
+                                                || !epOverview.isEmpty()
+                                                || !stillUrl.isEmpty()) {
+                                            activeTmdbEpisodes.put(
+                                                    epN,
+                                                    new TmdbService.EpisodeStill(
+                                                            epN,
+                                                            epTitle,
+                                                            epOverview,
+                                                            stillUrl,
+                                                            "",
+                                                            0));
+                                        }
+                                    }
+                                }
+                                String display =
+                                        binding[0] == null
+                                                ? v.title
+                                                : binding[0].optString("title", v.title);
+                                titleView.setText(display);
+                                posterTitle.setText(display);
+                                syncInlineSheetTitle(inlineSheet[0], display);
+                                scrapeBadge.setText(binding[0] == null ? "刮削" : "已绑定");
+                                rebindArtworkAndLogo.run();
+                                String cover =
+                                        binding[0] == null
+                                                ? v.poster
+                                                : binding[0].optString("poster", v.poster);
+                                if (cover != null
+                                        && !cover.isEmpty()
+                                        && !cover.startsWith("fixture://")
+                                        && (binding[0] != null
+                                                || !Objects.equals(cover, listing.poster)))
+                                    a.poster(cover, posterHook, true);
+                                if (!activeTmdbEpisodes.isEmpty() || binding[0] != null) {
+                                    refreshEpisodeTmdbStills(
+                                            a, a.root, v.title, activeTmdbEpisodes, binding[0]);
+                                }
+                                enrichVerified.run();
+                            };
+                    scrapeBadge.setVisibility(View.GONE);
+                    scrapeBadge.setTag(null);
+                    if (!a.privateMode
+                            && !isOfflineQaFixture
+                            && curSite != null
+                            && !MobileCuratedDiscovery.isCuratedSite(curSite)) {
+                        scrapeBadge.setTag(MobileSeriesScrape.key(a, curSite, v));
+                        scrapeBadge.setVisibility(View.VISIBLE);
+                        scrapeBadge.setOnClickListener(
+                                anchor ->
+                                        MobileScrapeDialog.show(
+                                                a,
+                                                curSite,
+                                                v,
+                                                anchor,
+                                                () -> {
+                                                    if (a.current != screen
+                                                            || ticket != a.generation) return;
+                                                    if (a.inlinePlayer != null
+                                                            && !a.inlinePlayer.isClosed()) {
+                                                        refreshBinding.run();
+                                                        a.toast("播放不中断，简介和分集列表将在重新打开详情时更新");
+                                                    } else {
+                                                        MobileDetailScreen.show(a, curSite, v, v);
+                                                    }
+                                                }));
                     }
+                    refreshBinding.run();
                     String pKey =
                             (v.title == null ? "" : v.title)
                                     + "|"
                                     + (v.poster == null ? "" : v.poster);
-                    if ((v.poster == null || !v.poster.startsWith("fixture://"))
+                    if (binding[0] == null
+                            && (v.poster == null || !v.poster.startsWith("fixture://"))
                             && !pKey.equals(resolvedPosterKey[0])) {
                         resolvedPosterKey[0] = pKey;
                         resolveHdPortraitPosterCompat(
@@ -3475,7 +4225,7 @@ final class MobileDetailScreen {
                     int firstLineCount =
                             v.lines.isEmpty() ? 0 : v.lines.get(defaultLineIdx).episodes.size();
                     populateHeroPills(a, pillsRow, v, firstLineCount);
-                    updateRatingBadges(doubanBadge, rtBadge, v, 0.0);
+                    rerenderRatingsRef[0].run();
                     String rKey =
                             (v.title == null ? "" : v.title) + "|" + (v.year == null ? "" : v.year);
                     if (!isOfflineQaFixture
@@ -3485,113 +4235,173 @@ final class MobileDetailScreen {
                         ImmersivePoster.resolveMediaRatings(
                                 a,
                                 v,
-                                ratings ->
-                                        updateRatingBadges(
-                                                doubanBadge,
-                                                rtBadge,
-                                                v,
-                                                ratings.douban,
-                                                ratings.rtPercent));
+                                ratings -> {
+                                    if (a.isFinishing()
+                                            || ticket != a.generation
+                                            || a.current != screen) return;
+                                    if (ratings.douban >= 2.0) {
+                                        ratingState.doubanScore = ratings.douban;
+                                    }
+                                    if (ratings.rtPercent >= 1 && ratingState.rtPercent <= 0) {
+                                        ratingState.rtPercent = ratings.rtPercent;
+                                    }
+                                    ratingState.doubanSettled = true;
+                                    rerenderRatingsRef[0].run();
+                                });
                     }
 
                     // Animated Expandable Synopsis Card (borderless bgCard + rotating chevron)
-                    final String descRaw = sanitizeSynopsisText(v.description);
-                    final String castRaw =
-                            (v.actor != null && !v.actor.trim().isEmpty())
-                                    ? "演职员：" + sanitizeSynopsisText(v.actor)
-                                    : "";
-                    if (!descRaw.isEmpty() || !castRaw.isEmpty()) {
-                        LinearLayout synCard = a.vertical();
-                        synCard.setBackground(MobileTheme.cardBg(a, 16));
-                        if (!p.isDark) UiCompat.setElevation(synCard, a.dp(1.5f));
-                        synCard.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
-                        MobileMotion.bindPress(synCard, 0.985f);
+                    final Runnable renderSynopsisCard =
+                            () -> {
+                                synopsisWrap.removeAllViews();
+                                String matchedSynopsis =
+                                        binding[0] == null
+                                                ? ""
+                                                : binding[0].optString("synopsis", "");
+                                String primaryDesc =
+                                        sanitizeSynopsisText(
+                                                !matchedSynopsis.isEmpty()
+                                                        ? matchedSynopsis
+                                                        : v.description);
+                                if (primaryDesc.isEmpty() && !activeTmdbOverview.isEmpty()) {
+                                    primaryDesc = sanitizeSynopsisText(activeTmdbOverview);
+                                }
+                                final String descRaw = primaryDesc;
+                                String rawActor =
+                                        (v.actor != null && !v.actor.trim().isEmpty())
+                                                ? v.actor
+                                                : activeTmdbCast;
+                                final String castRaw =
+                                        (rawActor != null && !rawActor.trim().isEmpty())
+                                                ? "演职员：" + sanitizeSynopsisText(rawActor)
+                                                : "";
+                                if (descRaw.isEmpty() && castRaw.isEmpty()) return;
 
-                        final TextView descTv =
-                                a.text(descRaw.isEmpty() ? castRaw : descRaw, 13.5f, p.textPrimary);
-                        descTv.setHorizontallyScrolling(false);
-                        descTv.setLineSpacing(a.dp(3.5f), 1f);
-                        descTv.setMaxLines(3);
-                        descTv.setEllipsize(TextUtils.TruncateAt.END);
-                        synCard.addView(descTv, new LinearLayout.LayoutParams(-1, -2));
+                                LinearLayout synCard = a.vertical();
+                                synCard.setBackground(MobileTheme.cardBg(a, 16));
+                                if (!p.isDark) UiCompat.setElevation(synCard, a.dp(1.5f));
+                                synCard.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
+                                MobileMotion.bindPress(synCard, 0.985f);
 
-                        final TextView castTv = a.text(castRaw, 12, p.textSecondary);
-                        castTv.setHorizontallyScrolling(false);
-                        castTv.setPadding(0, a.dp(6), 0, 0);
-                        castTv.setMaxLines(3);
-                        castTv.setEllipsize(TextUtils.TruncateAt.END);
-                        castTv.setVisibility(View.GONE);
-                        if (!descRaw.isEmpty() && !castRaw.isEmpty()) {
-                            synCard.addView(castTv, new LinearLayout.LayoutParams(-1, -2));
-                        }
+                                final TextView descTv =
+                                        a.text(
+                                                descRaw.isEmpty() ? castRaw : descRaw,
+                                                13.5f,
+                                                p.textPrimary);
+                                descTv.setHorizontallyScrolling(false);
+                                descTv.setLineSpacing(a.dp(3.5f), 1f);
+                                descTv.setMaxLines(3);
+                                descTv.setEllipsize(TextUtils.TruncateAt.END);
+                                synCard.addView(descTv, new LinearLayout.LayoutParams(-1, -2));
 
-                        LinearLayout toggleRow = a.row();
-                        toggleRow.setGravity(Gravity.CENTER_VERTICAL);
-                        toggleRow.setPadding(0, a.dp(7), 0, 0);
-                        final TextView toggleHint = a.text("展开简介", 12f, p.accent);
-                        toggleHint.setTypeface(null, Typeface.BOLD);
-                        toggleRow.addView(toggleHint);
-                        final MobileIcons.IconView toggleChevron =
-                                MobileIcons.create(a, MobileIcons.IC_CHEVRON_DOWN, 12.5f, p.accent);
-                        LinearLayout.LayoutParams tcLp =
-                                new LinearLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f));
-                        tcLp.leftMargin = a.dp(4);
-                        toggleRow.addView(toggleChevron, tcLp);
-                        View toggleSpacer = new View(a);
-                        toggleRow.addView(toggleSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
-                        final TextView sheetBtn = a.text("弹窗全文", 11.5f, p.textSecondary);
-                        sheetBtn.setTag("detail-synopsis-sheet-btn");
-                        sheetBtn.setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(2));
-                        sheetBtn.setBackground(MobileTheme.subtleBg(a, 999));
-                        sheetBtn.setVisibility(
-                                descRaw.length() > 72 || !castRaw.isEmpty()
-                                        ? View.VISIBLE
-                                        : View.GONE);
-                        sheetBtn.setOnClickListener(
-                                sv ->
-                                        showSynopsisBottomSheet(
-                                                a,
-                                                v.title,
-                                                buildSynopsisMetaSubtitle(v),
-                                                DetailScreen.buildFullSynopsisMessage(v)));
-                        toggleRow.addView(sheetBtn, new LinearLayout.LayoutParams(-2, -2));
-                        synCard.addView(toggleRow, new LinearLayout.LayoutParams(-1, -2));
+                                final TextView castTv = a.text(castRaw, 12, p.textSecondary);
+                                castTv.setHorizontallyScrolling(false);
+                                castTv.setPadding(0, a.dp(6), 0, 0);
+                                castTv.setMaxLines(3);
+                                castTv.setEllipsize(TextUtils.TruncateAt.END);
+                                castTv.setVisibility(View.GONE);
+                                if (!descRaw.isEmpty() && !castRaw.isEmpty()) {
+                                    synCard.addView(castTv, new LinearLayout.LayoutParams(-1, -2));
+                                }
 
-                        final boolean[] expanded = {false};
-                        synCard.setOnClickListener(
-                                view -> {
-                                    expanded[0] = !expanded[0];
-                                    if (expanded[0]) {
-                                        descTv.setMaxLines(Integer.MAX_VALUE);
-                                        descTv.setEllipsize(null);
-                                        castTv.setMaxLines(Integer.MAX_VALUE);
-                                        castTv.setEllipsize(null);
-                                    } else {
-                                        descTv.setMaxLines(3);
-                                        descTv.setEllipsize(TextUtils.TruncateAt.END);
-                                        castTv.setMaxLines(3);
-                                        castTv.setEllipsize(TextUtils.TruncateAt.END);
-                                    }
-                                    MobileMotion.crossfadeText(
-                                            toggleHint, expanded[0] ? "收起简介" : "展开简介");
-                                    float targetRot = expanded[0] ? 180f : 0f;
-                                    if (MobileMotion.isReduced(a)) {
-                                        toggleChevron.setRotation(targetRot);
-                                    } else {
-                                        toggleChevron
-                                                .animate()
-                                                .rotation(targetRot)
-                                                .setDuration(MotionTokens.DURATION_FAST_MS)
-                                                .setInterpolator(
-                                                        MotionTokens.createStandardInterpolator())
-                                                .start();
-                                    }
-                                    if (!descRaw.isEmpty() && !castRaw.isEmpty()) {
-                                        MobileMotion.animateExpandCollapse(castTv, expanded[0]);
-                                    }
-                                });
-                        synopsisWrap.addView(synCard, new LinearLayout.LayoutParams(-1, -2));
-                    }
+                                LinearLayout toggleRow = a.row();
+                                toggleRow.setGravity(Gravity.CENTER_VERTICAL);
+                                toggleRow.setPadding(0, a.dp(7), 0, 0);
+                                final TextView toggleHint = a.text("展开简介", 12f, p.accent);
+                                toggleHint.setTypeface(null, Typeface.BOLD);
+                                toggleRow.addView(toggleHint);
+                                final MobileIcons.IconView toggleChevron =
+                                        MobileIcons.create(
+                                                a, MobileIcons.IC_CHEVRON_DOWN, 12.5f, p.accent);
+                                LinearLayout.LayoutParams tcLp =
+                                        new LinearLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f));
+                                tcLp.leftMargin = a.dp(4);
+                                toggleRow.addView(toggleChevron, tcLp);
+                                View toggleSpacer = new View(a);
+                                toggleRow.addView(
+                                        toggleSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+                                final TextView sheetBtn = a.text("弹窗全文", 11.5f, p.textSecondary);
+                                sheetBtn.setTag("detail-synopsis-sheet-btn");
+                                sheetBtn.setPadding(a.dp(8), a.dp(2), a.dp(8), a.dp(2));
+                                sheetBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                                sheetBtn.setVisibility(
+                                        descRaw.length() > 72 || !castRaw.isEmpty()
+                                                ? View.VISIBLE
+                                                : View.GONE);
+                                sheetBtn.setOnClickListener(
+                                        sv -> {
+                                            String fullMsg =
+                                                    DetailScreen.buildFullSynopsisMessage(v);
+                                            if ((fullMsg == null || fullMsg.trim().isEmpty())
+                                                    && (!descRaw.isEmpty() || !castRaw.isEmpty())) {
+                                                fullMsg =
+                                                        descRaw.isEmpty()
+                                                                ? castRaw
+                                                                : (castRaw.isEmpty()
+                                                                        ? descRaw
+                                                                        : (descRaw + "\n\n"
+                                                                                + castRaw));
+                                            }
+                                            showSynopsisBottomSheet(
+                                                    a,
+                                                    v.title,
+                                                    buildSynopsisMetaSubtitle(v),
+                                                    fullMsg);
+                                        });
+                                toggleRow.addView(sheetBtn, new LinearLayout.LayoutParams(-2, -2));
+                                synCard.addView(toggleRow, new LinearLayout.LayoutParams(-1, -2));
+
+                                final boolean[] expanded = {false};
+                                synCard.setOnClickListener(
+                                        view -> {
+                                            expanded[0] = !expanded[0];
+                                            if (expanded[0]) {
+                                                descTv.setMaxLines(Integer.MAX_VALUE);
+                                                descTv.setEllipsize(null);
+                                                castTv.setMaxLines(Integer.MAX_VALUE);
+                                                castTv.setEllipsize(null);
+                                            } else {
+                                                descTv.setMaxLines(3);
+                                                descTv.setEllipsize(TextUtils.TruncateAt.END);
+                                                castTv.setMaxLines(3);
+                                                castTv.setEllipsize(TextUtils.TruncateAt.END);
+                                            }
+                                            MobileMotion.crossfadeText(
+                                                    toggleHint, expanded[0] ? "收起简介" : "展开简介");
+                                            float targetRot = expanded[0] ? 180f : 0f;
+                                            if (MobileMotion.isReduced(a)) {
+                                                toggleChevron.setRotation(targetRot);
+                                            } else {
+                                                toggleChevron
+                                                        .animate()
+                                                        .rotation(targetRot)
+                                                        .setDuration(MotionTokens.DURATION_FAST_MS)
+                                                        .setInterpolator(
+                                                                MotionTokens
+                                                                        .createStandardInterpolator())
+                                                        .start();
+                                            }
+                                            if (!descRaw.isEmpty() && !castRaw.isEmpty()) {
+                                                MobileMotion.animateExpandCollapse(
+                                                        castTv, expanded[0]);
+                                            }
+                                        });
+                                synopsisWrap.addView(
+                                        synCard, new LinearLayout.LayoutParams(-1, -2));
+                            };
+                    refreshSynopsisFromTmdb[0] =
+                            () -> {
+                                String curCmsDesc = sanitizeSynopsisText(v.description);
+                                String curBoundDesc =
+                                        binding[0] == null
+                                                ? ""
+                                                : sanitizeSynopsisText(
+                                                        binding[0].optString("synopsis", ""));
+                                if (curCmsDesc.isEmpty() && curBoundDesc.isEmpty()) {
+                                    renderSynopsisCard.run();
+                                }
+                            };
+                    renderSynopsisCard.run();
 
                     if (v.lines.isEmpty()) {
                         sourceTopBtn.setText(curSite.name);
@@ -3612,6 +4422,12 @@ final class MobileDetailScreen {
                             break;
                         }
                     }
+                    bookmark =
+                            CatalogScreen.preferNewerTvBookmark(
+                                    a.config == null ? null : a.config.sites,
+                                    curSite,
+                                    bookmark,
+                                    a.historyFallbackBookmark);
                     if (bookmark == null
                             && a.historyFallbackBookmark != null
                             && ((Objects.equals(a.historyFallbackBookmark.site, curSite.key)
@@ -3807,8 +4623,7 @@ final class MobileDetailScreen {
                                         loadingState, new LinearLayout.LayoutParams(-1, -2));
                             }
                             loadingState.setVisibility(View.VISIBLE);
-                            loadingState.setText(
-                                    "原片源暂不可用，正在从当前订阅匹配《" + listing.title + "》…");
+                            loadingState.setText("原片源暂不可用，正在从当前订阅匹配《" + listing.title + "》…");
                             resolveCuratedFromUserSources(
                                     a,
                                     listing,
@@ -4239,9 +5054,7 @@ final class MobileDetailScreen {
                                             return;
                                         }
                                         loadingState.setText(
-                                                "您已添加的订阅源中暂未找到《"
-                                                        + targetVideo.title
-                                                        + "》的播放资源");
+                                                "您已添加的订阅源中暂未找到《" + targetVideo.title + "》的播放资源");
                                         TextView searchCta =
                                                 a.text("全源手动搜索", 13.5f, p.accentOnFill);
                                         searchCta.setTypeface(null, Typeface.BOLD);
@@ -4353,8 +5166,7 @@ final class MobileDetailScreen {
                                 || !context.matches(a.config, a.privateMode, a.engineEpoch)) {
                             return;
                         }
-                        if (CuratedSourceRace.getCached(
-                                        context.engineEpoch, item.title, a.config)
+                        if (CuratedSourceRace.getCached(context.engineEpoch, item.title, a.config)
                                 != null) {
                             return;
                         }
@@ -4364,8 +5176,7 @@ final class MobileDetailScreen {
                                     CuratedSourceRace.find(
                                             topSites,
                                             a.details,
-                                            cand ->
-                                                    matchPlayable(a, context, cand, queries, item),
+                                            cand -> matchPlayable(a, context, cand, queries, item),
                                             4500);
                             if (hit != null
                                     && context.matches(a.config, a.privateMode, a.engineEpoch)) {
@@ -4411,7 +5222,8 @@ final class MobileDetailScreen {
                 List<Cms.Video> found = Cms.listing(engine.search(q, 1, site.quickSearch)).videos;
                 okOutcome = true;
                 for (Cms.Video item : found) {
-                    int value = MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
+                    int value =
+                            MobileCuratedDiscovery.titleMatchScore(targetVideo.title, item.title);
                     if (value >= 60 && value > score) {
                         best = item;
                         score = value;
@@ -4532,6 +5344,48 @@ final class MobileDetailScreen {
                 null,
                 body,
                 true);
+    }
+
+    private static void showEpisodeSynopsisSheet(
+            MainActivity a, String title, String subtitle, String rawBody, Runnable onPlay) {
+        if (a == null || a.isFinishing()) return;
+        MobileTheme.Palette p = MobileTheme.of(a);
+        LinearLayout body = a.vertical();
+        body.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(10));
+        String cleaned = sanitizeSynopsisText(rawBody);
+        TextView msg = a.text(cleaned.isEmpty() ? "暂无本集简介" : cleaned, 14.5f, p.textPrimary);
+        msg.setHorizontallyScrolling(false);
+        msg.setMaxLines(Integer.MAX_VALUE);
+        msg.setEllipsize(null);
+        msg.setLineSpacing(a.dp(4.5f), 1.06f);
+        msg.setTextIsSelectable(true);
+        body.addView(msg, new LinearLayout.LayoutParams(-1, -2));
+
+        final Dialog[] dlgRef = {null};
+        if (onPlay != null) {
+            a.gap(body, 16);
+            TextView playCta = a.text("▶  立即播放本集", 14.5f, p.accentOnFill);
+            playCta.setTypeface(null, Typeface.BOLD);
+            playCta.setGravity(Gravity.CENTER);
+            playCta.setBackground(MobileTheme.accentPillBg(a, 14));
+            playCta.setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12));
+            MobileMotion.bindPress(playCta, 0.97f);
+            playCta.setOnClickListener(
+                    v -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        onPlay.run();
+                    });
+            body.addView(playCta, new LinearLayout.LayoutParams(-1, a.dp(46)));
+        }
+        dlgRef[0] =
+                MobileBottomSheet.show(
+                        a,
+                        Cms.isPlaceholderTitle(title) ? "分集简介" : title,
+                        subtitle,
+                        null,
+                        null,
+                        body,
+                        true);
     }
 
     private static void populateHeroPills(
@@ -5211,6 +6065,7 @@ final class MobileDetailScreen {
         cardScroll.addView(cardRow);
         bodyHost.addView(cardScroll, new LinearLayout.LayoutParams(-1, -2));
 
+        final org.json.JSONObject boundWork = MobileSeriesScrape.load(a, site, video);
         for (int i = start; i < end; i++) {
             final int posIdx = descending ? (total - 1 - i) : i;
             final Cms.Episode ep = line.episodes.get(posIdx);
@@ -5223,8 +6078,8 @@ final class MobileDetailScreen {
             LinearLayout cardWrap = a.vertical();
             cardWrap.setTag("ep-card:" + line.name + ":" + posIdx);
             MobileMotion.bindPress(cardWrap, 0.97f);
-            cardWrap.setOnClickListener(
-                    v -> {
+            final Runnable playEpisodeCard =
+                    () -> {
                         awaitingExplicitReselection = false;
                         userSelectedDetailTarget = true;
                         selectedEpisodeLine = line.name == null ? "" : line.name;
@@ -5252,7 +6107,8 @@ final class MobileDetailScreen {
                         bindTopDownloadButton(a, site, video, line, ep, posIdx, true);
                         a.resumeAt = cardAction.resumePositionMs;
                         handleDetailEpisodeTap(a, site, video, line, ep, posIdx + 1, false);
-                    });
+                    };
+            cardWrap.setOnClickListener(v -> playEpisodeCard.run());
             cardWrap.setOnLongClickListener(
                     v -> {
                         List<Cms.Episode> one = Collections.singletonList(ep);
@@ -5264,17 +6120,21 @@ final class MobileDetailScreen {
             frame.setBackground(MobileTheme.subtleBg(a, 14));
             frame.setClipToOutline(true);
 
-            EpisodeStillCropView stillImg = new EpisodeStillCropView(a, posIdx);
+            int epOffset = boundWork == null ? 0 : boundWork.optInt("offset", 0);
+            int stillEpNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset);
+            EpisodeStillCropView stillImg = new EpisodeStillCropView(a, posIdx, stillEpNum);
             frame.addView(stillImg, new FrameLayout.LayoutParams(-1, -1));
             View bdView = a.root != null ? a.root.findViewWithTag("detail-backdrop") : null;
             Bitmap currentBackdropBmp =
                     bdView instanceof PortraitBackdropView
                             ? ((PortraitBackdropView) bdView).getPosterBitmap()
                             : null;
-            TmdbService.EpisodeStill tmdbEp = activeTmdbEpisodes.get(posIdx + 1);
-            if (tmdbEp != null && tmdbEp.stillUrl != null && !tmdbEp.stillUrl.isEmpty()) {
+            TmdbService.EpisodeStill tmdbEp =
+                    stillEpNum > 0 ? activeTmdbEpisodes.get(stillEpNum) : null;
+            String epStillUrl = resolveEpisodeStillUrl(stillEpNum, activeTmdbEpisodes, boundWork);
+            if (!epStillUrl.isEmpty()) {
                 stillImg.setCustomStillBound(true);
-                a.poster(tmdbEp.stillUrl, stillImg, false);
+                a.poster(epStillUrl, stillImg, false);
             } else if (currentBackdropBmp != null && !currentBackdropBmp.isRecycled()) {
                 stillImg.setImageBitmap(currentBackdropBmp);
             } else if (video.poster != null && !video.poster.isEmpty()) {
@@ -5339,40 +6199,65 @@ final class MobileDetailScreen {
             activeRing.setVisibility(isCurrent ? View.VISIBLE : View.GONE);
             frame.addView(activeRing, new FrameLayout.LayoutParams(-1, -1));
 
-            cardWrap.addView(frame, new LinearLayout.LayoutParams(a.dp(220), a.dp(124)));
+            cardWrap.addView(frame, new LinearLayout.LayoutParams(a.dp(232), a.dp(130)));
 
             String yearPrefix =
                     (video.year != null && !video.year.trim().isEmpty())
                             ? video.year.trim() + " · "
                             : "";
-            String subMeta =
-                    yearPrefix
-                            + (multiEpisode ? ("第" + (posIdx + 1) + "集") : "正片")
-                            + (disp.specBadge != null ? " · " + disp.specBadge : "");
-            TextView subMetaTv = a.text(subMeta, 11.5f, p.textSecondary);
+            TextView subMetaTv = a.text("", 11f, p.textSecondary);
             subMetaTv.setSingleLine(true);
             subMetaTv.setEllipsize(TextUtils.TruncateAt.END);
             subMetaTv.setPadding(a.dp(2), a.dp(7), a.dp(2), 0);
             cardWrap.addView(subMetaTv);
 
-            String headline =
+            String fallbackHeadline =
                     !multiEpisode
                             ? disp.cleanTitle
                             : (disp.cleanTitle.startsWith("第")
                                     ? disp.cleanTitle
                                     : "第 " + (posIdx + 1) + " 集 · " + disp.cleanTitle);
-            TextView headlineTv = a.text(headline, 13.5f, isCurrent ? p.accent : p.textPrimary);
+            TextView headlineTv =
+                    a.text(fallbackHeadline, 13.5f, isCurrent ? p.accent : p.textPrimary);
+            headlineTv.setTag("ep-card-title:" + posIdx);
             headlineTv.setTypeface(null, Typeface.BOLD);
             headlineTv.setSingleLine(true);
             headlineTv.setEllipsize(TextUtils.TruncateAt.END);
             headlineTv.setPadding(a.dp(2), a.dp(2), a.dp(2), 0);
             cardWrap.addView(headlineTv);
-            selectionState.cards.put(
-                    posIdx,
-                    new EpisodeCardHolder(
-                            cardWrap, ePill, epPlayIc, epTagTv, activeRing, headlineTv));
 
-            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(a.dp(220), -2);
+            TextView overviewTv = a.text("", 11.5f, p.textSecondary);
+            overviewTv.setTag("ep-card-overview:" + posIdx);
+            overviewTv.setMaxLines(2);
+            overviewTv.setEllipsize(TextUtils.TruncateAt.END);
+            overviewTv.setLineSpacing(a.dp(2f), 1.0f);
+            overviewTv.setPadding(a.dp(2), a.dp(3), a.dp(2), a.dp(2));
+            overviewTv.setVisibility(View.GONE);
+            MobileMotion.bindPress(overviewTv, 0.97f);
+            cardWrap.addView(overviewTv);
+
+            EpisodeCardHolder holder =
+                    new EpisodeCardHolder(
+                            cardWrap,
+                            ePill,
+                            epPlayIc,
+                            epTagTv,
+                            activeRing,
+                            subMetaTv,
+                            headlineTv,
+                            overviewTv,
+                            stillEpNum,
+                            posIdx + 1,
+                            multiEpisode,
+                            ep.name,
+                            yearPrefix,
+                            disp.specBadge,
+                            fallbackHeadline,
+                            playEpisodeCard);
+            holder.bindMetadata(a, video.title, activeTmdbEpisodes, boundWork);
+            selectionState.cards.put(posIdx, holder);
+
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(a.dp(232), -2);
             cardLp.rightMargin = a.dp(12);
             cardRow.addView(cardWrap, cardLp);
         }
@@ -5623,17 +6508,51 @@ final class MobileDetailScreen {
         final boolean gridAiUnlocked = !a.isTvDevice() && AiBetaGate.isUnlocked(a);
         final int gridStoredCleanMode =
                 !a.isTvDevice() ? a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 0) : 0;
-        boolean hasLongTitles = false;
-        for (int i = 0; i < Math.min(12, total); i++) {
-            EpisodeDisplay sample =
-                    parseEpisodeDisplay(
-                            line.episodes.get(i).name, i + 1, gridAiUnlocked, gridStoredCleanMode);
-            if (sample.cleanTitle != null && sample.cleanTitle.length() > 11) {
-                hasLongTitles = true;
-                break;
+        final org.json.JSONObject boundWork = MobileSeriesScrape.load(a, site, video);
+        final int epOffset = boundWork == null ? 0 : boundWork.optInt("offset", 0);
+        boolean hasRichEpisodeMeta = false;
+        if (total > 1 && (!activeTmdbEpisodes.isEmpty() || boundWork != null)) {
+            for (int i = 0; i < Math.min(20, total); i++) {
+                Cms.Episode sampleEp = line.episodes.get(i);
+                int epNum = resolveEpisodeNumberForStill(sampleEp, i, epOffset);
+                String t =
+                        resolveEpisodeDisplayTitle(
+                                epNum,
+                                "",
+                                true,
+                                activeTmdbEpisodes,
+                                boundWork,
+                                video.title,
+                                sampleEp != null ? sampleEp.name : "");
+                String ov =
+                        resolveEpisodeDisplayOverview(
+                                epNum,
+                                activeTmdbEpisodes,
+                                boundWork,
+                                video.title,
+                                sampleEp != null ? sampleEp.name : "");
+                if (!t.isEmpty() || !ov.isEmpty()) {
+                    hasRichEpisodeMeta = true;
+                    break;
+                }
             }
         }
-        int cols = hasLongTitles ? 1 : 3;
+        boolean hasLongTitles = false;
+        if (!hasRichEpisodeMeta) {
+            for (int i = 0; i < Math.min(12, total); i++) {
+                EpisodeDisplay sample =
+                        parseEpisodeDisplay(
+                                line.episodes.get(i).name,
+                                i + 1,
+                                gridAiUnlocked,
+                                gridStoredCleanMode);
+                if (sample.cleanTitle != null && sample.cleanTitle.length() > 11) {
+                    hasLongTitles = true;
+                    break;
+                }
+            }
+        }
+        int cols = (hasRichEpisodeMeta || hasLongTitles) ? 1 : 3;
         final int precomputedGridMatchedIdx;
         if (selectedEpisodeIndex >= 0 && matchesSelectedEpisodeLine(lineIndex, line)) {
             precomputedGridMatchedIdx = selectedEpisodeIndex;
@@ -5653,17 +6572,105 @@ final class MobileDetailScreen {
         }
         LinearLayout currentRow = null;
         for (int i = 0; i < total; i++) {
-            if (i % cols == 0) {
-                currentRow = a.row();
-                disableClippingCompat(currentRow);
-                grid.addView(currentRow, new LinearLayout.LayoutParams(-1, -2));
-            }
             final int visualIdx = i;
             final int posIdx = descending ? (total - 1 - i) : i;
             final Cms.Episode ep = line.episodes.get(posIdx);
             boolean isCurrent = (posIdx == precomputedGridMatchedIdx);
             EpisodeDisplay disp =
                     parseEpisodeDisplay(ep.name, posIdx + 1, gridAiUnlocked, gridStoredCleanMode);
+            if (hasRichEpisodeMeta) {
+                int epNum = resolveEpisodeNumberForStill(ep, posIdx, epOffset);
+                TmdbService.EpisodeStill tmdbEp =
+                        epNum > 0 ? activeTmdbEpisodes.get(epNum) : null;
+                String epTitle =
+                        resolveEpisodeDisplayTitle(
+                                epNum,
+                                disp.cleanTitle,
+                                total > 1,
+                                activeTmdbEpisodes,
+                                boundWork,
+                                video.title,
+                                ep.name);
+                String epOverview =
+                        resolveEpisodeDisplayOverview(
+                                epNum, activeTmdbEpisodes, boundWork, video.title, ep.name);
+
+                LinearLayout rowCard = a.vertical();
+                rowCard.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
+                rowCard.setBackground(
+                        isCurrent
+                                ? MobileTheme.outlinedBg(a, p.accentSoft, p.accent, 12)
+                                : MobileTheme.subtleBg(a, 12));
+                MobileMotion.bindPress(rowCard, 0.97f);
+
+                LinearLayout topLine = a.row();
+                topLine.setGravity(Gravity.CENTER_VERTICAL);
+                TextView badge =
+                        a.text(
+                                "E" + String.format(Locale.US, "%02d", epNum > 0 ? epNum : (posIdx + 1)),
+                                11f,
+                                isCurrent ? p.accentOnFill : p.textSecondary);
+                badge.setTypeface(null, Typeface.BOLD);
+                badge.setPadding(a.dp(7), a.dp(2.5f), a.dp(7), a.dp(2.5f));
+                badge.setBackground(
+                        isCurrent ? MobileTheme.accentPillBg(a, 6) : MobileTheme.cardBg(a, 6));
+                LinearLayout.LayoutParams bLp = new LinearLayout.LayoutParams(-2, -2);
+                bLp.rightMargin = a.dp(8);
+                topLine.addView(badge, bLp);
+
+                TextView titleTv = a.text(epTitle, 13.5f, isCurrent ? p.accent : p.textPrimary);
+                titleTv.setTypeface(null, Typeface.BOLD);
+                titleTv.setSingleLine(true);
+                titleTv.setEllipsize(TextUtils.TruncateAt.END);
+                topLine.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                if (tmdbEp != null && tmdbEp.runtimeMinutes > 0) {
+                    TextView rt = a.text(tmdbEp.runtimeMinutes + "分钟", 11f, p.textSecondary);
+                    rt.setPadding(a.dp(6), 0, 0, 0);
+                    topLine.addView(rt);
+                }
+                rowCard.addView(topLine, new LinearLayout.LayoutParams(-1, -2));
+
+                if (!epOverview.isEmpty()) {
+                    TextView ovTv = a.text(epOverview, 12f, p.textSecondary);
+                    ovTv.setMaxLines(2);
+                    ovTv.setEllipsize(TextUtils.TruncateAt.END);
+                    ovTv.setLineSpacing(a.dp(2f), 1.0f);
+                    ovTv.setPadding(0, a.dp(5), 0, 0);
+                    rowCard.addView(ovTv, new LinearLayout.LayoutParams(-1, -2));
+                }
+
+                rowCard.setOnClickListener(
+                        v -> {
+                            if (dlgRef[0] != null) dlgRef[0].dismiss();
+                            awaitingExplicitReselection = false;
+                            userSelectedDetailTarget = true;
+                            selectedEpisodeLine = line.name == null ? "" : line.name;
+                            selectedEpisodeLineId = line.lineId();
+                            selectedEpisodeLineIndex = lineIndex;
+                            selectedEpisodeIndex = posIdx;
+                            int targetPage = visualIdx / 50;
+                            renderMobileEpisodes(
+                                    a,
+                                    site,
+                                    video,
+                                    lineIndex,
+                                    targetPage,
+                                    panel,
+                                    remembered,
+                                    discoveredSeasons,
+                                    discoveredLabels);
+                        });
+                LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(-1, -2);
+                rLp.setMargins(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
+                grid.addView(rowCard, rLp);
+                continue;
+            }
+            if (i % cols == 0) {
+                currentRow = a.row();
+                disableClippingCompat(currentRow);
+                grid.addView(currentRow, new LinearLayout.LayoutParams(-1, -2));
+            }
             TextView cell = a.text(disp.cleanTitle, 13, isCurrent ? p.accentOnFill : p.textPrimary);
             cell.setTypeface(null, isCurrent ? Typeface.BOLD : Typeface.NORMAL);
             cell.setGravity(cols == 1 ? Gravity.CENTER_VERTICAL : Gravity.CENTER);
@@ -5698,7 +6705,7 @@ final class MobileDetailScreen {
             lp.setMargins(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
             currentRow.addView(cell, lp);
         }
-        if (currentRow != null && total % cols != 0) {
+        if (!hasRichEpisodeMeta && currentRow != null && total % cols != 0) {
             for (int pad = total % cols; pad < cols; pad++) {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, 1, 1f);
                 lp.setMargins(a.dp(4), a.dp(4), a.dp(4), a.dp(4));

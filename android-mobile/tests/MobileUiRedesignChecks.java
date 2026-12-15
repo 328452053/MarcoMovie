@@ -560,6 +560,53 @@ public final class MobileUiRedesignChecks {
                         && "三体".equals(PlayerChrome.formatMobileHeaderTitle("三体", "三体", true))
                         && "三体".equals(PlayerChrome.formatMobileHeaderTitle("三体", "", false)),
                 "Pillar 5: PlayerChrome.formatMobileHeaderTitle strips redundant generic single-episode labels");
+        check(
+                "三体 · 第 2 集 · 古筝行动"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体", "第02集 古筝行动", true))
+                        && "三体 · S02E02 · 暗夜"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体", "S02E02暗夜", true))
+                        && "三体 · 第 2 集"
+                                .equals(PlayerChrome.formatMobileHeaderTitle("三体", "EP02 三体", true))
+                        && "三体 · 第 2 集 · 归来"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体", "EP02", true, "归来")),
+                "HUD keeps real episode subtitles and hides repeated series titles");
+        org.json.JSONObject localTitles =
+                new org.json.JSONObject()
+                        .put("kind", "tv")
+                        .put("title", "三体 第二季")
+                        .put("episodes", new org.json.JSONObject().put("2", "破晓").put("3", "夜航"));
+        check(
+                "三体 · S02E02 · 破晓"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体",
+                                                "S02E02",
+                                                true,
+                                                MobileSeriesScrape.episodeTitle(
+                                                        localTitles, "三体 第二季", "S02E02")))
+                        && "三体 · S02E03 · 夜航"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体",
+                                                "S02E03",
+                                                true,
+                                                MobileSeriesScrape.episodeTitle(
+                                                        localTitles, "三体 第二季", "S02E03")))
+                        && "三体 · 第 3 集"
+                                .equals(
+                                        PlayerChrome.formatMobileHeaderTitle(
+                                                "三体",
+                                                "S01E03",
+                                                true,
+                                                MobileSeriesScrape.episodeTitle(
+                                                        localTitles, "三体 第二季", "S01E03"))),
+                "HUD keeps titles aligned to the played episode; no cross-season fallback");
         String multiTitle = PlayerChrome.formatMobileHeaderTitle("三体", "第01集", true);
         check(
                 multiTitle.startsWith("三体 · ") && multiTitle.contains("1"),
@@ -1202,11 +1249,11 @@ public final class MobileUiRedesignChecks {
                     "Android brand artwork matches the " + background + " brand kit master");
         }
         check(
-                MobileHomePage.computeImmersiveHeroHeightPx(3200, 1500, 1950) == 1792
-                        && MobileHomePage.computeImmersiveHeroHeightPx(1600, 1200, 1950) == 1200
-                        && MobileHomePage.computeImmersiveHeroHeightPx(5000, 1200, 1950) == 1950
-                        && MobileHomePage.computeImmersiveHeroHeightPx(0, 1200, 1950) == 1200,
-                "Pillar 8 device guard: MobileHomePage.computeImmersiveHeroHeightPx clamps ~56% full-bleed Hero height");
+                MobileHomePage.computeImmersiveHeroHeightPx(3200, 1500, 2300) == 2176
+                        && MobileHomePage.computeImmersiveHeroHeightPx(1600, 1200, 2300) == 1200
+                        && MobileHomePage.computeImmersiveHeroHeightPx(5000, 1200, 2300) == 2300
+                        && MobileHomePage.computeImmersiveHeroHeightPx(0, 1200, 2300) == 1200,
+                "Pillar 8 device guard: MobileHomePage.computeImmersiveHeroHeightPx clamps ~68% full-bleed Hero height");
         check(
                 ImageLoader.isTrueHdPosterDimensions(780, 1170)
                         && !ImageLoader.isTrueHdPosterDimensions(270, 400)
@@ -2129,24 +2176,25 @@ public final class MobileUiRedesignChecks {
                         && Prefs.KEYS.length == 46,
                 "Pillar 10 dock: TABLET_DOCK_POSITION accepts 0..4, rejects out-of-range, and preserves Prefs.KEYS=46");
 
-        // 4. Settings index & static wiring (P2-2: straight phone hides tablet dock,
-        // foldable/tablet
-        //    rebuilds on same-orientation width change, quick menu clamps to real viewport, rail
-        //    scrolls, insets cover all 4 edges)
+        // 4. Settings index cleanup (Scheme 3 removed legacy Dock/frosted-glass/wallpaper controls)
         check(
-                hasHit(
+                !hasHit(
                                 MobileSettingsIndex.search("dock", true, true),
                                 MobileSettingsIndex.SUB_APPEARANCE,
                                 "ms-tablet-dock-pos")
-                        && hasHit(
-                                MobileSettingsIndex.search("折叠屏", true, true),
-                                MobileSettingsIndex.SUB_APPEARANCE,
-                                "ms-tablet-dock-pos")
                         && !hasHit(
-                                MobileSettingsIndex.search("dock", true, false),
+                                MobileSettingsIndex.search("毛玻璃", true, true),
                                 MobileSettingsIndex.SUB_APPEARANCE,
-                                "ms-tablet-dock-pos"),
-                "Pillar 10 dock (P2-2): MobileSettingsIndex shows dock setting on tablets/foldables and hides it on ordinary bar phones");
+                                "ms-glass-toggle")
+                        && !hasHit(
+                                MobileSettingsIndex.search("壁纸", true, true),
+                                MobileSettingsIndex.SUB_APPEARANCE,
+                                "ms-wallpaper")
+                        && !hasHit(
+                                MobileSettingsIndex.search("底栏", true, true),
+                                MobileSettingsIndex.SUB_APPEARANCE,
+                                "ms-nav-scroll"),
+                "Pillar 10 cleanup: MobileSettingsIndex omits legacy Dock, frosted-glass, and wallpaper settings");
 
         check(
                 MobileRootShell.shouldRelayoutForResize(
@@ -2532,21 +2580,29 @@ public final class MobileUiRedesignChecks {
                         root,
                         "android-mobile/src/main/java/com/pilipala/marcomovie/LiveQualityPolicy.java");
         check(
-                settingsSrc.contains("MobileRootShell.isTabletOrFoldable(a)")
-                        && settingsSrc.contains("\"ms-tablet-dock-pos\"")
+                !settingsSrc.contains("\"ms-glass-toggle\"")
+                        && !settingsSrc.contains("\"ms-cover-ambient\"")
+                        && !settingsSrc.contains("\"ms-wallpaper\"")
+                        && !settingsSrc.contains("\"ms-nav-style\"")
+                        && !settingsSrc.contains("\"ms-nav-hidden-tab\"")
+                        && !settingsSrc.contains("\"ms-nav-scroll\"")
+                        && !settingsSrc.contains("\"ms-tablet-dock-pos\"")
+                        && settingsSrc.contains("\"ms-theme-mode\"")
+                        && settingsSrc.contains("\"ms-accent\"")
+                        && settingsSrc.contains("\"ms-ui-scale\"")
+                        && settingsSrc.contains("\"ms-reduced-motion\"")
                         && shellSrc.contains("DOCK_POS_TOP")
                         && shellSrc.contains("DOCK_POS_BOTTOM")
                         && shellSrc.contains("DOCK_POS_LEFT")
                         && shellSrc.contains("DOCK_POS_RIGHT")
-                        && shellSrc.contains("mobile-side-rail-scroll")
                         && shellSrc.contains("dock-quick-menu-scroll")
                         && shellSrc.contains("recordRelayoutScrollState(activeTab, curScroll)")
                         && shellSrc.contains("MobileLivePage.captureForRelayout()")
                         && livePageSrc.contains("consumeRelayoutState()")
                         && shellSrc.contains("dlp.leftMargin = lastInsetLeft")
-                        && shellSrc.contains("int cPadL = rightRail ? lastInsetLeft : 0;")
+                        && shellSrc.contains("persistentTopBar")
                         && homeSrc.contains("void updatePageWidth(int newWidthPx)"),
-                "Pillar 10 dock (P2-2/P2-3): Settings, 4-edge insets, scrollable side rail & quick menu, Live/fold scroll preservation, and HeroPagerView width sync verified");
+                "Pillar 10: Cleaned unused frosted-glass/wallpaper/legacy-Dock settings while preserving 4-edge insets, editorial top bar, Live/fold scroll preservation, and HeroPagerView width sync");
         check(
                 !sourceCtrlSrc.contains("\uD83D\uDCCB")
                         && !sourceCtrlSrc.contains("\uD83D\uDCC2")
@@ -2561,6 +2617,181 @@ public final class MobileUiRedesignChecks {
     }
 
     public static void main(String[] args) throws Exception {
+        Cms.Video series = new Cms.Video();
+        series.title = "星河 第二季 [4K]";
+        series.year = "2026";
+        series.tag = "tv";
+        org.json.JSONObject binding =
+                new org.json.JSONObject()
+                        .put("title", "星河 第二季")
+                        .put("kind", "tv")
+                        .put("id", "123")
+                        .put("year", "2026")
+                        .put("provider", "bangumi")
+                        .put("count", 12)
+                        .put("episodes", new org.json.JSONObject().put("3", "雨过天晴"));
+        check(
+                MobileSeriesScrape.exact(series, java.util.Collections.singletonList(binding))
+                        == binding,
+                "Scrape: exact title, year, kind and season");
+        check(
+                MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Arrays.asList(
+                                                binding,
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("id", "456")))
+                                == null
+                        && MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Collections.singletonList(
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("year", "2025")))
+                                == null
+                        && MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Collections.singletonList(
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("kind", "movie")))
+                                == null
+                        && MobileSeriesScrape.exact(
+                                        series,
+                                        java.util.Collections.singletonList(
+                                                new org.json.JSONObject(binding.toString())
+                                                        .put("title", "星河 第一季")))
+                                == null,
+                "Scrape: ambiguous remakes and mismatched year, kind or season remain unbound");
+        check(
+                "雨过天晴".equals(MobileSeriesScrape.episodeTitle(binding, series.title, "S02E03"))
+                        && MobileSeriesScrape.episodeTitle(binding, series.title, "S01E03")
+                                .isEmpty()
+                        && MobileSeriesScrape.episodeTitle(binding, series.title, "第3集 预告")
+                                .isEmpty()
+                        && MobileSeriesScrape.episodeTitle(binding, series.title, "花絮").isEmpty()
+                        && "雨过天晴"
+                                .equals(
+                                        MobileSeriesScrape.episodeTitle(
+                                                binding.put("offset", 1), series.title, "第2集")),
+                "Scrape: episode number and offset, never list position, wrong season or preview");
+        check(
+                !MobileSeriesScrape.key("A", "S", "7", "X")
+                                .equals(MobileSeriesScrape.key("B", "S", "7", "X"))
+                        && !MobileSeriesScrape.key("A", "S", "7", "X")
+                                .equals(MobileSeriesScrape.key("A", "S2", "7", "X")),
+                "Scrape: scope by subscription and source");
+        java.util.List<org.json.JSONObject> candidates = new java.util.ArrayList<>();
+        MobileScrapeDialog.parseDouban(
+                new org.json.JSONObject()
+                        .put(
+                                "items",
+                                new org.json.JSONArray()
+                                        .put(
+                                                new org.json.JSONObject()
+                                                        .put("type", "movie")
+                                                        .put("id", "21")
+                                                        .put("title", "星河"))
+                                        .put(
+                                                new org.json.JSONObject()
+                                                        .put("type", "actor")
+                                                        .put("id", "22")
+                                                        .put("title", "李星河"))),
+                candidates);
+        MobileScrapeDialog.parseBangumi(
+                new org.json.JSONObject()
+                        .put(
+                                "list",
+                                new org.json.JSONArray()
+                                        .put(
+                                                new org.json.JSONObject()
+                                                        .put("type", 2)
+                                                        .put("id", 31)
+                                                        .put("name_cn", "星河")
+                                                        .put("eps", 12))),
+                candidates);
+        check(
+                candidates.size() == 2
+                        && "movie".equals(candidates.get(0).optString("kind"))
+                        && "tv".equals(candidates.get(1).optString("kind")),
+                "Scrape: parse film and show, exclude actor");
+        org.json.JSONObject epTitles =
+                MobileScrapeDialog.episodes(
+                        new org.json.JSONObject()
+                                .put(
+                                        "data",
+                                        new org.json.JSONArray()
+                                                .put(
+                                                        new org.json.JSONObject()
+                                                                .put("ep", 1)
+                                                                .put("name_cn", "开场"))
+                                                .put(
+                                                        new org.json.JSONObject()
+                                                                .put("ep", 1.5)
+                                                                .put("name_cn", "附录"))
+                                                .put(
+                                                        new org.json.JSONObject()
+                                                                .put("ep", 2)
+                                                                .put("type", 1)
+                                                                .put("name_cn", "幕后"))));
+        check(
+                epTitles.length() == 1 && "开场".equals(epTitles.optString("1")),
+                "Scrape: reject specials and fractional episodes");
+        Cms.Video cuts = new Cms.Video();
+        cuts.title = "星河";
+        cuts.year = "2026";
+        Cms.Line cutsLine = new Cms.Line();
+        Cms.Episode low = new Cms.Episode();
+        low.name = "1080p";
+        Cms.Episode high = new Cms.Episode();
+        high.name = "4K";
+        cutsLine.episodes.add(low);
+        cutsLine.episodes.add(high);
+        cuts.lines.add(cutsLine);
+        check(
+                MobileSeriesScrape.kind(cuts).isEmpty(),
+                "Scrape: multiple quality variants do not prove a series");
+        org.json.JSONObject film =
+                new org.json.JSONObject(
+                        "{\"id\":87,\"title\":\"普通作品\",\"production_companies\":[{\"id\":420}]}");
+        check(
+                MobileCuratedDiscovery.verifiedStudioFilm("marvel", 87, film)
+                        && !MobileCuratedDiscovery.verifiedStudioFilm("disney", 87, film)
+                        && !MobileCuratedDiscovery.verifiedStudioFilm("dc", 87, film)
+                        && !MobileCuratedDiscovery.verifiedStudioFilm("marvel", 88, film),
+                "Studio: require the expected film and production company IDs");
+        film.put("title", "漫威 DC Disney");
+        film.put(
+                "production_companies",
+                new org.json.JSONArray("[{\"id\":4200,\"name\":\"Marvel Studios\"}]"));
+        check(
+                !MobileCuratedDiscovery.verifiedStudioFilm("marvel", 87, film),
+                "Studio: never trust company prefix, name or title keywords");
+        for (String module : new String[] {"marvel", "dc", "disney"}) {
+            check(
+                    MobileCuratedDiscovery.moduleById(module).endpoints.isEmpty()
+                            && MobileCuratedDiscovery.parseDoubanDiscoveryJson(
+                                            "{\"data\":[{\"id\":87,\"title\":\"漫威\"}]}", module)
+                                    .isEmpty()
+                            && !MobileCuratedDiscovery.verifiedStudioFilm(
+                                    module,
+                                    87,
+                                    new org.json.JSONObject("{\"id\":87,\"title\":\"漫威\"}")),
+                    "Studio: no unrestricted charts or unverified producer in " + module);
+        }
+        check(
+                HudBuffer.secondary(1000, 5000, 3600, false) == 3600
+                        && HudBuffer.secondary(1000, 5000, 9000, false) == 5000
+                        && HudBuffer.secondary(2000, 5000, 1000, false) == 0
+                        && HudBuffer.secondary(1000, 0, 3600, false) == 0
+                        && HudBuffer.secondary(1000, 5000, 3600, true) == 0,
+                "Buffer end is clamped; unknown/live, pending seek and stale ranges clear the layer");
+        check(
+                HudBuffer.percent(60000, 80) == 48000
+                        && HudBuffer.percent(60000, 101) == 0
+                        && HudBuffer.percent(Integer.MAX_VALUE, 100) == Integer.MAX_VALUE
+                        && HudBuffer.cacheEnd(2.125) == 2125
+                        && HudBuffer.cacheEnd(Double.NaN) == 0
+                        && HudBuffer.cacheEnd(Double.POSITIVE_INFINITY) == 0,
+                "MediaPlayer content percentage and mpv absolute cache clock convert to ms safely");
         Path root = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
         test1_MobileThemeAndPrefs(root);
         test2_MobileBottomSheetAndAntiHijack(root);
@@ -2576,6 +2807,8 @@ public final class MobileUiRedesignChecks {
         test12_TenPointMobileUxOverhaul(root);
         test13_NativeCrashFixAndTombstoneProto(root);
         test14_ShortDramaCookieSyncAndPopupOverhaul(root);
+        test15_Scheme3EditorialChromeDynamicPillAndHistoryLayouts(root);
+        test16_MultiPlatformRatingBadgesAndNetdiskLogout(root);
         System.out.println("MobileUiRedesignChecks OK (" + passed + " checks passed)");
     }
 
@@ -2894,6 +3127,18 @@ public final class MobileUiRedesignChecks {
     private static void test12_TenPointMobileUxOverhaul(Path root) throws Exception {
         String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
 
+        check(
+                !MobileActionRow.needsStack(320, 3, 96, 8)
+                        && MobileActionRow.needsStack(290, 3, 96, 8)
+                        && MobileActionRow.needsStack(320, 2, 160, 8)
+                        && !MobileActionRow.needsStack(320, 1, 340, 8),
+                "Dialog actions stack on narrow widths and large text, then return to rows");
+        check(
+                MobileBottomSheet.boundedWidth(1280, 48, 520) == 520
+                        && MobileBottomSheet.boundedWidth(320 - 80, 48, 520) == 192
+                        && MobileBottomSheet.boundedWidth(48, 32, 520) == 36
+                        && MobileBottomSheet.boundedWidth(-1, 48, 520) == 0,
+                "Dialog width respects measured cutout, split-screen and landscape bounds");
         // Item 1: Safe sheet height & compact subtitle HUD adjuster width
         check(
                 MobileBottomSheet.computeSafeSheetMaxHeightPx(1080, 120, 60)
@@ -3417,5 +3662,750 @@ public final class MobileUiRedesignChecks {
                         && mobileCuratedSecSrc.contains("MobileCuratedDiscovery.ID_HOT_ANIME")
                         && mobileCuratedSecSrc.contains("buildDynamicSpotlightItems()"),
                 "Pillar 14: Mobile top Hero uses global 4-category trending charts decoupled from active CMS source and below-hero curated topics rotate dynamically");
+
+        // 5. Pillar 15: Netdisk cookie sync completeness, frameless TV-style playback HUD,
+        //    Liquid Glass Dock & non-stalling tab switching, extended portrait Hero stage,
+        //    and populated Studio Archives with title-fallback posters.
+        String syncSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/NetdiskCookieSync.java");
+        String playerChromeSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/PlayerChrome.java");
+        String overlaySrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobilePlayerOverlay.java");
+        String shellSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileRootShell.java");
+        String liveSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileLivePage.java");
+        String imgSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/ImageLoader.java");
+        String wallSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileCuratedWallScreen.java");
+        check(
+                syncSrc.contains("isGuardCloudDriveSite(")
+                        && syncSrc.contains("rewriteJsonPointersRecursive(")
+                        && syncSrc.contains("hasPreviouslySyncedAccounts("),
+                "Pillar 15: NetdiskCookieSync covers Guard cloud-drive spiders, recursive JSON pointer rewriting, and auto-sync guard");
+        check(
+                playerChromeSrc.contains("static CharSequence styledWallTime(")
+                        && playerChromeSrc.contains("isAudioFormatBadgeLabel(")
+                        && overlaySrc.contains("hudCapsule.setBackground(null)")
+                        && overlaySrc.contains("PlayerChrome.styledWallTime(")
+                        && !settingsSrc.contains("\"视频分辨率\""),
+                "Pillar 15: Mobile playback HUD is frameless TV-style typography without audio-format badges or video resolution toggle");
+        check(
+                shellSrc.contains("onDockTabTapped(")
+                        && shellSrc.contains("pendingCrossSwapCancel")
+                        && shellSrc.contains("MobileLivePage.onPageExit()")
+                        && liveSrc.contains("static void onPageExit()"),
+                "Pillar 15: MobileRootShell cancels overlapping cross-swaps and detaches Live player cleanly to prevent Dock switch stalls");
+        check(
+                MobileCuratedDiscovery.peekById(MobileCuratedDiscovery.ID_DISNEY).size() >= 30
+                        && MobileCuratedDiscovery.peekById(MobileCuratedDiscovery.ID_MARVEL).size()
+                                >= 30
+                        && MobileCuratedDiscovery.peekById(MobileCuratedDiscovery.ID_DC).size()
+                                >= 30
+                        && imgSrc.contains("posterWithTitleFallback(")
+                        && mobileCuratedSecSrc.contains("ImageLoader.posterWithTitleFallback(")
+                        && wallSrc.contains("ImageLoader.posterWithTitleFallback("),
+                "Pillar 15: Studio Archives provide 30+ films per studio and resolve posters via Douban-first title fallback");
+    }
+
+    private static void test15_Scheme3EditorialChromeDynamicPillAndHistoryLayouts(Path root)
+            throws Exception {
+        // 1. Scheme 3 primary swipe navigation across 发现 (0) <-> 直播 (1) <-> 我的 (2),
+        // strictly excluding Settings & Search overlay tabs.
+        check(
+                MobileEditorialChrome.PRIMARY_SWIPE_TABS.length == 3
+                        && MobileEditorialChrome.resolveSwipeTargetTab(MobileRootShell.TAB_HOME, 1)
+                                == MobileRootShell.TAB_LIVE
+                        && MobileEditorialChrome.resolveSwipeTargetTab(MobileRootShell.TAB_HOME, -1)
+                                == -1
+                        && MobileEditorialChrome.resolveSwipeTargetTab(MobileRootShell.TAB_LIVE, -1)
+                                == MobileRootShell.TAB_HOME
+                        && MobileEditorialChrome.resolveSwipeTargetTab(MobileRootShell.TAB_LIVE, 1)
+                                == MobileRootShell.TAB_LIBRARY
+                        && MobileEditorialChrome.resolveSwipeTargetTab(
+                                        MobileRootShell.TAB_LIBRARY, -1)
+                                == MobileRootShell.TAB_LIVE
+                        && MobileEditorialChrome.resolveSwipeTargetTab(
+                                        MobileRootShell.TAB_LIBRARY, 1)
+                                == -1
+                        && MobileEditorialChrome.resolveSwipeTargetTab(
+                                        MobileRootShell.TAB_SETTINGS, 1)
+                                == -1
+                        && MobileEditorialChrome.resolveSwipeTargetTab(
+                                        MobileRootShell.TAB_SEARCH, -1)
+                                == -1,
+                "Pillar 16: Scheme 3 horizontal swipe maps 发现 <-> 直播 <-> 我的 cleanly and excludes Settings/Search");
+        check(
+                MobileEditorialChrome.shouldCommitTabSwipe(-280f, -900f, 1080)
+                        && MobileEditorialChrome.shouldCommitTabSwipe(260f, 0f, 1080)
+                        && !MobileEditorialChrome.shouldCommitTabSwipe(-60f, 0f, 1080)
+                        && !MobileEditorialChrome.shouldCommitTabSwipe(-120f, 800f, 1080),
+                "Pillar 16: Scheme 3 horizontal swipe commit thresholds reject micro-jitters and opposing flicks");
+
+        // 2. Dynamic Pill vertical swipe widgets & Brand -> Resume playback return lifecycle
+        check(
+                MobileDynamicPill.WIDGET_COUNT == 5
+                        && MobileDynamicPill.resolveInitialSlotOnReturn(
+                                        MobileDynamicPill.SLOT_BRAND, false, true)
+                                == MobileDynamicPill.SLOT_BRAND
+                        && MobileDynamicPill.resolveInitialSlotOnReturn(
+                                        MobileDynamicPill.SLOT_BRAND, true, true)
+                                == MobileDynamicPill.SLOT_RESUME
+                        && MobileDynamicPill.resolveInitialSlotOnReturn(
+                                        MobileDynamicPill.SLOT_BRAND, true, false)
+                                == MobileDynamicPill.SLOT_BRAND
+                        && MobileDynamicPill.stepWidgetSlot(MobileDynamicPill.SLOT_BRAND, 1)
+                                == MobileDynamicPill.SLOT_RESUME
+                        && MobileDynamicPill.stepWidgetSlot(MobileDynamicPill.SLOT_BRAND, -1)
+                                == MobileDynamicPill.SLOT_FAVORITES
+                        && MobileDynamicPill.stepWidgetSlot(MobileDynamicPill.SLOT_FAVORITES, 1)
+                                == MobileDynamicPill.SLOT_BRAND
+                        && "追剧收藏".equals(MobileDynamicPill.slotName(MobileDynamicPill.SLOT_FAVORITES))
+                        && MobileDynamicPill.shouldCommitVerticalSwipe(-50f, -450f, 150)
+                        && !MobileDynamicPill.shouldCommitVerticalSwipe(-12f, 0f, 150),
+                "Pillar 16: Dynamic Pill defaults to Brand, flips to Resume on playback return, replaces Theme with Favorites, and steps cleanly");
+
+        // 3. Watch History 4 layout modes + Prefs.LIBRARY_HISTORY_LAYOUT + timeline bucketing
+        check(
+                Prefs.KEYS.length == 46
+                        && Arrays.asList(Prefs.MOBILE_KEYS).contains(Prefs.LIBRARY_HISTORY_LAYOUT)
+                        && Integer.valueOf(0)
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.LIBRARY_HISTORY_LAYOUT, 0))
+                        && Integer.valueOf(3)
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.LIBRARY_HISTORY_LAYOUT, 3))
+                        && Prefs.sanitizeMobileSetting(Prefs.LIBRARY_HISTORY_LAYOUT, -1) == null
+                        && Prefs.sanitizeMobileSetting(Prefs.LIBRARY_HISTORY_LAYOUT, 4) == null
+                        && MobileLibraryPage.clampHistoryLayout(-1)
+                                == MobileLibraryPage.HISTORY_LAYOUT_LIST
+                        && MobileLibraryPage.clampHistoryLayout(99)
+                                == MobileLibraryPage.HISTORY_LAYOUT_LIST
+                        && "详情列表"
+                                .equals(
+                                        MobileLibraryPage.historyLayoutLabel(
+                                                MobileLibraryPage.HISTORY_LAYOUT_LIST))
+                        && "海报墙"
+                                .equals(
+                                        MobileLibraryPage.historyLayoutLabel(
+                                                MobileLibraryPage.HISTORY_LAYOUT_GRID))
+                        && "剧照大卡"
+                                .equals(
+                                        MobileLibraryPage.historyLayoutLabel(
+                                                MobileLibraryPage.HISTORY_LAYOUT_CARDS))
+                        && "时间轴"
+                                .equals(
+                                        MobileLibraryPage.historyLayoutLabel(
+                                                MobileLibraryPage.HISTORY_LAYOUT_TIMELINE)),
+                "Pillar 16: Watch History supports 4 persisted layouts inside MOBILE_KEYS while preserving Prefs.KEYS=46");
+
+        long fixedNow = 1_760_000_000_000L;
+        check(
+                MobileLibraryPage.computeProgressPercent(0L, 1000L) == 0
+                        && MobileLibraryPage.computeProgressPercent(500L, 1000L) == 50
+                        && MobileLibraryPage.computeProgressPercent(9999L, 1000L) == 100
+                        && "今天".equals(MobileLibraryPage.classifyTimelineBucket(fixedNow - 60_000L, fixedNow))
+                        && "更早".equals(MobileLibraryPage.classifyTimelineBucket(fixedNow - 15L * 86_400_000L, fixedNow))
+                        && "刚刚".equals(MobileLibraryPage.formatRelativeWatchTime(fixedNow - 30_000L, fixedNow)),
+                "Pillar 16: Watch History progress percent, timeline bucketing, and relative time formatting verified");
+
+        // 4. Adaptive Foldable & Tablet layouts across phone / cover / inner foldable / book / tablets
+        MobilePostureLayout.AdaptiveShellSpec phone =
+                MobilePostureLayout.computeAdaptiveShellForPosture(
+                        MobilePostureLayout.Posture.COMPACT_PORTRAIT, 366f, 813f);
+        MobilePostureLayout.AdaptiveShellSpec foldableInner =
+                MobilePostureLayout.computeAdaptiveShellForPosture(
+                        MobilePostureLayout.Posture.NEAR_SQUARE_INNER, 700f, 760f);
+        MobilePostureLayout.AdaptiveShellSpec bookHinge =
+                MobilePostureLayout.computeAdaptiveShellForPosture(
+                        MobilePostureLayout.Posture.BOOK_VERTICAL_HINGE, 720f, 680f);
+        MobilePostureLayout.AdaptiveShellSpec tabletLand =
+                MobilePostureLayout.computeAdaptiveShellForPosture(
+                        MobilePostureLayout.Posture.TABLET_LANDSCAPE, 1180f, 760f);
+        check(
+                phone.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_LIST) == 1
+                        && phone.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID) == 3
+                        && phone.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS) == 2
+                        && !phone.liveTwoPaneLandscape
+                        && foldableInner.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_LIST) == 2
+                        && foldableInner.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID) == 4
+                        && foldableInner.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS) == 3
+                        && foldableInner.libraryWideHeader
+                        && bookHinge.liveTwoPaneLandscape
+                        && tabletLand.liveTwoPaneLandscape
+                        && tabletLand.settingsColumns == 2
+                        && tabletLand.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID) == 5
+                        && tabletLand.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS) == 4,
+                "Pillar 16: Foldable and Tablet adaptive layouts scale Live two-pane, Settings columns, and all 4 History layouts");
+
+        // 5. 360-degree omni-directional stacked-card tuck physics + seamless top bar + cached pager
+        MobileDynamicPill.CardTuckSample midFront =
+                MobileDynamicPill.computeCardTuckSample(0.20f, -10f, -1, 60f, 16f);
+        MobileDynamicPill.CardTuckSample midBack =
+                MobileDynamicPill.computeCardTuckSample(0.75f, -10f, -1, 60f, 16f);
+        MobileDynamicPill.CardTuckSample settledBack =
+                MobileDynamicPill.computeCardTuckSample(1.0f, -10f, -1, 60f, 16f);
+        MobileDynamicPill.CardTuckSample leftFront =
+                MobileDynamicPill.computeCardTuckSample360(0.30f, -20f, 0f, -1f, 0f, 120f, 60f, 16f);
+        MobileDynamicPill.CardTuckSample diagBack =
+                MobileDynamicPill.computeCardTuckSample360(0.99f, 20f, 20f, 1f, 1f, 120f, 60f, 16f);
+        check(
+                !midFront.behindDeck
+                        && midFront.translationY < -10f
+                        && midBack.behindDeck
+                        && settledBack.behindDeck
+                        && Math.abs(settledBack.translationY - 16f) < 0.01f
+                        && !leftFront.behindDeck
+                        && leftFront.translationX < -20f
+                        && leftFront.rotationDeg < 0f
+                        && diagBack.behindDeck
+                        && Math.abs(diagBack.translationX) < 1f
+                        && MobileDynamicPill.resolveOmniStepDelta(-80f, 10f) == 1
+                        && MobileDynamicPill.resolveOmniStepDelta(80f, -10f) == 1
+                        && MobileDynamicPill.resolveOmniStepDelta(5f, -80f) == 1
+                        && MobileDynamicPill.resolveOmniStepDelta(-5f, 80f) == 1
+                        && MobileDynamicPill.resolveOmniStepDelta(60f, 60f) == 1
+                        && MobileDynamicPill.resolveOmniStepDelta(-60f, -60f) == 1
+                        && MobileDynamicPill.shouldCommitOmniSwipe(-90f, 0f, -500f, 0f, 400, 150)
+                        && MobileDynamicPill.shouldCommitOmniSwipe(60f, 60f, 400f, 400f, 400, 150)
+                        && phone.dynamicPillHeightDp >= 68,
+                "Pillar 16: Stacked Dynamic Pill enforces strict one-way forward 360-degree stacking with 68dp+ height");
+
+        check(
+                MobileDynamicPill.computeBrandHintAlpha(0f) == 0f
+                        && MobileDynamicPill.computeBrandHintAlpha(1.5f) > 0.8f
+                        && MobileDynamicPill.computeBrandHintAlpha(3.6f) > 0.1f
+                        && MobileDynamicPill.computeBrandHintAlpha(3.6f) < 0.8f
+                        && MobileDynamicPill.computeBrandHintAlpha(4.5f) == 0f,
+                "Pillar 16: Brand card top-hint fades in cleanly, holds, and dissolves gracefully to 0");
+
+        String javaBase = "android-mobile/src/main/java/com/pilipala/marcomovie/";
+        String mainSrc = readUtf8(root, javaBase + "MainActivity.java");
+        String shellSrc = readUtf8(root, javaBase + "MobileRootShell.java");
+        String homeSrc = readUtf8(root, javaBase + "MobileHomePage.java");
+        String liveSrc = readUtf8(root, javaBase + "MobileLivePage.java");
+        String detailSrc = readUtf8(root, javaBase + "MobileDetailScreen.java");
+        String inlineSrc = readUtf8(root, javaBase + "MobileInlinePlayer.java");
+        String playSrc = readUtf8(root, javaBase + "PlaybackController.java");
+        String pillSrc = readUtf8(root, javaBase + "MobileDynamicPill.java");
+        String chromeSrc = readUtf8(root, javaBase + "MobileEditorialChrome.java");
+        String accountSrc = readUtf8(root, javaBase + "AccountPanel.java");
+        String browserSrc = readUtf8(root, javaBase + "PersonalNetdiskBrowser.java");
+        check(
+                mainSrc.contains("android.view.PixelCopy.request(")
+                        && mainSrc.contains("mountThemeDissolveOverlay(")
+                        && mainSrc.contains("animateMountedThemeDissolve(")
+                        && mainSrc.contains("captureFastThemeSnapshot(")
+                        && mainSrc.contains("syncIfActiveConfigNeedsGrantAsync(")
+                        && shellSrc.contains("captureStateForThemeSwitch()")
+                        && shellSrc.contains("MobileEditorialChrome.PersistentTopBarView")
+                        && shellSrc.contains("MobileEditorialChrome.HorizontalTabSwipeContainer")
+                        && shellSrc.contains("MobileHomePage::isPointInsideHeroBillboard")
+                        && shellSrc.contains("MobileDynamicPill.Controller")
+                        && shellSrc.contains("showUnifiedSourceHubSheet()")
+                        && shellSrc.contains("overlayPageHost")
+                        && shellSrc.contains("primaryPageRendered")
+                        && !shellSrc.contains("\"↑ 回顶部\"")
+                        && chromeSrc.contains("buildBrandHubPill(")
+                        && chromeSrc.contains("R.drawable.brand_horizontal_for_dark")
+                        && chromeSrc.contains("R.drawable.brand_horizontal_for_light")
+                        && chromeSrc.contains("animateToPrimaryIndex(")
+                        && !chromeSrc.contains("bottomHairline")
+                        && liveSrc.contains("releasePlayerAsync(")
+                        && homeSrc.contains("static boolean isPointInsideHeroBillboard(")
+                        && homeSrc.contains("shell.updateTopBarOverHero(")
+                        && homeSrc.contains("shell.setTopBarBrandHub(")
+                        && detailSrc.contains("MobileTheme.unifiedChromeBg(")
+                        && pillSrc.contains("StackedCardDeckView")
+                        && pillSrc.contains("TactileCardDrawable")
+                        && pillSrc.contains("CapsuleShellDrawable")
+                        && pillSrc.contains("SculptedActionDrawable")
+                        && pillSrc.contains("EdgeFadeHintView")
+                        && pillSrc.contains("点击回到首页顶部")
+                        && pillSrc.contains("SLOT_FAVORITES")
+                        && !pillSrc.contains("SLOT_THEME")
+                        && !pillSrc.contains("日夜外观")
+                        && pillSrc.contains("R.drawable.brand_horizontal_for_light")
+                        && pillSrc.contains("R.drawable.brand_horizontal_for_dark")
+                        && pillSrc.contains("computeCardTuckSample360(")
+                        && pillSrc.contains("v.setTranslationZ(")
+                        && !pillSrc.contains("VerticalDotRailView")
+                        && !pillSrc.contains("historyAdvanced")
+                        && accountSrc.contains("netdisk-uc-tv-qr")
+                        && accountSrc.contains("TV 多端加速②")
+                        && browserSrc.contains("DRIVE_UC_TV")
+                        && browserSrc.contains("继续扫 TV 加速码②")
+                        && inlineSrc.contains("MobileDynamicPill.markPlaybackReturned()")
+                        && playSrc.contains("MobileDynamicPill.markPlaybackReturned()"),
+                "Pillar 16 static: PixelCopy GPU theme dissolve, one-way 360 Dynamic Pill with Favorites card, UC Dual-QR UI, and 120fps ViewPager");
+
+        // 6. UC Dual-QR Multi-End Acceleration + Netdisk Cookie Sync JVM verification
+        verifyUcDualQrAndCookieSync();
+
+        // 7. Card-free Apple-style Welcome Zone + 8 built-in Punk Monster avatars
+        String profileSrc = readUtf8(root, javaBase + "MobileProfile.java");
+        boolean allPunkPngsExist = true;
+        for (int i = 1; i <= 8; i++) {
+            java.io.File png =
+                    root.resolve(
+                                    "android-mobile/src/main/res/drawable-nodpi/avatar_punk_"
+                                            + i
+                                            + ".png")
+                            .toFile();
+            if (!png.isFile() || png.length() < 4096) {
+                allPunkPngsExist = false;
+                break;
+            }
+        }
+        check(
+                allPunkPngsExist
+                        && MobileProfile.presetCount() == 8
+                        && MobileProfile.clampPresetIndex(-1) == 0
+                        && MobileProfile.clampPresetIndex(99) == 0
+                        && "莫西干".equals(MobileProfile.presetName(0))
+                        && !profileSrc.contains("MobileTheme.cardBg(")
+                        && !profileSrc.contains("AlertDialog.Builder")
+                        && profileSrc.contains("my-profile-welcome-zone")
+                        && profileSrc.contains("内置朋克小怪物头像")
+                        && profileSrc.contains("R.drawable.avatar_punk_1")
+                        && profileSrc.contains("R.drawable.avatar_punk_8"),
+                "Pillar 16: Card-free Apple-style Welcome Zone and 8 built-in Punk Monster avatars verified");
+    }
+
+    private static void verifyUcDualQrAndCookieSync() throws Exception {
+        // 6a. NetdiskStore UC TV token storage + clear coupling (Prefs.KEYS preserved at 46)
+        NetdiskStore.MemoryStore mem = new NetdiskStore.MemoryStore();
+        check(
+                Prefs.KEYS.length == 46
+                        && !NetdiskStore.hasUcTvCredential(mem)
+                        && NetdiskStore.setCredential(mem, NetdiskStore.DRIVE_UC, "__pus=uc_web_123456; __puus=uc_puus_999", "uc:uid:77")
+                        && NetdiskStore.setUcTvCredential(mem, "uctv_refresh_token_abcdef123456", "uctv_access_xyz", "devid_00112233445566778899aabbcc", System.currentTimeMillis() + 3_600_000L)
+                        && NetdiskStore.hasUcTvCredential(mem)
+                        && "uctv_refresh_token_abcdef123456".equals(NetdiskStore.getUcTvRefreshToken(mem)),
+                "UC Dual-QR: NetdiskStore stores UC Web Cookie + UC TV token independently while keeping Prefs.KEYS=46");
+
+        // 6b. ConfigCenterBridge & NetdiskCookieSync write both UC Web Cookie and UC TV token cleanly
+        String mergedJson = ConfigCenterBridge.mergeIntoExistingPanConfigJson("{}", mem, null, true);
+        org.json.JSONObject mergedObj = new org.json.JSONObject(mergedJson);
+        check(
+                "__pus=uc_web_123456; __puus=uc_puus_999".equals(mergedObj.optString("uc_cookie"))
+                        && "uctv_refresh_token_abcdef123456".equals(mergedObj.optString("uc_token"))
+                        && "uctv_refresh_token_abcdef123456".equals(mergedObj.optString("uc_tv_token"))
+                        && "uctv_refresh_token_abcdef123456".equals(mergedObj.optString("uc_ut")),
+                "UC Dual-QR: ConfigCenterBridge emits distinct uc_cookie and uc_token/uc_tv_token/uc_ut");
+
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("mm-uc-dual-qr-").toFile();
+        try {
+            java.util.Map<String, String> vault = new java.util.LinkedHashMap<>();
+            vault.put("uc", "__pus=uc_web_123456; __puus=uc_puus_999");
+            vault.put("uc_tv", "uctv_refresh_token_abcdef123456");
+            int written =
+                    NetdiskCookieSync.mirrorVaultToDirectories(
+                            vault,
+                            java.util.Collections.singletonList(tmpDir),
+                            java.util.Collections.emptyList(),
+                            java.util.Collections.singletonList(tmpDir),
+                            java.util.Collections.emptyList(),
+                            "quark,uc,baidu,ali");
+            String ucTxt = new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "uc.txt").toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            String ucTokenTxt = new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "uc_token.txt").toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            String uctvTxt = new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "uctv.txt").toPath()), java.nio.charset.StandardCharsets.UTF_8);
+            org.json.JSONObject tokenm = new org.json.JSONObject(new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "tokenm.json").toPath()), java.nio.charset.StandardCharsets.UTF_8));
+            String cloudDrivePayload = NetdiskCookieSync.scopedAccountPayload("cloud-drive.json", vault);
+            org.json.JSONObject cdObj = new org.json.JSONObject(cloudDrivePayload);
+            check(
+                    written > 0
+                            && "__pus=uc_web_123456; __puus=uc_puus_999".equals(ucTxt)
+                            && "uctv_refresh_token_abcdef123456".equals(ucTokenTxt)
+                            && "uctv_refresh_token_abcdef123456".equals(uctvTxt)
+                            && "__pus=uc_web_123456; __puus=uc_puus_999".equals(tokenm.optString("uc_cookie"))
+                            && "uctv_refresh_token_abcdef123456".equals(tokenm.optString("uc_token"))
+                            && "uctv_refresh_token_abcdef123456".equals(tokenm.optString("uc_tv_token"))
+                            && "__pus=uc_web_123456; __puus=uc_puus_999".equals(cdObj.optString("ucCookie"))
+                            && "uctv_refresh_token_abcdef123456".equals(cdObj.optString("ucToken"))
+                            && "uctv_refresh_token_abcdef123456".equals(cdObj.optString("ucTvToken")),
+                    "UC Dual-QR: NetdiskCookieSync fans out UC Web Cookie + UC TV Token to files, tokenm.json, and cloud-drive.json without clobbering");
+        } finally {
+            java.io.File[] children = tmpDir.listFiles();
+            if (children != null) {
+                for (java.io.File c : children) c.delete();
+            }
+            tmpDir.delete();
+        }
+
+        // Clearing UC clears UC TV token as well
+        NetdiskStore.clearCredential(mem, NetdiskStore.DRIVE_UC);
+        check(
+                !NetdiskStore.isLoggedIn(mem, NetdiskStore.DRIVE_UC)
+                        && !NetdiskStore.hasUcTvCredential(mem),
+                "UC Dual-QR: Clearing UC account also clears paired UC TV multi-end token");
+
+        // 6c. Local mock HTTP server test for BOTH UC Web __puus warm-up AND UC TV 2nd QR flow
+        com.sun.net.httpserver.HttpServer server =
+                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        final int[] tvCodePolls = {0};
+        server.createContext(
+                "/cas/ajax/getTokenForQrcodeLogin",
+                ex -> {
+                    byte[] b = "{\"status\":2000000,\"data\":{\"members\":{\"token\":\"uc_qr_tok_1\"}}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, b.length);
+                    ex.getResponseBody().write(b);
+                    ex.close();
+                });
+        server.createContext(
+                "/cas/ajax/getServiceTicketByQrcodeToken",
+                ex -> {
+                    byte[] b = "{\"status\":2000000,\"data\":{\"members\":{\"service_ticket\":\"uc_st_99\"}}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, b.length);
+                    ex.getResponseBody().write(b);
+                    ex.close();
+                });
+        server.createContext(
+                "/account/mobileinfo",
+                ex -> {
+                    byte[] b = "{\"data\":{\"__pus\":\"pus_live_val\",\"uid\":\"889900\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, b.length);
+                    ex.getResponseBody().write(b);
+                    ex.close();
+                });
+        server.createContext(
+                "/1/clouddrive/config",
+                ex -> {
+                    ex.getResponseHeaders().add("Set-Cookie", "__puus=puus_warmed_val; Path=/");
+                    byte[] b = "{\"status\":200,\"code\":0,\"data\":{\"uid\":\"889900\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, b.length);
+                    ex.getResponseBody().write(b);
+                    ex.close();
+                });
+        server.createContext(
+                "/oauth/authorize",
+                ex -> {
+                    byte[] b = "{\"status\":0,\"req_id\":\"r1\",\"query_token\":\"qt_tv_12345\",\"qr_data\":\"iVBORw0KGgo=\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, b.length);
+                    ex.getResponseBody().write(b);
+                    ex.close();
+                });
+        server.createContext(
+                "/oauth/code",
+                ex -> {
+                    tvCodePolls[0]++;
+                    if (tvCodePolls[0] == 1) {
+                        byte[] b = "{\"status\":-1,\"errno\":11003,\"error_info\":\"用户未确认授权\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(400, b.length);
+                        ex.getResponseBody().write(b);
+                    } else {
+                        byte[] b = "{\"status\":0,\"code\":\"uc_tv_auth_code_ok\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, b.length);
+                        ex.getResponseBody().write(b);
+                    }
+                    ex.close();
+                });
+        server.createContext(
+                "/ucdrive/token",
+                ex -> {
+                    byte[] b = "{\"code\":200,\"message\":\"OK\",\"data\":{\"status\":0,\"errno\":0,\"access_token\":\"at_tv_123\",\"refresh_token\":\"rt_tv_super_speed_456\",\"expires_in\":7200}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(200, b.length);
+                    ex.getResponseBody().write(b);
+                    ex.close();
+                });
+        server.start();
+        try {
+            String base = "http://127.0.0.1:" + server.getAddress().getPort();
+            NetdiskAuthService.Endpoints ep = new NetdiskAuthService.Endpoints();
+            ep.ucOpenBase = base;
+            ep.ucSuBase = base;
+            ep.ucDriveBase = base;
+            ep.ucApiBase = base;
+            ep.ucTvApiBase = base;
+            ep.ucTvTokenUrl = base + "/ucdrive/token";
+            NetdiskAuthService svc = new NetdiskAuthService(ep);
+
+            NetdiskAuthService.QrSession webSess = svc.startQrSession(NetdiskStore.DRIVE_UC);
+            NetdiskAuthService.PollResult webRes = svc.pollQrSession(webSess);
+            check(
+                    webRes.isConfirmed()
+                            && webRes.credential.contains("__pus=pus_live_val")
+                            && webRes.credential.contains("__puus=puus_warmed_val")
+                            && "uc:uid:889900".equals(webRes.ownerId),
+                    "UC Dual-QR: Step-1 Web QR automatically warms /1/clouddrive/config and absorbs __puus");
+
+            NetdiskAuthService.QrSession tvSess = svc.startQrSession(NetdiskStore.DRIVE_UC_TV);
+            NetdiskAuthService.PollResult tvWait = svc.pollQrSession(tvSess);
+            NetdiskAuthService.PollResult tvDone = svc.pollQrSession(tvSess);
+            NetdiskStore.UcTvCredential parsedTv = NetdiskStore.parseUcTvCredential(tvDone.credential, "");
+            check(
+                    tvSess.qrUrl.startsWith("data:image/png;base64,")
+                            && NetdiskAuthService.STATE_WAITING.equals(tvWait.state)
+                            && tvDone.isConfirmed()
+                            && parsedTv != null
+                            && "rt_tv_super_speed_456".equals(parsedTv.refreshToken)
+                            && "at_tv_123".equals(parsedTv.accessToken),
+                    "UC Dual-QR: Step-2 UC TV QR parses waiting 11003 then exchanges auth code for refresh_token + access_token");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static void test16_MultiPlatformRatingBadgesAndNetdiskLogout(Path root)
+            throws Exception {
+        // 1. Prefs invariant: Prefs.KEYS strictly 46, all 4 rating toggles live in MOBILE_KEYS
+        Set<String> mobileKeySet = new HashSet<>(Arrays.asList(Prefs.MOBILE_KEYS));
+        check(
+                Prefs.KEYS.length == 46
+                        && mobileKeySet.contains(Prefs.DETAIL_RATING_DOUBAN)
+                        && mobileKeySet.contains(Prefs.DETAIL_RATING_TMDB)
+                        && mobileKeySet.contains(Prefs.DETAIL_RATING_MDBLIST)
+                        && mobileKeySet.contains(Prefs.DETAIL_RATING_RT),
+                "Wave16 Ratings: Prefs.KEYS remains 46 and all 4 detail rating toggles live in MOBILE_KEYS");
+
+        // 2. MDBList score + Rotten Tomatoes + audience + IMDb/Trakt/TMDB/Metacritic parsing
+        TrackingRatingService.MultiRating mr = new TrackingRatingService.MultiRating();
+        String mdbPayload =
+                "{\"score\":84,\"tmdbid\":303745,\"imdbid\":\"tt31193180\","
+                        + "\"ratings\":["
+                        + "{\"source\":\"imdb\",\"value\":8.1},"
+                        + "{\"source\":\"tomatoes\",\"value\":92},"
+                        + "{\"source\":\"tomatoesaudience\",\"value\":88},"
+                        + "{\"source\":\"metacritic\",\"value\":79},"
+                        + "{\"source\":\"trakt\",\"value\":83},"
+                        + "{\"source\":\"tmdb\",\"value\":85}"
+                        + "]}";
+        TrackingRatingService.parseMdblistResponse(mdbPayload, mr);
+        check(
+                mr.mdblistScore == 84
+                        && mr.rottenTomatoes == 92
+                        && mr.rtAudience == 88
+                        && mr.metacritic == 79
+                        && Math.abs(mr.imdb - 8.1) < 0.01
+                        && Math.abs(mr.trakt - 8.3) < 0.01
+                        && Math.abs(mr.tmdb - 8.5) < 0.01
+                        && mr.resolvedTmdbId == 303745
+                        && "tt31193180".equals(mr.imdbId),
+                "Wave16 Ratings: TrackingRatingService.parseMdblistResponse parses MDBList score + RT + extras");
+
+        // 3. MDBList search fallback (when TMDB API is not configured)
+        String searchUrl =
+                TrackingRatingService.buildMdblistSearchUrl(
+                        "https://api.mdblist.com/", "dummy_key", "My Guilty Person", "2026", true);
+        check(
+                searchUrl.contains("s=My+Guilty+Person")
+                        && searchUrl.contains("y=2026")
+                        && searchUrl.contains("m=show"),
+                "Wave16 Ratings: buildMdblistSearchUrl builds query/year/type search URL");
+        String searchJson =
+                "{\"search\":["
+                        + "{\"tmdbid\":100,\"imdbid\":\"tt0001\",\"year\":2021,\"mediatype\":\"movie\",\"score\":65},"
+                        + "{\"tmdbid\":303745,\"imdbid\":\"tt31193180\",\"year\":2026,\"mediatype\":\"show\",\"score\":84}"
+                        + "]}";
+        TrackingRatingService.MdblistSearchHit hit =
+                TrackingRatingService.parseMdblistSearchFirst(searchJson, "2026", true);
+        check(
+                hit != null && hit.tmdbId == 303745 && hit.score == 84,
+                "Wave16 Ratings: parseMdblistSearchFirst ranks matching media type and release year first");
+
+        // 4. Badge formatting + Settings index discovery
+        check(
+                "豆瓣 8.9".equals(MobileRatingBadges.formatDoubanScore(8.9))
+                        && "TMDB 8.5".equals(MobileRatingBadges.formatTmdbScore(8.5))
+                        && "MDBList 84".equals(MobileRatingBadges.formatMdblistScore(84))
+                        && "烂番茄 92%".equals(MobileRatingBadges.formatRtScore(92)),
+                "Wave16 Ratings: MobileRatingBadges formats all 4 platform scores cleanly");
+        check(
+                hasHit(
+                                MobileSettingsIndex.search("烂番茄"),
+                                MobileSettingsIndex.SUB_SERVICES,
+                                "ms-detail-ratings")
+                        && hasHit(
+                                MobileSettingsIndex.search("MDBList"),
+                                MobileSettingsIndex.SUB_SERVICES,
+                                "ms-mdblist-key")
+                        && hasHit(
+                                MobileSettingsIndex.search("评分铭牌"),
+                                MobileSettingsIndex.SUB_SERVICES,
+                                "ms-detail-ratings"),
+                "Wave16 Ratings: MobileSettingsIndex exposes ms-detail-ratings and ms-mdblist-key");
+
+        // 5. Netdisk Logout Completeness: recursive JSON scrub + plaintext delete + anti-resurrection
+        java.io.File logoutDir =
+                Files.createTempDirectory("mm-logout-check-").toFile();
+        try {
+            NetdiskStore.MemoryStore store = new NetdiskStore.MemoryStore();
+            String qCred = "__pus=quark_logout_test_111; __puus=quark_puus_222";
+            String ucCred = "__pus=uc_logout_test_333; __puus=uc_puus_444";
+            String ucTvTok = "uctv_refresh_logout_token_555666";
+            String bdCred = "BDUSS=baidu_keep_me_alive_777888; STOKEN=keep_stoken";
+
+            NetdiskStore.setCredential(store, NetdiskStore.DRIVE_QUARK, qCred, "q:1");
+            NetdiskStore.setCredential(store, NetdiskStore.DRIVE_UC, ucCred, "u:1");
+            NetdiskStore.setUcTvRawToken(store, ucTvTok);
+            NetdiskStore.setCredential(store, NetdiskStore.DRIVE_BAIDU, bdCred, "b:1");
+
+            // Push all drives to disk (writes nested pan.quark/uc/baidu in wexfnwconfig.json & config_center.json)
+            ConfigCenterBridge.syncAll(
+                    store,
+                    Collections.singletonList(logoutDir),
+                    Collections.singletonList(logoutDir),
+                    null,
+                    false,
+                    true,
+                    false);
+            // Also write a cloud-drive.json with all drives
+            Files.write(
+                    new java.io.File(logoutDir, "cloud-drive.json").toPath(),
+                    new org.json.JSONObject()
+                            .put("quarkCookie", qCred)
+                            .put("ucCookie", ucCred)
+                            .put("ucToken", ucTvTok)
+                            .put("baiduCookie", bdCred)
+                            .toString()
+                            .getBytes(StandardCharsets.UTF_8));
+
+            // Logout Quark & UC: purge directory + clear store
+            NetdiskStore.clearCredential(store, NetdiskStore.DRIVE_QUARK);
+            NetdiskStore.clearCredential(store, NetdiskStore.DRIVE_UC);
+            NetdiskCookieSync.purgeDriveFromDirectory(logoutDir, NetdiskStore.DRIVE_QUARK);
+            NetdiskCookieSync.purgeDriveFromDirectory(logoutDir, NetdiskStore.DRIVE_UC);
+
+            org.json.JSONObject wexAfter =
+                    new org.json.JSONObject(
+                            new String(
+                                    Files.readAllBytes(
+                                            new java.io.File(logoutDir, "wexfnwconfig.json").toPath()),
+                                    StandardCharsets.UTF_8));
+            org.json.JSONObject cdAfter =
+                    new org.json.JSONObject(
+                            new String(
+                                    Files.readAllBytes(
+                                            new java.io.File(logoutDir, "cloud-drive.json").toPath()),
+                                    StandardCharsets.UTF_8));
+            org.json.JSONObject panObj = wexAfter.optJSONObject("pan");
+            check(
+                    !new java.io.File(logoutDir, "quark.txt").exists()
+                            && !new java.io.File(logoutDir, "quark_cookie.txt").exists()
+                            && !new java.io.File(logoutDir, "uc.txt").exists()
+                            && !new java.io.File(logoutDir, "uc_token.txt").exists()
+                            && !new java.io.File(logoutDir, "uctv.txt").exists()
+                            && new java.io.File(logoutDir, "baidu.txt").exists()
+                            && wexAfter.optString("quark_cookie", "").isEmpty()
+                            && wexAfter.optString("uc_cookie", "").isEmpty()
+                            && wexAfter.optString("uc_token", "").isEmpty()
+                            && wexAfter.optString("uc_tv_token", "").isEmpty()
+                            && panObj != null
+                            && panObj.optJSONObject("quark").optString("cookie", "").isEmpty()
+                            && panObj.optJSONObject("uc").optString("cookie", "").isEmpty()
+                            && panObj.optJSONObject("uc").optString("token", "").isEmpty()
+                            && panObj.optJSONObject("baidu").optString("cookie", "").equals(bdCred)
+                            && cdAfter.optString("quarkCookie", "").isEmpty()
+                            && cdAfter.optString("ucCookie", "").isEmpty()
+                            && cdAfter.optString("ucToken", "").isEmpty()
+                            && cdAfter.optString("baiduCookie", "").equals(bdCred),
+                    "Wave16 Logout: purgeDriveFromDirectory recursively clears nested pan.*, top-level keys, cloud-drive.json & compat files while preserving other drives");
+
+            // Zombie resurrection test: stale pre-logout file + static subscription Config Center ext
+            java.io.File staleFile = new java.io.File(logoutDir, "quark.txt");
+            Files.write(staleFile.toPath(), qCred.getBytes(StandardCharsets.UTF_8));
+            long loggedOutAt = NetdiskStore.loggedOutAt(store, NetdiskStore.DRIVE_QUARK);
+            staleFile.setLastModified(Math.max(1000L, loggedOutAt - 5000L));
+
+            Cms.Config cfgWithStaticExt = new Cms.Config();
+            Cms.Site center = new Cms.Site();
+            center.key = "csp_ConfigCenter";
+            center.name = "配置中心";
+            center.api = "csp_ConfigCenter";
+            center.ext = "{\"quark\":\"" + qCred + "\"}";
+            cfgWithStaticExt.sites.add(center);
+
+            ConfigCenterBridge.syncAll(
+                    store,
+                    Collections.singletonList(logoutDir),
+                    Collections.singletonList(logoutDir),
+                    cfgWithStaticExt,
+                    true,
+                    false,
+                    false);
+            check(
+                    !NetdiskStore.isLoggedIn(store, NetdiskStore.DRIVE_QUARK)
+                            && NetdiskStore.isExplicitlyLoggedOut(store, NetdiskStore.DRIVE_QUARK),
+                    "Wave16 Logout: ConfigCenterBridge.syncAll blocks zombie resurrection from stale files and static site.ext");
+
+            // Genuine post-logout re-login via newer plugin file DOES succeed and clears tombstone
+            String freshQCred = "__pus=quark_fresh_login_999; __puus=quark_fresh_puus_888";
+            Files.write(staleFile.toPath(), freshQCred.getBytes(StandardCharsets.UTF_8));
+            staleFile.setLastModified(loggedOutAt + 5000L);
+            ConfigCenterBridge.syncAll(
+                    store,
+                    Collections.singletonList(logoutDir),
+                    Collections.singletonList(logoutDir),
+                    cfgWithStaticExt,
+                    true,
+                    false,
+                    false);
+            check(
+                    NetdiskStore.isLoggedIn(store, NetdiskStore.DRIVE_QUARK)
+                            && !NetdiskStore.isExplicitlyLoggedOut(store, NetdiskStore.DRIVE_QUARK)
+                            && freshQCred.equals(
+                                    NetdiskStore.getCredential(store, NetdiskStore.DRIVE_QUARK)),
+                    "Wave16 Logout: genuine post-logout re-login clears logout tombstone and imports new credential");
+        } finally {
+            java.io.File[] children = logoutDir.listFiles();
+            if (children != null) {
+                for (java.io.File c : children) c.delete();
+            }
+            logoutDir.delete();
+        }
+
+        // 6. Static wiring contracts
+        String detailSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileDetailScreen.java");
+        String badgesSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileRatingBadges.java");
+        String acctSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/AccountPanel.java");
+        String syncSrc =
+                readUtf8(
+                        root,
+                        "android-mobile/src/main/java/com/pilipala/marcomovie/NetdiskCookieSync.java");
+        check(
+                detailSrc.contains("MobileRatingBadges.renderDetailBar(")
+                        && detailSrc.contains("TrackingRatingService.lookupMdblistAsync(")
+                        && badgesSrc.contains("drawDoubanIcon")
+                        && badgesSrc.contains("drawTmdbIcon")
+                        && badgesSrc.contains("drawMdblistIcon")
+                        && badgesSrc.contains("drawFreshTomatoIcon")
+                        && badgesSrc.contains("drawRottenSplatIcon")
+                        && !badgesSrc.contains("\uD83C\uDF45"),
+                "Wave16 Static: Detail screen wires custom vector-icon badges for all 4 platforms with zero tomato emoji");
+        check(
+                acctSrc.contains("clearObservedSpiderStatus(")
+                        && syncSrc.contains("AccountPanel.clearObservedSpiderStatus(")
+                        && syncSrc.contains("revokeFileGrantsForDrive(")
+                        && syncSrc.contains("ConfigCenterBridge.collectRuntimeDirs(")
+                        && syncSrc.contains("clearDriveKeysFromAllJsPrefFiles(")
+                        && syncSrc.contains("PersonalNetdiskBrowser.releaseActiveLease()"),
+                "Wave16 Static: Netdisk logout purges observed prefs, fileGrants, ConfigCenter runtime dirs, all JS prefs, and active cloud leases");
     }
 }

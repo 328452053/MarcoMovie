@@ -707,13 +707,7 @@ void main() {
           findsOneWidget,
         );
 
-        // Expand episodes panel and locate episode 180 via inline locator
-        await tester.ensureVisible(
-          find.byKey(const ValueKey('windows-detail-episode-toggle')),
-        );
-        await tester.tap(find.byKey(const ValueKey('windows-detail-episode-toggle')));
-        await tester.pumpAndSettle();
-
+        // Episodes panel opens expanded by default; locate episode 180 directly.
         final locator = find.byKey(const ValueKey('windows-episode-locator-field'));
         expect(locator, findsOneWidget);
         await tester.ensureVisible(locator);

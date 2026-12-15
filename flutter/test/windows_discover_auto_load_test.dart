@@ -162,7 +162,7 @@ Future<void> _pumpWindowsDiscover(
     ),
   );
   await tester.pumpAndSettle();
-  await tester.tap(find.text('发现').first);
+  await tester.tap(find.byKey(const ValueKey('win-nav-discover')));
   await tester.pumpAndSettle();
 }
 

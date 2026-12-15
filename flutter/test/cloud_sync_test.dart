@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:marco_movie/core/danmu/danmu_prefs.dart';
 import 'package:marco_movie/core/lan_sync_server.dart';
 import 'package:marco_movie/core/models.dart';
 import 'package:marco_movie/core/storage_service.dart';
@@ -1274,6 +1275,513 @@ void main() {
       expect(storage.hasPendingAutoSyncForTesting, isTrue);
 
       storage.cancelPendingAutoSync();
+    },
+  );
+
+  test(
+    'Jianguoyun WebDAV GET 409 recovery: creates missing parent, handles persistent GET 409, and emits write hint when unwritable',
+    () async {
+      StorageService.clearNoConditionalWriteHostsForTest();
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final storage = await StorageService.init();
+
+      // 1. Initial GET returns HTTP 409 when parent folder does not exist -> MKCOL -> retry GET 404 -> PUT 201
+      var folderCreated = false;
+      String? storedBody;
+      final mkcols = <String>[];
+      final mockGet409 = MockClient((req) async {
+        if (req.method == 'GET') {
+          if (!folderCreated) return http.Response('', 409);
+          if (storedBody == null) return http.Response('', 404);
+          return http.Response.bytes(utf8.encode(storedBody!), 200);
+        }
+        if (req.method == 'MKCOL') {
+          mkcols.add(req.url.path);
+          folderCreated = true;
+          return http.Response('', 201);
+        }
+        if (req.method == 'PUT') {
+          if (!folderCreated) return http.Response('', 409);
+          storedBody = utf8.decode(req.bodyBytes);
+          return http.Response('', 201);
+        }
+        return http.Response('', 405);
+      });
+
+      await storage.saveWebdavConfig(
+        url: 'https://dav-get409.example/MarcoMovie/',
+        user: 'alice',
+        pass: 'secret',
+        auto: false,
+        syncSubs: false,
+      );
+      await storage.syncWithWebdav(client: mockGet409);
+      expect(mkcols, equals(['/MarcoMovie/']));
+      expect(storedBody, isNotNull);
+
+      // 2. Server persistently returns HTTP 409 on GET when absent -> still proceeds to PUT and succeeds
+      String? persistentStored;
+      final mockPersistentGet409 = MockClient((req) async {
+        if (req.method == 'GET') {
+          if (persistentStored == null) return http.Response('', 409);
+          return http.Response.bytes(utf8.encode(persistentStored!), 200);
+        }
+        if (req.method == 'MKCOL') return http.Response('', 405);
+        if (req.method == 'PUT') {
+          persistentStored = utf8.decode(req.bodyBytes);
+          return http.Response('', 201);
+        }
+        return http.Response('', 405);
+      });
+      await storage.saveWebdavConfig(
+        url: 'https://dav-persist409.example/MarcoMovie/',
+        user: 'alice',
+        pass: 'secret',
+        auto: false,
+        syncSubs: false,
+      );
+      await storage.syncWithWebdav(client: mockPersistentGet409);
+      expect(persistentStored, isNotNull);
+
+      // 3. Unwritable directory returning 409 on both GET & PUT throws actionable write hint (not bare GET 409)
+      final mockUnwritable409 = MockClient((req) async {
+        if (req.method == 'GET') return http.Response('', 409);
+        if (req.method == 'MKCOL') return http.Response('', 403);
+        if (req.method == 'PUT') return http.Response('', 409);
+        return http.Response('', 405);
+      });
+      await storage.saveWebdavConfig(
+        url: 'https://dav-unwritable.example/forbidden/',
+        user: 'alice',
+        pass: 'secret',
+        auto: false,
+        syncSubs: false,
+      );
+      await expectLater(
+        storage.syncWithWebdav(client: mockUnwritable409),
+        throwsA(
+          isA<FormatException>().having(
+            (e) => e.message,
+            'message',
+            allOf(
+              contains('WebDAV 写入失败 (HTTP 409)'),
+              isNot(contains('WebDAV 读取失败 (HTTP 409)')),
+            ),
+          ),
+        ),
+      );
+    },
+  );
+
+  test(
+    'Jianguoyun PROPFIND discovery relocates /dav/MarcoMovie/ into /dav/我的坚果云/MarcoMovie/, converges two devices + danmu sidecar without double-encoding, and preserves existing /dav/MarcoMovie/',
+    () async {
+      StorageService.clearNoConditionalWriteHostsForTest();
+      final files = <String, List<int>>{};
+      final etags = <String, String>{};
+      final collections = <String>{
+        '/dav/',
+        '/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/',
+      };
+      var rev = 0;
+      var propfindCalls = 0;
+      String? lastAuthHeader;
+      final requestedRawPaths = <String>[];
+
+      final jgyClient = MockClient((req) async {
+        requestedRawPaths.add(req.url.path);
+        lastAuthHeader = req.headers['authorization'];
+        final path = req.url.path;
+
+        if (path == '/dav/' && req.method == 'PROPFIND') {
+          propfindCalls++;
+          const xml =
+              '<?xml version="1.0" encoding="utf-8"?>'
+              '<d:multistatus xmlns:d="DAV:">'
+              '<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
+              '<d:response><d:href>/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>'
+              '</d:multistatus>';
+          return http.Response.bytes(
+            utf8.encode(xml),
+            207,
+            headers: {'content-type': 'application/xml; charset=utf-8'},
+          );
+        }
+
+        // Top-level /dav/MarcoMovie/ rejects MKCOL (403) and GET/PUT (409), matching restricted Jianguoyun accounts.
+        if (path.startsWith('/dav/MarcoMovie/')) {
+          if (req.method == 'MKCOL') return http.Response('', 403);
+          if (req.method == 'GET' || req.method == 'PUT') {
+            return http.Response('', 409);
+          }
+          return http.Response('', 405);
+        }
+
+        const sandboxPrefix =
+            '/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/';
+        if (path.startsWith(sandboxPrefix)) {
+          if (req.method == 'MKCOL') {
+            if (collections.contains(path)) {
+              return http.Response('', 405);
+            }
+            collections.add(path);
+            return http.Response('', 201);
+          }
+          if (req.method == 'GET') {
+            final data = files[path];
+            if (data == null) return http.Response('', 404);
+            final tag = etags[path];
+            return http.Response.bytes(
+              data,
+              200,
+              headers: {if (tag != null) 'etag': tag},
+            );
+          }
+          if (req.method == 'PUT') {
+            final slash = path.lastIndexOf('/');
+            final parent = path.substring(0, slash + 1);
+            if (!collections.contains(parent)) {
+              return http.Response('', 409);
+            }
+            final ifNone = req.headers['if-none-match'];
+            final ifMatch = req.headers['if-match'];
+            final curTag = etags[path];
+            if (ifNone == '*' && curTag != null) {
+              return http.Response('', 412);
+            }
+            if (ifMatch != null && ifMatch != curTag) {
+              return http.Response('', 412);
+            }
+            final nextTag = '"jgy-v${++rev}"';
+            files[path] = req.bodyBytes;
+            etags[path] = nextTag;
+            return http.Response(
+              '',
+              curTag == null ? 201 : 204,
+              headers: {'etag': nextTag},
+            );
+          }
+        }
+        return http.Response('', 404);
+      });
+
+      // Device A configures bare Jianguoyun /dav/ with copy-paste ZWSP/CR/LF garbage + danmu source sync enabled
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final deviceA = await StorageService.init();
+      await deviceA.upsertWatchHistory(
+        const WatchHistoryEntry(
+          site: 'siteA',
+          id: 'vod_a',
+          title: '剧集A',
+          position: 10000,
+          duration: 120000,
+          updated: 2000,
+        ),
+      );
+      await DanmuPrefs.save(
+        const DanmuSettings(
+          enabled: true,
+          serverUrls: 'https://danmu-a.example',
+        ),
+        markExplicitSourcesEdit: true,
+        triggerSync: false,
+        nowMs: 2000,
+      );
+      await deviceA.saveWebdavConfig(
+        url: 'https://dav.jianguoyun.com/DAV//\u200B\r\n',
+        user: 'alice@test.com\u200B',
+        pass: 'app-pass\r\n',
+        auto: false,
+        syncSubs: false,
+        syncHistory: true,
+        syncDanmu: true,
+      );
+
+      final resA = await deviceA.syncWithWebdav(client: jgyClient);
+      expect(propfindCalls, greaterThanOrEqualTo(1));
+      expect(resA.danmuSynced, isTrue);
+      expect(resA.danmuSourceCount, 1);
+      expect(
+        lastAuthHeader,
+        equals('Basic ${base64Encode(utf8.encode('alice@test.com:app-pass'))}'),
+      );
+
+      const expectedMainPath =
+          '/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/MarcoMovie/marco-movie-sync.json';
+      const expectedDanmuPath =
+          '/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/MarcoMovie/marco-movie-sync.danmu.json';
+      expect(files.containsKey(expectedMainPath), isTrue);
+      expect(files.containsKey(expectedDanmuPath), isTrue);
+      // Verify zero double-encoding (%25E6...) across all requests
+      expect(
+        requestedRawPaths.any((p) => p.contains('%25')),
+        isFalse,
+      );
+
+      // Device B configures the same root /dav/ -> relocates to /dav/我的坚果云/MarcoMovie/ and merges both histories + danmu
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final deviceB = await StorageService.init();
+      await deviceB.upsertWatchHistory(
+        const WatchHistoryEntry(
+          site: 'siteB',
+          id: 'vod_b',
+          title: '剧集B',
+          position: 20000,
+          duration: 180000,
+          updated: 3000,
+        ),
+      );
+      await deviceB.saveWebdavConfig(
+        url: 'https://dav.jianguoyun.com/dav/',
+        user: 'alice@test.com',
+        pass: 'app-pass',
+        auto: false,
+        syncSubs: false,
+        syncHistory: true,
+        syncDanmu: true,
+      );
+
+      final resB = await deviceB.syncWithWebdav(client: jgyClient);
+      expect(resB.historyCount, 2);
+      expect(resB.danmuSynced, isTrue);
+      expect(resB.danmuSourceCount, 1);
+      final mergedJson = utf8.decode(files[expectedMainPath]!);
+      expect(mergedJson, contains('vod_a'));
+      expect(mergedJson, contains('vod_b'));
+
+      // Existing /dav/MarcoMovie/marco-movie-sync.json (GET 200) must NEVER relocate
+      var existingRelocated = false;
+      String? existingWrittenPath;
+      final existingClient = MockClient((req) async {
+        if (req.method == 'PROPFIND') {
+          existingRelocated = true;
+          return http.Response('', 207);
+        }
+        if (req.method == 'GET' &&
+            req.url.path == '/dav/MarcoMovie/marco-movie-sync.json') {
+          return http.Response(
+            jsonEncode({
+              'schema': 'marco-movie-sync',
+              'version': 2,
+              'updated': 1000,
+              'watch_history': <dynamic>[],
+            }),
+            200,
+          );
+        }
+        if (req.method == 'PUT') {
+          existingWrittenPath = req.url.path;
+          return http.Response('', 204);
+        }
+        return http.Response('', 404);
+      });
+      await deviceB.saveWebdavConfig(
+        url: 'https://dav.jianguoyun.com/dav/',
+        user: 'alice@test.com',
+        pass: 'app-pass',
+        auto: false,
+        syncSubs: false,
+        syncHistory: true,
+        syncDanmu: false,
+      );
+      await deviceB.syncWithWebdav(client: existingClient);
+      expect(existingRelocated, isFalse);
+      expect(existingWrittenPath, '/dav/MarcoMovie/marco-movie-sync.json');
+
+      // Verify resolveWebdavDanmuFileUrl never double-encodes Chinese or spaces
+      expect(
+        StorageService.resolveWebdavDanmuFileUrl(
+          'https://dav.jianguoyun.com/dav/我的坚果云/MarcoMovie/',
+        ),
+        'https://dav.jianguoyun.com/dav/%E6%88%91%E7%9A%84%E5%9D%9A%E6%9E%9C%E4%BA%91/MarcoMovie/marco-movie-sync.danmu.json',
+      );
+      expect(
+        StorageService.resolveWebdavDanmuFileUrl(
+          'https://nas.test:5006/My Movies/',
+        ),
+        'https://nas.test:5006/My%20Movies/marco-movie-sync.danmu.json',
+      );
+      StorageService.clearNoConditionalWriteHostsForTest();
+    },
+  );
+
+  test(
+    'WebDAV conditional PUT HTTP 409 (If-None-Match:* fallback + If-Match ETag conflict re-merge) and HTTP 307 redirect Auth handling',
+    () async {
+      StorageService.clearNoConditionalWriteHostsForTest();
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      final storage = await StorageService.init();
+
+      // 1. If-Match returning HTTP 409 triggers ETag conflict retry, re-fetches v2, merges local + remote, and succeeds
+      await storage.upsertWatchHistory(
+        const WatchHistoryEntry(
+          site: 'siteA',
+          id: 'vod_local',
+          title: '本地剧集',
+          position: 1000,
+          duration: 2000,
+          updated: 4000,
+        ),
+      );
+      var etagGetCount = 0;
+      String? etagMergedPayload;
+      final mockIfMatch409 = MockClient((req) async {
+        if (req.method == 'GET') {
+          etagGetCount++;
+          if (etagGetCount == 1) {
+            return http.Response(
+              jsonEncode({
+                'schema': 'marco-movie-sync',
+                'version': 2,
+                'updated': 1000,
+                'watch_history': <dynamic>[],
+              }),
+              200,
+              headers: {'etag': '"v1"'},
+            );
+          }
+          return http.Response.bytes(
+            utf8.encode(
+              jsonEncode({
+                'schema': 'marco-movie-sync',
+                'version': 2,
+                'updated': 5000,
+                'watch_history': [
+                  {
+                    'site': 'siteA',
+                    'id': 'vod_remote',
+                    'title': '远端剧集',
+                    'episode': '第1集',
+                    'index': 0,
+                    'position': 1000,
+                    'duration': 2000,
+                    'updated': 5000,
+                  },
+                ],
+              }),
+            ),
+            200,
+            headers: {
+              'etag': '"v2"',
+              'content-type': 'application/json; charset=utf-8',
+            },
+          );
+        }
+        if (req.method == 'PUT') {
+          if (req.headers['if-match'] == '"v1"') {
+            return http.Response('', 409);
+          }
+          expect(req.headers['if-match'], '"v2"');
+          etagMergedPayload = utf8.decode(req.bodyBytes);
+          return http.Response('', 204, headers: {'etag': '"v3"'});
+        }
+        if (req.method == 'MKCOL') return http.Response('', 405);
+        return http.Response('', 405);
+      });
+      await storage.saveWebdavConfig(
+        url: 'https://etag409.example/MarcoMovie/',
+        user: 'u',
+        pass: 'p',
+        auto: false,
+        syncSubs: false,
+      );
+      await storage.syncWithWebdav(client: mockIfMatch409);
+      expect(etagGetCount, 2);
+      expect(etagMergedPayload, contains('vod_local'));
+      expect(etagMergedPayload, contains('vod_remote'));
+
+      // 2. If-None-Match: * rejected with HTTP 409 falls back to unconditional PUT and remembers host
+      const cond409Url = 'https://cond409.example/MarcoMovie/';
+      final inmSequence = <String?>[];
+      String? cond409Body;
+      final mockInm409 = MockClient((req) async {
+        if (req.method == 'GET') return http.Response('', 404);
+        if (req.method == 'MKCOL') return http.Response('', 405);
+        if (req.method == 'PUT') {
+          inmSequence.add(req.headers['if-none-match']);
+          if (req.headers['if-none-match'] == '*') {
+            return http.Response('', 409);
+          }
+          cond409Body = utf8.decode(req.bodyBytes);
+          return http.Response('', 201);
+        }
+        return http.Response('', 405);
+      });
+      await storage.saveWebdavConfig(
+        url: cond409Url,
+        user: 'u',
+        pass: 'p',
+        auto: false,
+        syncSubs: false,
+      );
+      await storage.syncWithWebdav(client: mockInm409);
+      expect(cond409Body, isNotNull);
+      expect(inmSequence.last, isNull);
+      expect(
+        StorageService.isHostMarkedNoConditionalWrite(cond409Url),
+        isTrue,
+      );
+
+      // 3. Same-origin 307 preserves Basic Auth + PUT body; cross-origin 307 strips Basic Auth
+      String? sameOriginAuth;
+      String? sameOriginPutBody;
+      String? crossOriginAuth = 'UNSET';
+      final mockRedirects = MockClient((req) async {
+        if (req.url.host == 'same.example' &&
+            req.url.path == '/old/marco-movie-sync.json') {
+          return http.Response(
+            '',
+            307,
+            headers: {'location': 'https://same.example/new/marco-movie-sync.json'},
+          );
+        }
+        if (req.url.host == 'same.example' &&
+            req.url.path == '/new/marco-movie-sync.json') {
+          if (req.method == 'GET') return http.Response('', 404);
+          if (req.method == 'PUT') {
+            sameOriginAuth = req.headers['authorization'];
+            sameOriginPutBody = utf8.decode(req.bodyBytes);
+            return http.Response('', 201);
+          }
+        }
+        if (req.url.host == 'origin-a.example' &&
+            req.url.path == '/cross/marco-movie-sync.json') {
+          return http.Response(
+            '',
+            307,
+            headers: {'location': 'https://origin-b.example/dest/marco-movie-sync.json'},
+          );
+        }
+        if (req.url.host == 'origin-b.example' &&
+            req.url.path == '/dest/marco-movie-sync.json') {
+          crossOriginAuth = req.headers['authorization'];
+          if (req.method == 'GET') return http.Response('', 404);
+          if (req.method == 'PUT') return http.Response('', 201);
+        }
+        return http.Response('', 405);
+      });
+
+      await storage.saveWebdavConfig(
+        url: 'https://same.example/old/',
+        user: 'u',
+        pass: 'p',
+        auto: false,
+        syncSubs: false,
+      );
+      await storage.syncWithWebdav(client: mockRedirects);
+      expect(sameOriginAuth, startsWith('Basic '));
+      expect(sameOriginPutBody, contains('vod_local'));
+
+      await storage.saveWebdavConfig(
+        url: 'https://origin-a.example/cross/',
+        user: 'u',
+        pass: 'p',
+        auto: false,
+        syncSubs: false,
+      );
+      await storage.syncWithWebdav(client: mockRedirects);
+      expect(crossOriginAuth, isNull);
+      StorageService.clearNoConditionalWriteHostsForTest();
     },
   );
 }

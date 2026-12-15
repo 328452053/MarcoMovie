@@ -65,9 +65,37 @@ class CatPawHost {
   });
   Process? _process;
   EmbeddedCatPawEngine? _embeddedEngine;
+  bool _runtimeFallbackEmbedded = false;
   bool get _useEmbeddedEngine =>
-      useEmbeddedRuntime ??
-      (OhosRuntime.isOhos && executable == null && bootstrap == null);
+      _runtimeFallbackEmbedded ||
+      (useEmbeddedRuntime ??
+          (OhosRuntime.isOhos && executable == null && bootstrap == null));
+
+  static String _stripWinExtendedPrefix(String path) {
+    if (!Platform.isWindows) return path;
+    if (path.startsWith(r'\\?\UNC\')) {
+      return r'\\' + path.substring(8);
+    }
+    if (path.startsWith(r'\\?\')) {
+      return path.substring(4);
+    }
+    return path;
+  }
+
+  static Future<String?> _resolveWindowsNodeExecutable(Directory appDir) async {
+    final base = _stripWinExtendedPrefix(appDir.path);
+    final sep = Platform.pathSeparator;
+    final candidates = <String>[
+      '$base${sep}data${sep}node${sep}node.exe',
+      '$base${sep}node${sep}node.exe',
+    ];
+    for (final candidate in candidates) {
+      if (await File(candidate).exists()) {
+        return candidate;
+      }
+    }
+    return null;
+  }
   Future<Uri>? _starting;
   Future<Uri>? _recovering;
   Uri? _base;
@@ -126,8 +154,11 @@ class CatPawHost {
       );
     }
     await folder.create(recursive: true);
-    // Node's permission checks use real paths (macOS /var is a symlink).
-    return _root = Directory(await folder.resolveSymbolicLinks());
+    // Node's permission checks use real paths (macOS /var is a symlink) and
+    // Windows extended `\\?\` prefixes can break `--allow-fs-read/write`.
+    return _root = Directory(
+      _stripWinExtendedPrefix(await folder.resolveSymbolicLinks()),
+    );
   }
 
   Future<Uri> _ensure() async {
@@ -329,6 +360,31 @@ class CatPawHost {
       _needsReset = false;
       return engine.base;
     }
+    if (!Platform.isIOS &&
+        Platform.isWindows &&
+        executable == null &&
+        bootstrap == null &&
+        useEmbeddedRuntime != false) {
+      final app = File(Platform.resolvedExecutable).parent;
+      final resolvedWinNode = await _resolveWindowsNodeExecutable(app);
+      if (resolvedWinNode == null) {
+        // Bundled Node.js sidecar not found (e.g. slim build or custom launcher):
+        // fall back seamlessly to the bundled in-process QuickJS-NG engine so
+        // DRPY2 and Guard adapters keep working without blocking playback.
+        await _stageDrpyAssets(root);
+        await _syncNetdiskConfig(root);
+        final engine = await EmbeddedCatPawEngine.start(root: root);
+        if (epoch != _generation) {
+          await engine.close();
+          throw StateError('CatPaw 本机服务已关闭');
+        }
+        _runtimeFallbackEmbedded = true;
+        _embeddedEngine = engine;
+        _base = engine.base;
+        _needsReset = false;
+        return engine.base;
+      }
+    }
     final script = File('${root.path}/host.cjs');
     if (bootstrap != null) {
       await File(bootstrap!).copy(script.path);
@@ -358,13 +414,18 @@ class CatPawHost {
       final rebind = File('${root.path}/rebind.json');
       if (await rebind.exists()) await rebind.delete();
       final app = File(Platform.resolvedExecutable).parent;
-      final node =
-          executable ??
-          (Platform.isWindows
-              ? '${app.path}/data/node/node.exe'
-              : '${app.parent.path}/Frameworks/node/bin/node');
-      if (!await File(node).exists())
+      final String node;
+      if (executable != null) {
+        node = executable!;
+      } else if (Platform.isWindows) {
+        node = (await _resolveWindowsNodeExecutable(app)) ??
+            '${_stripWinExtendedPrefix(app.path)}${Platform.pathSeparator}data${Platform.pathSeparator}node${Platform.pathSeparator}node.exe';
+      } else {
+        node = '${app.parent.path}/Frameworks/node/bin/node';
+      }
+      if (!await File(node).exists()) {
         throw StateError('安装包缺少 CatPaw 本机运行组件，请安装完整版本');
+      }
       // Do not inherit developer credentials or NODE_OPTIONS into imported user code.
       final environment = <String, String>{
         if (Platform.environment['SystemRoot'] case final String value)
@@ -1569,6 +1630,7 @@ class CatPawHost {
     }
     final embedded = _embeddedEngine;
     _embeddedEngine = null;
+    _runtimeFallbackEmbedded = false;
     if (embedded != null) {
       await embedded.close();
     }

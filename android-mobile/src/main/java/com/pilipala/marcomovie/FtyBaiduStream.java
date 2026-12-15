@@ -38,7 +38,8 @@ final class FtyBaiduStream {
     }
 
     static String route(CspEngine engine, String flag, String raw) {
-        if (!"csp_WoGGGuard".equalsIgnoreCase(engine.site.api)
+        if (engine == null
+                || engine.site == null
                 || flag == null
                 || !flag.contains("嘟嘟")
                 || ProxyAddress.port <= 0) return raw;

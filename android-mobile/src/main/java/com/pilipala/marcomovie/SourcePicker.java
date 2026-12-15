@@ -1682,7 +1682,7 @@ final class SourcePicker {
                                             Cms.Config selected =
                                                     Cms.parseConfig(
                                                             SourceController.fetchImport(a, url),
-                                                            url);
+                                                            SourceController.importOrigin(url));
                                             String combined =
                                                     com.pilipala.source.Warehouse.retainDirectory(
                                                             selected.raw,
@@ -2971,8 +2971,7 @@ final class SourcePicker {
                         selCount.setTypeface(null, Typeface.BOLD);
                         batchBarHost.addView(selCount, new LinearLayout.LayoutParams(0, -2, 1f));
 
-                        TextView toggleAll =
-                                a.text(allChecked ? "取消全选" : "全选", 12.5f, p.accent);
+                        TextView toggleAll = a.text(allChecked ? "取消全选" : "全选", 12.5f, p.accent);
                         toggleAll.setTypeface(null, Typeface.BOLD);
                         toggleAll.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
                         toggleAll.setBackground(MobileTheme.pillBg(a, true, 999));
@@ -3120,13 +3119,11 @@ final class SourcePicker {
                                                                                             entry.id);
                                                                                     if (!ConfigLibrary
                                                                                             .isLocalFileOrigin(
-                                                                                                    entry
-                                                                                                            .origin)) {
+                                                                                                    entry.origin)) {
                                                                                         CloudSyncDialog
                                                                                                 .onSubscriptionDeleted(
                                                                                                         a,
-                                                                                                        entry
-                                                                                                                .id);
+                                                                                                        entry.id);
                                                                                     }
                                                                                     java.util.List<
                                                                                                     ConfigLibrary
@@ -3144,8 +3141,7 @@ final class SourcePicker {
                                                                                                 a
                                                                                                         .toast(
                                                                                                                 "已移除订阅："
-                                                                                                                        + entry
-                                                                                                                                .name);
+                                                                                                                        + entry.name);
                                                                                                 renderAll[
                                                                                                         0]
                                                                                                         .run();
@@ -3272,8 +3268,7 @@ final class SourcePicker {
                             batchDelBtn.setGravity(Gravity.CENTER);
                             batchDelBtn.setBackground(
                                     a.bg(
-                                            MobileTheme.withAlpha(
-                                                    p.danger, p.isDark ? 0x26 : 0x16),
+                                            MobileTheme.withAlpha(p.danger, p.isDark ? 0x26 : 0x16),
                                             999));
                             MobileMotion.bindPress(batchDelBtn, 0.95f);
                             batchDelBtn.setOnClickListener(
@@ -3299,7 +3294,8 @@ final class SourcePicker {
                                                                 () -> {
                                                                     try {
                                                                         java.util.List<String> ids =
-                                                                                new java.util.ArrayList<>();
+                                                                                new java.util
+                                                                                        .ArrayList<>();
                                                                         boolean removedActive =
                                                                                 false;
                                                                         for (ConfigLibrary.Entry
@@ -3313,13 +3309,11 @@ final class SourcePicker {
                                                                             }
                                                                             if (!ConfigLibrary
                                                                                     .isLocalFileOrigin(
-                                                                                            en
-                                                                                                    .origin)) {
+                                                                                            en.origin)) {
                                                                                 CloudSyncDialog
                                                                                         .onSubscriptionDeleted(
                                                                                                 a,
-                                                                                                en
-                                                                                                        .id);
+                                                                                                en.id);
                                                                             }
                                                                         }
                                                                         int removedCount =
@@ -3344,8 +3338,9 @@ final class SourcePicker {
                                                                                             0);
                                                                             fallbackCfg =
                                                                                     Cms.parseConfig(
-                                                                                            library.raw(
-                                                                                                    fallbackEntry),
+                                                                                            library
+                                                                                                    .raw(
+                                                                                                            fallbackEntry),
                                                                                             fallbackEntry
                                                                                                     .origin);
                                                                         }
@@ -3374,7 +3369,7 @@ final class SourcePicker {
                                                                                                         0]
                                                                                                 != null)
                                                                                             handleRef[
-                                                                                                            0]
+                                                                                                    0]
                                                                                                     .dismiss();
                                                                                         if (fFbCfg
                                                                                                         != null
@@ -3385,11 +3380,9 @@ final class SourcePicker {
                                                                                                         .saveConfig(
                                                                                                                 a,
                                                                                                                 fFbCfg,
-                                                                                                                fFbEntry
-                                                                                                                        .origin,
+                                                                                                                fFbEntry.origin,
                                                                                                                 null,
-                                                                                                                fFbEntry
-                                                                                                                        .name,
+                                                                                                                fFbEntry.name,
                                                                                                                 null);
                                                                                             } catch (
                                                                                                     Exception
@@ -3400,13 +3393,13 @@ final class SourcePicker {
                                                                                                     .closeEngines();
                                                                                             a.config =
                                                                                                     null;
-                                                                                            a
-                                                                                                            .configOrigin =
+                                                                                            a.configOrigin =
                                                                                                     "";
                                                                                             if (a.configStore
                                                                                                     != null) {
                                                                                                 try {
-                                                                                                    a.configStore
+                                                                                                    a
+                                                                                                            .configStore
                                                                                                             .deleteSequenced();
                                                                                                 } catch (
                                                                                                         Exception
@@ -3566,13 +3559,7 @@ final class SourcePicker {
 
         handleRef[0] =
                 MobileBottomSheet.showHandle(
-                        a,
-                        "多仓与订阅管理",
-                        "点选切换 · 长按或点编辑可重命名 · 支持多选文件与批量管理",
-                        null,
-                        null,
-                        content,
-                        true);
+                        a, "多仓与订阅管理", "点选切换 · 长按或点编辑可重命名 · 支持多选文件与批量管理", null, null, content, true);
 
         a.worker.execute(
                 () -> {
@@ -3584,8 +3571,7 @@ final class SourcePicker {
                                     previousOrigin,
                                     SourceController.configName(previous),
                                     previousSelection);
-                            resolvedActiveId =
-                                    ConfigLibrary.identity(previousOrigin, previous.raw);
+                            resolvedActiveId = ConfigLibrary.identity(previousOrigin, previous.raw);
                         }
                         final String finalActiveId = resolvedActiveId;
                         final java.util.List<ConfigLibrary.Entry> entries = library.entries();
@@ -3624,7 +3610,7 @@ final class SourcePicker {
         final android.widget.EditText input = new android.widget.EditText(a);
         input.setSingleLine(true);
         input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        input.setHint("输入新的订阅名称");
+        input.setHint("输入订阅名称");
         input.setHintTextColor(p.textTertiary);
         input.setTextColor(p.textPrimary);
         input.setTextSize(14.5f);
@@ -3633,51 +3619,167 @@ final class SourcePicker {
         input.setSelection(cur.length());
         input.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
         input.setBackground(MobileTheme.subtleBg(a, 14));
+        TextView nameLabel = a.text("订阅名称", 12f, p.textSecondary);
+        nameLabel.setPadding(a.dp(2), 0, 0, a.dp(6));
+        panel.addView(nameLabel, new LinearLayout.LayoutParams(-1, -2));
         panel.addView(input, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(panel, 12);
 
-        TextView saveBtn = a.text("保存名称", 14.5f, p.accentOnFill);
+        final String originalOrigin = entry.origin == null ? "" : entry.origin.trim();
+        final boolean canEditUrl =
+                !ConfigLibrary.isLocalFileOrigin(originalOrigin)
+                        && !SubscriptionManager.isMergedOrigin(originalOrigin);
+        final android.widget.EditText urlInput;
+        if (canEditUrl) {
+            a.gap(panel, 10);
+            TextView urlLabel = a.text("在线配置链接（留空保持不变）", 12f, p.textSecondary);
+            urlLabel.setPadding(a.dp(2), 0, 0, a.dp(6));
+            panel.addView(urlLabel, new LinearLayout.LayoutParams(-1, -2));
+
+            urlInput = new android.widget.EditText(a);
+            urlInput.setTag("edit-subscription-url");
+            urlInput.setSingleLine(true);
+            urlInput.setSaveEnabled(false);
+            if (android.os.Build.VERSION.SDK_INT >= 26) {
+                urlInput.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            }
+            urlInput.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            urlInput.setHint("输入或粘贴新的 http(s):// 订阅链接");
+            urlInput.setHintTextColor(p.textTertiary);
+            urlInput.setTextColor(p.textPrimary);
+            urlInput.setTextSize(13.5f);
+            urlInput.setText(originalOrigin);
+            urlInput.setSelection(originalOrigin.length());
+            urlInput.setPadding(a.dp(14), a.dp(11), a.dp(14), a.dp(11));
+            urlInput.setBackground(MobileTheme.subtleBg(a, 14));
+            panel.addView(urlInput, new LinearLayout.LayoutParams(-1, -2));
+        } else {
+            urlInput = null;
+        }
+        a.gap(panel, 14);
+
+        TextView saveBtn = a.text("保存修改", 14.5f, p.accentOnFill);
         saveBtn.setTypeface(null, Typeface.BOLD);
         saveBtn.setGravity(Gravity.CENTER);
         saveBtn.setBackground(a.bg(p.accent, 14));
         MobileMotion.bindPress(saveBtn, 0.96f);
-        final Runnable submitRename =
+        final Runnable submitEdit =
                 () -> {
-                    String nextName = input.getText().toString().trim();
+                    final String nextName = input.getText().toString().trim();
                     if (nextName.isEmpty()) {
                         MobileMotion.shakeInvalid(input);
                         a.toast("订阅名称不能为空");
                         return;
                     }
+                    final String typedUrl =
+                            urlInput == null
+                                    ? originalOrigin
+                                    : urlInput.getText().toString().trim();
+                    final boolean urlChanged =
+                            canEditUrl && !typedUrl.isEmpty() && !typedUrl.equals(originalOrigin);
+                    if (urlChanged && !Cms.isHttp(typedUrl)) {
+                        MobileMotion.shakeInvalid(urlInput);
+                        a.toast("请输入有效的 http:// 或 https:// 订阅链接");
+                        return;
+                    }
                     if (hRef[0] != null) hRef[0].dismiss();
+                    if (!urlChanged) {
+                        a.worker.execute(
+                                () -> {
+                                    try {
+                                        library.rename(entry.id, nextName);
+                                        a.ui.post(
+                                                () -> {
+                                                    a.toast("已重命名为：" + nextName);
+                                                    if (onRenamed != null) onRenamed.run();
+                                                });
+                                    } catch (Exception err) {
+                                        a.ui.post(() -> a.toast("保存失败：" + err.getMessage()));
+                                    }
+                                });
+                        return;
+                    }
+                    final boolean isCurrentlyActive =
+                            a.prefs != null
+                                    && !originalOrigin.isEmpty()
+                                    && originalOrigin.equals(a.prefs.getString(Prefs.ORIGIN, ""));
+                    final long importSeq =
+                            isCurrentlyActive ? SourceController.beginConfigImport(a) : -1L;
+                    final boolean snapshotPrivate = a.privateMode;
+                    a.toast("正在拉取新链接并更新订阅…");
                     a.worker.execute(
                             () -> {
                                 try {
-                                    library.rename(entry.id, nextName);
+                                    String normalizedUrl = Cms.normalizeHttp(typedUrl);
+                                    String raw = SourceController.fetchImport(a, normalizedUrl);
+                                    String safeOrigin =
+                                            SourceController.importOrigin(normalizedUrl);
+                                    Cms.Config parsed = Cms.parseConfig(raw, safeOrigin);
+                                    String effectiveOrigin =
+                                            !parsed.warehouse.isEmpty()
+                                                    ? parsed.warehouse
+                                                    : (!parsed.origin.isEmpty()
+                                                            ? parsed.origin
+                                                            : safeOrigin);
+                                    library.updateEntry(
+                                            entry.id, effectiveOrigin, parsed.raw, nextName);
                                     a.ui.post(
                                             () -> {
-                                                a.toast("已重命名为：" + nextName);
+                                                if (a.isFinishing()
+                                                        || a.isDestroyed()
+                                                        || a.switchingPrivacy
+                                                        || a.privateMode != snapshotPrivate) {
+                                                    return;
+                                                }
+                                                if (isCurrentlyActive
+                                                        && SourceController.isCurrentConfigImport(
+                                                                a, importSeq)) {
+                                                    try {
+                                                        SourceController.saveConfig(
+                                                                a,
+                                                                parsed,
+                                                                effectiveOrigin,
+                                                                null,
+                                                                nextName,
+                                                                null);
+                                                    } catch (Exception saveErr) {
+                                                        a.toast("应用新配置失败：" + a.message(saveErr));
+                                                    }
+                                                } else {
+                                                    a.toast("已更新订阅：" + nextName);
+                                                }
                                                 if (onRenamed != null) onRenamed.run();
                                             });
-                                } catch (Exception err) {
-                                    a.ui.post(() -> a.toast("重命名失败：" + err.getMessage()));
+                                } catch (Throwable err) {
+                                    a.ui.post(
+                                            () ->
+                                                    a.toast(
+                                                            SourceController.stageMessage(
+                                                                    "更新订阅链接失败", err)));
                                 }
                             });
                 };
-        saveBtn.setOnClickListener(v -> submitRename.run());
-        input.setOnEditorActionListener(
+        saveBtn.setOnClickListener(v -> submitEdit.run());
+        android.widget.TextView.OnEditorActionListener doneListener =
                 (tv, actionId, ev) -> {
                     if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                             || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO) {
-                        submitRename.run();
+                        submitEdit.run();
                         return true;
                     }
                     return false;
-                });
+                };
+        input.setOnEditorActionListener(doneListener);
+        if (urlInput != null) urlInput.setOnEditorActionListener(doneListener);
         panel.addView(saveBtn, new LinearLayout.LayoutParams(-1, a.dp(46)));
         hRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, "重命名订阅", "自定义订阅在列表中的显示名称", null, null, panel, false);
+                        a,
+                        canEditUrl ? "编辑订阅" : "重命名订阅",
+                        canEditUrl ? "可同时修改订阅显示名称和在线配置链接" : "自定义订阅在列表中的显示名称",
+                        null,
+                        null,
+                        panel,
+                        false);
     }
 
     private static LinearLayout buildCompactDepotCard(
@@ -3734,7 +3836,8 @@ final class SourcePicker {
                 MobileIcons.IconView editIc =
                         MobileIcons.create(a, MobileIcons.IC_SLIDERS, 12.5f, p.textTertiary);
                 editBtn.addView(
-                        editIc, new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
+                        editIc,
+                        new FrameLayout.LayoutParams(a.dp(12.5f), a.dp(12.5f), Gravity.CENTER));
                 MobileMotion.bindPress(editBtn, 0.88f);
                 editBtn.setOnClickListener(v -> onRename.run());
                 LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(a.dp(24), a.dp(24));
@@ -3798,7 +3901,9 @@ final class SourcePicker {
                 () -> {
                     try {
                         Cms.Config selected =
-                                Cms.parseConfig(SourceController.fetchImport(a, url), url);
+                                Cms.parseConfig(
+                                        SourceController.fetchImport(a, url),
+                                        SourceController.importOrigin(url));
                         String combined =
                                 com.pilipala.source.Warehouse.retainDirectory(
                                         selected.raw,

@@ -402,18 +402,68 @@ final class MobileMotion {
             int direction,
             float slideDp,
             final Runnable onOutgoingFinished) {
-        if (incoming == null) return;
+        animateCrossSwapCancellable(
+                container, outgoing, incoming, direction, slideDp, onOutgoingFinished);
+    }
+
+    /**
+     * Cancellable overload of {@link #animateCrossSwap} returning a cleanup handle when {@code
+     * cancellable} is enabled.
+     */
+    static Runnable animateCrossSwap(
+            final ViewGroup container,
+            final View outgoing,
+            final View incoming,
+            int direction,
+            float slideDp,
+            final Runnable onOutgoingFinished,
+            boolean cancellable) {
+        Runnable handle =
+                animateCrossSwapCancellable(
+                        container, outgoing, incoming, direction, slideDp, onOutgoingFinished);
+        return cancellable ? handle : () -> {};
+    }
+
+    /**
+     * Cancellable variant of {@link #animateCrossSwap} returning a cleanup handle that aborts any
+     * pending {@code OnPreDrawListener} / fallback timer and immediately tears down {@code
+     * outgoing} + snaps {@code incoming} to full opacity if another tab switch interrupts
+     * mid-flight.
+     */
+    static Runnable animateCrossSwapCancellable(
+            final ViewGroup container,
+            final View outgoing,
+            final View incoming,
+            int direction,
+            float slideDp,
+            final Runnable onOutgoingFinished) {
+        if (incoming == null) return () -> {};
         if (outgoing == null || outgoing == incoming || container == null) {
             animatePageSwap(incoming, direction, slideDp);
-            return;
+            return () -> {
+                incoming.animate().withEndAction(null).cancel();
+                incoming.setAlpha(1f);
+                incoming.setTranslationX(0f);
+            };
         }
-        outgoing.animate().cancel();
-        incoming.animate().cancel();
+        outgoing.animate().withEndAction(null).cancel();
+        incoming.animate().withEndAction(null).cancel();
         outgoing.setClickable(false);
         outgoing.setFocusable(false);
+        outgoing.setEnabled(false);
+        if (outgoing instanceof ViewGroup) {
+            ((ViewGroup) outgoing).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        }
+        incoming.setClickable(true);
+        incoming.bringToFront();
 
+        final boolean[] cleaned = {false};
+        final boolean[] cancelled = {false};
         final Runnable cleanupOutgoing =
                 () -> {
+                    if (cleaned[0]) return;
+                    cleaned[0] = true;
+                    outgoing.animate().withEndAction(null).cancel();
                     if (outgoing.getParent() == container) {
                         container.removeView(outgoing);
                     }
@@ -427,11 +477,19 @@ final class MobileMotion {
         if (isReduced(incoming.getContext())) {
             cleanupOutgoing.run();
             animatePageSwap(incoming, 0, 0f);
-            return;
+            return () -> {
+                cancelled[0] = true;
+                cleanupOutgoing.run();
+                incoming.animate().withEndAction(null).cancel();
+                incoming.setAlpha(1f);
+                incoming.setTranslationX(0f);
+            };
         }
 
         final float slidePx =
-                direction == 0 ? 0f : (direction > 0 ? dpPx(incoming, slideDp) : -dpPx(incoming, slideDp));
+                direction == 0
+                        ? 0f
+                        : (direction > 0 ? dpPx(incoming, slideDp) : -dpPx(incoming, slideDp));
         final int inDur =
                 Math.abs(direction) >= 2
                         ? MotionTokens.DURATION_MOBILE_SHARED_BOUNDS_MS
@@ -443,6 +501,7 @@ final class MobileMotion {
 
         final Runnable startBoth =
                 () -> {
+                    if (cancelled[0]) return;
                     outgoing.animate()
                             .alpha(0f)
                             .translationX(-slidePx * 0.45f)
@@ -455,15 +514,32 @@ final class MobileMotion {
                             .translationX(0f)
                             .setDuration(inDur)
                             .setInterpolator(MotionTokens.createStandardInterpolator())
-                            .withEndAction(null)
+                            .withEndAction(
+                                    () -> {
+                                        incoming.setAlpha(1f);
+                                        incoming.setTranslationX(0f);
+                                    })
                             .start();
                 };
 
+        final Runnable cancelPreDraw;
         if (incoming.getWidth() > 0) {
             startBoth.run();
+            cancelPreDraw = null;
         } else {
-            runOnFirstPreDraw(incoming, startBoth);
+            cancelPreDraw = runOnFirstPreDrawCancellable(incoming, startBoth);
         }
+
+        return () -> {
+            if (cancelled[0]) return;
+            cancelled[0] = true;
+            if (cancelPreDraw != null) cancelPreDraw.run();
+            outgoing.animate().withEndAction(null).cancel();
+            incoming.animate().withEndAction(null).cancel();
+            incoming.setAlpha(1f);
+            incoming.setTranslationX(0f);
+            cleanupOutgoing.run();
+        };
     }
 
     /** Subtle interruptible screen push/pop reveal for non-poster mobile route transitions. */
@@ -506,10 +582,14 @@ final class MobileMotion {
     }
 
     private static void runOnFirstPreDraw(final View view, final Runnable action) {
+        runOnFirstPreDrawCancellable(view, action);
+    }
+
+    private static Runnable runOnFirstPreDrawCancellable(final View view, final Runnable action) {
         final ViewTreeObserver vto = view.getViewTreeObserver();
         if (vto == null || !vto.isAlive()) {
             action.run();
-            return;
+            return () -> {};
         }
         final boolean[] fired = {false};
         final ViewTreeObserver.OnPreDrawListener listener =
@@ -527,8 +607,7 @@ final class MobileMotion {
                         return true;
                     }
                 };
-        vto.addOnPreDrawListener(listener);
-        view.postDelayed(
+        final Runnable fallback =
                 () -> {
                     if (!fired[0]) {
                         fired[0] = true;
@@ -538,8 +617,17 @@ final class MobileMotion {
                         }
                         action.run();
                     }
-                },
-                48L);
+                };
+        vto.addOnPreDrawListener(listener);
+        view.postDelayed(fallback, 48L);
+        return () -> {
+            fired[0] = true;
+            view.removeCallbacks(fallback);
+            ViewTreeObserver cur = view.getViewTreeObserver();
+            if (cur != null && cur.isAlive()) {
+                cur.removeOnPreDrawListener(listener);
+            }
+        };
     }
 
     /** Smooth 100ms crossfade text update when content actually changes (instant if unchanged or reduced). */

@@ -73,6 +73,11 @@ final class IntroSkipEvaluator {
         return episodeToken;
     }
 
+    /** Suppresses automatic manual intro skip (e.g. after explicit restart or bookmark resume). */
+    synchronized void suppressManualIntro() {
+        this.manualIntroApplied = true;
+    }
+
     /** Applies async community timestamps only if {@code token} matches the active episode. */
     synchronized boolean applyCommunityTimestamps(long token, TmdbService.IntroTimestamps ts) {
         if (token != episodeToken || ts == null) {

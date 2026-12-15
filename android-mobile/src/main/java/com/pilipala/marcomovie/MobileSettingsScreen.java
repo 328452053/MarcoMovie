@@ -91,11 +91,18 @@ final class MobileSettingsScreen {
         shell.bindScrollBehavior(sv);
 
         final LinearLayout body = a.vertical();
+        final MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
+        int padH = a.dp(adaptive.horizontalPaddingDp);
+        if (adaptive.contentMaxWidthDp > 0) {
+            int maxW = a.dp(adaptive.contentMaxWidthDp);
+            int extraSide = Math.max(0, (a.windowWidth() - maxW) / 2);
+            padH = Math.max(padH, extraSide);
+        }
         body.setPadding(
-                a.dp(16),
+                padH,
                 a.statusBarHeight() + a.dp(12),
-                a.dp(16),
-                a.navigationBarHeight() + a.dp(112));
+                padH,
+                a.navigationBarHeight() + a.dp(116));
         sv.addView(body, new ScrollView.LayoutParams(-1, -2));
         container.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
@@ -238,11 +245,28 @@ final class MobileSettingsScreen {
             final MobileRootShell shell, final LinearLayout body, final ScrollView sv) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
 
-        TextView heading = a.text("设置", 26f, p.textPrimary);
+        LinearLayout headerRow = a.row();
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout backBtn = new FrameLayout(a);
+        backBtn.setTag("settings-back-btn");
+        backBtn.setContentDescription("返回");
+        backBtn.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
+        MobileIcons.IconView backIc =
+                MobileIcons.create(a, MobileIcons.IC_BACK, 17f, p.textPrimary);
+        backIc.setStrokeWidthUnits(2.1f);
+        backBtn.addView(backIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
+        MobileMotion.bindPress(backBtn, 0.90f);
+        backBtn.setOnClickListener(v -> shell.returnFromOverlayTab());
+        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
+        bkLp.rightMargin = a.dp(12);
+        headerRow.addView(backBtn, bkLp);
+
+        TextView heading = a.text("设置", 24f, p.textPrimary);
         heading.setTypeface(null, Typeface.BOLD);
-        heading.setPadding(a.dp(4), 0, a.dp(4), 0);
-        body.addView(heading, new LinearLayout.LayoutParams(-1, -2));
+        headerRow.addView(heading, new LinearLayout.LayoutParams(0, -2, 1f));
+        body.addView(headerRow, new LinearLayout.LayoutParams(-1, -2));
         a.gap(body, 12);
 
         final EditText searchInput = new EditText(a);
@@ -343,11 +367,26 @@ final class MobileSettingsScreen {
                     }
                 });
 
+        // Adaptive 1-column (phone) vs 2-column (unfolded foldable / landscape tablet) overview
+        LinearLayout leftCol = groupsBox;
+        LinearLayout rightCol = groupsBox;
+        if (adaptive.settingsColumns >= 2) {
+            LinearLayout splitRow = a.row();
+            splitRow.setBaselineAligned(false);
+            leftCol = a.vertical();
+            rightCol = a.vertical();
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, -2, 1f);
+            lLp.rightMargin = a.dp(14);
+            splitRow.addView(leftCol, lLp);
+            splitRow.addView(rightCol, new LinearLayout.LayoutParams(0, -2, 1f));
+            groupsBox.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
+        }
+
         // Cluster 1 — 个性化
         String themeLabel = MobileTheme.themeModeLabel(MobileTheme.themeMode(a));
         addSection(
                 a,
-                groupsBox,
+                rightCol,
                 "个性化",
                 null,
                 Arrays.<View>asList(
@@ -375,7 +414,7 @@ final class MobileSettingsScreen {
         String serviceVal = buildServiceSummary(a);
         addSection(
                 a,
-                groupsBox,
+                leftCol,
                 "内容与观影",
                 null,
                 Arrays.<View>asList(
@@ -431,14 +470,15 @@ final class MobileSettingsScreen {
                                                         MobileSettingsIndex.SUB_SERVICES,
                                                         "")),
                                 "ms-grp-5"),
-                        tmdbPersonalApiRow(shell, sv)));
+                        tmdbPersonalApiRow(shell, sv),
+                        detailRatingsRow(shell, sv)));
 
         // Cluster 3 — 互联与系统
         String syncVal = CloudSyncDialog.compactSettingsBadge(a);
         String verVal = "v" + UpdateManager.installedVersion(a);
         addSection(
                 a,
-                groupsBox,
+                rightCol,
                 "互联与系统",
                 null,
                 Arrays.<View>asList(
@@ -577,132 +617,26 @@ final class MobileSettingsScreen {
                                 }),
                         "ms-ui-scale");
 
-        boolean wpOn = a.prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false);
-        int wpDim = Prefs.clampWallpaperDim(a.prefs.getInt(Prefs.WALLPAPER_DIM, 65));
-        View wpRow =
-                tagged(
-                        MobileSectionGroup.navRow(
-                                a,
-                                MobileIcons.IC_FOLDER,
-                                TINT_AMBER,
-                                "背景壁纸与暗度",
-                                wpOn ? ("暗度 " + wpDim + "%") : "默认",
-                                () -> {
-                                    String[] opts = {
-                                        "从手机相册选择背景图",
-                                        "压暗 · 45%",
-                                        "压暗 · 65%（推荐）",
-                                        "压暗 · 82%",
-                                        "恢复默认背景"
-                                    };
-                                    int sel = !wpOn ? 4 : (wpDim <= 52 ? 1 : (wpDim <= 74 ? 2 : 3));
-                                    MobileBottomSheet.showPicker(
-                                            a,
-                                            "背景壁纸与暗度",
-                                            "调节压暗遮罩以保证文字清晰可读",
-                                            opts,
-                                            sel,
-                                            idx -> {
-                                                if (idx == 0) {
-                                                    BackupManager.pickDocument(
-                                                            a, 44, "image/*", false);
-                                                } else if (idx >= 1 && idx <= 3) {
-                                                    int dim = idx == 1 ? 45 : (idx == 2 ? 65 : 82);
-                                                    a.prefs
-                                                            .edit()
-                                                            .putInt(Prefs.WALLPAPER_DIM, dim)
-                                                            .putBoolean(
-                                                                    Prefs.WALLPAPER_ENABLED, true)
-                                                            .apply();
-                                                    applyThemePreservingScroll(a, sv);
-                                                } else {
-                                                    a.prefs
-                                                            .edit()
-                                                            .putBoolean(
-                                                                    Prefs.WALLPAPER_ENABLED, false)
-                                                            .apply();
-                                                    applyThemePreservingScroll(a, sv);
-                                                }
-                                            });
-                                }),
-                        "ms-wallpaper");
+        View reducedMotionRow =
+                coreToggleRow(
+                        a,
+                        "ms-reduced-motion",
+                        MobileIcons.IC_SPEED,
+                        TINT_SLATE,
+                        "减弱界面动态效果",
+                        Prefs.REDUCED,
+                        false,
+                        () -> a.reduced = a.prefs.getBoolean(Prefs.REDUCED, false));
 
         addSection(
-                a, body, "主题与显示", null, Arrays.<View>asList(themeRow, accentRow, scaleRow, wpRow));
+                a,
+                body,
+                "主题与显示",
+                null,
+                Arrays.<View>asList(themeRow, accentRow, scaleRow, reducedMotionRow));
 
         // Section ②: 首页与布局
-        boolean isLargeOrFoldable = MobileRootShell.isTabletOrFoldable(a);
         List<View> homeNavRows = new ArrayList<>();
-        if (isLargeOrFoldable) {
-            homeNavRows.add(
-                    mobileIntRow(
-                            shell,
-                            sv,
-                            "ms-tablet-dock-pos",
-                            MobileIcons.IC_SWITCH_SOURCE,
-                            TINT_VIOLET,
-                            "导航栏位置 (Dock)",
-                            Prefs.TABLET_DOCK_POSITION,
-                            new String[] {
-                                "自动适配（横屏左侧 · 竖屏底部）",
-                                "顶部悬浮栏（上）",
-                                "底部悬浮栏（下）",
-                                "左侧竖向边栏（左）",
-                                "右侧竖向边栏（右）"
-                            },
-                            new String[] {"自动适配", "顶部", "底部", "左侧", "右侧"},
-                            new int[] {
-                                MobileRootShell.DOCK_POS_AUTO,
-                                MobileRootShell.DOCK_POS_TOP,
-                                MobileRootShell.DOCK_POS_BOTTOM,
-                                MobileRootShell.DOCK_POS_LEFT,
-                                MobileRootShell.DOCK_POS_RIGHT
-                            },
-                            MobileRootShell.DOCK_POS_AUTO,
-                            true));
-        }
-        homeNavRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-nav-hidden-tab",
-                        MobileIcons.IC_MENU,
-                        TINT_BLUE,
-                        "隐藏 Dock 入口",
-                        Prefs.NAV_HIDDEN_TAB,
-                        new String[] {"全部显示", "隐藏发现", "隐藏直播", "隐藏我的", "隐藏设置（可从「我的」进入）"},
-                        new String[] {"全部显示", "发现", "直播", "我的", "设置"},
-                        new int[] {
-                            -1,
-                            MobileRootShell.TAB_HOME,
-                            MobileRootShell.TAB_LIVE,
-                            MobileRootShell.TAB_LIBRARY,
-                            MobileRootShell.TAB_SETTINGS
-                        },
-                        -1,
-                        true));
-        int hiddenTab = a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1);
-        boolean compactDock =
-                hiddenTab >= MobileRootShell.TAB_HOME && hiddenTab < MobileRootShell.TAB_SEARCH;
-        homeNavRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-nav-style",
-                        MobileIcons.IC_SEARCH,
-                        TINT_BLUE,
-                        isLargeOrFoldable ? "横向导航栏形态" : "底部导航栏形态",
-                        Prefs.NAV_STYLE,
-                        new String[] {
-                            compactDock ? "3+1 分离搜索" : "4+1 分离搜索",
-                            compactDock ? "四栏一体（含搜索）" : "五栏一体（含搜索）"
-                        },
-                        new String[] {
-                            compactDock ? "3+1 分离" : "4+1 分离", compactDock ? "四栏一体" : "五栏一体"
-                        },
-                        new int[] {0, 1},
-                        0,
-                        true));
         homeNavRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
@@ -747,81 +681,6 @@ final class MobileSettingsScreen {
                         0,
                         false));
         addSection(a, body, "首页与布局", null, homeNavRows);
-
-        // Collapsible Section ③: 导航与动效细节
-        boolean reducedTransparency = a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
-        boolean reducedMotion = a.prefs.getBoolean(Prefs.REDUCED, false);
-        boolean coverAmbient = a.mobilePrefs().getBoolean(Prefs.COVER_AMBIENT, true);
-        boolean nonDefaultDetails =
-                a.mobilePrefs().getInt(Prefs.NAV_SCROLL_BEHAVIOR, 1) != 1
-                        || !coverAmbient
-                        || reducedTransparency
-                        || reducedMotion;
-        boolean expandNavDetail =
-                shouldAutoExpandAdvanced(
-                        EXPANDED_ADVANCED.contains(102),
-                        nonDefaultDetails,
-                        activeHighlightKey,
-                        "ms-nav-scroll",
-                        "ms-cover-ambient",
-                        "ms-glass-toggle",
-                        "ms-reduced-motion");
-        List<View> navDetailRows = new ArrayList<>();
-        navDetailRows.add(
-                mobileIntRow(
-                        shell,
-                        sv,
-                        "ms-nav-scroll",
-                        MobileIcons.IC_SORT,
-                        TINT_TEAL,
-                        "滑动时收起底栏",
-                        Prefs.NAV_SCROLL_BEHAVIOR,
-                        new String[] {"始终常驻", "上滑折叠", "上滑隐藏"},
-                        new String[] {"常驻", "上滑折叠", "自动隐藏"},
-                        new int[] {0, 1, 2},
-                        1,
-                        false));
-        navDetailRows.add(
-                mobileToggleRow(
-                        a,
-                        "ms-cover-ambient",
-                        MobileIcons.IC_SPARKLE,
-                        TINT_VIOLET,
-                        "封面氛围柔光",
-                        Prefs.COVER_AMBIENT,
-                        true,
-                        null));
-        navDetailRows.add(
-                coreToggleRow(
-                        a,
-                        "ms-glass-toggle",
-                        MobileIcons.IC_BRIGHTNESS,
-                        TINT_TEAL,
-                        "关闭半透明毛玻璃",
-                        Prefs.REDUCED_TRANSPARENCY,
-                        false,
-                        () -> applyThemePreservingScroll(a, sv)));
-        navDetailRows.add(
-                coreToggleRow(
-                        a,
-                        "ms-reduced-motion",
-                        MobileIcons.IC_SPEED,
-                        TINT_SLATE,
-                        "减弱界面动态效果",
-                        Prefs.REDUCED,
-                        false,
-                        () -> a.reduced = a.prefs.getBoolean(Prefs.REDUCED, false)));
-        addCollapsibleAdvancedSection(
-                a,
-                body,
-                102,
-                MobileIcons.IC_MENU,
-                TINT_BLUE,
-                "导航与动效细节",
-                expandNavDetail,
-                nonDefaultDetails,
-                null,
-                navDetailRows);
     }
 
     // =========================================================================
@@ -1258,9 +1117,9 @@ final class MobileSettingsScreen {
                         "ms-pip-bg",
                         MobileIcons.IC_PIP,
                         TINT_GREEN,
-                        "返回桌面悬浮小窗",
+                        "播放时返回桌面自动画中画",
                         Prefs.AUTO_PIP,
-                        true,
+                        false,
                         null));
         addSection(a, body, "触控手势与状态栏", null, hudGestureRows);
 
@@ -1288,7 +1147,7 @@ final class MobileSettingsScreen {
                         || sOutro != 0
                         || a.mobilePrefs().getBoolean(Prefs.BACKGROUND_PLAY, false)
                         || a.mobilePrefs().getBoolean(Prefs.SWIPE_SWAP_LR, false)
-                        || !a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, true)
+                        || a.mobilePrefs().getBoolean(Prefs.REMEMBER_SOURCE_BRIGHTNESS, false)
                         || a.mobilePrefs().getInt(Prefs.VERTICAL_SWIPE_EPISODE, 1) != 1
                         || !reconciledSlimOn
                         || !a.mobilePrefs().getBoolean(Prefs.FOLDABLE_TABLETOP_SPLIT_HUD, true);
@@ -1796,7 +1655,7 @@ final class MobileSettingsScreen {
                                     TINT_AMBER,
                                     "按片源记忆亮度",
                                     Prefs.REMEMBER_SOURCE_BRIGHTNESS,
-                                    true,
+                                    false,
                                     () -> reloadPreservingScroll(shell, sv)));
                     extraRows.add(
                             mobileIntRow(
@@ -2103,6 +1962,8 @@ final class MobileSettingsScreen {
                         true,
                         null));
         trackerRows.add(tmdbPersonalApiRow(shell, sv));
+        trackerRows.add(detailRatingsRow(shell, sv));
+        trackerRows.add(mdblistApiRow(shell, sv));
         addSection(a, body, "追剧日历与影片资料", null, trackerRows);
 
         // Section ③: AI 观影实验室
@@ -2563,9 +2424,7 @@ final class MobileSettingsScreen {
                         TINT_ROSE,
                         "捐赠支持",
                         "请作者喝咖啡",
-                        () ->
-                                MobileAuthorNotice.openOfficialUrl(
-                                        a, MobileAuthorNotice.OFFICIAL_DONATE_URL, "官网捐赠区")),
+                        () -> MobileAuthorNotice.showDonationSheet(a)),
                 new LinearLayout.LayoutParams(0, -2, 1f));
         card.addView(r2, new LinearLayout.LayoutParams(-1, -2));
         return card;
@@ -2711,6 +2570,7 @@ final class MobileSettingsScreen {
                         () -> {
                             MobileCuratedDiscovery.clearCache();
                             TmdbService.clearCache(a);
+                            TrackingRatingService.clearMdblistCache(a);
                             AiAssistantService.clearCache(a);
                             if (handleRef[0] != null) handleRef[0].dismiss();
                             a.toast("已清理推荐榜单与 AI 临时缓存");
@@ -2730,6 +2590,7 @@ final class MobileSettingsScreen {
                             MobileCuratedDiscovery.clearCache();
                             a.worker.execute(() -> clearMediaDiskCache(a));
                             TmdbService.clearCache(a);
+                            TrackingRatingService.clearMdblistCache(a);
                             AiAssistantService.clearCache(a);
                             if (handleRef[0] != null) handleRef[0].dismiss();
                             a.toast("已清理全部临时缓存");
@@ -3721,35 +3582,39 @@ final class MobileSettingsScreen {
             a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)
                     & MobilePlayerOverlay.REAL_CORNER_HUD_MASK
         };
-        final int[] flags = {
-            Prefs.HUD_CLOCK, Prefs.HUD_BATTERY, Prefs.HUD_NET_SPEED, Prefs.HUD_RESOLUTION
-        };
+        final int[] flags = {Prefs.HUD_CLOCK, Prefs.HUD_BATTERY, Prefs.HUD_NET_SPEED};
         final int[] icons = {
-            MobileIcons.IC_TIMER,
-            MobileIcons.IC_BATTERY,
-            MobileIcons.IC_SPEED,
-            MobileIcons.IC_ASPECT
+            MobileIcons.IC_TIMER, MobileIcons.IC_BATTERY, MobileIcons.IC_SPEED
         };
-        final int[] tints = {TINT_BLUE, TINT_GREEN, TINT_TEAL, TINT_VIOLET};
-        final String[] names = {"系统时间 (HH:mm)", "实时电池电量 (%)", "实时网速 (KB/s · MB/s)", "视频分辨率"};
+        final int[] tints = {TINT_BLUE, TINT_GREEN, TINT_TEAL};
+        final String[] names = {"电视同款时间 (HH:mm)", "实时电池电量 (%)", "实时网速 (KB/s · MB/s)"};
 
         final UiWidgets.IosSwitchView[] masterSwRef = new UiWidgets.IosSwitchView[1];
         final UiWidgets.IosSwitchView[] subSwRefs = new UiWidgets.IosSwitchView[flags.length];
-        final TextView[] previewPillRef = new TextView[1];
+        final View[] previewRowRef = new View[1];
+        final TextView[] previewSpeedRef = new TextView[1];
+        final View[] previewSep1Ref = new View[1];
+        final MobileIcons.IconView[] previewBatIcRef = new MobileIcons.IconView[1];
+        final TextView[] previewBatTvRef = new TextView[1];
+        final View[] previewSep2Ref = new View[1];
+        final TextView[] previewClockRef = new TextView[1];
+        final TextView[] previewEmptyRef = new TextView[1];
 
         final Runnable updatePreviewPillText =
                 () -> {
-                    if (previewPillRef[0] == null) return;
-                    String line =
-                            MobilePlayerOverlay.formatCornerStatusLine(
-                                    mask[0], "12.4 MB/s", "4K", 86, "20:30");
-                    if (line.isEmpty()) {
-                        previewPillRef[0].setText("悬浮状态信息已全部关闭");
-                        previewPillRef[0].setAlpha(0.55f);
-                    } else {
-                        previewPillRef[0].setText(line);
-                        previewPillRef[0].setAlpha(1f);
-                    }
+                    if (previewRowRef[0] == null) return;
+                    boolean showNet = (mask[0] & Prefs.HUD_NET_SPEED) != 0;
+                    boolean showBat = (mask[0] & Prefs.HUD_BATTERY) != 0;
+                    boolean showClk = (mask[0] & Prefs.HUD_CLOCK) != 0;
+                    boolean any = showNet || showBat || showClk;
+                    previewEmptyRef[0].setVisibility(any ? View.GONE : View.VISIBLE);
+                    previewSpeedRef[0].setVisibility(showNet ? View.VISIBLE : View.GONE);
+                    previewSep1Ref[0].setVisibility(showNet && showBat ? View.VISIBLE : View.GONE);
+                    previewBatIcRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
+                    previewBatTvRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
+                    previewSep2Ref[0].setVisibility(
+                            (showNet || showBat) && showClk ? View.VISIBLE : View.GONE);
+                    previewClockRef[0].setVisibility(showClk ? View.VISIBLE : View.GONE);
                 };
 
         final Runnable persistMaskAndSync =
@@ -3870,14 +3735,60 @@ final class MobileSettingsScreen {
         posHeader.setPadding(a.dp(4), 0, a.dp(4), a.dp(8));
         content.addView(posHeader);
 
-        // Live scaled 16:9 mini preview box
+        // Live scaled 16:9 mini preview stage with frameless TV-style typography (zero floating box)
         final FrameLayout previewStage = new FrameLayout(a);
         previewStage.setBackground(a.bg(0xFF0C1018, 12));
-        final TextView previewPill = a.text("12.4 MB/s · 86% · 20:30", 10f, Color.WHITE);
-        previewPillRef[0] = previewPill;
+        final LinearLayout previewPill = a.row();
+        previewPill.setGravity(Gravity.CENTER_VERTICAL);
+        previewPill.setBackground(null);
+        previewPill.setPadding(0, 0, 0, 0);
+
+        TextView pvNet = a.text("12.4 MB/s", 11f, 0xDCE6EEF9);
+        pvNet.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
+        pvNet.setFontFeatureSettings("tnum");
+        pvNet.setShadowLayer(a.dp(2f), 0, a.dp(0.8f), 0xC4000000);
+        previewPill.addView(pvNet);
+
+        View pvSep1 = PlayerChrome.createHudHairlineDivider(a, 10.5f);
+        previewPill.addView(pvSep1);
+
+        MobileIcons.IconView pvBatIc = MobileIcons.create(a, MobileIcons.IC_BATTERY, 13.5f, 0xE6F4F7FC);
+        pvBatIc.setStrokeWidthUnits(1.6f);
+        pvBatIc.setLevel(86, false);
+        LinearLayout.LayoutParams pvBatLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
+        pvBatLp.rightMargin = a.dp(3);
+        previewPill.addView(pvBatIc, pvBatLp);
+
+        TextView pvBatTv = a.text("86%", 11f, 0xE6EEF3FA);
+        pvBatTv.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
+        pvBatTv.setFontFeatureSettings("tnum");
+        pvBatTv.setShadowLayer(a.dp(2f), 0, a.dp(0.8f), 0xC4000000);
+        previewPill.addView(pvBatTv);
+
+        View pvSep2 = PlayerChrome.createHudHairlineDivider(a, 10.5f);
+        previewPill.addView(pvSep2);
+
+        TextView pvClock = a.text("", 16f, 0xFAFFFFFF);
+        pvClock.setTypeface(Typeface.create(PlayerChrome.HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
+        pvClock.setFontFeatureSettings("tnum");
+        if (Build.VERSION.SDK_INT >= 21) pvClock.setLetterSpacing(0.04f);
+        pvClock.setShadowLayer(a.dp(2.6f), 0, a.dp(1f), 0xD4000000);
+        pvClock.setText(PlayerChrome.styledWallTime("20:30"));
+        previewPill.addView(pvClock);
+
+        TextView pvEmpty = a.text("状态信息已关闭", 11f, 0x88FFFFFF);
+        pvEmpty.setVisibility(View.GONE);
+        previewPill.addView(pvEmpty);
+
+        previewRowRef[0] = previewPill;
+        previewSpeedRef[0] = pvNet;
+        previewSep1Ref[0] = pvSep1;
+        previewBatIcRef[0] = pvBatIc;
+        previewBatTvRef[0] = pvBatTv;
+        previewSep2Ref[0] = pvSep2;
+        previewClockRef[0] = pvClock;
+        previewEmptyRef[0] = pvEmpty;
         updatePreviewPillText.run();
-        previewPill.setPadding(a.dp(8), a.dp(3), a.dp(8), a.dp(3));
-        previewPill.setBackground(a.bg(0xAA182030, 999));
         FrameLayout.LayoutParams pvPillLp =
                 new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.LEFT);
         previewStage.addView(previewPill, pvPillLp);
@@ -4206,6 +4117,36 @@ final class MobileSettingsScreen {
         return btn;
     }
 
+    private static View detailRatingsRow(MobileRootShell shell, ScrollView sv) {
+        MainActivity a = shell.a;
+        return tagged(
+                MobileSectionGroup.navRow(
+                        a,
+                        MobileIcons.IC_STAR,
+                        TINT_AMBER,
+                        "详情页评分铭牌",
+                        MobileRatingBadges.settingsSummary(a),
+                        () ->
+                                MobileRatingBadges.showRatingSettingsSheet(
+                                        a, () -> reloadPreservingScroll(shell, sv))),
+                "ms-detail-ratings");
+    }
+
+    private static View mdblistApiRow(MobileRootShell shell, ScrollView sv) {
+        MainActivity a = shell.a;
+        return tagged(
+                MobileSectionGroup.navRow(
+                        a,
+                        MobileIcons.IC_SPARKLE,
+                        TINT_VIOLET,
+                        "MDBList 评分 API",
+                        TrackingRatingService.mdblistStatusSummary(a),
+                        () ->
+                                MobileRatingBadges.showMdblistApiSheet(
+                                        a, () -> reloadPreservingScroll(shell, sv))),
+                "ms-mdblist-key");
+    }
+
     private static View tmdbPersonalApiRow(MobileRootShell shell, ScrollView sv) {
         MainActivity a = shell.a;
         boolean saved = !a.secretsPrefs().getString(Prefs.SECRET_TMDB_API_KEY, "").trim().isEmpty();
@@ -4220,8 +4161,18 @@ final class MobileSettingsScreen {
                 "ms-tmdb-key");
     }
 
+    static void openTmdbPersonalApiFromDetail(MainActivity a, Runnable onChanged) {
+        if (a == null || a.isFinishing()) return;
+        boolean saved = !a.secretsPrefs().getString(Prefs.SECRET_TMDB_API_KEY, "").trim().isEmpty();
+        showTmdbPersonalApiSheet(a, saved, onChanged);
+    }
+
     private static void showTmdbPersonalApi(MobileRootShell shell, ScrollView sv, boolean saved) {
-        final MainActivity a = shell.a;
+        showTmdbPersonalApiSheet(shell.a, saved, () -> reloadPreservingScroll(shell, sv));
+    }
+
+    private static void showTmdbPersonalApiSheet(
+            final MainActivity a, final boolean saved, final Runnable onChanged) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout box = a.vertical();
         box.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
@@ -4234,7 +4185,7 @@ final class MobileSettingsScreen {
                         "使用 TMDB 影片资料",
                         Prefs.TMDB_ENABLED,
                         true,
-                        () -> reloadPreservingScroll(shell, sv)));
+                        onChanged));
         a.gap(box, 10);
         final EditText input =
                 formField(
@@ -4332,7 +4283,7 @@ final class MobileSettingsScreen {
         Runnable finish =
                 () -> {
                     if (hRef[0] != null) hRef[0].dismiss();
-                    reloadPreservingScroll(shell, sv);
+                    if (onChanged != null) onChanged.run();
                 };
         Runnable onSave =
                 () -> {
@@ -4408,7 +4359,7 @@ final class MobileSettingsScreen {
                 MobileBottomSheet.showHandle(
                         a,
                         "TMDB 个人 API 与反代",
-                        "密钥保存在本机应用私有空间；反代留空将自动使用内置 DoH 直连。",
+                        "密钥保存在本机应用私有偏好中，不加密，不随系统备份或云同步上传；反代留空将自动使用内置 DoH 直连。",
                         "保存",
                         onSave,
                         box,
@@ -4988,14 +4939,12 @@ final class MobileSettingsScreen {
                 mask
                         & (Prefs.HUD_CLOCK
                                 | Prefs.HUD_BATTERY
-                                | Prefs.HUD_NET_SPEED
-                                | Prefs.HUD_RESOLUTION);
+                                | Prefs.HUD_NET_SPEED);
         if (visible <= 0) return "已关闭";
         List<String> on = new ArrayList<>();
         if ((visible & Prefs.HUD_CLOCK) != 0) on.add("时间");
         if ((visible & Prefs.HUD_BATTERY) != 0) on.add("电量");
         if ((visible & Prefs.HUD_NET_SPEED) != 0) on.add("网速");
-        if ((visible & Prefs.HUD_RESOLUTION) != 0) on.add("分辨率");
         StringBuilder sb = new StringBuilder();
         for (int i = 0; i < on.size(); i++) {
             if (i > 0) sb.append(" · ");

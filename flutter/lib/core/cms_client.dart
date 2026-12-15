@@ -53,12 +53,16 @@ class CmsClient {
       'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.15';
   static final Object _cancelKey = Object();
   static final Object _lifetimeCancelKey = Object();
+  static final Object _partialDetailKey = Object();
 
   /// Bind a screen-owned operation to its actual CMS/script requests. Leaving
   /// the screen stops the UI wait and cancels supported I/O; a late result is
   /// discarded even for a backend that cannot interrupt its current work.
-  Future<T> runSourceOperation<T>(Future<T> Function() operation,
-      {required Completer<void> cancellation}) async {
+  Future<T> runSourceOperation<T>(
+    Future<T> Function() operation, {
+    required Completer<void> cancellation,
+    void Function(CmsSite owner, CmsVideo partial)? onPartialDetail,
+  }) async {
     if (cancellation.isCompleted) throw StateError('片源加载已取消');
     final parent = Zone.current[_cancelKey] as Completer<void>?;
     final parentLifetime = Zone.current[_lifetimeCancelKey] as bool Function()?;
@@ -78,8 +82,14 @@ class CmsClient {
       // Register the error observer before beginning an operation which may
       // synchronously cancel itself or fail to create its backend.
       final work = Future<T>.sync(() => runZoned(operation,
-          zoneValues: {_cancelKey: abort, _lifetimeCancelKey: () =>
-              cancellation.isCompleted || parent?.isCompleted == true || parentLifetime?.call() == true}));
+          zoneValues: {
+            _cancelKey: abort,
+            _lifetimeCancelKey: () =>
+                cancellation.isCompleted ||
+                parent?.isCompleted == true ||
+                parentLifetime?.call() == true,
+            if (onPartialDetail != null) _partialDetailKey: onPartialDetail,
+          }));
       final value = await Future.any([work, interrupted.future]);
       if (abort.isCompleted || cancellation.isCompleted || parent?.isCompleted == true || parentLifetime?.call() == true) {
         throw StateError('片源加载已取消');
@@ -2128,7 +2138,7 @@ class CmsClient {
       return null;
     }
 
-    const maxConcurrency = 4;
+    const maxConcurrency = 6;
     final parentAbort = Zone.current[_cancelKey] as Completer<void>?;
     final winner = Completer<(CmsSite, CmsVideo)?>();
     final activeAborts = <Completer<void>>{};
@@ -2153,7 +2163,7 @@ class CmsClient {
         final taskAbort = Completer<void>();
         activeAborts.add(taskAbort);
         runZoned(() => match(candidateSite), zoneValues: {_cancelKey: taskAbort})
-            .timeout(const Duration(seconds: 8), onTimeout: () {
+            .timeout(const Duration(seconds: 5), onTimeout: () {
           if (!taskAbort.isCompleted) taskAbort.complete();
           return null;
         }).then((result) {
@@ -2457,9 +2467,15 @@ class CmsClient {
           }
           rethrow;
         }
+        final partialDetailCb = Zone.current[_partialDetailKey]
+            as void Function(CmsSite owner, CmsVideo partial)?;
         final expandResult = await _expandMmShareLines(
           fetched,
           previousShareEpisodes: prevShareSnapshot,
+          onPartialVideo: partialDetailCb == null
+              ? null
+              : (partial) =>
+                  partialDetailCb(site, _mergeDetail(partial, fallback)),
         );
         final expanded = expandResult.video;
         final hasPlayable = expanded.lines.any((l) => l.episodes.isNotEmpty);
@@ -2647,6 +2663,7 @@ class CmsClient {
       })> _expandMmShareLines(
     CmsVideo video, {
     Map<String, List<CmsEpisode>>? previousShareEpisodes,
+    void Function(CmsVideo partial)? onPartialVideo,
   }) async {
     final hasMmShare = video.lines.any(
       (line) => line.episodes.any((ep) => _isExpandableCloudShare(ep.url)),
@@ -2744,6 +2761,106 @@ class CmsClient {
         if (!token.isCompleted) token.complete();
       }
     });
+
+    CmsVideo buildPartialExpandedVideo() {
+      final partialLines = <CmsLine>[];
+      for (final line in video.lines) {
+        if (!line.episodes.any((ep) => _isExpandableCloudShare(ep.url))) {
+          if (line.episodes.isNotEmpty) partialLines.add(line);
+          continue;
+        }
+        final passthrough = <CmsEpisode>[];
+        final groups = <({String shareId, List<CmsEpisode> episodes})>[];
+        for (final ep in line.episodes) {
+          if (!_isExpandableCloudShare(ep.url)) {
+            passthrough.add(ep);
+            continue;
+          }
+          final rawShare = canonicalShareOf(ep.url);
+          final resolved = resolvedByShare[rawShare];
+          if (resolved != null && resolved.isNotEmpty) {
+            groups.add((shareId: rawShare, episodes: resolved));
+          }
+        }
+        String stableId(String shareId) {
+          final baseId = line.id.trim();
+          if (shareId.isEmpty) return baseId;
+          return baseId.isNotEmpty ? '$baseId|$shareId' : shareId;
+        }
+        if (groups.length == 1 && passthrough.isEmpty) {
+          partialLines.add(
+            CmsLine(
+              id: stableId(groups.single.shareId),
+              name: line.name,
+              episodes: groups.single.episodes,
+            ),
+          );
+        } else if (groups.length > 1 && passthrough.isEmpty) {
+          for (var idx = 0; idx < groups.length; idx++) {
+            partialLines.add(
+              CmsLine(
+                id: stableId(groups[idx].shareId),
+                name: '${line.name} ${idx + 1}',
+                episodes: groups[idx].episodes,
+              ),
+            );
+          }
+        } else {
+          final combined = <CmsEpisode>[
+            ...passthrough,
+            for (final g in groups) ...g.episodes,
+          ];
+          if (combined.isNotEmpty) {
+            partialLines.add(
+              CmsLine(id: line.id, name: line.name, episodes: combined),
+            );
+          }
+        }
+      }
+      if (loggedInProviders.isNotEmpty && partialLines.length > 1) {
+        int linePriority(CmsLine line) {
+          final providers = line.episodes
+              .map((ep) => ep.cloudProvider)
+              .whereType<String>()
+              .toSet();
+          if (providers.length == 1) {
+            final provider = providers.single;
+            final orderIdx = preferredOrder.indexOf(provider);
+            final rank = orderIdx < 0 ? 50 : orderIdx;
+            return loggedInProviders.contains(provider) ? rank : 20 + rank;
+          }
+          return 10;
+        }
+        final indexed = partialLines.indexed.toList()
+          ..sort((a, b) {
+            final cmp = linePriority(a.$2).compareTo(linePriority(b.$2));
+            return cmp != 0 ? cmp : a.$1.compareTo(b.$1);
+          });
+        partialLines
+          ..clear()
+          ..addAll(indexed.map((e) => e.$2));
+      }
+      return CmsVideo(
+        id: video.id,
+        title: video.title,
+        poster: video.poster,
+        backdrop: video.backdrop,
+        backdropFocus: video.backdropFocus,
+        clearLogo: video.clearLogo,
+        remarks: video.remarks,
+        year: video.year,
+        area: video.area,
+        actor: video.actor,
+        description: video.description,
+        tag: video.tag,
+        doubanScore: video.doubanScore,
+        rtScore: video.rtScore,
+        lines: partialLines,
+        sourceWarnings: video.sourceWarnings,
+      );
+    }
+
+    var hasAnyPlayableShare = false;
     var nextShareIdx = 0;
     Future<void> shareWorker() async {
       while (nextShareIdx < shareUrls.length) {
@@ -2751,15 +2868,29 @@ class CmsClient {
         final shareUrl = shareUrls[nextShareIdx++];
         final token = Completer<void>();
         activeTokens.add(token);
+        // Priority shares get 9s before first playable line arrives; once at
+        // least one playable share has streamed in, cap trailing slow shares
+        // at 5s so dead/rate-limited drives never stall detail completion.
+        final shareTimeout = hasAnyPlayableShare
+            ? const Duration(seconds: 5)
+            : const Duration(seconds: 9);
         try {
           final eps = await runSourceOperation(
             () => _listCloudShare(shareUrl),
             cancellation: token,
-          ).timeout(const Duration(seconds: 18), onTimeout: () {
+          ).timeout(shareTimeout, onTimeout: () {
             if (!token.isCompleted) token.complete();
             throw TimeoutException('网盘分享读取超时');
           });
           resolvedByShare[shareUrl] = eps;
+          if (eps.isNotEmpty) {
+            hasAnyPlayableShare = true;
+            if (onPartialVideo != null && !_sourceCancelled()) {
+              try {
+                onPartialVideo(buildPartialExpandedVideo());
+              } catch (_) {}
+            }
+          }
         } catch (error) {
           errorsByShare[shareUrl] = _classifyCloudShareError(error);
         } finally {
@@ -2771,7 +2902,7 @@ class CmsClient {
 
     try {
       await Future.wait([
-        for (var i = 0; i < 3 && i < shareUrls.length; i++) shareWorker(),
+        for (var i = 0; i < 5 && i < shareUrls.length; i++) shareWorker(),
       ]);
     } finally {
       if (parentSub != null) {

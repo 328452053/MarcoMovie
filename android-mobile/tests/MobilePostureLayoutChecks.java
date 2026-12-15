@@ -92,8 +92,8 @@ public final class MobilePostureLayoutChecks {
                         && !p344.detailIsTwoPane
                         && !p344.detailIsTabletop
                         && p344.homeHeroWidthPx == p344.safeRectPx.width()
-                        && p344.homeHeroHeightPx >= dp(400, d)
-                        && p344.homeHeroHeightPx <= dp(540, d)
+                        && p344.homeHeroHeightPx >= dp(480, d)
+                        && p344.homeHeroHeightPx <= dp(650, d)
                         && p344.homeHeroTitleMaxWidthPx <= p344.safeRectPx.width()
                         && p344.minTouchTargetPx >= dp(48, d),
                 "Viewport 1 (344x882dp): COMPACT_PORTRAIT centered title/Play with zero overflow");
@@ -168,6 +168,7 @@ public final class MobilePostureLayoutChecks {
         Spec p720 = MobilePostureLayout.compute(s720, 0, 0, 0, dp(84, d));
         check(
                 p720.posture == Posture.NEAR_SQUARE_INNER
+                        && !p720.detailHeroPreferLandscapeArt
                         && p720.nearSquareFitsTwoColumns
                         && p720.homeMode == HeroLayoutMode.DUAL_CABIN_LEFT_ART_RIGHT_INFO
                         && p720.detailMode == HeroLayoutMode.DUAL_CABIN_LEFT_ART_RIGHT_INFO
@@ -176,6 +177,28 @@ public final class MobilePostureLayoutChecks {
                         && p720.primaryPanePx.width() >= dp(316, d)
                         && p720.secondaryPanePx.width() >= dp(316, d),
                 "Viewport 4 (720x760dp bottom dock): NEAR_SQUARE_INNER activates DUAL_CABIN_LEFT_ART_RIGHT_INFO");
+
+        Spec innerLandscape =
+                MobilePostureLayout.compute(
+                        snapDp(
+                                760,
+                                720,
+                                d,
+                                1f,
+                                stdBars,
+                                InsetsPx.EMPTY,
+                                FoldFeatureInfo.NONE,
+                                false),
+                        0,
+                        0,
+                        0,
+                        0);
+        check(
+                innerLandscape.detailIsTwoPane
+                        && innerLandscape.detailHeroPreferLandscapeArt
+                        && !innerLandscape.homeHeroPreferLandscapeArt
+                        && !p344.detailHeroPreferLandscapeArt,
+                "Rotated unfolded window prefers wide detail art only; compact cover stays portrait");
 
         // 5. 900x700 vertical center hinge -> BOOK_VERTICAL_HINGE (zero-thickness HALF_OPENED fold)
         FoldFeatureInfo vertFold =
@@ -191,6 +214,7 @@ public final class MobilePostureLayoutChecks {
         Spec p900 = MobilePostureLayout.compute(s900, 0, 0, 0, 0);
         check(
                 p900.posture == Posture.BOOK_VERTICAL_HINGE
+                        && p900.detailHeroPreferLandscapeArt
                         && p900.homeMode == HeroLayoutMode.BOOK_LEFT_ART_RIGHT_DECK
                         && p900.detailMode == HeroLayoutMode.BOOK_LEFT_ART_RIGHT_DECK
                         && p900.detailIsTwoPane
@@ -290,9 +314,74 @@ public final class MobilePostureLayoutChecks {
                         && !p1280.detailHeroTitleCentered
                         && p1280.homeHeroShowInlineActions
                         && p1280.homeHeroWidthPx == dp(1280 - 94, d)
-                        && p1280.homeHeroHeightPx <= Math.round(dp(800, d) * 0.72f)
-                        && p1280.detailHeroHeightPx <= Math.round(dp(800, d) * 0.74f),
+                        && p1280.homeHeroHeightPx <= Math.round(dp(800, d) * 0.64f)
+                        && p1280.detailHeroHeightPx <= dp(500, d),
                 "Viewport 8 (1280x800dp): TABLET_LANDSCAPE 16:9 stage leaves next-shelf peek room");
+
+        check(
+                MobileLargeScreenPolicy.splitDetailContent(840, 1f)
+                        && !MobileLargeScreenPolicy.splitDetailContent(640, 1f)
+                        && !MobileLargeScreenPolicy.splitDetailContent(840, 1.6f)
+                        && MobileLargeScreenPolicy.splitDetailContent(1000, 1.6f),
+                "Tablet detail only splits when the effective reading lanes fit text");
+        check(
+                MobileLargeScreenPolicy.searchSidebarDp(260, true) == 0
+                        && MobileLargeScreenPolicy.searchSidebarDp(328, true) == 84
+                        && MobileLargeScreenPolicy.searchSidebarDp(355, true) == 96
+                        && MobileLargeScreenPolicy.searchSidebarDp(880, true) == 156
+                        && MobileLargeScreenPolicy.searchSidebarDp(1024, false) == 0
+                        && MobileLargeScreenPolicy.searchColumns(200, 1f) == 1
+                        && MobileLargeScreenPolicy.searchColumns(1040, 1f) == 7
+                        && MobileLargeScreenPolicy.searchColumns(850, 1.6f) == 5,
+                "Search uses measured columns, honors sidebar on standard phones, and hides on tiny slivers");
+        check(
+                MobileLargeScreenPolicy.reflowResultRow(12, 5, 12) == 2
+                        && MobileLargeScreenPolicy.reflowResultRow(97, 5, 3) == 2
+                        && MobileLargeScreenPolicy.reflowResultRow(7, 0, 0) == 0,
+                "Results reflow tracks the first visible item instead of a raw pixel position");
+        check(
+                MobileLargeScreenPolicy.homeExtraColumns(800) == 0
+                        && MobileLargeScreenPolicy.homeExtraColumns(1070) == 2
+                        && MobileLargeScreenPolicy.playerDeckWidth(1440, 16, 860) == 860
+                        && MobileLargeScreenPolicy.playerDeckWidth(320, 14, 760) == 292
+                        && MobileLargeScreenPolicy.playerDeckWidth(5, 14, 760) == 0,
+                "Wide shelves add columns and playback controls have a max width");
+
+        FoldFeatureInfo flatInner =
+                new FoldFeatureInfo(
+                        true,
+                        new RectPx(dp(450, d), 0, dp(450, d), dp(880, d)),
+                        FoldFeatureInfo.ORIENTATION_VERTICAL,
+                        FoldFeatureInfo.STATE_FLAT,
+                        FoldFeatureInfo.TYPE_FOLD,
+                        false,
+                        FoldFeatureInfo.OCCLUSION_NONE);
+        WindowSnapshot opened = snapDp(900, 880, d, 1f, stdBars, InsetsPx.EMPTY, flatInner, false);
+        WindowSnapshot cover =
+                snapDp(390, 840, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, false);
+        WindowSnapshot split =
+                snapDp(520, 750, d, 1f, stdBars, InsetsPx.EMPTY, FoldFeatureInfo.NONE, true);
+        check(
+                MobilePostureLayout.compute(opened, 0, 0, 0, 0).posture == Posture.NEAR_SQUARE_INNER
+                        && MobilePostureLayout.compute(cover, 0, 0, 0, 0).posture
+                                == Posture.COMPACT_PORTRAIT
+                        && MobilePostureLayout.compute(split, 0, 0, 0, 0).posture
+                                == Posture.SPLIT_COMPACT,
+                "OS fold metadata recognizes a wide square inner screen; cover and split remain compact");
+        check(
+                MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_AUTO, true, s1280)
+                                == MobileRootShell.DOCK_POS_LEFT
+                        && MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_AUTO, true, opened)
+                                == MobileRootShell.DOCK_POS_BOTTOM
+                        && MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_RIGHT, true, cover)
+                                == MobileRootShell.DOCK_POS_BOTTOM
+                        && MobileRootShell.resolveDockPositionForSnapshot(
+                                        MobileRootShell.DOCK_POS_RIGHT, true, s1280)
+                                == MobileRootShell.DOCK_POS_RIGHT,
+                "Automatic dock follows the live shape and lets a supported wide manual choice win");
 
         // 8b. 1024x768 with 94dp rail -> stageW=930dp, true 16:9 = 523dp (< 72% of 768 = 553dp)
         Spec p1024 =
@@ -313,6 +402,7 @@ public final class MobilePostureLayoutChecks {
         int expected16x9 = Math.round(p1024.homeHeroWidthPx * 9f / 16f);
         check(
                 p1024.posture == Posture.TABLET_LANDSCAPE
+                        && p1024.detailHeroPreferLandscapeArt
                         && p1024.homeHeroHeightPx == expected16x9
                         && p1024.detailHeroHeightPx == expected16x9,
                 "Viewport 8b (1024x768dp + 94dp rail): exact 16:9 stage height ("
@@ -325,6 +415,7 @@ public final class MobilePostureLayoutChecks {
         Spec p390 = MobilePostureLayout.compute(s390, 0, 0, 0, dp(84, d));
         check(
                 p390.posture == Posture.SPLIT_COMPACT
+                        && !p390.detailHeroPreferLandscapeArt
                         && p390.homeMode == HeroLayoutMode.PORTRAIT_CENTERED
                         && p390.detailMode == HeroLayoutMode.PORTRAIT_CENTERED
                         && p390.homeHeroTitleCentered
@@ -429,6 +520,7 @@ public final class MobilePostureLayoutChecks {
                         0);
         check(
                 nearSquareLandRail.posture == Posture.NEAR_SQUARE_INNER
+                        && nearSquareLandRail.detailHeroPreferLandscapeArt
                         && !nearSquareLandRail.nearSquareFitsTwoColumns
                         && nearSquareLandRail.homeMode == HeroLayoutMode.COMPACT_SINGLE_CENTERED
                         && !nearSquareLandRail.detailIsTwoPane,

@@ -220,6 +220,7 @@ public enum MarcoModalPresenter {
         let target: UIViewController
         if options.wrapInNavigationController && !(viewController is UINavigationController) {
             let nav = UINavigationController(rootViewController: viewController)
+            MarcoInteractivePopCoordinator.install(on: nav)
             target = nav
         } else {
             target = viewController

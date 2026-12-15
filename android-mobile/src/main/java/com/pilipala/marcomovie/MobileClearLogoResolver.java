@@ -33,7 +33,7 @@ import org.json.JSONObject;
  * <ul>
  *   <li>0ms synchronous RAM LRU lookup ({@link #peekMemory(LogoRequest)}, 6 MB byte-bounded,
  *       privacy-scope isolated).
- *   <li>Atomic 14-day local disk cache ({@code <cacheDir>/mobile_clearlogo_v1/}) skipped strictly
+ *   <li>Atomic 14-day local disk cache ({@code <cacheDir>/mobile_clearlogo_v2/}) skipped strictly
  *       in privacy mode.
  *   <li>SingleFlight deduplication, 5-minute negative cache (never poisoned on transient network
  *       errors or offline state), and bound-TMDB-ID / strict identity + language resolution.
@@ -48,7 +48,10 @@ final class MobileClearLogoResolver {
     private static final int MAX_LOGO_BYTES = 4 * 1024 * 1024;
     private static final int MAX_DECODE_PIXELS = 1_200_000;
     private static final int MAX_DISK_ENTRIES = 96;
-    private static final String DISK_DIR_NAME = "mobile_clearlogo_v1";
+    private static final String DISK_DIR_NAME = "mobile_clearlogo_v2";
+    private static final String LEGACY_DISK_DIR_NAME = "mobile_clearlogo_v1";
+    private static final java.util.concurrent.atomic.AtomicBoolean LEGACY_DIR_CLEANED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
 
     static final class LogoRequest {
         final int boundTmdbId;
@@ -204,7 +207,7 @@ final class MobileClearLogoResolver {
         }
     }
 
-    private static final class LogoCandidate {
+    static final class LogoCandidate {
         final String filePath;
         final int width;
         final int score;
@@ -543,8 +546,17 @@ final class MobileClearLogoResolver {
                             ? a.mobilePrefs().getString(Prefs.TMDB_LANGUAGE, "zh-CN")
                             : req.preferredLanguage;
 
-            List<LogoCandidate> ranked =
-                    rankTmdbLogos(imagesJson.optJSONArray("logos"), expectsChinese, prefLang);
+            JSONArray rawLogos = imagesJson.optJSONArray("logos");
+            JSONArray effectiveLogos = rawLogos;
+            if (needsChineseRegionDisambiguation(rawLogos, prefLang)) {
+                JSONArray galleryLogos =
+                        TmdbService.fetchPublicLogoLocaleMetadataSync(a, tmdbId, isTv, prefLang);
+                if (galleryLogos != null && galleryLogos.length() > 0) {
+                    effectiveLogos = mergeGalleryLocaleMetadata(rawLogos, galleryLogos);
+                }
+            }
+
+            List<LogoCandidate> ranked = rankTmdbLogos(effectiveLogos, expectsChinese, prefLang);
             int limit = Math.min(3, ranked.size());
             for (int i = 0; i < limit; i++) {
                 LogoCandidate cand = ranked.get(i);
@@ -643,7 +655,126 @@ final class MobileClearLogoResolver {
         return list;
     }
 
-    private static List<LogoCandidate> rankTmdbLogos(
+    /**
+     * Returns {@code true} when TMDB's v3 {@code logos[]} contains multiple Chinese logos without
+     * explicit regional tags ({@code iso_3166_1}) and none already carries the user's preferred
+     * Chinese region (default {@code CN}), meaning we should consult TMDB's public logo gallery to
+     * separate Simplified ({@code zh-CN}/{@code zh-SG}) from Traditional ({@code zh-TW}/{@code
+     * zh-HK}) variants.
+     */
+    static boolean needsChineseRegionDisambiguation(JSONArray logos, String preferredLang) {
+        if (logos == null || logos.length() < 2) return false;
+        String prefNorm = MobileClearLogoAudit.normalizePreferredLangTag(preferredLang);
+        if (!prefNorm.isEmpty() && !MobileClearLogoAudit.isChineseLanguageTag(prefNorm)) {
+            return false;
+        }
+        String targetRegion = MobileClearLogoAudit.preferredRegionForLanguage(preferredLang);
+        if (targetRegion.isEmpty()) targetRegion = "CN";
+        int zhCount = 0;
+        int unregionalizedZhCount = 0;
+        for (int i = 0; i < logos.length(); i++) {
+            JSONObject obj = logos.optJSONObject(i);
+            if (obj == null) continue;
+            String iso639 = Cms.optSafeString(obj, "iso_639_1", "");
+            if (!MobileClearLogoAudit.isChineseLanguageTag(iso639)) continue;
+            zhCount++;
+            String iso3166 = MobileClearLogoAudit.safeRegion(Cms.optSafeString(obj, "iso_3166_1", ""));
+            if (iso3166.isEmpty() && iso639.replace('_', '-').contains("-")) {
+                String[] parts = iso639.trim().replace('_', '-').split("-", -1);
+                for (int j = 1; j < parts.length; j++) {
+                    if (parts[j].length() == 2) {
+                        iso3166 = MobileClearLogoAudit.safeRegion(parts[j]);
+                        break;
+                    }
+                }
+            }
+            if (iso3166.isEmpty()) {
+                unregionalizedZhCount++;
+            } else if (targetRegion.equalsIgnoreCase(iso3166)) {
+                return false;
+            }
+        }
+        return zhCount >= 2 && unregionalizedZhCount >= 1;
+    }
+
+    /**
+     * Annotates TMDB v3 {@code logos[]} entries with regional {@code iso_3166_1} tags recovered
+     * from TMDB's public gallery without mutating the caller's cached JSON objects, and appends
+     * any gallery logos missing from the API array.
+     */
+    static JSONArray mergeGalleryLocaleMetadata(JSONArray apiLogos, JSONArray galleryLogos) {
+        if (galleryLogos == null || galleryLogos.length() == 0) return apiLogos;
+        Map<String, JSONObject> galleryByPath = new LinkedHashMap<>();
+        for (int i = 0; i < galleryLogos.length(); i++) {
+            JSONObject g = galleryLogos.optJSONObject(i);
+            if (g == null) continue;
+            String fp = Cms.optSafeString(g, "file_path", "").trim();
+            if (fp.isEmpty()) continue;
+            String norm = (fp.startsWith("/") ? fp : ("/" + fp)).toLowerCase(Locale.ROOT);
+            if (!galleryByPath.containsKey(norm)) {
+                galleryByPath.put(norm, g);
+            }
+        }
+        if (galleryByPath.isEmpty()) return apiLogos;
+
+        JSONArray merged = new JSONArray();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        if (apiLogos != null) {
+            for (int i = 0; i < apiLogos.length(); i++) {
+                JSONObject orig = apiLogos.optJSONObject(i);
+                if (orig == null) continue;
+                try {
+                    JSONObject copy = new JSONObject(orig.toString());
+                    String fp = Cms.optSafeString(copy, "file_path", "").trim();
+                    if (!fp.isEmpty()) {
+                        String norm =
+                                (fp.startsWith("/") ? fp : ("/" + fp)).toLowerCase(Locale.ROOT);
+                        seen.add(norm);
+                        JSONObject g = galleryByPath.get(norm);
+                        if (g != null) {
+                            String curReg =
+                                    MobileClearLogoAudit.safeRegion(
+                                            Cms.optSafeString(copy, "iso_3166_1", ""));
+                            String galReg =
+                                    MobileClearLogoAudit.safeRegion(
+                                            Cms.optSafeString(g, "iso_3166_1", ""));
+                            if (curReg.isEmpty() && !galReg.isEmpty()) {
+                                copy.put("iso_3166_1", galReg);
+                            }
+                            String curLang =
+                                    MobileClearLogoAudit.safeIso(
+                                            Cms.optSafeString(copy, "iso_639_1", ""));
+                            String galLang =
+                                    MobileClearLogoAudit.safeIso(
+                                            Cms.optSafeString(g, "iso_639_1", ""));
+                            if (curLang.isEmpty() && !galLang.isEmpty()) {
+                                copy.put("iso_639_1", galLang);
+                            }
+                            if (copy.optInt("width", 0) <= 0 && g.optInt("width", 0) > 0) {
+                                copy.put("width", g.optInt("width", 0));
+                            }
+                            if (copy.optInt("height", 0) <= 0 && g.optInt("height", 0) > 0) {
+                                copy.put("height", g.optInt("height", 0));
+                            }
+                        }
+                    }
+                    merged.put(copy);
+                } catch (Exception ignored) {
+                    merged.put(orig);
+                }
+            }
+        }
+        for (Map.Entry<String, JSONObject> entry : galleryByPath.entrySet()) {
+            if (seen.contains(entry.getKey())) continue;
+            try {
+                merged.put(new JSONObject(entry.getValue().toString()));
+            } catch (Exception ignored) {
+            }
+        }
+        return merged;
+    }
+
+    static List<LogoCandidate> rankTmdbLogos(
             JSONArray logos, boolean expectsChinese, String preferredLang) {
         if (logos == null || logos.length() == 0) return Collections.emptyList();
         List<LogoCandidate> out = new ArrayList<>();
@@ -792,6 +923,24 @@ final class MobileClearLogoResolver {
     }
 
     private static File diskDir(MainActivity a) {
+        if (LEGACY_DIR_CLEANED.compareAndSet(false, true)) {
+            try {
+                File legacy = new File(a.getCacheDir(), LEGACY_DISK_DIR_NAME);
+                if (legacy.isDirectory()) {
+                    File[] oldFiles = legacy.listFiles();
+                    if (oldFiles != null) {
+                        for (File f : oldFiles) {
+                            try {
+                                f.delete();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                    legacy.delete();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         File dir = new File(a.getCacheDir(), DISK_DIR_NAME);
         if (!dir.exists()) dir.mkdirs();
         return dir;

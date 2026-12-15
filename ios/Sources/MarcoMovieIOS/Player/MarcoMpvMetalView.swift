@@ -259,6 +259,11 @@ public final class MarcoMpvMetalView: UIView {
     private var lockedMinAcceptedColorEpoch: UInt64 = 0
     private var lockedHoldInitialFrameUntilFileSync = false
     private var lockedDeferredInitialPixelBuffer: CVPixelBuffer?
+    private var lockedPendingMetalPixelBuffer: CVPixelBuffer?
+    private var lockedPendingMetalLoadToken: Int = 0
+    private var lockedPendingMetalColorEpoch: UInt64?
+    private var lockedIsMetalDrainScheduled: Bool = false
+    private var metalTextureFlushCounter: UInt32 = 0
     private var pendingDrawableRebuildAfterSmallBounds = false
     private var lockedLayerTransferMode: Int32 = 0 // 0 = SDR/OETF, 1 = ExtendedLinearP3, 2 = ITU_R_2100_PQ
     private var lockedColorUniforms: MetalCspUniforms = .make(
@@ -288,6 +293,8 @@ public final class MarcoMpvMetalView: UIView {
     private var lastDrawableSize: CGSize = .zero
     private var latestPixelBuffer: CVPixelBuffer?
     private var cachedTracksSnapshot = MarcoMpvTracksSnapshot()
+    private var subtitleDisplayEnabled: Bool = true
+    private var lastAppliedMpvSubVisibility: Bool = false
     private var activeAdaptivePlan: AdaptivePlaybackPlan?
     private var lastVideoWidth: Int64 = 0
     private var lastVideoHeight: Int64 = 0
@@ -907,7 +914,9 @@ public final class MarcoMpvMetalView: UIView {
         var cachedBuffer: CVPixelBuffer?
         stateLock.lock()
         isMetalPaused = paused
-        if !paused {
+        if paused {
+            lockedPendingMetalPixelBuffer = nil
+        } else {
             cachedBuffer = latestPixelBuffer
         }
         stateLock.unlock()
@@ -1073,6 +1082,7 @@ public final class MarcoMpvMetalView: UIView {
     // MARK: - Zero-Copy Metal Blit Pipeline
 
     private func enqueueRender(pixelBuffer: CVPixelBuffer, frameColorEpoch: UInt64? = nil) {
+        var shouldScheduleDrain = false
         stateLock.lock()
         let paused = isMetalPaused || isDestroyed
         if let epoch = frameColorEpoch, epoch < lockedMinAcceptedColorEpoch {
@@ -1091,12 +1101,57 @@ public final class MarcoMpvMetalView: UIView {
         let loadToken = currentLoadToken
         if !isDestroyed {
             latestPixelBuffer = pixelBuffer
+            if !paused {
+                // Coalesce pending frames: overwrite any older queued frame that hasn't started
+                // encoding yet so transient HUD/Glass compositor pressure never builds a frame backlog.
+                lockedPendingMetalPixelBuffer = pixelBuffer
+                lockedPendingMetalLoadToken = loadToken
+                lockedPendingMetalColorEpoch = frameColorEpoch
+                if !lockedIsMetalDrainScheduled {
+                    lockedIsMetalDrainScheduled = true
+                    shouldScheduleDrain = true
+                }
+            }
         }
         stateLock.unlock()
-        guard !paused else { return }
+        guard shouldScheduleDrain else { return }
 
         metalRenderQueue.async { [weak self] in
-            self?.renderPixelBufferOnMetalQueue(pixelBuffer, loadToken: loadToken, frameColorEpoch: frameColorEpoch)
+            self?.drainPendingMetalRenderOnMetalQueue()
+        }
+    }
+
+    private func drainPendingMetalRenderOnMetalQueue() {
+        while true {
+            var nextBuffer: CVPixelBuffer?
+            var nextLoadToken = 0
+            var nextColorEpoch: UInt64?
+            stateLock.lock()
+            if isMetalPaused || isDestroyed || lockedHoldInitialFrameUntilFileSync {
+                lockedPendingMetalPixelBuffer = nil
+                lockedIsMetalDrainScheduled = false
+                stateLock.unlock()
+                return
+            }
+            if let pending = lockedPendingMetalPixelBuffer {
+                nextBuffer = pending
+                nextLoadToken = lockedPendingMetalLoadToken
+                nextColorEpoch = lockedPendingMetalColorEpoch
+                lockedPendingMetalPixelBuffer = nil
+                stateLock.unlock()
+            } else {
+                lockedIsMetalDrainScheduled = false
+                stateLock.unlock()
+                return
+            }
+
+            if let buffer = nextBuffer {
+                renderPixelBufferOnMetalQueue(
+                    buffer,
+                    loadToken: nextLoadToken,
+                    frameColorEpoch: nextColorEpoch
+                )
+            }
         }
     }
 
@@ -1210,7 +1265,12 @@ public final class MarcoMpvMetalView: UIView {
             }
             commandBuffer.present(drawable)
             commandBuffer.commit()
-            CVMetalTextureCacheFlush(cache, 0)
+            // Flush periodically rather than every single frame so CVMetalTextureCache reuses
+            // IOSurface-backed MTLTexture wrappers across the 3-slot ring buffer.
+            metalTextureFlushCounter &+= 1
+            if (metalTextureFlushCounter & 0x3F) == 0 {
+                CVMetalTextureCacheFlush(cache, 0)
+            }
             didCommitValidFrame = (bufWidth >= 64 && bufHeight >= 64)
         }
 
@@ -1316,16 +1376,22 @@ public final class MarcoMpvMetalView: UIView {
         target.setPropertyString("demuxer-max-bytes", value: maxBytes)
         target.setPropertyString("demuxer-max-back-bytes", value: maxBackBytes)
 
-        // Keep sub-visibility="yes" so mpv continuously decodes/emits `sub-text` and renders
-        // PGS/VOBSUB graphic subtitles, while making text burn-in 100% transparent to avoid ghosting
-        // beneath native CoreText/UIKit `subtitleBackdropView`.
+        // Text subtitles (SRT/ASS/SSA/VTT) are rendered natively by UIKit `subtitleBackdropView`
+        // via mpv's `sub-text` property (which emits regardless of `sub-visibility`).
+        // Keeping `sub-visibility="no"` and `sub-font-provider="none"` for text tracks completely
+        // eliminates libass CJK font scanning and CPU glyph rasterization stalls on `_renderQueue`,
+        // while `syncEffectiveMpvSubVisibility()` automatically flips `sub-visibility="yes"` for
+        // PGS/VOBSUB/DVB bitmap subtitle tracks that bypass libass.
+        target.setPropertyString("sub-fonts-dir", value: "")
+        target.setPropertyString("osd-fonts-dir", value: "")
+        target.setPropertyString("sub-font-provider", value: "none")
+        target.setPropertyString("embeddedfonts", value: "no")
         target.setPropertyString("sub-ass", value: "yes")
         target.setPropertyString("sub-ass-override", value: "strip")
         target.setPropertyString("sub-auto", value: "fuzzy")
-        target.setPropertyString("sub-visibility", value: "yes")
+        target.setPropertyString("sub-visibility", value: "no")
+        lastAppliedMpvSubVisibility = false
         target.setPropertyString("sub-codepage", value: "utf8:gb18030")
-        target.setPropertyString("sub-font", value: "PingFang SC")
-        target.setPropertyString("sub-font-size", value: "44")
         target.setPropertyString("sub-color", value: "#00000000")
         target.setPropertyString("sub-border-color", value: "#00000000")
         target.setPropertyString("sub-shadow-color", value: "#00000000")
@@ -1593,8 +1659,14 @@ public final class MarcoMpvMetalView: UIView {
         lockedHasRenderedFirstFrame = false
         lockedHoldInitialFrameUntilFileSync = !isLive
         lockedDeferredInitialPixelBuffer = nil
+        lockedPendingMetalPixelBuffer = nil
         latestPixelBuffer = nil
         stateLock.unlock()
+        subtitleDisplayEnabled = true
+        lastAppliedMpvSubVisibility = false
+        #if canImport(MarcoNativeBridges)
+        bridge?.setPropertyString("sub-visibility", value: "no")
+        #endif
         currentStreamTitleHint = title
         currentStreamOriginalUrlHint = originalUrl?.absoluteString ?? url.absoluteString
         currentStreamRemarksHint = videoRemarks
@@ -2031,8 +2103,31 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func setSubtitleVisibility(_ visible: Bool) {
+        subtitleDisplayEnabled = visible
+        syncEffectiveMpvSubVisibility()
+    }
+
+    /// Synchronizes libmpv's `sub-visibility` property strictly to bitmap graphic subtitle tracks
+    /// (PGS/VOBSUB/DVB/XSUB). Text subtitle tracks keep `sub-visibility="no"` because mpv emits
+    /// `sub-text` regardless of visibility and native UIKit `subtitleBackdropView` renders them
+    /// with CoreText — eliminating all libass CJK font scanning and CPU rasterization hitches.
+    private func syncEffectiveMpvSubVisibility(explicitTrackId: String? = nil) {
         #if canImport(MarcoNativeBridges)
-        bridge?.setPropertyString("sub-visibility", value: visible ? "yes" : "no")
+        guard let target = bridge else { return }
+        let selectedIsBitmap: Bool
+        if let explicitId = explicitTrackId {
+            selectedIsBitmap = cachedTracksSnapshot.subtitleTracks.first(where: { $0.id == explicitId })?.isBitmapSubtitle ?? false
+        } else {
+            selectedIsBitmap = cachedTracksSnapshot.subtitleTracks.first(where: { $0.isSelected })?.isBitmapSubtitle ?? false
+        }
+        let shouldShowMpvSubs = IosMpvProfile.shouldEnableMpvSubVisibility(
+            overlayEnabled: subtitleDisplayEnabled,
+            selectedTrackIsBitmap: selectedIsBitmap
+        )
+        if shouldShowMpvSubs != lastAppliedMpvSubVisibility {
+            lastAppliedMpvSubVisibility = shouldShowMpvSubs
+            target.setPropertyString("sub-visibility", value: shouldShowMpvSubs ? "yes" : "no")
+        }
         #endif
     }
 
@@ -2040,9 +2135,10 @@ public final class MarcoMpvMetalView: UIView {
         #if canImport(MarcoNativeBridges)
         let isOff = (id == nil || id == "off" || id == "no")
         let val = isOff ? "no" : id!
-        if !isOff {
-            bridge?.setPropertyString("sub-visibility", value: "yes")
-        }
+        subtitleDisplayEnabled = !isOff
+        // Apply sub-visibility BEFORE selecting track so selecting a Chinese ASS/SRT text track
+        // never triggers even a single wasted libass `ass_render_frame` pass.
+        syncEffectiveMpvSubVisibility(explicitTrackId: isOff ? nil : val)
         bridge?.setPropertyString("sid", value: val)
         refreshTracksSnapshotFromBridge()
         #endif
@@ -2090,10 +2186,13 @@ public final class MarcoMpvMetalView: UIView {
         stateLock.lock()
         let loadToken = currentLoadToken
         stateLock.unlock()
-        bridge?.command(["sub-add", trimmed, select ? "select" : "auto", title])
         if select {
-            bridge?.setPropertyString("sub-visibility", value: "yes")
+            subtitleDisplayEnabled = true
+            // External subtitles (SRT/ASS/SSA/VTT) are text tracks rendered natively via UIKit;
+            // keep mpv `sub-visibility="no"` so libass never rasterizes invisible CJK glyphs.
+            syncEffectiveMpvSubVisibility(explicitTrackId: nil)
         }
+        bridge?.command(["sub-add", trimmed, select ? "select" : "auto", title])
         refreshTracksSnapshotFromBridge()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             guard let self = self else { return }
@@ -2110,6 +2209,7 @@ public final class MarcoMpvMetalView: UIView {
         #if canImport(MarcoNativeBridges)
         if let json = bridge?.getPropertyString("track-list"), !json.isEmpty {
             cachedTracksSnapshot = Self.parseTrackListJson(json)
+            syncEffectiveMpvSubVisibility()
         }
         #endif
         return cachedTracksSnapshot
@@ -2142,6 +2242,7 @@ public final class MarcoMpvMetalView: UIView {
         lockedHasRenderedFirstFrame = false
         lockedHoldInitialFrameUntilFileSync = false
         lockedDeferredInitialPixelBuffer = nil
+        lockedPendingMetalPixelBuffer = nil
         latestPixelBuffer = nil
         stateLock.unlock()
         resetDecodedTrackSpecState(clearProbeHints: true)
@@ -2161,6 +2262,7 @@ public final class MarcoMpvMetalView: UIView {
         isMetalPaused = true
         lockedHoldInitialFrameUntilFileSync = false
         lockedDeferredInitialPixelBuffer = nil
+        lockedPendingMetalPixelBuffer = nil
         latestPixelBuffer = nil
         stateLock.unlock()
         guard !already else { return }
@@ -2631,10 +2733,11 @@ public final class MarcoMpvMetalView: UIView {
                     let shouldSelect = !hasSelectedDefault && (sub.isDefault || idx == 0)
                     if shouldSelect { hasSelectedDefault = true }
                     let title = sub.title.isEmpty ? "外挂字幕 \(idx + 1)" : sub.title
-                    bridge?.command(["sub-add", cleanUrl, shouldSelect ? "select" : "auto", title])
                     if shouldSelect {
-                        bridge?.setPropertyString("sub-visibility", value: "yes")
+                        subtitleDisplayEnabled = true
+                        syncEffectiveMpvSubVisibility(explicitTrackId: nil)
                     }
+                    bridge?.command(["sub-add", cleanUrl, shouldSelect ? "select" : "auto", title])
                     didMountPendingSub = true
                 }
             }
@@ -2896,8 +2999,14 @@ public final class MarcoMpvMetalView: UIView {
 
         case "estimated-vf-fps":
             if let fps = (value as? NSNumber)?.doubleValue, fps.isFinite && fps > 0 {
+                let prevRounded = rawEstimatedVfFps.rounded()
+                let nextRounded = fps.rounded()
                 rawEstimatedVfFps = fps
-                rebuildAndEmitTrackSpec()
+                // Only rebuild badges/layout if container-fps is absent AND whole-frame FPS changed,
+                // preventing 23.97/23.98 jitter from triggering per-frame HUD badge & stage relayout.
+                if rawContainerFps <= 1.0 && abs(nextRounded - prevRounded) >= 1.0 {
+                    rebuildAndEmitTrackSpec()
+                }
             }
 
         case "audio-codec-name":
@@ -2920,6 +3029,7 @@ public final class MarcoMpvMetalView: UIView {
         case "track-list":
             if let json = value as? String, !json.isEmpty {
                 cachedTracksSnapshot = Self.parseTrackListJson(json)
+                syncEffectiveMpvSubVisibility()
                 delegate?.mpvMetalView(self, onTracksUpdated: cachedTracksSnapshot)
                 rebuildAndEmitTrackSpec()
             }
@@ -2955,6 +3065,7 @@ public final class MarcoMpvMetalView: UIView {
     private func refreshTracksSnapshotFromBridge() {
         guard let json = bridge?.getPropertyString("track-list"), !json.isEmpty else { return }
         cachedTracksSnapshot = Self.parseTrackListJson(json)
+        syncEffectiveMpvSubVisibility()
         delegate?.mpvMetalView(self, onTracksUpdated: cachedTracksSnapshot)
         rebuildAndEmitTrackSpec()
     }
@@ -3104,7 +3215,7 @@ public final class MarcoMpvMetalView: UIView {
                 return (containerFps * 100.0).rounded() / 100.0
             }
             if estimatedVfFps.isFinite && estimatedVfFps > 1.0 && estimatedVfFps <= 240.0 {
-                return (estimatedVfFps * 100.0).rounded() / 100.0
+                return estimatedVfFps.rounded()
             }
             return nil
         }()
@@ -3200,12 +3311,7 @@ public final class MarcoMpvMetalView: UIView {
             let selected = (item["selected"] as? NSNumber)?.boolValue ?? false
             let isExternal = (item["external"] as? NSNumber)?.boolValue ?? false
             let externalFilename = (item["external-filename"] as? String) ?? ""
-            let lowerCodec = codec.lowercased()
-            let isBitmap = lowerCodec.contains("pgs")
-                || lowerCodec.contains("dvd_subtitle")
-                || lowerCodec.contains("dvb")
-                || lowerCodec.contains("vobsub")
-                || lowerCodec.contains("xsub")
+            let isBitmap = IosMpvProfile.isBitmapSubtitleCodec(codec)
             let track = MarcoMediaTrack(
                 id: idVal,
                 title: title.isEmpty ? (codec.isEmpty ? "轨道 #\(idVal)" : codec.uppercased()) : title,

@@ -16,6 +16,7 @@ class PlayerHudPrefsData {
   final bool startSpecHud;
   final bool slimProgress;
   final bool skipCountdown;
+  final int desktopHudAutoHideMs;
 
   const PlayerHudPrefsData({
     required this.doubleTapCenter,
@@ -24,6 +25,7 @@ class PlayerHudPrefsData {
     required this.startSpecHud,
     required this.slimProgress,
     required this.skipCountdown,
+    this.desktopHudAutoHideMs = PlayerHudPrefs.defaultDesktopHudAutoHideMs,
   });
 
   factory PlayerHudPrefsData.defaultsFor({required bool isDesktop}) {
@@ -34,6 +36,7 @@ class PlayerHudPrefsData {
       startSpecHud: true,
       slimProgress: true,
       skipCountdown: true,
+      desktopHudAutoHideMs: PlayerHudPrefs.defaultDesktopHudAutoHideMs,
     );
   }
 
@@ -53,6 +56,7 @@ class PlayerHudPrefsData {
     bool? startSpecHud,
     bool? slimProgress,
     bool? skipCountdown,
+    int? desktopHudAutoHideMs,
   }) {
     return PlayerHudPrefsData(
       doubleTapCenter: doubleTapCenter ?? this.doubleTapCenter,
@@ -61,6 +65,7 @@ class PlayerHudPrefsData {
       startSpecHud: startSpecHud ?? this.startSpecHud,
       slimProgress: slimProgress ?? this.slimProgress,
       skipCountdown: skipCountdown ?? this.skipCountdown,
+      desktopHudAutoHideMs: desktopHudAutoHideMs ?? this.desktopHudAutoHideMs,
     );
   }
 
@@ -72,7 +77,8 @@ class PlayerHudPrefsData {
       other.longPressRestoreMode == longPressRestoreMode &&
       other.startSpecHud == startSpecHud &&
       other.slimProgress == slimProgress &&
-      other.skipCountdown == skipCountdown;
+      other.skipCountdown == skipCountdown &&
+      other.desktopHudAutoHideMs == desktopHudAutoHideMs;
 
   @override
   int get hashCode => Object.hash(
@@ -82,6 +88,7 @@ class PlayerHudPrefsData {
         startSpecHud,
         slimProgress,
         skipCountdown,
+        desktopHudAutoHideMs,
       );
 }
 
@@ -94,6 +101,34 @@ class PlayerHudPrefs extends ChangeNotifier {
   static const String keyStartSpecHud = 'player_start_spec_hud';
   static const String keySlimProgress = 'player_slim_progress';
   static const String keySkipCountdown = 'player_skip_countdown';
+  static const String keyDesktopHudAutoHideMs =
+      'player_desktop_hud_auto_hide_ms';
+
+  static const int defaultDesktopHudAutoHideMs = 2200;
+
+  static const List<int> desktopHudAutoHidePresetsMs = <int>[
+    1500,
+    2200,
+    2500,
+    4000,
+  ];
+
+  static const Set<int> validDesktopHudAutoHideMs = <int>{
+    1500,
+    2200,
+    2500,
+    4000,
+  };
+
+  static String formatDesktopHudAutoHideLabel(int ms) {
+    return switch (ms) {
+      1500 => '1.5秒',
+      2200 => '2.2秒',
+      2500 => '2.5秒',
+      4000 => '4秒',
+      _ => '${(ms / 1000.0).toStringAsFixed(1)}秒',
+    };
+  }
 
   static const Set<String> validCenterActions = <String>{
     'play_pause',
@@ -160,6 +195,7 @@ class PlayerHudPrefs extends ChangeNotifier {
       final rawCenter = prefs.getString(keyDoubleTapCenter);
       final rawSides = prefs.getString(keyDoubleTapSides);
       final rawRestore = prefs.getString(keyLongPressRestoreMode);
+      final rawAutoHideMs = prefs.getInt(keyDesktopHudAutoHideMs);
       final next = PlayerHudPrefsData(
         doubleTapCenter:
             rawCenter != null && validCenterActions.contains(rawCenter)
@@ -176,6 +212,10 @@ class PlayerHudPrefs extends ChangeNotifier {
         slimProgress: prefs.getBool(keySlimProgress) ?? defaults.slimProgress,
         skipCountdown:
             prefs.getBool(keySkipCountdown) ?? defaults.skipCountdown,
+        desktopHudAutoHideMs: rawAutoHideMs != null &&
+                validDesktopHudAutoHideMs.contains(rawAutoHideMs)
+            ? rawAutoHideMs
+            : defaults.desktopHudAutoHideMs,
       );
       if (next != _data && !_disposed) {
         _data = next;
@@ -222,6 +262,12 @@ class PlayerHudPrefs extends ChangeNotifier {
     await _writeBool(keySkipCountdown, value);
   }
 
+  Future<void> setDesktopHudAutoHideMs(int ms) async {
+    if (!validDesktopHudAutoHideMs.contains(ms) || _disposed) return;
+    _update(_data.copyWith(desktopHudAutoHideMs: ms));
+    await _writeInt(keyDesktopHudAutoHideMs, ms);
+  }
+
   void _update(PlayerHudPrefsData next) {
     if (next == _data || _disposed) return;
     _data = next;
@@ -241,6 +287,14 @@ class PlayerHudPrefs extends ChangeNotifier {
     try {
       final prefs = _prefs ??= await SharedPreferences.getInstance();
       await prefs.setBool(key, value);
+    } catch (_) {}
+  }
+
+  Future<void> _writeInt(String key, int value) async {
+    if (!_persist || _disposed) return;
+    try {
+      final prefs = _prefs ??= await SharedPreferences.getInstance();
+      await prefs.setInt(key, value);
     } catch (_) {}
   }
 

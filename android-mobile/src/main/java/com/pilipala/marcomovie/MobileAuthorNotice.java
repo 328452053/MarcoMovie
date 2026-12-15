@@ -3,22 +3,34 @@ package com.pilipala.marcomovie;
 import android.app.Dialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ContentResolver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.util.Arrays;
 import java.util.List;
 
@@ -53,10 +65,17 @@ final class MobileAuthorNotice {
             "Marco Movie 永久免费、无广告、无会员限制，由作者利用业余时间独立开发与多端维护。如果你觉得它让日常追剧看片顺手了一点，欢迎前往官网捐赠区请作者喝杯咖啡；不捐赠也完全享有全部功能，你的每一次使用和反馈都同样珍贵。";
     static final String DONATE_NOTICE_COMPACT =
             "软件永久免费、无广告无付费墙，由作者业余时间独立维护。如果这次更新让你觉得顺手，欢迎去官网捐赠区请作者喝杯咖啡，支持项目持续迭代；不捐赠也享有全部功能。";
+    static final String DONATE_WECHAT_ASSET = "donate/donate-wechat.jpg";
+    static final String DONATE_ALIPAY_ASSET = "donate/donate-alipay.jpg";
+    static final String DONATE_PAYEE_MASKED_NAME = "xx阳";
+    static final String DONATE_PAYEE_VERIFY_TITLE = "扫码前请核对收款人姓名：xx阳";
+    static final String DONATE_PAYEE_VERIFY_DETAIL = "付款前请务必确认收款方名称为「xx阳」，严防第三方恶意篡改包或假冒收款码，谨防受骗。";
 
     private static final int TINT_BLUE = 0xFF0A84FF;
     private static final int TINT_TEAL = 0xFF06B6D4;
     private static final int TINT_GREEN = 0xFF34C759;
+    private static final int TINT_WECHAT = 0xFF07C160;
+    private static final int TINT_ALIPAY = 0xFF1677FF;
     private static final int TINT_AMBER = 0xFFF59E0B;
     private static final int TINT_ROSE = 0xFFEC4899;
 
@@ -378,15 +397,106 @@ final class MobileAuthorNotice {
         content.addView(officialGroup, new LinearLayout.LayoutParams(-1, -2));
         a.gap(content, 12);
 
-        // 3. Natural voluntary donation support section
+        // 3. Natural voluntary donation support section with embedded WeChat/Alipay QR showcase
         content.addView(buildDonationCard(a, p, false), new LinearLayout.LayoutParams(-1, -2));
 
         MobileBottomSheet.showHandle(
                 a, "联系与反馈作者", "各平台统一账号名 · 欢迎在社媒或交流频道反馈建议", null, null, content, true);
     }
 
+    /**
+     * Opens the dedicated in-app voluntary donation sheet preserving the author's heartfelt note,
+     * prominent payee verification reminder ({@code xx阳}), and switchable WeChat / Alipay QR codes
+     * with one-tap zoom and gallery save.
+     */
+    static void showDonationSheet(final MainActivity a) {
+        if (isActivityGone(a)) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+
+        LinearLayout content = a.vertical();
+        content.setPadding(0, a.dp(2), 0, a.dp(6));
+        content.addView(buildDonationCard(a, p, false), new LinearLayout.LayoutParams(-1, -2));
+
+        MobileBottomSheet.showHandle(a, DONATE_TITLE, DONATE_SUBTITLE, null, null, content, true);
+    }
+
+    static String resolveDonateAssetPath(boolean alipay) {
+        return alipay ? DONATE_ALIPAY_ASSET : DONATE_WECHAT_ASSET;
+    }
+
+    static String resolveDonateSaveFileName(boolean alipay) {
+        return alipay ? "MarcoMovie_Alipay_Donate.jpg" : "MarcoMovie_WeChat_Donate.jpg";
+    }
+
+    static Bitmap loadDonateQrBitmap(Context context, String assetPath) {
+        if (context == null || assetPath == null || assetPath.trim().isEmpty()) return null;
+        try (InputStream in = context.getApplicationContext().getAssets().open(assetPath)) {
+            return BitmapFactory.decodeStream(in);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private static LinearLayout buildDonationCard(
             final MainActivity a, final MobileTheme.Palette p, boolean compact) {
+        if (compact) {
+            return buildCompactDonationCard(a, p);
+        }
+        LinearLayout outer = a.vertical();
+
+        // 1. Warm editorial letter card preserving the original heartfelt message
+        LinearLayout letterCard = a.vertical();
+        letterCard.setPadding(a.dp(16), a.dp(15), a.dp(16), a.dp(15));
+        GradientDrawable letterBg = new GradientDrawable();
+        letterBg.setColor(p.isDark ? 0x1AEC4899 : 0x0FEC4899);
+        letterBg.setCornerRadius(a.dp(18));
+        letterBg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x44EC4899 : 0x33EC4899);
+        letterCard.setBackground(letterBg);
+
+        LinearLayout headRow = a.row();
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout badge = MobileIcons.badge(a, MobileIcons.IC_HEART_FILLED, TINT_ROSE, 30, 16);
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(a.dp(30), a.dp(30));
+        blp.rightMargin = a.dp(10);
+        headRow.addView(badge, blp);
+
+        LinearLayout titleCol = a.vertical();
+        TextView title = a.text(DONATE_TITLE, 15f, p.textPrimary);
+        title.setTypeface(null, Typeface.BOLD);
+        titleCol.addView(title);
+        TextView sub = a.text(DONATE_SUBTITLE, 12f, p.textSecondary);
+        titleCol.addView(sub);
+        headRow.addView(titleCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        letterCard.addView(headRow, new LinearLayout.LayoutParams(-1, -2));
+
+        View divider = new View(a);
+        divider.setBackgroundColor(p.isDark ? 0x2AE5539E : 0x22EC4899);
+        LinearLayout.LayoutParams divLp =
+                new LinearLayout.LayoutParams(-1, Math.max(1, a.dp(0.8f)));
+        divLp.topMargin = a.dp(11);
+        divLp.bottomMargin = a.dp(11);
+        letterCard.addView(divider, divLp);
+
+        TextView desc = a.text(DONATE_MESSAGE, 13.5f, p.textPrimary);
+        desc.setLineSpacing(a.dp(4f), 1f);
+        letterCard.addView(desc, new LinearLayout.LayoutParams(-1, -2));
+        outer.addView(letterCard, new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(outer, 12);
+
+        // 2. Prominent payee verification notice right above the QR showcase
+        outer.addView(buildPayeeVerifyBanner(a, p), new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(outer, 12);
+
+        // 3. Interactive WeChat / Alipay QR showcase with white quiet-zone frame, zoom & save
+        outer.addView(buildDonationQrShowcaseCard(a, p), new LinearLayout.LayoutParams(-1, -2));
+
+        return outer;
+    }
+
+    private static LinearLayout buildCompactDonationCard(
+            final MainActivity a, final MobileTheme.Palette p) {
         LinearLayout card = a.vertical();
         card.setPadding(a.dp(14), a.dp(14), a.dp(14), a.dp(14));
         GradientDrawable cardBg = new GradientDrawable();
@@ -413,42 +523,362 @@ final class MobileAuthorNotice {
 
         a.gap(card, 10);
 
-        TextView desc =
-                a.text(compact ? DONATE_NOTICE_COMPACT : DONATE_MESSAGE, 13f, p.textPrimary);
+        TextView desc = a.text(DONATE_NOTICE_COMPACT, 13f, p.textPrimary);
         desc.setLineSpacing(a.dp(3.5f), 1f);
         card.addView(desc, new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(card, 10);
+
+        LinearLayout payeeStrip = a.row();
+        payeeStrip.setGravity(Gravity.CENTER_VERTICAL);
+        payeeStrip.setPadding(a.dp(10), a.dp(7), a.dp(10), a.dp(7));
+        payeeStrip.setBackground(a.bg(p.isDark ? 0x26F59E0B : 0x18F59E0B, 10));
+        MobileIcons.IconView warnIc =
+                MobileIcons.create(a, MobileIcons.IC_WARNING, 14f, TINT_AMBER);
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+        wlp.rightMargin = a.dp(6);
+        payeeStrip.addView(warnIc, wlp);
+        TextView stripTv =
+                a.text(
+                        "内置微信 / 支付宝收款码 · 核对收款人：" + DONATE_PAYEE_MASKED_NAME,
+                        12f,
+                        p.isDark ? 0xFFFBBF24 : 0xFFB45309);
+        stripTv.setTypeface(null, Typeface.BOLD);
+        payeeStrip.addView(stripTv, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(payeeStrip, new LinearLayout.LayoutParams(-1, -2));
 
         a.gap(card, 12);
 
         LinearLayout actionRow = a.row();
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView donateBtn = a.text("前往官网捐赠区", 13.5f, Color.WHITE);
-        donateBtn.setTypeface(null, Typeface.BOLD);
-        donateBtn.setGravity(Gravity.CENTER);
-        donateBtn.setMinimumHeight(a.dp(40));
-        donateBtn.setPadding(a.dp(16), a.dp(9), a.dp(16), a.dp(9));
-        donateBtn.setBackground(a.bg(TINT_ROSE, 12));
-        MobileMotion.bindPress(donateBtn, 0.96f);
-        donateBtn.setOnClickListener(v -> openOfficialUrl(a, OFFICIAL_DONATE_URL, "官网捐赠区"));
-        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, -2, 1f);
-        actionRow.addView(donateBtn, dlp);
+        TextView qrBtn = a.text("查看赞赏收款码", 13.5f, Color.WHITE);
+        qrBtn.setTypeface(null, Typeface.BOLD);
+        qrBtn.setGravity(Gravity.CENTER);
+        qrBtn.setMinimumHeight(a.dp(40));
+        qrBtn.setPadding(a.dp(14), a.dp(9), a.dp(14), a.dp(9));
+        qrBtn.setBackground(a.bg(TINT_ROSE, 12));
+        MobileMotion.bindPress(qrBtn, 0.96f);
+        qrBtn.setOnClickListener(v -> showDonationSheet(a));
+        actionRow.addView(qrBtn, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        if (!compact) {
-            TextView copyBtn = a.text("复制链接", 13f, p.textSecondary);
-            copyBtn.setTypeface(null, Typeface.BOLD);
-            copyBtn.setGravity(Gravity.CENTER);
-            copyBtn.setMinimumHeight(a.dp(40));
-            copyBtn.setPadding(a.dp(14), a.dp(9), a.dp(14), a.dp(9));
-            copyBtn.setBackground(MobileTheme.cardBg(a, 12));
-            MobileMotion.bindPress(copyBtn, 0.95f);
-            copyBtn.setOnClickListener(v -> copyToClipboard(a, "官网捐赠区链接", OFFICIAL_DONATE_URL));
-            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
-            clp.leftMargin = a.dp(8);
-            actionRow.addView(copyBtn, clp);
-        }
+        TextView siteBtn = a.text("官网捐赠区", 13f, p.textSecondary);
+        siteBtn.setTypeface(null, Typeface.BOLD);
+        siteBtn.setGravity(Gravity.CENTER);
+        siteBtn.setMinimumHeight(a.dp(40));
+        siteBtn.setPadding(a.dp(13), a.dp(9), a.dp(13), a.dp(9));
+        siteBtn.setBackground(MobileTheme.cardBg(a, 12));
+        MobileMotion.bindPress(siteBtn, 0.95f);
+        siteBtn.setOnClickListener(v -> openOfficialUrl(a, OFFICIAL_DONATE_URL, "官网捐赠区"));
+        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-2, -2);
+        slp.leftMargin = a.dp(8);
+        actionRow.addView(siteBtn, slp);
 
         card.addView(actionRow, new LinearLayout.LayoutParams(-1, -2));
         return card;
+    }
+
+    private static LinearLayout buildPayeeVerifyBanner(MainActivity a, MobileTheme.Palette p) {
+        LinearLayout box = a.row();
+        box.setGravity(Gravity.TOP);
+        box.setPadding(a.dp(13), a.dp(11), a.dp(13), a.dp(11));
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(p.isDark ? 0x26F59E0B : 0x18F59E0B);
+        bg.setCornerRadius(a.dp(14));
+        bg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x66F59E0B : 0x55D97706);
+        box.setBackground(bg);
+
+        MobileIcons.IconView icon = MobileIcons.create(a, MobileIcons.IC_WARNING, 17f, TINT_AMBER);
+        LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(17), a.dp(17));
+        ilp.rightMargin = a.dp(9);
+        ilp.topMargin = a.dp(2);
+        box.addView(icon, ilp);
+
+        LinearLayout textCol = a.vertical();
+        TextView title =
+                a.text(DONATE_PAYEE_VERIFY_TITLE, 13.5f, p.isDark ? 0xFFFBBF24 : 0xFFB45309);
+        title.setTypeface(null, Typeface.BOLD);
+        textCol.addView(title);
+
+        a.gap(textCol, 3);
+
+        TextView detail = a.text(DONATE_PAYEE_VERIFY_DETAIL, 12f, p.textPrimary);
+        detail.setLineSpacing(a.dp(2.5f), 1f);
+        textCol.addView(detail);
+
+        box.addView(textCol, new LinearLayout.LayoutParams(0, -2, 1f));
+        return box;
+    }
+
+    private static LinearLayout buildDonationQrShowcaseCard(
+            final MainActivity a, final MobileTheme.Palette p) {
+        LinearLayout card = a.vertical();
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setPadding(a.dp(15), a.dp(15), a.dp(15), a.dp(15));
+        GradientDrawable cardBg = new GradientDrawable();
+        cardBg.setColor(p.bgCard);
+        cardBg.setCornerRadius(a.dp(18));
+        cardBg.setStroke(MobileTheme.hairlinePx(a), p.hairline);
+        card.setBackground(cardBg);
+
+        // Segmented WeChat / Alipay channel switcher
+        LinearLayout switcher = a.row();
+        switcher.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(4));
+        switcher.setBackground(MobileTheme.subtleBg(a, 13));
+
+        final TextView wechatTab = a.text("微信收款码", 13.5f, Color.WHITE);
+        wechatTab.setTypeface(null, Typeface.BOLD);
+        wechatTab.setGravity(Gravity.CENTER);
+        wechatTab.setMinimumHeight(a.dp(38));
+        wechatTab.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
+        MobileMotion.bindPress(wechatTab, 0.96f);
+        LinearLayout.LayoutParams tabLp1 = new LinearLayout.LayoutParams(0, -2, 1f);
+        tabLp1.rightMargin = a.dp(4);
+        switcher.addView(wechatTab, tabLp1);
+
+        final TextView alipayTab = a.text("支付宝收款码", 13.5f, p.textSecondary);
+        alipayTab.setTypeface(null, Typeface.BOLD);
+        alipayTab.setGravity(Gravity.CENTER);
+        alipayTab.setMinimumHeight(a.dp(38));
+        alipayTab.setPadding(a.dp(10), a.dp(8), a.dp(10), a.dp(8));
+        MobileMotion.bindPress(alipayTab, 0.96f);
+        switcher.addView(alipayTab, new LinearLayout.LayoutParams(0, -2, 1f));
+        card.addView(switcher, new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(card, 16);
+
+        // Pure-white quiet-zone QR container so scanners read reliably even in Dark Mode
+        final FrameLayout qrFrame = new FrameLayout(a);
+        qrFrame.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(10));
+        if (Build.VERSION.SDK_INT >= 21) {
+            qrFrame.setElevation(a.dp(2.5f));
+        }
+        final ImageView qrImg = new ImageView(a);
+        qrImg.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qrFrame.addView(qrImg, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        MobileMotion.bindPress(qrFrame, 0.97f);
+        int qrSizePx = a.dp(212);
+        card.addView(qrFrame, new LinearLayout.LayoutParams(qrSizePx, qrSizePx));
+
+        a.gap(card, 12);
+
+        // Active channel + payee verification badge directly beneath QR
+        final TextView channelBadge = a.text("", 12.5f, TINT_WECHAT);
+        channelBadge.setTypeface(null, Typeface.BOLD);
+        channelBadge.setGravity(Gravity.CENTER);
+        channelBadge.setPadding(a.dp(12), a.dp(5), a.dp(12), a.dp(5));
+        card.addView(channelBadge, new LinearLayout.LayoutParams(-2, -2));
+
+        a.gap(card, 6);
+
+        TextView scanTip = a.text("点击二维码可放大展示 · 本机赞赏可保存后在扫一扫相册中选取", 11.5f, p.textSecondary);
+        scanTip.setGravity(Gravity.CENTER);
+        scanTip.setLineSpacing(a.dp(2f), 1f);
+        card.addView(scanTip, new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(card, 14);
+
+        // Primary 1-tap save-to-gallery CTA
+        final TextView saveBtn = a.text("", 14f, Color.WHITE);
+        saveBtn.setTypeface(null, Typeface.BOLD);
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setMinimumHeight(a.dp(44));
+        saveBtn.setPadding(a.dp(16), a.dp(10), a.dp(16), a.dp(10));
+        MobileMotion.bindPress(saveBtn, 0.97f);
+        card.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(card, 9);
+
+        // Secondary official website donate page + copy link row
+        LinearLayout linkRow = a.row();
+        linkRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView webBtn = buildSecondaryPill(a, p, "访问官网捐赠区");
+        webBtn.setOnClickListener(v -> openOfficialUrl(a, OFFICIAL_DONATE_URL, "官网捐赠区"));
+        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(0, -2, 1f);
+        wlp.rightMargin = a.dp(8);
+        linkRow.addView(webBtn, wlp);
+
+        TextView copyBtn = buildSecondaryPill(a, p, "复制官网链接");
+        copyBtn.setOnClickListener(v -> copyToClipboard(a, "官网捐赠区链接", OFFICIAL_DONATE_URL));
+        linkRow.addView(copyBtn, new LinearLayout.LayoutParams(-2, -2));
+        card.addView(linkRow, new LinearLayout.LayoutParams(-1, -2));
+
+        final Bitmap wechatBmp = loadDonateQrBitmap(a, DONATE_WECHAT_ASSET);
+        final Bitmap alipayBmp = loadDonateQrBitmap(a, DONATE_ALIPAY_ASSET);
+        final boolean[] alipaySelected = {false};
+
+        final Runnable renderChannel =
+                () -> {
+                    boolean isAlipay = alipaySelected[0];
+                    int brandColor = isAlipay ? TINT_ALIPAY : TINT_WECHAT;
+
+                    if (isAlipay) {
+                        wechatTab.setBackground(null);
+                        wechatTab.setTextColor(p.textSecondary);
+                        alipayTab.setBackground(a.bg(TINT_ALIPAY, 10));
+                        alipayTab.setTextColor(Color.WHITE);
+                    } else {
+                        wechatTab.setBackground(a.bg(TINT_WECHAT, 10));
+                        wechatTab.setTextColor(Color.WHITE);
+                        alipayTab.setBackground(null);
+                        alipayTab.setTextColor(p.textSecondary);
+                    }
+
+                    GradientDrawable frameBg = new GradientDrawable();
+                    frameBg.setColor(Color.WHITE);
+                    frameBg.setCornerRadius(a.dp(16));
+                    frameBg.setStroke(
+                            Math.max(2, a.dp(1.5f)), MobileTheme.withAlpha(brandColor, 0x55));
+                    qrFrame.setBackground(frameBg);
+
+                    Bitmap bmp = isAlipay ? alipayBmp : wechatBmp;
+                    if (bmp != null) {
+                        qrImg.setImageBitmap(bmp);
+                    }
+                    qrImg.setContentDescription(
+                            (isAlipay ? "支付宝" : "微信") + "赞赏收款码，收款人" + DONATE_PAYEE_MASKED_NAME);
+
+                    GradientDrawable badgeBg = new GradientDrawable();
+                    badgeBg.setColor(MobileTheme.withAlpha(brandColor, p.isDark ? 0x2A : 0x18));
+                    badgeBg.setCornerRadius(a.dp(999));
+                    channelBadge.setBackground(badgeBg);
+                    channelBadge.setTextColor(brandColor);
+                    channelBadge.setText(
+                            (isAlipay ? "支付宝扫一扫" : "微信扫一扫")
+                                    + " · 核对收款人："
+                                    + DONATE_PAYEE_MASKED_NAME);
+
+                    saveBtn.setBackground(a.bg(brandColor, 13));
+                    saveBtn.setText(isAlipay ? "保存支付宝收款码到相册" : "保存微信收款码到相册");
+                };
+
+        wechatTab.setOnClickListener(
+                v -> {
+                    if (!alipaySelected[0]) return;
+                    alipaySelected[0] = false;
+                    renderChannel.run();
+                });
+        alipayTab.setOnClickListener(
+                v -> {
+                    if (alipaySelected[0]) return;
+                    alipaySelected[0] = true;
+                    renderChannel.run();
+                });
+        qrFrame.setOnClickListener(v -> showZoomedQrDialog(a, alipaySelected[0]));
+        saveBtn.setOnClickListener(v -> saveDonateQrToGallery(a, alipaySelected[0]));
+        renderChannel.run();
+        return card;
+    }
+
+    private static void showZoomedQrDialog(final MainActivity a, final boolean alipay) {
+        if (isActivityGone(a)) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final int brandColor = alipay ? TINT_ALIPAY : TINT_WECHAT;
+        final String channelName = alipay ? "支付宝" : "微信";
+        final Bitmap bmp = loadDonateQrBitmap(a, resolveDonateAssetPath(alipay));
+        if (bmp == null) {
+            a.toast("收款码加载失败，可前往官网捐赠区查看");
+            return;
+        }
+
+        LinearLayout box = a.vertical();
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(a.dp(18), a.dp(14), a.dp(18), a.dp(8));
+
+        FrameLayout frame = new FrameLayout(a);
+        frame.setPadding(a.dp(12), a.dp(12), a.dp(12), a.dp(12));
+        GradientDrawable frameBg = new GradientDrawable();
+        frameBg.setColor(Color.WHITE);
+        frameBg.setCornerRadius(a.dp(18));
+        frameBg.setStroke(Math.max(2, a.dp(1.5f)), MobileTheme.withAlpha(brandColor, 0x66));
+        frame.setBackground(frameBg);
+        ImageView iv = new ImageView(a);
+        iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        iv.setImageBitmap(bmp);
+        frame.addView(iv, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        int bigPx = a.dp(256);
+        box.addView(frame, new LinearLayout.LayoutParams(bigPx, bigPx));
+
+        a.gap(box, 12);
+
+        TextView verify =
+                a.text(
+                        "请核对收款人姓名：" + DONATE_PAYEE_MASKED_NAME,
+                        14f,
+                        p.isDark ? 0xFFFBBF24 : 0xFFB45309);
+        verify.setTypeface(null, Typeface.BOLD);
+        verify.setGravity(Gravity.CENTER);
+        box.addView(verify, new LinearLayout.LayoutParams(-1, -2));
+
+        a.gap(box, 4);
+
+        TextView sub = a.text("感谢支持 Marco Movie，不捐赠同样享有全部功能", 12f, p.textSecondary);
+        sub.setGravity(Gravity.CENTER);
+        box.addView(sub, new LinearLayout.LayoutParams(-1, -2));
+
+        new AppDialog.Builder(a)
+                .setTitle(channelName + "赞赏收款码")
+                .setView(box)
+                .setPositiveButton("保存到相册", (d, w) -> saveDonateQrToGallery(a, alipay))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    static boolean saveDonateQrToGallery(MainActivity a, boolean alipay) {
+        if (isActivityGone(a)) return false;
+        String assetPath = resolveDonateAssetPath(alipay);
+        String fileName = resolveDonateSaveFileName(alipay);
+        String channel = alipay ? "支付宝" : "微信";
+        try (InputStream in = a.getApplicationContext().getAssets().open(assetPath)) {
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentResolver resolver = a.getContentResolver();
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, "image/jpeg");
+                values.put("relative_path", Environment.DIRECTORY_PICTURES + "/MarcoMovie");
+                values.put("is_pending", 1);
+                Uri uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new IllegalStateException("MediaStore insert returned null");
+                try (OutputStream out = resolver.openOutputStream(uri)) {
+                    if (out == null)
+                        throw new IllegalStateException("Unable to open gallery stream");
+                    copyStream(in, out);
+                }
+                ContentValues done = new ContentValues();
+                done.put("is_pending", 0);
+                resolver.update(uri, done, null, null);
+            } else {
+                File dir =
+                        new File(
+                                Environment.getExternalStoragePublicDirectory(
+                                        Environment.DIRECTORY_PICTURES),
+                                "MarcoMovie");
+                if (!dir.exists()) dir.mkdirs();
+                File outFile = new File(dir, fileName);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    copyStream(in, fos);
+                }
+                MediaScannerConnection.scanFile(
+                        a.getApplicationContext(),
+                        new String[] {outFile.getAbsolutePath()},
+                        new String[] {"image/jpeg"},
+                        null);
+            }
+            a.toast("已保存" + channel + "收款码到相册（扫码请核对收款人：" + DONATE_PAYEE_MASKED_NAME + "）");
+            return true;
+        } catch (Throwable error) {
+            AppLog.w("MobileAuthorNotice", "saveDonateQrToGallery failed", error);
+            a.toast("保存失败，请直接截图或前往官网捐赠区（核对收款人：" + DONATE_PAYEE_MASKED_NAME + "）");
+            return false;
+        }
+    }
+
+    private static void copyStream(InputStream in, OutputStream out) throws Exception {
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = in.read(buf)) >= 0) {
+            if (n > 0) out.write(buf, 0, n);
+        }
+        out.flush();
     }
 
     private static LinearLayout buildAuthorSocialCard(

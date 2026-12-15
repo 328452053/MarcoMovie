@@ -122,6 +122,7 @@ public final class LocalProxy implements Closeable {
         server = bind();
         ProxyAddress.port = server.getLocalPort();
         ProxyAddress.token = token;
+        com.github.catvod.Proxy.set(ProxyAddress.port);
         Thread accept =
                 new Thread(
                         () -> {
@@ -739,7 +740,8 @@ public final class LocalProxy implements Closeable {
                     path, method, duplicateQuery ? null : queryParams.get("grant"), out);
         }
         if (isActionRoute
-                || (("danmaku".equalsIgnoreCase(params.get("do"))
+                || (!isProxyRoute
+                        && ("danmaku".equalsIgnoreCase(params.get("do"))
                                 || "danmu".equalsIgnoreCase(params.get("do")))
                         && (requestToken == null || requestToken.isEmpty())
                         && (params.get("path") != null || params.get("danmaku") != null))) {

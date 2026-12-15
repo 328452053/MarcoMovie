@@ -71,6 +71,8 @@ final class PersonalNetdiskLibrary {
 
         String ucApiBase = "https://pc-api.uc.cn";
         String ucOrigin = "https://drive.uc.cn";
+        String ucTvApiBase = "https://open-api-drive.uc.cn";
+        String ucTvTokenUrl = "https://api.extscreen.com/ucdrive/token";
 
         String baiduPanBase = "https://pan.baidu.com";
         String baiduPcsBase = "https://d.pcs.baidu.com";
@@ -2049,6 +2051,10 @@ final class PersonalNetdiskLibrary {
         reqHeaders.put("Content-Type", "application/json; charset=UTF-8");
 
         List<PlayVariant> variants = new ArrayList<>();
+        // Multi-end acceleration: when UC TV Open-API token is configured, attempt the TV-end
+        // high-speed download & streaming route first, then fall back seamlessly to PC Web API.
+        tryResolveUcViaTvApi(item.fid, variants);
+
         Map<String, String> mediaHeaders = new LinkedHashMap<>();
         mediaHeaders.put("Cookie", NetdiskAuthService.formatCookieMap(ucSession.cookies));
         mediaHeaders.put("User-Agent", UC_UA);
@@ -2109,6 +2115,89 @@ final class PersonalNetdiskLibrary {
             throw new PersonalCloudException("resolve_failed", "未能获取 UC 网盘播放地址", false);
         }
         return wrapWithLease(NetdiskStore.DRIVE_UC, item, variants);
+    }
+
+    private void tryResolveUcViaTvApi(String fid, List<PlayVariant> outVariants) {
+        if (fid == null || fid.trim().isEmpty() || outVariants == null) return;
+        NetdiskStore.UcTvCredential tvCred = NetdiskStore.getUcTvCredential(store);
+        if (tvCred == null || !tvCred.isValid()) return;
+        try {
+            long now = System.currentTimeMillis();
+            if (!tvCred.isAccessTokenFresh(now)) {
+                tvCred = refreshUcTvTokenForLibrary(tvCred);
+                if (tvCred == null || tvCred.accessToken.isEmpty()) return;
+            }
+            JSONObject dlJson = callUcTvFileApi(tvCred, "download", fid);
+            if (isUcTvAccessTokenExpired(dlJson)) {
+                tvCred = refreshUcTvTokenForLibrary(tvCred);
+                if (tvCred == null || tvCred.accessToken.isEmpty()) return;
+                dlJson = callUcTvFileApi(tvCred, "download", fid);
+            }
+            if (dlJson != null && dlJson.optInt("status", -1) == 0) {
+                JSONObject data = dlJson.optJSONObject("data");
+                String dlUrl = data != null ? data.optString("download_url", "").trim() : "";
+                if (!dlUrl.isEmpty()) {
+                    Map<String, String> tvMediaHeaders = new LinkedHashMap<>();
+                    tvMediaHeaders.put("User-Agent", NetdiskAuthService.UC_TV_UA);
+                    outVariants.add(new PlayVariant("原画 · TV多端加速", dlUrl, tvMediaHeaders, true));
+                    AppLog.i("CloudPlayback", "UC TV multi-end download link resolved");
+                }
+            }
+        } catch (Throwable ignored) {
+            // Fall through cleanly to the PC Web Cookie resolution path.
+        }
+    }
+
+    private NetdiskStore.UcTvCredential refreshUcTvTokenForLibrary(
+            NetdiskStore.UcTvCredential current) throws IOException {
+        NetdiskAuthService.Endpoints authEp = new NetdiskAuthService.Endpoints();
+        authEp.ucTvApiBase = endpoints.ucTvApiBase;
+        authEp.ucTvTokenUrl = endpoints.ucTvTokenUrl;
+        NetdiskAuthService svc = new NetdiskAuthService(authEp);
+        NetdiskStore.UcTvCredential refreshed =
+                svc.exchangeUcTvToken(current.refreshToken, current.deviceId, true);
+        if (refreshed != null && refreshed.isValid()) {
+            NetdiskStore.setUcTvCredential(
+                    store,
+                    refreshed.refreshToken,
+                    refreshed.accessToken,
+                    refreshed.deviceId,
+                    refreshed.expiresAtMs);
+        }
+        return refreshed;
+    }
+
+    private JSONObject callUcTvFileApi(
+            NetdiskStore.UcTvCredential cred, String method, String fid) throws IOException {
+        String pathname = "/file";
+        NetdiskAuthService.UcTvSign sign =
+                NetdiskAuthService.signUcTvRequest(
+                        "GET", pathname, cred.deviceId, System.currentTimeMillis());
+        String url =
+                endpoints.ucTvApiBase
+                        + pathname
+                        + "?"
+                        + NetdiskAuthService.buildUcTvCommonQuery(
+                                sign.reqId, cred.accessToken, cred.deviceId)
+                        + "&method="
+                        + urlEncode(method)
+                        + "&group_by=source&fid="
+                        + urlEncode(fid)
+                        + "&resolution=low,normal,high,super,2k,4k&support=dolby_vision";
+        HttpRes res = httpRequest("GET", url, NetdiskAuthService.buildUcTvHeaders(sign), null, null);
+        return parseJsonSafe(res.body);
+    }
+
+    private static boolean isUcTvAccessTokenExpired(JSONObject json) {
+        if (json == null) return false;
+        int status = json.optInt("status", 0);
+        int errno = json.optInt("errno", 0);
+        if (status == -1 && (errno == 10001 || errno == 11001)) return true;
+        String err = json.optString("error_info", "").toLowerCase(Locale.ROOT);
+        return err.contains("access token")
+                || err.contains("access_token")
+                || err.contains("token无效")
+                || err.contains("token 无效");
     }
 
     // =========================================================================

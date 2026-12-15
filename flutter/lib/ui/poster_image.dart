@@ -1,4 +1,6 @@
 import 'dart:async';
+import '../core/artwork/canonical_artwork_matcher.dart';
+import '../core/artwork/hero_artwork_coordinator.dart';
 import '../core/curated_discovery.dart';
 import '../core/emby_library.dart';
 import '../core/media_library_connectors.dart';
@@ -15,8 +17,9 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:path_provider/path_provider.dart';
 
-/// Real per-episode metadata resolved from open domestic encyclopedias & media APIs
-/// (360 Baike `tvplot`, Bilibili PGC `media_bangumi`/`media_ft`, and Bangumi `/v0/episodes`).
+/// Real per-episode metadata resolved from TMDB Season API (`zh-CN`), open
+/// domestic encyclopedias & media APIs (360 Baike `tvplot`, Bilibili PGC
+/// `media_bangumi`/`media_ft`, Bangumi `/v0/episodes`), and Cinemeta fallback.
 class EpisodeRealMeta {
   final int episodeNumber; // 1-based episode number
   final String title; // Real episode title, e.g. "范闲制造假死瞒天过海"
@@ -30,22 +33,55 @@ class EpisodeRealMeta {
     this.coverUrl = '',
   });
 
+  static final RegExp _genericEpTitleRe = RegExp(
+    r'^(?:第\s*\d+\s*[集期话回]|episode\s*\d+|ep\.?\s*\d+|e\d+|\d+)$',
+    caseSensitive: false,
+  );
+
+  /// Returns true when [raw] is merely a generic episode counter placeholder
+  /// (e.g. `"第 1 集"`, `"Episode 1"`) rather than an authentic episode subtitle.
+  static bool isGenericEpisodeTitle(String raw) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return true;
+    return _genericEpTitleRe.hasMatch(trimmed);
+  }
+
+  /// Returns [title] only when it carries a real episode subtitle beyond
+  /// generic `"第 N 集"` / `"Episode N"` placeholders.
+  String get cleanSubtitle {
+    final trimmed = title.trim();
+    if (trimmed.isEmpty || isGenericEpisodeTitle(trimmed)) return '';
+    return trimmed;
+  }
+
   EpisodeRealMeta mergeWith({
     String? title,
     String? summary,
     String? coverUrl,
+    bool overwriteExisting = true,
   }) {
+    String pickText(String current, String? incoming, {bool rejectGeneric = false}) {
+      final inc = incoming?.trim() ?? '';
+      if (inc.isEmpty) return current;
+      if (rejectGeneric && isGenericEpisodeTitle(inc)) return current;
+      if (current.isEmpty) return inc;
+      if (!overwriteExisting) return current;
+      // Never overwrite authentic Chinese text with non-Chinese text.
+      final curCjk = CanonicalArtworkMatcher.containsCjk(current);
+      final incCjk = CanonicalArtworkMatcher.containsCjk(inc);
+      if (curCjk && !incCjk) return current;
+      return inc;
+    }
+
+    final incCover = coverUrl?.trim() ?? '';
+    final nextCover = incCover.isNotEmpty && (overwriteExisting || this.coverUrl.isEmpty)
+        ? incCover
+        : this.coverUrl;
     return EpisodeRealMeta(
       episodeNumber: episodeNumber,
-      title: (title != null && title.trim().isNotEmpty)
-          ? title.trim()
-          : this.title,
-      summary: (summary != null && summary.trim().isNotEmpty)
-          ? summary.trim()
-          : this.summary,
-      coverUrl: (coverUrl != null && coverUrl.trim().isNotEmpty)
-          ? coverUrl.trim()
-          : this.coverUrl,
+      title: pickText(this.title, title, rejectGeneric: true),
+      summary: pickText(this.summary, summary),
+      coverUrl: nextCover,
     );
   }
 }
@@ -3425,8 +3461,59 @@ class PosterLoader {
     return _seriesEpisodeCaptionsCache[key] ?? const [];
   }
 
+  /// Test helper seeding authentic per-episode metadata directly into memory
+  /// cache so widget tests can verify episode still cards without network I/O.
+  @visibleForTesting
+  static void seedEpisodeMetaForTest(
+    String rawTitle,
+    Map<int, EpisodeRealMeta> episodes, {
+    bool? wantMotionComic,
+  }) {
+    final clean = _cleanTitle(rawTitle);
+    if (clean.isEmpty) return;
+    final wantMc = wantMotionComic ?? _isMotionComicTitle(rawTitle);
+    final key = _episodeCacheKey(clean, wantMc);
+    _seriesEpisodeMetaCache[key] = Map<int, EpisodeRealMeta>.from(episodes);
+    metadataRevision.value++;
+  }
+
+  /// Pure parser for TMDB `/3/tv/{id}/season/{season}` JSON payloads.
+  static Map<int, EpisodeRealMeta> parseTmdbSeasonEpisodes(
+    Map decoded, {
+    String imageBaseUrl = TmdbUserConfig.defaultImageBaseUrl,
+  }) {
+    final out = <int, EpisodeRealMeta>{};
+    final eps = decoded['episodes'];
+    if (eps is! List) return out;
+    final imgBase = TmdbUserConfig.normalizeBaseUrl(
+      imageBaseUrl,
+      fallback: TmdbUserConfig.defaultImageBaseUrl,
+    );
+    for (final raw in eps.whereType<Map>()) {
+      final epNum = (raw['episode_number'] as num?)?.toInt() ?? 0;
+      if (epNum <= 0) continue;
+      final name = (raw['name'] ?? '').toString().trim();
+      final overview = (raw['overview'] ?? '').toString().trim();
+      final stillPath = (raw['still_path'] ?? '').toString().trim();
+      final coverUrl =
+          stillPath.startsWith('/') ? '$imgBase/t/p/w780$stillPath' : '';
+      final meta = EpisodeRealMeta(episodeNumber: epNum).mergeWith(
+        title: name,
+        summary: overview,
+        coverUrl: coverUrl,
+      );
+      if (meta.title.isNotEmpty ||
+          meta.summary.isNotEmpty ||
+          meta.coverUrl.isNotEmpty) {
+        out[epNum] = meta;
+      }
+    }
+    return out;
+  }
+
   /// Resolves real per-episode plot summaries (`分集剧情`), real episode titles,
   /// and real 16:9 episode frame covers from:
+  /// 0. TMDB Season API (`/3/tv/{id}/season/{season}?language=zh-CN`) when configured
   /// 1. 360 Baike `tvplot` (`baike.so.com` structured `<dl><dt>第X集</dt><dd>...</dd>`)
   /// 2. Bilibili PGC (`api.bilibili.com/x/web-interface/search/type` `media_bangumi` & `media_ft`)
   /// 3. Bangumi Official Open API (`api.bgm.tv/v0/episodes`)
@@ -3435,6 +3522,9 @@ class PosterLoader {
     bool forceRefresh = false,
     String year = '',
     bool? wantMotionComic,
+    String preferredTmdbId = '',
+    String preferredBangumiId = '',
+    int? seasonNumber,
   }) {
     final clean = _cleanTitle(rawTitle);
     if (clean.isEmpty) {
@@ -3442,7 +3532,11 @@ class PosterLoader {
     }
     final targetYear = _extractTargetYear(rawTitle, year);
     final wantMc = wantMotionComic ?? _isMotionComicTitle(rawTitle);
-    final scoped = _scopedTitleToken(clean, targetYear, isMotionComic: wantMc);
+    final effectiveSeason = (seasonNumber != null && seasonNumber > 0)
+        ? seasonNumber
+        : (CanonicalArtworkMatcher.extractSeasonNumber(rawTitle) ?? 1);
+    final scoped =
+        '${_scopedTitleToken(clean, targetYear, isMotionComic: wantMc)}#s$effectiveSeason';
     final epCacheKey = _episodeCacheKey(clean, wantMc);
     if (forceRefresh) {
       _seriesEpisodeMetaCache.remove(epCacheKey);
@@ -3464,6 +3558,7 @@ class PosterLoader {
         String? title,
         String? summary,
         String? coverUrl,
+        bool overwriteExisting = true,
       }) {
         if (epNum <= 0) return;
         final existing = result[epNum] ?? EpisodeRealMeta(episodeNumber: epNum);
@@ -3471,13 +3566,37 @@ class PosterLoader {
           title: title,
           summary: summary,
           coverUrl: coverUrl,
+          overwriteExisting: overwriteExisting,
         );
+      }
+
+      void publishSnapshot() {
+        if (result.isEmpty) return;
+        _seriesEpisodeMetaCache[epCacheKey] =
+            Map<int, EpisodeRealMeta>.from(result);
+        metadataRevision.value++;
       }
 
       final variants = _queryVariantsForTitle(clean);
       final primary = variants.isNotEmpty ? variants.first : clean;
+      final tmdbCfg = HeroArtworkCoordinator.instance.tmdbConfig;
 
       await Future.wait([
+        // Source 0: TMDB Official TV Season API (`zh-CN` episode titles, plots, w780 stills)
+        if (tmdbCfg.isConfigured)
+          () async {
+            await _fetchTmdbSeasonEpisodes(
+              rawTitle: rawTitle,
+              primaryQuery: primary,
+              targetYear: targetYear,
+              seasonNumber: effectiveSeason,
+              preferredTmdbId: preferredTmdbId,
+              config: tmdbCfg,
+              upsert: upsert,
+            );
+            publishSnapshot();
+          }(),
+
         // Source 1: 360 Baike `tvplot` (Real per-episode titles & plot summaries)
         () async {
           final searchQueries = <String>[
@@ -3486,7 +3605,9 @@ class PosterLoader {
             if (variants.length >= 2) '${variants[1]} 分集剧情',
           ];
           for (final sq in searchQueries) {
-            if (result.length >= 5) break;
+            if (result.values.where((e) => e.summary.isNotEmpty).length >= 5) {
+              break;
+            }
             HttpClientRequest? req;
             try {
               final uri = Uri.parse(
@@ -3511,7 +3632,7 @@ class PosterLoader {
                     .allMatches(searchHtml)
                     .map((m) => m.group(0)!)
                     .toSet()
-                    .take(2)
+                    .take(5)
                     .toList();
                 for (final docUrl in docLinks) {
                   await _parse360BaikeDoc(
@@ -3521,7 +3642,10 @@ class PosterLoader {
                     targetYear: targetYear,
                     wantMotionComic: wantMc,
                   );
-                  if (result.isNotEmpty) break;
+                  if (result.values.where((e) => e.summary.isNotEmpty).length >=
+                      3) {
+                    break;
+                  }
                 }
               } else {
                 await resp.drain<void>();
@@ -3532,6 +3656,7 @@ class PosterLoader {
               } catch (_) {}
             }
           }
+          publishSnapshot();
         }(),
 
         // Source 2: Bilibili PGC Search (`media_bangumi` & `media_ft`) for real 16:9 episode covers & titles
@@ -3652,6 +3777,11 @@ class PosterLoader {
 
         // Source 3: Bangumi Official API (`/search/subject` + `/v0/episodes`)
         () async {
+          if (preferredBangumiId.trim().isNotEmpty) {
+            await _fetchBangumiEpisodes(preferredBangumiId.trim(), upsert);
+            publishSnapshot();
+            return;
+          }
           HttpClientRequest? req;
           try {
             final q = Uri.encodeQueryComponent(
@@ -3748,6 +3878,132 @@ class PosterLoader {
 
     _inflightEpisodeMeta[scoped] = future;
     return future;
+  }
+
+  static Future<void> _fetchTmdbSeasonEpisodes({
+    required String rawTitle,
+    required String primaryQuery,
+    required int? targetYear,
+    required int seasonNumber,
+    required String preferredTmdbId,
+    required TmdbUserConfig config,
+    required void Function(
+      int, {
+      String? title,
+      String? summary,
+      String? coverUrl,
+      bool overwriteExisting,
+    }) upsert,
+  }) async {
+    final apiBase = config.normalizedApiBaseUrl;
+    Uri buildUri(String path, Map<String, String> params) {
+      final merged = <String, String>{
+        ...params,
+        if (!config.isBearerToken) 'api_key': config.bearerToken,
+      };
+      return Uri.parse('$apiBase$path').replace(queryParameters: merged);
+    }
+
+    Future<Map?> getJson(Uri uri) async {
+      HttpClientRequest? req;
+      try {
+        req = await _client.getUrl(uri).timeout(const Duration(seconds: 4));
+        req.headers.set('User-Agent', _desktopChromeUa);
+        req.headers.set('Accept', 'application/json');
+        if (config.isBearerToken) {
+          req.headers.set('Authorization', 'Bearer ${config.bearerToken}');
+        }
+        final resp = await req.close().timeout(const Duration(seconds: 4));
+        if (resp.statusCode < 200 || resp.statusCode >= 300) {
+          await resp.drain<void>();
+          return null;
+        }
+        final body = await utf8.decoder
+            .bind(resp)
+            .join()
+            .timeout(const Duration(seconds: 4));
+        final decoded = jsonDecode(body);
+        return decoded is Map ? decoded : null;
+      } catch (_) {
+        try {
+          req?.abort();
+        } catch (_) {}
+        return null;
+      }
+    }
+
+    String tmdbId = preferredTmdbId.trim();
+    if (tmdbId.isEmpty) {
+      final cachedArt = HeroArtworkCoordinator.instance.peekCached(
+        title: rawTitle,
+        year: targetYear?.toString() ?? '',
+        preferTv: true,
+      );
+      if (cachedArt?.identity?.source == 'tmdb' &&
+          cachedArt!.identity!.isTv &&
+          cachedArt.identity!.externalId.isNotEmpty) {
+        tmdbId = cachedArt.identity!.externalId;
+      }
+    }
+    if (tmdbId.isEmpty) {
+      final query = CanonicalMediaQuery.parse(
+        title: rawTitle,
+        yearHint: targetYear?.toString() ?? '',
+        preferTv: true,
+      );
+      final searchJson = await getJson(
+        buildUri('/3/search/tv', <String, String>{
+          'query': primaryQuery,
+          'language': config.normalizedLanguage,
+          'include_adult': 'false',
+        }),
+      );
+      final results = searchJson?['results'];
+      if (results is List) {
+        double bestScore = -1000.0;
+        for (final raw in results.whereType<Map>().take(8)) {
+          final id = (raw['id'] as num?)?.toInt() ?? 0;
+          if (id <= 0) continue;
+          final name = (raw['name'] ?? '').toString().trim();
+          final origName = (raw['original_name'] ?? '').toString().trim();
+          final firstAir = (raw['first_air_date'] ?? '').toString().trim();
+          final verdict = CanonicalArtworkMatcher.evaluate(
+            query: query,
+            candidateTitle: name,
+            candidateOriginalTitle: origName,
+            candidateYear: firstAir,
+            candidateIsTv: true,
+            minScore: 76.0,
+            allowSeriesPremiereYear: true,
+          );
+          if (verdict.accepted && verdict.score > bestScore) {
+            bestScore = verdict.score;
+            tmdbId = '$id';
+          }
+        }
+      }
+    }
+    if (tmdbId.isEmpty) return;
+
+    final seasonJson = await getJson(
+      buildUri('/3/tv/$tmdbId/season/$seasonNumber', <String, String>{
+        'language': config.normalizedLanguage,
+      }),
+    );
+    if (seasonJson == null) return;
+    final parsed = parseTmdbSeasonEpisodes(
+      seasonJson,
+      imageBaseUrl: config.normalizedImageBaseUrl,
+    );
+    for (final entry in parsed.entries) {
+      upsert(
+        entry.key,
+        title: entry.value.title,
+        summary: entry.value.summary,
+        coverUrl: entry.value.coverUrl,
+        overwriteExisting: true,
+      );
+    }
   }
 
   static Future<void> _fetchBangumiEpisodes(
@@ -3952,6 +4208,9 @@ class PosterLoader {
     String rawTitle, {
     String year = '',
     bool? wantMotionComic,
+    String preferredDoubanId = '',
+    bool preferredDoubanIsTv = true,
+    bool forceRefresh = false,
   }) {
     final clean = _cleanTitle(rawTitle);
     if (clean.isEmpty) return SynchronousFuture<List<String>>(const []);
@@ -3959,6 +4218,10 @@ class PosterLoader {
     final wantMc = wantMotionComic ?? _isMotionComicTitle(rawTitle);
     final scoped = _scopedTitleToken(clean, targetYear, isMotionComic: wantMc);
     final epCacheKey = _episodeCacheKey(clean, wantMc);
+    if (forceRefresh) {
+      _seriesEpisodeStillsCache.remove(epCacheKey);
+      _inflightSeriesStills.remove(scoped);
+    }
     final cached = _seriesEpisodeStillsCache[epCacheKey];
     if (cached != null && cached.isNotEmpty) {
       return SynchronousFuture<List<String>>(cached);
@@ -3980,6 +4243,69 @@ class PosterLoader {
       final captions = <String>[];
       final seenUrls = <String>{};
       final seenCoreIds = <String>{};
+
+      // Priority 0: Official Douban Rexxar 16:9 widescreen stills when bound
+      // via 刮削匹配 (clean, official, zero Weibo/Bing anti-hotlink noise).
+      final doubanSid = preferredDoubanId.trim();
+      if (doubanSid.isNotEmpty) {
+        final kind = preferredDoubanIsTv ? 'tv' : 'movie';
+        HttpClientRequest? req;
+        try {
+          final uri = Uri.https(
+            'm.douban.com',
+            '/rexxar/api/v2/$kind/$doubanSid/photos',
+            const <String, String>{'type': 'S', 'start': '0', 'count': '30'},
+          );
+          req = await _client
+              .getUrl(uri)
+              .timeout(const Duration(milliseconds: 2800));
+          req.headers.set('User-Agent', _mobileSafariUa);
+          req.headers.set(
+            'Referer',
+            'https://m.douban.com/movie/subject/$doubanSid/',
+          );
+          req.headers.set('Accept', 'application/json');
+          final resp =
+              await req.close().timeout(const Duration(milliseconds: 2800));
+          if (resp.statusCode >= 200 && resp.statusCode < 300) {
+            final body = await utf8.decoder
+                .bind(resp)
+                .join()
+                .timeout(const Duration(milliseconds: 2800));
+            final decoded = jsonDecode(body);
+            final photos = decoded is Map ? decoded['photos'] : null;
+            if (photos is List) {
+              for (final raw in photos.whereType<Map>()) {
+                final image = raw['image'];
+                if (image is! Map) continue;
+                final pick = image['large'] is Map
+                    ? image['large'] as Map
+                    : (image['normal'] is Map ? image['normal'] as Map : null);
+                if (pick == null) continue;
+                final w = (pick['width'] as num?)?.toInt() ?? 0;
+                final h = (pick['height'] as num?)?.toInt() ?? 0;
+                if (w < 640 || h <= 0) continue;
+                final aspect = w / h;
+                if (aspect < 1.32 || aspect > 2.60) continue;
+                var u = (pick['url'] ?? '').toString().trim();
+                if (u.startsWith('http://')) {
+                  u = u.replaceFirst('http://', 'https://');
+                }
+                u = u.replaceFirst('img9.doubanio.com', 'img3.doubanio.com');
+                if (u.isNotEmpty && seenUrls.add(u)) {
+                  stills.add(u);
+                }
+              }
+            }
+          } else {
+            await resp.drain<void>();
+          }
+        } catch (_) {
+          try {
+            req?.abort();
+          } catch (_) {}
+        }
+      }
       final variants = _queryVariantsForTitle(clean);
       final primaryQuery = variants.isNotEmpty ? variants.first : clean;
       final yearHint = targetYear != null ? '$targetYear ' : '';
@@ -4105,13 +4431,14 @@ class PosterLoader {
 
   static bool _isFastDomesticHost(String url) {
     final lower = url.toLowerCase();
+    // Note: intentionally excludes `sinaimg.cn` (Weibo returns a dark grey
+    // eye-slash anti-hotlink placeholder JPEG with HTTP 200 without Referer).
     return lower.contains('doubanio.com') ||
         lower.contains('lain.bgm.tv') ||
         lower.contains('bcebos.com') ||
         lower.contains('hdslb.com') ||
         lower.contains('biliimg.com') ||
         lower.contains('qpic.cn') ||
-        lower.contains('sinaimg.cn') ||
         lower.contains('bing.net') ||
         lower.contains('tuxiaobei.com');
   }
@@ -6096,16 +6423,22 @@ class _PosterImageState extends State<PosterImage>
                 child: IgnorePointer(
                   child: DecoratedBox(
                     key: const Key('poster-loading-sheen'),
-                    decoration: const BoxDecoration(
+                    decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        colors: [
-                          Color(0xFF1F222C),
-                          Color(0xFF151821),
-                          Color(0xFF0E1017),
-                        ],
-                        stops: [0.0, 0.52, 1.0],
+                        colors: defaultTargetPlatform == TargetPlatform.windows
+                            ? const [
+                                Color(0xFF221F1B),
+                                Color(0xFF171512),
+                                Color(0xFF110F0D),
+                              ]
+                            : const [
+                                Color(0xFF1F222C),
+                                Color(0xFF151821),
+                                Color(0xFF0E1017),
+                              ],
+                        stops: const [0.0, 0.52, 1.0],
                       ),
                     ),
                     child: Center(

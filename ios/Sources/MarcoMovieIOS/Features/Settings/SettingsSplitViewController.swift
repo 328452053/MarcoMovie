@@ -48,8 +48,8 @@ public enum SettingsCategory: Int, CaseIterable, Hashable, Sendable {
             let info = Bundle.main.infoDictionary
             let ver = (info?["CFBundleShortVersionString"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             let build = (info?["CFBundleVersion"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedVer = (ver?.isEmpty == false) ? ver! : "0.8.11"
-            let resolvedBuild = (build?.isEmpty == false) ? build! : "118"
+            let resolvedVer = (ver?.isEmpty == false) ? ver! : "0.8.14"
+            let resolvedBuild = (build?.isEmpty == false) ? build! : "121"
             return "版本 \(resolvedVer) (\(resolvedBuild))、更新与数据迁移"
         }
     }
@@ -99,6 +99,7 @@ private enum SettingsSearchAction {
     case categoryOnly
     case openConfigCenter(NetdiskProvider?)
     case openHomeSectionsOrder
+    case openHeroRatings
     case openPlayerToolbar
     case openDrivePriority
     case openAddResourceLibrary
@@ -155,6 +156,7 @@ private struct SettingsSearchEntry {
 
         // 3. 外观与定制
         SettingsSearchEntry(title: "外观与首页定制", subtitle: "深浅外观、网格密度、副标题模式与海报缓存", category: .appearance, keywords: ["外观与首页定制", "外观", "主题", "深色", "浅色", "密度", "副标题", "缓存", "tmdb", "镜像"], action: .categoryOnly),
+        SettingsSearchEntry(title: "首页推荐铭牌与评分数据源", subtitle: "自定义开关豆瓣 / TMDB / 烂番茄无框铭牌与剧集信息，配置免费 API Key 指引", category: .appearance, keywords: ["首页", "铭牌", "评分", "豆瓣", "tmdb", "烂番茄", "mdblist", "新鲜度", "国家", "地区", "类别", "类型", "年份", "api", "key", "数据源"], action: .openHeroRatings),
         SettingsSearchEntry(title: "首页板块开关与顺序", subtitle: "拖动调整我的资源库、继续观看、精选发现与片源更新顺序", category: .appearance, keywords: ["首页", "板块", "排序", "顺序", "精选", "首推", "继续观看", "我的资源库", "资源库", "home"], action: .openHomeSectionsOrder),
         SettingsSearchEntry(title: "首页显示「我的资源库」", subtitle: "关闭后仍可在底部「我的」标签访问已挂载媒体库", category: .appearance, keywords: ["我的资源库", "资源库", "显示", "隐藏", "首页", "板块", "emby", "nas", "网盘"], action: .categoryOnly),
 
@@ -800,6 +802,7 @@ public final class SettingsSplitViewController: UIViewController,
         detailNavController.view.translatesAutoresizingMaskIntoConstraints = false
         detailNavController.navigationBar.prefersLargeTitles = false
         detailNavController.navigationBar.tintColor = MarcoColors.accentTint
+        MarcoInteractivePopCoordinator.install(on: detailNavController)
         detailContainerView.addSubview(detailNavController.view)
         NSLayoutConstraint.activate([
             detailNavController.view.topAnchor.constraint(equalTo: detailContainerView.topAnchor),
@@ -1224,7 +1227,7 @@ public final class SettingsSplitViewController: UIViewController,
         case .about:
             let ver = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String)?
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            return (ver?.isEmpty == false) ? ver! : "0.8.11"
+            return (ver?.isEmpty == false) ? ver! : "0.8.14"
         }
     }
 
@@ -1326,6 +1329,10 @@ public final class SettingsSplitViewController: UIViewController,
         case .openHomeSectionsOrder:
             if isRegular { openCategory(hit.category) }
             let vc = HomeSectionsOrderViewController(store: store)
+            targetNav?.pushViewController(vc, animated: true)
+        case .openHeroRatings:
+            if isRegular { openCategory(hit.category) }
+            let vc = HeroRatingsSettingsViewController(store: store)
             targetNav?.pushViewController(vc, animated: true)
         case .openPlayerToolbar:
             if isRegular { openCategory(hit.category) }

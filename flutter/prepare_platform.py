@@ -5064,6 +5064,30 @@ def main() -> None:
                 1,
             )
             h_changed = True
+        if "dwm_channel_" not in h_text and "flutter_controller_;" in h_text:
+            h_text = h_text.replace(
+                "  std::unique_ptr<flutter::FlutterViewController> flutter_controller_;",
+                "  std::unique_ptr<flutter::FlutterViewController> flutter_controller_;\n"
+                "  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> dwm_channel_;\n"
+                "  HWND child_hit_test_hwnd_ = nullptr;\n"
+                "  double titlebar_height_logical_ = 38.0;\n"
+                "  double max_btn_left_logical_ = 0.0;\n"
+                "  double max_btn_top_logical_ = 0.0;\n"
+                "  double max_btn_right_logical_ = 0.0;\n"
+                "  double max_btn_bottom_logical_ = 0.0;\n"
+                "  bool titlebar_locked_ = false;\n"
+                "  bool max_btn_nc_hovered_ = false;\n"
+                "  bool max_btn_nc_pressed_ = false;\n"
+                "  void ApplyDwmWindowAppearance(HWND hwnd, bool dark, bool fullscreen, int backdrop_mode);\n"
+                "  LRESULT ResolveNonClientHitTest(HWND hwnd, POINT screen_pt) const;\n"
+                "  void InstallChildHitTestSubclass(HWND child_hwnd);\n"
+                "  void RemoveChildHitTestSubclass();\n"
+                "  static LRESULT CALLBACK ChildHitTestSubclassProc(\n"
+                "      HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,\n"
+                "      UINT_PTR subclass_id, DWORD_PTR ref_data);",
+                1,
+            )
+            h_changed = True
         if h_changed:
             win_fw_h.write_text(h_text, encoding="utf-8")
     win_fw = win_runner / "flutter_window.cpp"
@@ -5074,6 +5098,13 @@ def main() -> None:
             text = text.replace(
                 '#include "flutter_window.h"',
                 '#include "flutter_window.h"\n#include "resource.h"',
+                1,
+            )
+            changed = True
+        if "<dwmapi.h>" not in text:
+            text = text.replace(
+                '#include "flutter_window.h"',
+                '#include "flutter_window.h"\n#include <commctrl.h>\n#include <dwmapi.h>\n#include <windowsx.h>',
                 1,
             )
             changed = True
@@ -5234,6 +5265,7 @@ def main() -> None:
                 "  is_shutting_down_ = true;\n"
                 "  on_destroy_completed_ = true;\n"
                 "  has_created_content_ = false;\n"
+                "  RemoveChildHitTestSubclass();\n"
                 "  ClearChildContent();\n"
                 "  ::SetThreadExecutionState(ES_CONTINUOUS);\n"
                 "  RemoveTrayIcon();\n"
@@ -5248,6 +5280,10 @@ def main() -> None:
                 "  if (window_bounds_channel_) {\n"
                 "    window_bounds_channel_->SetMethodCallHandler(nullptr);\n"
                 "    window_bounds_channel_.reset();\n"
+                "  }\n"
+                "  if (dwm_channel_) {\n"
+                "    dwm_channel_->SetMethodCallHandler(nullptr);\n"
+                "    dwm_channel_.reset();\n"
                 "  }\n"
                 "  if (tray_channel_) {\n"
                 "    tray_channel_->SetMethodCallHandler(nullptr);\n"
@@ -5813,6 +5849,270 @@ def main() -> None:
                 1,
             )
             changed = True
+        if "RemoveChildHitTestSubclass();" not in text and "ClearChildContent();" in text:
+            text = text.replace(
+                "  ClearChildContent();",
+                "  RemoveChildHitTestSubclass();\n  ClearChildContent();",
+                1,
+            )
+            changed = True
+        if "dwm_channel_->SetMethodCallHandler(nullptr);" not in text and "window_bounds_channel_.reset();" in text:
+            text = text.replace(
+                "  if (window_bounds_channel_) {\n"
+                "    window_bounds_channel_->SetMethodCallHandler(nullptr);\n"
+                "    window_bounds_channel_.reset();\n"
+                "  }",
+                "  if (window_bounds_channel_) {\n"
+                "    window_bounds_channel_->SetMethodCallHandler(nullptr);\n"
+                "    window_bounds_channel_.reset();\n"
+                "  }\n"
+                "  if (dwm_channel_) {\n"
+                "    dwm_channel_->SetMethodCallHandler(nullptr);\n"
+                "    dwm_channel_.reset();\n"
+                "  }",
+                1,
+            )
+            changed = True
+        if (
+            "ApplyDwmWindowAppearance(GetHandle(), true, false, 1);" not in text
+            and "ApplyInitialWindowPlacement();" in text
+        ):
+            text = text.replace(
+                "  ApplyInitialWindowPlacement();",
+                "  ApplyInitialWindowPlacement();\n"
+                "  ApplyDwmWindowAppearance(GetHandle(), true, false, 1);",
+                1,
+            )
+            changed = True
+        if (
+            "marco_movie/windows_dwm" not in text
+            and "SetChildContent(flutter_controller_->view()->GetNativeWindow());" in text
+        ):
+            dwm_setup = (
+                "  dwm_channel_ = std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(\n"
+                "      flutter_controller_->engine()->messenger(), \"marco_movie/windows_dwm\",\n"
+                "      &flutter::StandardMethodCodec::GetInstance());\n"
+                "  dwm_channel_->SetMethodCallHandler(\n"
+                "      [this](const flutter::MethodCall<flutter::EncodableValue>& call,\n"
+                "             std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>> result) {\n"
+                "        auto read_double = [](const flutter::EncodableMap& m, const char* k, double fallback) -> double {\n"
+                "          auto it = m.find(flutter::EncodableValue(k));\n"
+                "          if (it == m.end()) return fallback;\n"
+                "          if (const auto* d = std::get_if<double>(&it->second)) return *d;\n"
+                "          if (const auto* i = std::get_if<int32_t>(&it->second)) return static_cast<double>(*i);\n"
+                "          return fallback;\n"
+                "        };\n"
+                "        if (call.method_name() == \"syncAppearance\") {\n"
+                "          bool dark = true;\n"
+                "          bool fullscreen = false;\n"
+                "          int backdrop = 1;\n"
+                "          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {\n"
+                "            if (auto it = map->find(flutter::EncodableValue(\"dark\")); it != map->end()) {\n"
+                "              if (const auto* v = std::get_if<bool>(&it->second)) dark = *v;\n"
+                "            }\n"
+                "            if (auto it = map->find(flutter::EncodableValue(\"fullscreen\")); it != map->end()) {\n"
+                "              if (const auto* v = std::get_if<bool>(&it->second)) fullscreen = *v;\n"
+                "            }\n"
+                "            if (auto it = map->find(flutter::EncodableValue(\"backdrop\")); it != map->end()) {\n"
+                "              if (const auto* v = std::get_if<int32_t>(&it->second)) backdrop = *v;\n"
+                "            }\n"
+                "          }\n"
+                "          ApplyDwmWindowAppearance(GetHandle(), dark, fullscreen, backdrop);\n"
+                "          result->Success(flutter::EncodableValue(true));\n"
+                "        } else if (call.method_name() == \"setTitleBarHitZones\") {\n"
+                "          if (const auto* map = std::get_if<flutter::EncodableMap>(call.arguments())) {\n"
+                "            titlebar_height_logical_ = read_double(*map, \"titleBarHeight\", 38.0);\n"
+                "            max_btn_left_logical_ = read_double(*map, \"maxLeft\", 0.0);\n"
+                "            max_btn_top_logical_ = read_double(*map, \"maxTop\", 0.0);\n"
+                "            max_btn_right_logical_ = read_double(*map, \"maxRight\", 0.0);\n"
+                "            max_btn_bottom_logical_ = read_double(*map, \"maxBottom\", 0.0);\n"
+                "            if (auto it = map->find(flutter::EncodableValue(\"locked\")); it != map->end()) {\n"
+                "              if (const auto* v = std::get_if<bool>(&it->second)) titlebar_locked_ = *v;\n"
+                "            }\n"
+                "          }\n"
+                "          result->Success(flutter::EncodableValue(true));\n"
+                "        } else {\n"
+                "          result->NotImplemented();\n"
+                "        }\n"
+                "      });\n"
+            )
+            text = text.replace(
+                "  SetChildContent(flutter_controller_->view()->GetNativeWindow());",
+                dwm_setup
+                + "  HWND child_view = flutter_controller_->view()->GetNativeWindow();\n"
+                + "  SetChildContent(child_view);\n"
+                + "  InstallChildHitTestSubclass(child_view);",
+                1,
+            )
+            changed = True
+        if "case WM_NCHITTEST:" not in text and "if (!is_shutting_down_ && flutter_controller_) {" in text:
+            nchittest_hook = (
+                "  switch (message) {\n"
+                "    case WM_NCHITTEST: {\n"
+                "      const POINT screen_pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};\n"
+                "      const LRESULT custom_hit = ResolveNonClientHitTest(hwnd, screen_pt);\n"
+                "      if (custom_hit != HTNOWHERE) {\n"
+                "        return custom_hit;\n"
+                "      }\n"
+                "      break;\n"
+                "    }\n"
+                "    case WM_NCMOUSEMOVE: {\n"
+                "      const bool over_max = (wparam == HTMAXBUTTON);\n"
+                "      if (over_max != max_btn_nc_hovered_) {\n"
+                "        max_btn_nc_hovered_ = over_max;\n"
+                "        if (dwm_channel_ && !is_shutting_down_) {\n"
+                "          dwm_channel_->InvokeMethod(\n"
+                "              \"onMaximizeHover\",\n"
+                "              std::make_unique<flutter::EncodableValue>(over_max));\n"
+                "        }\n"
+                "      }\n"
+                "      if (over_max) {\n"
+                "        TRACKMOUSEEVENT tme{};\n"
+                "        tme.cbSize = sizeof(TRACKMOUSEEVENT);\n"
+                "        tme.dwFlags = TME_LEAVE | TME_NONCLIENT;\n"
+                "        tme.hwndTrack = hwnd;\n"
+                "        ::TrackMouseEvent(&tme);\n"
+                "      }\n"
+                "      break;\n"
+                "    }\n"
+                "    case WM_NCMOUSELEAVE: {\n"
+                "      if (max_btn_nc_hovered_) {\n"
+                "        max_btn_nc_hovered_ = false;\n"
+                "        max_btn_nc_pressed_ = false;\n"
+                "        if (dwm_channel_ && !is_shutting_down_) {\n"
+                "          dwm_channel_->InvokeMethod(\n"
+                "              \"onMaximizeHover\",\n"
+                "              std::make_unique<flutter::EncodableValue>(false));\n"
+                "        }\n"
+                "      }\n"
+                "      break;\n"
+                "    }\n"
+                "    case WM_NCLBUTTONDOWN: {\n"
+                "      if (wparam == HTMAXBUTTON) {\n"
+                "        max_btn_nc_pressed_ = true;\n"
+                "        return 0;\n"
+                "      }\n"
+                "      break;\n"
+                "    }\n"
+                "    case WM_NCLBUTTONUP: {\n"
+                "      if (wparam == HTMAXBUTTON && max_btn_nc_pressed_) {\n"
+                "        max_btn_nc_pressed_ = false;\n"
+                "        ::PostMessageW(hwnd, WM_SYSCOMMAND,\n"
+                "                       ::IsZoomed(hwnd) ? SC_RESTORE : SC_MAXIMIZE, 0);\n"
+                "        return 0;\n"
+                "      }\n"
+                "      max_btn_nc_pressed_ = false;\n"
+                "      break;\n"
+                "    }\n"
+                "  }\n\n"
+                "  if (!is_shutting_down_ && flutter_controller_) {"
+            )
+            text = text.replace(
+                "  if (!is_shutting_down_ && flutter_controller_) {",
+                nchittest_hook,
+                1,
+            )
+            changed = True
+        if "void FlutterWindow::ApplyDwmWindowAppearance(" not in text:
+            text = (
+                text.rstrip()
+                + "\n\n"
+                + "void FlutterWindow::ApplyDwmWindowAppearance(\n"
+                + "    HWND hwnd, bool dark, bool fullscreen, int backdrop_mode) {\n"
+                + "  if (!hwnd || !::IsWindow(hwnd)) return;\n"
+                + "  constexpr DWORD kDwmUseImmersiveDarkMode = 20;\n"
+                + "  constexpr DWORD kDwmUseImmersiveDarkModeLegacy = 19;\n"
+                + "  constexpr DWORD kDwmWindowCornerPreference = 33;\n"
+                + "  constexpr DWORD kDwmBorderColor = 34;\n"
+                + "  constexpr DWORD kDwmSystemBackdropType = 38;\n"
+                + "  BOOL dark_val = dark ? TRUE : FALSE;\n"
+                + "  if (FAILED(::DwmSetWindowAttribute(hwnd, kDwmUseImmersiveDarkMode,\n"
+                + "                                     &dark_val, sizeof(dark_val)))) {\n"
+                + "    ::DwmSetWindowAttribute(hwnd, kDwmUseImmersiveDarkModeLegacy,\n"
+                + "                            &dark_val, sizeof(dark_val));\n"
+                + "  }\n"
+                + "  DWORD corner_pref = fullscreen ? 1u : 2u;\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmWindowCornerPreference,\n"
+                + "                          &corner_pref, sizeof(corner_pref));\n"
+                + "  COLORREF border_color =\n"
+                + "      fullscreen ? 0xFFFFFFFEu : (dark ? 0x002B303Au : 0x00D8DDE6u);\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmBorderColor,\n"
+                + "                          &border_color, sizeof(border_color));\n"
+                + "  DWORD backdrop = fullscreen ? 1u : static_cast<DWORD>(backdrop_mode);\n"
+                + "  ::DwmSetWindowAttribute(hwnd, kDwmSystemBackdropType,\n"
+                + "                          &backdrop, sizeof(backdrop));\n"
+                + "}\n\n"
+                + "LRESULT FlutterWindow::ResolveNonClientHitTest(\n"
+                + "    HWND hwnd, POINT screen_pt) const {\n"
+                + "  if (!hwnd || is_shutting_down_ || titlebar_locked_ ||\n"
+                + "      titlebar_height_logical_ <= 0.0 || IsWindowInFullscreenStyle(hwnd)) {\n"
+                + "    return HTNOWHERE;\n"
+                + "  }\n"
+                + "  POINT client_pt = screen_pt;\n"
+                + "  if (!::ScreenToClient(hwnd, &client_pt)) return HTNOWHERE;\n"
+                + "  RECT client_rc{};\n"
+                + "  if (!::GetClientRect(hwnd, &client_rc)) return HTNOWHERE;\n"
+                + "  const UINT dpi = FlutterDesktopGetDpiForHWND(hwnd);\n"
+                + "  const double scale = dpi > 0 ? (dpi / 96.0) : 1.0;\n"
+                + "  if (!::IsZoomed(hwnd)) {\n"
+                + "    const LONG top_edge = static_cast<LONG>(6.0 * scale);\n"
+                + "    const LONG corner_edge = static_cast<LONG>(10.0 * scale);\n"
+                + "    if (client_pt.y >= client_rc.top && client_pt.y < client_rc.top + top_edge) {\n"
+                + "      if (client_pt.x < client_rc.left + corner_edge) return HTTOPLEFT;\n"
+                + "      if (client_pt.x >= client_rc.right - corner_edge) return HTTOPRIGHT;\n"
+                + "      return HTTOP;\n"
+                + "    }\n"
+                + "  }\n"
+                + "  if (max_btn_right_logical_ > max_btn_left_logical_ &&\n"
+                + "      max_btn_bottom_logical_ > max_btn_top_logical_) {\n"
+                + "    const LONG ml = static_cast<LONG>(max_btn_left_logical_ * scale);\n"
+                + "    const LONG mt = static_cast<LONG>(max_btn_top_logical_ * scale);\n"
+                + "    const LONG mr = static_cast<LONG>(max_btn_right_logical_ * scale);\n"
+                + "    const LONG mb = static_cast<LONG>(max_btn_bottom_logical_ * scale);\n"
+                + "    if (client_pt.x >= ml && client_pt.x < mr &&\n"
+                + "        client_pt.y >= mt && client_pt.y < mb) {\n"
+                + "      return HTMAXBUTTON;\n"
+                + "    }\n"
+                + "  }\n"
+                + "  return HTNOWHERE;\n"
+                + "}\n\n"
+                + "void FlutterWindow::InstallChildHitTestSubclass(HWND child_hwnd) {\n"
+                + "  RemoveChildHitTestSubclass();\n"
+                + "  if (!child_hwnd || !::IsWindow(child_hwnd)) return;\n"
+                + "  if (::SetWindowSubclass(child_hwnd, &FlutterWindow::ChildHitTestSubclassProc,\n"
+                + "                          1u, reinterpret_cast<DWORD_PTR>(this))) {\n"
+                + "    child_hit_test_hwnd_ = child_hwnd;\n"
+                + "  }\n"
+                + "}\n\n"
+                + "void FlutterWindow::RemoveChildHitTestSubclass() {\n"
+                + "  if (child_hit_test_hwnd_) {\n"
+                + "    if (::IsWindow(child_hit_test_hwnd_)) {\n"
+                + "      ::RemoveWindowSubclass(child_hit_test_hwnd_,\n"
+                + "                             &FlutterWindow::ChildHitTestSubclassProc, 1u);\n"
+                + "    }\n"
+                + "    child_hit_test_hwnd_ = nullptr;\n"
+                + "  }\n"
+                + "}\n\n"
+                + "LRESULT CALLBACK FlutterWindow::ChildHitTestSubclassProc(\n"
+                + "    HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,\n"
+                + "    UINT_PTR subclass_id, DWORD_PTR ref_data) {\n"
+                + "  if (msg == WM_NCHITTEST && ref_data != 0) {\n"
+                + "    auto* self = reinterpret_cast<FlutterWindow*>(ref_data);\n"
+                + "    HWND top = self->GetHandle();\n"
+                + "    if (top && !self->is_shutting_down_) {\n"
+                + "      const POINT screen_pt{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};\n"
+                + "      if (self->ResolveNonClientHitTest(top, screen_pt) != HTNOWHERE) {\n"
+                + "        return HTTRANSPARENT;\n"
+                + "      }\n"
+                + "    }\n"
+                + "  } else if (msg == WM_NCDESTROY) {\n"
+                + "    ::RemoveWindowSubclass(hwnd, &FlutterWindow::ChildHitTestSubclassProc,\n"
+                + "                           subclass_id);\n"
+                + "  }\n"
+                + "  return ::DefSubclassProc(hwnd, msg, wparam, lparam);\n"
+                + "}\n"
+            )
+            changed = True
         if changed:
             win_fw.write_text(text, encoding="utf-8")
     win_runner_cmake = win_runner / "CMakeLists.txt"
@@ -5822,14 +6122,21 @@ def main() -> None:
         if '"shell32.lib"' not in cmake_text and '"dwmapi.lib"' in cmake_text:
             cmake_text = cmake_text.replace(
                 'target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib")',
-                'target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shell32.lib" "advapi32.lib")',
+                'target_link_libraries(${BINARY_NAME} PRIVATE "dwmapi.lib" "shell32.lib" "advapi32.lib" "comctl32.lib")',
                 1,
             )
             cmake_changed = True
         elif '"advapi32.lib"' not in cmake_text and '"shell32.lib"' in cmake_text:
             cmake_text = cmake_text.replace(
                 '"shell32.lib"',
-                '"shell32.lib" "advapi32.lib"',
+                '"shell32.lib" "advapi32.lib" "comctl32.lib"',
+                1,
+            )
+            cmake_changed = True
+        elif '"comctl32.lib"' not in cmake_text and '"advapi32.lib"' in cmake_text:
+            cmake_text = cmake_text.replace(
+                '"advapi32.lib"',
+                '"advapi32.lib" "comctl32.lib"',
                 1,
             )
             cmake_changed = True

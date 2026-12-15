@@ -152,6 +152,44 @@ final class MobileLivePage {
         return s;
     }
 
+    private static Runnable activeStopPreviewHook;
+    private static Runnable activeStartPreviewHook;
+
+    private static void releasePlayerAsync(final MoviePlayer player) {
+        if (player == null) return;
+        Thread t =
+                new Thread(
+                        () -> {
+                            try {
+                                player.release();
+                            } catch (Throwable ignored) {
+                            }
+                        },
+                        "live-preview-release");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static void onPageExit() {
+        Runnable stop = activeStopPreviewHook;
+        if (stop != null) {
+            try {
+                stop.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void onPageEnter() {
+        Runnable start = activeStartPreviewHook;
+        if (start != null) {
+            try {
+                start.run();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     static void clearRelayoutState() {
         pendingRelayoutState = null;
         activeCaptureHook = null;
@@ -476,20 +514,48 @@ final class MobileLivePage {
         }
     }
 
+    static List<MobileEditorialChrome.TopActionSpec> buildLiveTopActions(
+            final MainActivity a, final Runnable onRefresh) {
+        List<MobileEditorialChrome.TopActionSpec> specs = new ArrayList<>(2);
+        specs.add(
+                new MobileEditorialChrome.TopActionSpec(
+                        "live-import-btn",
+                        null,
+                        "导入直播源",
+                        MobileIcons.IC_PLUS,
+                        "导入源",
+                        true,
+                        () -> SourceController.showLiveImportDialog(a)));
+        if (onRefresh != null) {
+            specs.add(
+                    new MobileEditorialChrome.TopActionSpec(
+                            "live-refresh-btn",
+                            null,
+                            "刷新频道列表",
+                            MobileIcons.IC_REFRESH,
+                            "",
+                            false,
+                            onRefresh));
+        }
+        return specs;
+    }
+
     static void render(final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
         LinearLayout page = a.vertical();
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         final List<LiveCatalog.Source> sources = LiveController.sourcesFor(a);
         if (sources.isEmpty()) {
+            shell.setTopBarActions(buildLiveTopActions(a, null));
             page.setGravity(Gravity.CENTER_HORIZONTAL);
             page.setPadding(
                     a.dp(24),
-                    a.statusBarHeight() + a.dp(72),
+                    shell.getPersistentTopBarHeightPx() + a.dp(56),
                     a.dp(24),
-                    a.navigationBarHeight() + a.dp(106));
+                    a.navigationBarHeight() + a.dp(96));
 
             FrameLayout badge = MobileIcons.badge(a, MobileIcons.IC_LIVE, p.accent, 54, 28);
             page.addView(badge, new LinearLayout.LayoutParams(a.dp(54), a.dp(54)));
@@ -527,49 +593,18 @@ final class MobileLivePage {
             return;
         }
 
-        // 1. Top Header: Title + Refresh + Borderless Search Bar (with animated clear)
-        LinearLayout header = a.vertical();
-        header.setPadding(a.dp(16), a.statusBarHeight() + a.dp(8), a.dp(16), a.dp(6));
-        page.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        // 1. Always-pinned top bar hosts 导入源 | ↻; page starts cleanly below persistent Top Bar
+        final Runnable[] refreshActionRef = {null};
+        shell.setTopBarActions(
+                buildLiveTopActions(
+                        a,
+                        () -> {
+                            if (refreshActionRef[0] != null) refreshActionRef[0].run();
+                        }));
 
-        LinearLayout topRow = a.row();
-        topRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView title = a.text("电视直播", 20, p.textPrimary);
-        title.setTypeface(null, Typeface.BOLD);
-        topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
-
-        LinearLayout importTopBtn = a.row();
-        importTopBtn.setTag("live-import-btn");
-        importTopBtn.setGravity(Gravity.CENTER_VERTICAL);
-        importTopBtn.setPadding(a.dp(11), a.dp(7), a.dp(12), a.dp(7));
-        importTopBtn.setBackground(MobileTheme.pillBg(a, true, 999));
-        MobileIcons.IconView importTopIc =
-                MobileIcons.create(a, MobileIcons.IC_PLUS, 13.5f, p.accent);
-        LinearLayout.LayoutParams aiLp = new LinearLayout.LayoutParams(a.dp(13.5f), a.dp(13.5f));
-        aiLp.rightMargin = a.dp(4);
-        importTopBtn.addView(importTopIc, aiLp);
-        TextView importTopLbl = a.text("导入直播源", 12.5f, p.accent);
-        importTopLbl.setTypeface(null, Typeface.BOLD);
-        importTopBtn.addView(importTopLbl);
-        MobileMotion.bindPress(importTopBtn, 0.94f);
-        importTopBtn.setOnClickListener(v -> SourceController.showLiveImportDialog(a));
-        LinearLayout.LayoutParams impLp = new LinearLayout.LayoutParams(-2, a.dp(34));
-        impLp.rightMargin = a.dp(8);
-        topRow.addView(importTopBtn, impLp);
-
-        FrameLayout refreshBtn = new FrameLayout(a);
-        refreshBtn.setBackground(MobileTheme.subtleBg(a, 999));
-        refreshBtn.setContentDescription("刷新频道列表");
-        MobileIcons.IconView refIcon =
-                MobileIcons.create(a, MobileIcons.IC_REFRESH, 16f, p.textSecondary);
-        refreshBtn.addView(
-                refIcon, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
-        MobileMotion.bindPress(refreshBtn, 0.92f);
-        topRow.addView(refreshBtn, new LinearLayout.LayoutParams(a.dp(34), a.dp(34)));
-
-        header.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
-        a.gap(header, 8);
+        final boolean twoPaneStudio = adaptive.liveTwoPaneLandscape;
+        final int padH = a.dp(adaptive.horizontalPaddingDp);
+        page.setPadding(0, shell.getPersistentTopBarHeightPx() + a.dp(6), 0, 0);
 
         final EditText filterInput = new EditText(a);
         final Runnable[] rebuildColumnsRef = new Runnable[1];
@@ -581,25 +616,62 @@ final class MobileLivePage {
                         () -> {
                             if (rebuildColumnsRef[0] != null) rebuildColumnsRef[0].run();
                         });
-        header.addView(searchBar, new LinearLayout.LayoutParams(-1, a.dp(40)));
 
         HorizontalScrollView srcHsv = new HorizontalScrollView(a);
         srcHsv.setHorizontalScrollBarEnabled(false);
-        srcHsv.setPadding(0, a.dp(8), 0, a.dp(2));
+        srcHsv.setPadding(0, a.dp(6), 0, a.dp(2));
         final LinearLayout srcRow = a.row();
         srcHsv.addView(srcRow);
-        header.addView(srcHsv, new LinearLayout.LayoutParams(-1, -2));
 
-        // 2. Portrait 16:9 Inline Live Stage (cinema dark video box in both Day & Night)
-        int stageH =
-                a.isPortrait() ? Math.round((a.windowWidth() - a.dp(32)) * 9f / 16f) : a.dp(168);
+        // Adaptive stage host: Two-Pane Studio on foldables/tablets/landscape, stacked on portrait phone
+        LinearLayout leftStudioPane = null;
+        LinearLayout rightStudioPane = null;
+        if (twoPaneStudio) {
+            LinearLayout studioRow = a.row();
+            studioRow.setPadding(padH, 0, padH, 0);
+            leftStudioPane = a.vertical();
+            rightStudioPane = a.vertical();
+            LinearLayout.LayoutParams lpL = new LinearLayout.LayoutParams(0, -1, 1.15f);
+            lpL.rightMargin = a.dp(14);
+            studioRow.addView(leftStudioPane, lpL);
+            studioRow.addView(rightStudioPane, new LinearLayout.LayoutParams(0, -1, 1f));
+            page.addView(studioRow, new LinearLayout.LayoutParams(-1, 0, 1f));
+
+            rightStudioPane.addView(searchBar, new LinearLayout.LayoutParams(-1, a.dp(40)));
+            a.gap(rightStudioPane, 8);
+            leftStudioPane.addView(srcHsv, new LinearLayout.LayoutParams(-1, -2));
+            a.gap(leftStudioPane, 6);
+        } else {
+            LinearLayout header = a.vertical();
+            header.setPadding(padH, 0, padH, a.dp(4));
+            header.addView(searchBar, new LinearLayout.LayoutParams(-1, a.dp(40)));
+            header.addView(srcHsv, new LinearLayout.LayoutParams(-1, -2));
+            page.addView(header, new LinearLayout.LayoutParams(-1, -2));
+        }
+
+        // 2. 16:9 Inline Live Stage (cinema dark video box in both Day & Night)
+        int stageW =
+                twoPaneStudio
+                        ? Math.max(a.dp(240), Math.round((a.windowWidth() - padH * 2 - a.dp(14)) * 0.53f))
+                        : Math.max(a.dp(240), a.windowWidth() - padH * 2);
+        int stageH = Math.round(stageW * 9f / 16f);
+        if (twoPaneStudio) {
+            int maxStudioH = Math.max(a.dp(180), a.windowHeight() - shell.getPersistentTopBarHeightPx() - a.navigationBarHeight() - a.dp(156));
+            stageH = Math.min(stageH, maxStudioH);
+        }
         final FrameLayout liveStage = new FrameLayout(a);
         liveStage.setClipToOutline(true);
         liveStage.setBackground(a.bg(0xFF0A0B0E, 16));
         if (!p.isDark) UiCompat.setElevation(liveStage, a.dp(3f));
-        LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(-1, stageH);
-        stageLp.setMargins(a.dp(16), a.dp(4), a.dp(16), a.dp(10));
-        page.addView(liveStage, stageLp);
+        if (twoPaneStudio && leftStudioPane != null) {
+            LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(-1, stageH);
+            stageLp.bottomMargin = a.dp(10);
+            leftStudioPane.addView(liveStage, stageLp);
+        } else {
+            LinearLayout.LayoutParams stageLp = new LinearLayout.LayoutParams(-1, stageH);
+            stageLp.setMargins(padH, a.dp(4), padH, a.dp(10));
+            page.addView(liveStage, stageLp);
+        }
 
         final VideoOutput previewSurface = new VideoOutput(a, true);
         liveStage.addView(previewSurface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
@@ -680,27 +752,24 @@ final class MobileLivePage {
 
         final Runnable stopPreview =
                 () -> {
-                    if (inlineLivePlayer[0] != null) {
+                    final MoviePlayer toRelease = inlineLivePlayer[0];
+                    inlineLivePlayer[0] = null;
+                    if (toRelease != null) {
                         try {
-                            inlineLivePlayer[0].release();
-                        } catch (Exception ignored) {
+                            toRelease.setOnPreparedListener(null);
+                            toRelease.setOnErrorListener(null);
+                            toRelease.pause();
+                            toRelease.setSurface(null);
+                        } catch (Throwable ignored) {
                         }
-                        inlineLivePlayer[0] = null;
+                        releasePlayerAsync(toRelease);
                     }
                 };
-        liveStage.addOnAttachStateChangeListener(
-                new View.OnAttachStateChangeListener() {
-                    @Override
-                    public void onViewAttachedToWindow(View v) {}
-
-                    @Override
-                    public void onViewDetachedFromWindow(View v) {
-                        stopPreview.run();
-                    }
-                });
+        activeStopPreviewHook = stopPreview;
 
         final Runnable startPreview =
                 () -> {
+                    if (MobileRootShell.activeTab != MobileRootShell.TAB_LIVE) return;
                     stopPreview.run();
                     final LiveCatalog.Channel ch = curChannel[0];
                     final LiveCatalog.Stream st = curStream[0];
@@ -725,9 +794,11 @@ final class MobileLivePage {
                                             () -> {
                                                 if (a.isFinishing()
                                                         || ticket != a.generation
+                                                        || MobileRootShell.activeTab
+                                                                != MobileRootShell.TAB_LIVE
                                                         || !liveStage.isAttachedToWindow()
                                                         || readySurface[0] == null) {
-                                                    mp.release();
+                                                    releasePlayerAsync(mp);
                                                     return;
                                                 }
                                                 inlineLivePlayer[0] = mp;
@@ -765,6 +836,23 @@ final class MobileLivePage {
                                 }
                             });
                 };
+        activeStartPreviewHook = startPreview;
+        liveStage.addOnAttachStateChangeListener(
+                new View.OnAttachStateChangeListener() {
+                    @Override
+                    public void onViewAttachedToWindow(View v) {}
+
+                    @Override
+                    public void onViewDetachedFromWindow(View v) {
+                        if (activeStopPreviewHook == stopPreview) {
+                            activeStopPreviewHook = null;
+                        }
+                        if (activeStartPreviewHook == startPreview) {
+                            activeStartPreviewHook = null;
+                        }
+                        stopPreview.run();
+                    }
+                });
 
         previewSurface.listen(
                 new VideoOutput.Listener() {
@@ -819,23 +907,28 @@ final class MobileLivePage {
                             });
                 });
 
-        // 3. Bottom Dual-Column Group Sidebar + Channel List
+        // 3. Dual-Column Group Sidebar + Channel List (stacked below stage on portrait phone,
+        // or hosted in the right studio pane on unfolded foldables & landscape tablets)
         LinearLayout dualPane = a.row();
-        page.addView(dualPane, new LinearLayout.LayoutParams(-1, 0, 1f));
+        if (twoPaneStudio && rightStudioPane != null) {
+            rightStudioPane.addView(dualPane, new LinearLayout.LayoutParams(-1, 0, 1f));
+        } else {
+            page.addView(dualPane, new LinearLayout.LayoutParams(-1, 0, 1f));
+        }
 
-        int bottomPad = a.navigationBarHeight() + a.dp(104);
+        int bottomPad = a.navigationBarHeight() + a.dp(116);
         ScrollView groupSv = new ScrollView(a);
         groupSv.setVerticalScrollBarEnabled(false);
         final LinearLayout groupCol = a.vertical();
-        groupCol.setPadding(a.dp(16), a.dp(2), a.dp(6), bottomPad);
+        groupCol.setPadding(twoPaneStudio ? 0 : padH, a.dp(2), a.dp(6), bottomPad);
         groupSv.addView(groupCol);
-        dualPane.addView(groupSv, new LinearLayout.LayoutParams(a.dp(108), -1));
+        dualPane.addView(groupSv, new LinearLayout.LayoutParams(a.dp(twoPaneStudio ? 96 : 106), -1));
 
         ScrollView chanSv = new ScrollView(a);
         chanSv.setVerticalScrollBarEnabled(false);
-        shell.bindScrollBehavior(chanSv);
+        shell.bindScrollBehavior(chanSv, () -> shell.updateTopBarScrolled(chanSv.getScrollY() > a.dp(6)));
         final LinearLayout chanCol = a.vertical();
-        chanCol.setPadding(a.dp(4), a.dp(2), a.dp(16), bottomPad);
+        chanCol.setPadding(a.dp(4), a.dp(2), twoPaneStudio ? 0 : padH, bottomPad);
         chanSv.addView(chanCol);
         dualPane.addView(chanSv, new LinearLayout.LayoutParams(0, -1, 1f));
 
@@ -1271,11 +1364,11 @@ final class MobileLivePage {
                             });
                 };
 
-        refreshBtn.setOnClickListener(
-                v -> {
+        refreshActionRef[0] =
+                () -> {
                     LiveController.clearCatalogCache();
                     loadCatalog[0].run();
-                });
+                };
         loadCatalog[0].run();
     }
 

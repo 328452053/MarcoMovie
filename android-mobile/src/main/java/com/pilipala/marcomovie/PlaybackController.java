@@ -127,7 +127,7 @@ final class PlaybackController {
         }
     }
 
-    private static Cms.Config playbackConfig(MainActivity a, Cms.Site site) {
+    static Cms.Config playbackConfig(MainActivity a, Cms.Site site) {
         return site != null && site.ownerConfig != null ? site.ownerConfig : a.config;
     }
 
@@ -1034,7 +1034,8 @@ final class PlaybackController {
                     () ->
                             NetdiskCookieSync.syncAllSourcesAsync(
                                     a,
-                                    false,
+                                    playbackConfig(a, s),
+                                    true,
                                     report -> {
                                         if (a.generation != generation) return;
                                         if (report != null && report.driveCount > 0)
@@ -1101,6 +1102,14 @@ final class PlaybackController {
                                             directEp.headers.putAll(
                                                     Cms.inheritedHeaders(
                                                             s.api, outcome.url, s.headers));
+                                            if (ep.media != null) {
+                                                try {
+                                                    directEp.media =
+                                                            new JSONObject(ep.media.toString());
+                                                } catch (Exception ignored) {
+                                                    directEp.media = ep.media;
+                                                }
+                                            }
                                             clearPlaybackLoading(a);
                                             openPlayer(a, s, v, directEp);
                                         } else if (ExternalParserResolver.ResolutionOutcome
@@ -1163,6 +1172,7 @@ final class PlaybackController {
         a.playbackLoadingFocus = showOverlay ? a.getCurrentFocus() : null;
         if (a.markerHost != null) a.markerHost.abort();
         a.playbackLoading = new PlaybackLoading(a);
+        a.syncAutoPip();
         if (showOverlay) {
             a.root.addView(a.playbackLoading, new FrameLayout.LayoutParams(-1, -1));
         }
@@ -1178,6 +1188,7 @@ final class PlaybackController {
             if (a.playbackLoading.getParent() instanceof ViewGroup)
                 ((ViewGroup) a.playbackLoading.getParent()).removeView(a.playbackLoading);
             a.playbackLoading = null;
+            a.syncAutoPip();
             if (a.playerChrome != null) a.playerChrome.update();
             if (a.playbackLoadingFocus != null && UiCompat.isAttached(a.playbackLoadingFocus))
                 a.playbackLoadingFocus.requestFocus();
@@ -1197,9 +1208,18 @@ final class PlaybackController {
                 resolveWebPage(a, s, v, e, "");
                 return;
             }
-            if (a.config != null
-                    && (e.url.regionMatches(true, 0, "proxy://", 0, 8)
-                            || e.url.contains("/proxy"))) {
+            boolean needsProxy =
+                    e.url.regionMatches(true, 0, "proxy://", 0, 8) || e.url.contains("/proxy");
+            if (!needsProxy && e.media != null) {
+                for (String dmCand : MediaOptions.extractDanmakuUrls(e.media)) {
+                    if (dmCand.regionMatches(true, 0, "proxy://", 0, 8)
+                            || dmCand.contains("/proxy")) {
+                        needsProxy = true;
+                        break;
+                    }
+                }
+            }
+            if (a.config != null && needsProxy) {
                 try {
                     a.ensureProxy(a.config);
                 } catch (Exception ignored) {
@@ -1387,6 +1407,7 @@ final class PlaybackController {
         BlurayIsoProxy.releaseInactiveLeases(a, incomingBlurayLeaseId);
         a.prepared = false;
         a.playing = false;
+        a.syncAutoPip();
         if (a.playerChrome != null) {
             a.playerChrome.switchEpisode(episode, line);
         }
@@ -1689,7 +1710,6 @@ final class PlaybackController {
         Cms.Line line = a.activeLine;
         Cms.Episode episode = a.activeEpisode;
         if (a.isTvDevice()
-                || a.isPortrait()
                 || a.playerLocked
                 || a.miniMode
                 || a.current == null
@@ -1740,6 +1760,7 @@ final class PlaybackController {
             a.player = null;
             a.prepared = false;
             a.playing = false;
+            a.syncAutoPip();
         }
         boolean handedOff = false;
         try {
@@ -1869,10 +1890,21 @@ final class PlaybackController {
             if (dm != null && !dm.isEmpty()) {
                 ep.media.put("danmaku", LocalProxy.rewrite(dm));
             } else {
-                String recentDm = CspEngine.consumeRecentPluginDanmaku(25000L);
+                String recentDm = CspEngine.consumeRecentPluginDanmaku(120000L);
                 if (!recentDm.isEmpty()) {
                     ep.media.put("danmaku", LocalProxy.rewrite(recentDm));
                 }
+            }
+            JSONArray dmList = ep.media.optJSONArray("danmakuList");
+            if (dmList != null && dmList.length() > 0) {
+                JSONArray rewrittenList = new JSONArray();
+                for (int i = 0; i < dmList.length(); i++) {
+                    String item = dmList.optString(i, "").trim();
+                    if (!item.isEmpty()) {
+                        rewrittenList.put(LocalProxy.rewrite(item));
+                    }
+                }
+                ep.media.put("danmakuList", rewrittenList);
             }
             JSONArray subtitles = ep.media.optJSONArray("subtitles");
             if (subtitles != null)
@@ -1978,6 +2010,7 @@ final class PlaybackController {
             final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
             if (a.prefs != null && snapshot != null) {
                 WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
+                MobileDynamicPill.markPlaybackReturned();
             }
             CloudSyncDialog.scheduleAutoPush(a, false);
         }
@@ -2050,7 +2083,7 @@ final class PlaybackController {
         a.playbackLayer.setTag("playback-layer");
         a.root.addView(a.playbackLayer, new FrameLayout.LayoutParams(-1, -1));
         a.playbackLayer.addView(surface, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key));
+        a.playerChrome = new PlayerChrome(a, v, ep, "live".equals(s.key), s);
         final int[] lastCutoutTopPx = new int[1];
         if (!a.isTvDevice()) {
             final PlayerChrome chrome = a.playerChrome;
@@ -2118,6 +2151,24 @@ final class PlaybackController {
             a.foldableTabletop = new FoldableTabletopController(a, s, v, ep, a.playbackControls);
         }
         final PlaybackControls controls = a.playbackControls;
+        a.playbackLayer.addOnLayoutChangeListener(
+                (layerView, l, t, r, b, ol, ot, or, ob) -> {
+                    int lw = r - l;
+                    int lh = b - t;
+                    int prevW = or - ol;
+                    int prevH = ob - ot;
+                    if (lw > 0 && lh > 0 && (lw != prevW || lh != prevH)) {
+                        layerView.post(
+                                () -> {
+                                    if (ticket != a.generation
+                                            || a.isFinishing()
+                                            || a.playbackControls != controls) {
+                                        return;
+                                    }
+                                    controls.resize(controls.videoWidth, controls.videoHeight);
+                                });
+                    }
+                });
         a.root.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
                     int w = r - l, h = b - t;
@@ -2236,6 +2287,7 @@ final class PlaybackController {
         }
         a.prepared = false;
         a.playing = false;
+        a.syncAutoPip();
         a.resumeAt = Math.max(0, resumePosMs);
         VideoOutput.setWindowHdrMode(a, false);
         a.playerChrome.setHdrSurfaceActive(false);
@@ -2291,6 +2343,9 @@ final class PlaybackController {
         bindFullscreenRuntimeListeners(
                 a, s, v, ep, surface, controls, ready, playUrl, ticket, sessionId);
 
+        if (ready instanceof MpvPlayer) {
+            ((MpvPlayer) ready).armSurfaceReattachOnResize();
+        }
         surface.listen(
                 new VideoOutput.Listener() {
                     public void available(Surface value) {
@@ -2834,6 +2889,7 @@ final class PlaybackController {
                     }
                     savePlaybackHistory(a, true);
                     a.playing = false;
+                    a.syncAutoPip();
                     stopEmbySession(a);
                     a.playStatus.setText("播放结束");
                     controls.completed();
@@ -3013,6 +3069,7 @@ final class PlaybackController {
                     stopEmbySession(a);
                     a.prepared = false;
                     a.playing = false;
+                    a.syncAutoPip();
                     if (a.playerChrome != null) a.playerChrome.setLoading(false);
                     a.playStatus.setText(
                             mp.getFailureMessage(what)
@@ -3228,6 +3285,7 @@ final class PlaybackController {
                 || sessionId != a.fullscreenPlaybackSession
                 || a.player == null
                 || !a.prepared) return;
+        a.syncAutoPip();
         updateInMemoryBookmark(a);
         savePlaybackHistory(a, false);
         try {
@@ -3298,6 +3356,7 @@ final class PlaybackController {
                                 ? "正在播放 · 确认暂停 · 上下键显示工具条"
                                 : "正在播放 · 双击暂停 · 左右滑快进 · 上下滑调亮度音量");
             }
+            a.syncAutoPip();
             if (a.playerChrome != null) a.playerChrome.update();
             if (a.foldableTabletop != null) a.foldableTabletop.syncDynamicStates();
             if (a.embyReporter != null)
@@ -3475,6 +3534,7 @@ final class PlaybackController {
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
         if (a.prefs != null && snapshot != null) {
             WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
+            MobileDynamicPill.markPlaybackReturned();
         }
         CloudSyncDialog.scheduleAutoPush(a, false);
     }
@@ -3490,6 +3550,7 @@ final class PlaybackController {
         final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
         if (a.prefs != null && snapshot != null) {
             WatchHistory.enqueueUpsert(a.historyPersistence(), snapshot);
+            MobileDynamicPill.markPlaybackReturned();
         }
         CloudSyncDialog.scheduleAutoPush(a, force);
     }
@@ -4511,6 +4572,7 @@ final class PlaybackController {
             a.hideLockButton = null;
         }
         a.playerLocked = false;
+        if (a.touchPlayerGesture != null) TouchPlayerGesture.followSystemBrightness(a);
         a.touchPlayerGesture = null;
         if (a.foldableTabletop != null) {
             a.foldableTabletop.detach();
@@ -4529,6 +4591,7 @@ final class PlaybackController {
         a.playbackControls = null;
         a.prepared = false;
         a.playing = false;
+        a.syncAutoPip();
         if (a.player != null) {
             try {
                 a.player.release();

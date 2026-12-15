@@ -40,6 +40,7 @@ public final class SystemPlayer extends MoviePlayer {
     private CueListener cueListener;
     private boolean prepared, focusHeld;
     private volatile boolean released;
+    private int bufferedPercent;
     private int width, height, captionVersion;
     private float speed = 1;
     private volatile String lastError = "";
@@ -72,6 +73,10 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     nativePlayer = new MediaPlayer();
+                    nativePlayer.setOnBufferingUpdateListener(
+                            (player, percent) -> {
+                                if (!released && player == nativePlayer) bufferedPercent = percent;
+                            });
                     nativePlayer.setOnSeekCompleteListener(
                             player -> {
                                 if (!released && prepared)
@@ -195,6 +200,23 @@ public final class SystemPlayer extends MoviePlayer {
     }
 
     @Override
+    public void setAspectMode(int mode) {
+        final int scalingMode =
+                mode == VideoAspectPolicy.MODE_CROP
+                        ? MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING
+                        : MediaPlayer.VIDEO_SCALING_MODE_SCALE_TO_FIT;
+        onMain(
+                () -> {
+                    if (released || nativePlayer == null) return null;
+                    try {
+                        nativePlayer.setVideoScalingMode(scalingMode);
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
+                });
+    }
+
+    @Override
     public void setOnPreparedListener(OnPreparedListener listener) {
         onMain(
                 () -> {
@@ -269,6 +291,7 @@ public final class SystemPlayer extends MoviePlayer {
         onMain(
                 () -> {
                     check();
+                    bufferedPercent = 0;
                     nativePlayer.prepareAsync();
                     return null;
                 });
@@ -304,6 +327,7 @@ public final class SystemPlayer extends MoviePlayer {
     public void seekTo(int position) {
         onMain(
                 () -> {
+                    bufferedPercent = 0;
                     check();
                     if (prepared) nativePlayer.seekTo(Math.max(0, position));
                     caption("");
@@ -314,6 +338,15 @@ public final class SystemPlayer extends MoviePlayer {
     @Override
     public boolean isPlaying() {
         return onMain(() -> !released && prepared && nativePlayer.isPlaying());
+    }
+
+    @Override
+    public int getBufferedPosition() {
+        return onMain(
+                () ->
+                        released || !prepared || bufferedPercent <= 0
+                                ? 0
+                                : HudBuffer.percent(nativePlayer.getDuration(), bufferedPercent));
     }
 
     @Override
@@ -1035,13 +1068,44 @@ public final class SystemPlayer extends MoviePlayer {
                     if (released) return null;
                     released = true;
                     prepared = false;
-                    nativePlayer.release();
+                    final MediaPlayer doomed = nativePlayer;
+                    final List<File> doomedCaptions = new ArrayList<>(captionFiles);
+                    captionFiles.clear();
                     if (audio != null && focusHeld) audio.abandonAudioFocus(focusChange);
                     focusHeld = false;
                     main.removeCallbacksAndMessages(null);
-                    for (File file : captionFiles) file.delete();
-                    captionFiles.clear();
                     caption("");
+                    if (doomed != null) {
+                        try {
+                            doomed.setOnPreparedListener(null);
+                            doomed.setOnCompletionListener(null);
+                            doomed.setOnErrorListener(null);
+                            doomed.setOnVideoSizeChangedListener(null);
+                            doomed.setOnSeekCompleteListener(null);
+                            doomed.setOnTimedTextListener(null);
+                            doomed.setSurface(null);
+                        } catch (Throwable ignored) {
+                        }
+                        // Issue #291: Offload blocking MediaPlayer.release() binder IPC off main
+                        // thread so mediaserver stalls cannot trigger a 5s Input Dispatching ANR.
+                        Thread releaser =
+                                new Thread(
+                                        () -> {
+                                            try {
+                                                doomed.release();
+                                            } catch (Throwable ignored) {
+                                            }
+                                            for (File file : doomedCaptions) {
+                                                try {
+                                                    file.delete();
+                                                } catch (Throwable ignored) {
+                                                }
+                                            }
+                                        },
+                                        "sys-player-release");
+                        releaser.setDaemon(true);
+                        releaser.start();
+                    }
                     return null;
                 });
     }

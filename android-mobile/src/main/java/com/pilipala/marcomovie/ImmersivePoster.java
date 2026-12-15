@@ -1784,6 +1784,21 @@ final class ImmersivePoster extends FrameLayout {
         return -1;
     }
 
+    static void seedKnownDoubanScore(String title, String year, String scoreOrRemarks) {
+        if (title == null || scoreOrRemarks == null) return;
+        double score = Cms.parseValidDoubanScore(scoreOrRemarks);
+        if (score < 2.0) score = extractDoubanScoreFromText(scoreOrRemarks);
+        if (score < 2.0 || score > 9.9) return;
+        String cleanTitle = normalizeTitleForBackdrop(title);
+        String normTarget = normalizeForStrictCompare(cleanTitle);
+        if (normTarget.isEmpty()) return;
+        String cleanYear = extractFourDigitYear(year);
+        if (!cleanYear.isEmpty()) {
+            DOUBAN_RATING_CACHE.put(normTarget + "#" + cleanYear, score);
+        }
+        DOUBAN_RATING_CACHE.put(normTarget + "#", score);
+    }
+
     static Ratings extractImmediateRatings(Cms.Video v) {
         if (v == null) return new Ratings(0.0, -1, 0L);
         double db = Cms.parseValidDoubanScore(v.doubanScore);

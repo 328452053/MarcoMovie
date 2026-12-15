@@ -53,10 +53,10 @@ final class PlayerChrome {
     final FrameLayout mobileBackBtn;
     final LinearLayout mobileTopStatusRow;
     final TextView mobileNetSpeedView;
-    final TextView mobileStatusSep1;
+    final View mobileStatusSep1;
     final MobileIcons.IconView mobileBatteryIcon;
     final TextView mobileBatteryText;
-    final TextView mobileStatusSep2;
+    final View mobileStatusSep2;
     final TextView mobileTopClockView;
     final FrameLayout mobilePipBtn;
     final FrameLayout mobileCastBtn;
@@ -83,6 +83,7 @@ final class PlayerChrome {
     final StateGlyph state;
     final TextView resolution;
     final Cms.Video chromeVideo;
+    private final Cms.Site chromeSite;
     boolean loading = true;
     boolean progressOnlyMode = false;
     boolean hdrSurfaceActive = false;
@@ -129,12 +130,48 @@ final class PlayerChrome {
         return d;
     }
 
+    static View createHudHairlineDivider(MainActivity a, float heightDp) {
+        View divider = new View(a);
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(0x5AFFFFFF);
+        bg.setCornerRadius(a.dp(1f));
+        divider.setBackground(bg);
+        LinearLayout.LayoutParams lp =
+                new LinearLayout.LayoutParams(Math.max(1, a.dp(1f)), a.dp(heightDp));
+        lp.leftMargin = a.dp(8);
+        lp.rightMargin = a.dp(8);
+        divider.setLayoutParams(lp);
+        return divider;
+    }
+
+    static boolean isAudioFormatBadgeLabel(String label) {
+        if (label == null || label.trim().isEmpty()) return false;
+        String upper = label.trim().toUpperCase(java.util.Locale.ROOT);
+        return upper.contains("ATMOS")
+                || upper.contains("DTS")
+                || upper.contains("TRUEHD")
+                || upper.contains("DD+")
+                || upper.contains("DDP")
+                || upper.contains("EAC3")
+                || upper.contains("E-AC-3")
+                || upper.contains("AC3")
+                || upper.contains("AC-3")
+                || upper.contains("AAC")
+                || upper.contains("FLAC")
+                || upper.contains("PCM")
+                || upper.contains("OPUS")
+                || upper.contains("5.1")
+                || upper.contains("7.1")
+                || upper.contains("杜比全景声")
+                || upper.contains("全景声");
+    }
+
     private String formatWallTime() {
         return String.valueOf(
                 android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()));
     }
 
-    private CharSequence styledWallTime(String raw) {
+    static CharSequence styledWallTime(String raw) {
         if (raw == null) return "";
         int colon = raw.indexOf(':');
         if (colon < 0) return raw;
@@ -322,6 +359,11 @@ final class PlayerChrome {
     /** Pure-JVM mobile header title formatter combining title and cleaned episode name. */
     static String formatMobileHeaderTitle(
             String videoTitle, String episodeName, boolean multiEpisode) {
+        return formatMobileHeaderTitle(videoTitle, episodeName, multiEpisode, "");
+    }
+
+    static String formatMobileHeaderTitle(
+            String videoTitle, String episodeName, boolean multiEpisode, String scrapedTitle) {
         String base = videoTitle == null ? "" : videoTitle.trim();
         String rawEp = episodeName == null ? "" : episodeName.trim();
         if (rawEp.isEmpty() || rawEp.equalsIgnoreCase(base)) {
@@ -336,6 +378,18 @@ final class PlayerChrome {
                         ? cleaned.shortLabel
                         : rawEp;
         if (epPart.equalsIgnoreCase(base)) return base;
+        String subtitle = cleaned.subtitle.isEmpty() ? scrapedTitle : cleaned.subtitle;
+        if (subtitle != null) {
+            subtitle = subtitle.trim();
+            if (!subtitle.isEmpty()
+                    && !subtitle.equalsIgnoreCase(base)
+                    && !epPart.contains(subtitle)
+                    && !subtitle.contains("://")
+                    && !subtitle.matches(
+                            "(?i)(?:S[0-9]+)?(?:EP?|Episode|第)?[ ]*[0-9]+[ ]*[集话期]?|正片|HD|4K|HDR|[0-9]+p|超清|null")) {
+                epPart += " · " + subtitle;
+            }
+        }
         return base.isEmpty() ? epPart : base + " · " + epPart;
     }
 
@@ -391,7 +445,13 @@ final class PlayerChrome {
     }
 
     PlayerChrome(MainActivity host, Cms.Video video, Cms.Episode episode, boolean live) {
+        this(host, video, episode, live, null);
+    }
+
+    PlayerChrome(
+            MainActivity host, Cms.Video video, Cms.Episode episode, boolean live, Cms.Site site) {
         a = host;
+        chromeSite = site;
         chromeVideo = video;
         isLiveStream = live;
         modernTv = a.isTvDevice() && a.prefs.getInt(Prefs.TV_PLAYER_STYLE, 0) == 0;
@@ -481,7 +541,11 @@ final class PlayerChrome {
                             formatMobileHeaderTitle(
                                     video != null ? video.title : "",
                                     episode != null ? episode.name : "",
-                                    multiEp),
+                                    multiEp,
+                                    live
+                                            ? ""
+                                            : MobileDetailScreen.resolveActiveEpisodeTitle(
+                                                    a, site, video, episode, 0)),
                             15.5f,
                             MainActivity.WHITE);
             titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
@@ -537,54 +601,72 @@ final class PlayerChrome {
             titleCol.addView(metaSubRow, subRowLp);
             topActions.addView(titleCol, colLp);
 
-            // Integrated real telemetry strip (real net speed + vector battery + real clock)
+            // Frameless TV-matched telemetry strip (net speed | battery | TV-style clock);
+            // tapping directly enters manual drag positioning mode.
             mobileTopStatusRow = a.row();
             mobileTopStatusRow.setTag("player-mobile-top-status");
             mobileTopStatusRow.setGravity(Gravity.CENTER_VERTICAL);
-            mobileTopStatusRow.setPadding(a.dp(8), a.dp(3.5f), a.dp(8), a.dp(3.5f));
-            GradientDrawable statusPillBg = a.bg(0x40000000, 999);
-            statusPillBg.setStroke(MobileTheme.hairlinePx(a), 0x22FFFFFF);
-            mobileTopStatusRow.setBackground(statusPillBg);
+            mobileTopStatusRow.setPadding(a.dp(2), a.dp(2), a.dp(2), a.dp(2));
+            mobileTopStatusRow.setBackground(null);
+            mobileTopStatusRow.setOnClickListener(
+                    v -> {
+                        if (a.mobilePlayerOverlay != null) {
+                            a.mobilePlayerOverlay.startPositionDragMode();
+                        }
+                    });
 
-            mobileNetSpeedView = a.text("", 10.5f, 0xCCE2E8F0);
+            mobileNetSpeedView = a.text("", 12f, 0xDCE6EEF9);
+            mobileNetSpeedView.setTypeface(
+                    Typeface.create(HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
             mobileNetSpeedView.setSingleLine(true);
             mobileNetSpeedView.setIncludeFontPadding(false);
             mobileNetSpeedView.setFontFeatureSettings("tnum");
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                mobileNetSpeedView.setLetterSpacing(0.02f);
+            }
+            mobileNetSpeedView.setShadowLayer(a.dp(2.6f), 0, a.dp(1f), 0xC4000000);
             mobileNetSpeedView.setVisibility(View.GONE);
             mobileTopStatusRow.addView(mobileNetSpeedView, new LinearLayout.LayoutParams(-2, -2));
 
-            mobileStatusSep1 = a.text("·", 10.5f, 0x66FFFFFF);
-            mobileStatusSep1.setIncludeFontPadding(false);
-            mobileStatusSep1.setPadding(a.dp(4), 0, a.dp(4), 0);
+            mobileStatusSep1 = createHudHairlineDivider(a, 11.5f);
             mobileStatusSep1.setVisibility(View.GONE);
-            mobileTopStatusRow.addView(mobileStatusSep1, new LinearLayout.LayoutParams(-2, -2));
+            mobileTopStatusRow.addView(mobileStatusSep1);
 
-            mobileBatteryIcon = MobileIcons.create(a, MobileIcons.IC_BATTERY, 14f, 0xE6FFFFFF);
-            mobileBatteryIcon.setStrokeWidthUnits(1.7f);
+            mobileBatteryIcon = MobileIcons.create(a, MobileIcons.IC_BATTERY, 15f, 0xE6F4F7FC);
+            mobileBatteryIcon.setStrokeWidthUnits(1.6f);
             mobileBatteryIcon.setVisibility(View.GONE);
-            LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-            batLp.rightMargin = a.dp(3);
+            LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
+            batLp.rightMargin = a.dp(3.5f);
             mobileTopStatusRow.addView(mobileBatteryIcon, batLp);
 
-            mobileBatteryText = a.text("", 10.5f, 0xEBF3F5F9);
+            mobileBatteryText = a.text("", 12f, 0xE6EEF3FA);
+            mobileBatteryText.setTypeface(
+                    Typeface.create(HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
             mobileBatteryText.setSingleLine(true);
             mobileBatteryText.setIncludeFontPadding(false);
             mobileBatteryText.setFontFeatureSettings("tnum");
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                mobileBatteryText.setLetterSpacing(0.02f);
+            }
+            mobileBatteryText.setShadowLayer(a.dp(2.6f), 0, a.dp(1f), 0xC4000000);
             mobileBatteryText.setVisibility(View.GONE);
             mobileTopStatusRow.addView(mobileBatteryText, new LinearLayout.LayoutParams(-2, -2));
 
-            mobileStatusSep2 = a.text("·", 10.5f, 0x66FFFFFF);
-            mobileStatusSep2.setIncludeFontPadding(false);
-            mobileStatusSep2.setPadding(a.dp(4), 0, a.dp(4), 0);
+            mobileStatusSep2 = createHudHairlineDivider(a, 11.5f);
             mobileStatusSep2.setVisibility(View.GONE);
-            mobileTopStatusRow.addView(mobileStatusSep2, new LinearLayout.LayoutParams(-2, -2));
+            mobileTopStatusRow.addView(mobileStatusSep2);
 
             lastWallClock = formatWallTime();
-            mobileTopClockView = a.text(lastWallClock, 11f, 0xFFF3F5F9);
-            mobileTopClockView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            mobileTopClockView = a.text("", 17f, 0xFAFFFFFF);
+            mobileTopClockView.setTypeface(Typeface.create(HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
             mobileTopClockView.setSingleLine(true);
             mobileTopClockView.setIncludeFontPadding(false);
             mobileTopClockView.setFontFeatureSettings("tnum");
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                mobileTopClockView.setLetterSpacing(0.04f);
+            }
+            mobileTopClockView.setShadowLayer(a.dp(3.2f), 0, a.dp(1.2f), 0xD4000000);
+            mobileTopClockView.setText(styledWallTime(lastWallClock));
             mobileTopStatusRow.addView(mobileTopClockView, new LinearLayout.LayoutParams(-2, -2));
 
             LinearLayout.LayoutParams statusRowLp = new LinearLayout.LayoutParams(-2, -2);
@@ -1356,20 +1438,21 @@ final class PlayerChrome {
             tvTopRightHud = null;
             hudProgressView = null;
             hudDivider = null;
-            persistentClock = a.text("", 12.5f, 0xeef3f6fc);
+            persistentClock = a.text("", 19f, 0xFAFFFFFF);
             persistentClock.setTag("player-persistent-clock");
             persistentClock.setFocusable(false);
             persistentClock.setClickable(false);
             persistentClock.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            persistentClock.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+            persistentClock.setTypeface(Typeface.create(HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
             persistentClock.setFontFeatureSettings("tnum");
             if (android.os.Build.VERSION.SDK_INT >= 21) {
-                persistentClock.setLetterSpacing(0.05f);
+                persistentClock.setLetterSpacing(0.04f);
             }
             persistentClock.setIncludeFontPadding(false);
             persistentClock.setSingleLine();
-            persistentClock.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
-            persistentClock.setBackground(chromeSurface(0x7a10141a, 999, 0x24ffffff));
+            persistentClock.setPadding(0, 0, 0, 0);
+            persistentClock.setBackground(null);
+            persistentClock.setShadowLayer(a.dp(3.4f), 0, a.dp(1.2f), 0xD4000000);
             persistentClock.setText(styledWallTime(initialPersistentTime));
             persistentClock.setVisibility(View.GONE);
             FrameLayout.LayoutParams pClockLp =
@@ -1685,7 +1768,7 @@ final class PlayerChrome {
                 mobileTopClockView.setVisibility(clockVis);
             }
             if (hasClock && !clockText.contentEquals(mobileTopClockView.getText())) {
-                mobileTopClockView.setText(clockText);
+                mobileTopClockView.setText(styledWallTime(clockText));
             }
         }
         boolean wideEnough =
@@ -1718,42 +1801,31 @@ final class PlayerChrome {
         if (measuredWidth <= 0 || measuredHeight <= 0) return;
         boolean portrait = measuredWidth < measuredHeight;
         Rect safe = new Rect(0, 0, measuredWidth, measuredHeight);
-        Rect visible = new Rect();
-        if (overlay.getLocalVisibleRect(visible)) safe.intersect(visible);
-        if (!a.isTvDevice()) {
+        if (a.isTvDevice()) {
+            Rect visible = new Rect();
+            if (overlay.getLocalVisibleRect(visible)) safe.intersect(visible);
+        } else {
+            // Keyguard/resume can report the visible rectangle of the previous portrait window
+            // even though the overlay and video are still landscape. It describes occlusion,
+            // not layout. Applying it as padding can persist a half-width HUD without a resize.
             int[] location = new int[2];
             overlay.getLocationInWindow(location);
             View decor = a.getWindow().getDecorView();
-            if (portrait) {
-                safe.left = Math.max(safe.left, windowInsets.left - location[0]);
-                safe.top =
-                        Math.max(
-                                safe.top,
-                                Math.min(a.dp(48), Math.max(0, windowInsets.top - location[1])));
-                safe.right =
-                        Math.min(safe.right, decor.getWidth() - windowInsets.right - location[0]);
-                safe.bottom =
-                        Math.min(
-                                safe.bottom,
-                                decor.getHeight()
-                                        - Math.min(a.dp(48), windowInsets.bottom)
-                                        - location[1]);
-            } else {
-                int leftCutout = Math.min(a.dp(24), Math.max(0, windowInsets.left - location[0]));
-                int rightCutout =
-                        Math.min(
-                                a.dp(24),
-                                Math.max(
-                                        0,
-                                        windowInsets.right
-                                                - Math.max(
-                                                        0,
-                                                        decor.getWidth()
-                                                                - location[0]
-                                                                - measuredWidth)));
-                safe.left = Math.max(safe.left, leftCutout);
-                safe.right = Math.min(safe.right, measuredWidth - rightCutout);
-            }
+            MobileHudViewport.Padding pads =
+                    MobileHudViewport.fromLayout(
+                            measuredWidth,
+                            measuredHeight,
+                            decor.getWidth(),
+                            decor.getHeight(),
+                            location[0],
+                            location[1],
+                            windowInsets.left,
+                            windowInsets.top,
+                            windowInsets.right,
+                            windowInsets.bottom,
+                            a.dp(24),
+                            a.dp(48));
+            safe.set(pads.left, pads.top, measuredWidth - pads.right, measuredHeight - pads.bottom);
         }
         safe.left = Math.max(0, Math.min(measuredWidth, safe.left));
         safe.top = Math.max(0, Math.min(measuredHeight, safe.top));
@@ -1803,7 +1875,7 @@ final class PlayerChrome {
         }
         int width = safe.width(), height = safe.height();
         boolean mobileLandscape = !a.isTvDevice() && !portrait;
-        boolean compact = !a.isTvDevice() && (mobileLandscape || height < a.dp(440));
+        boolean compact = !a.isTvDevice() && height < a.dp(440);
         if (!a.isTvDevice()) {
             int padRight = measuredWidth - safe.right;
             int padBottom = measuredHeight - safe.bottom;
@@ -1949,7 +2021,9 @@ final class PlayerChrome {
             // Full-width Top Bar, unobstructed right half, horizontal bottom Deck (progress above
             // dock)
             int sideMargin = Math.min(a.dp(compact ? 16 : 14), Math.max(a.dp(10), width / 24));
-            int deckWidth = Math.max(a.dp(140), width - sideMargin * 2);
+            int deckWidth =
+                    MobileLargeScreenPolicy.playerDeckWidth(
+                            width, sideMargin, a.dp(compact ? 860 : 760));
             dock.setPadding(0, 0, 0, 0);
             int dockBottom = a.dp(compact ? 6 : 12);
             place(
@@ -2261,10 +2335,15 @@ final class PlayerChrome {
             int eng = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
             kernelLabel = eng == 3 ? "MPV" : (eng == 2 ? "IJK" : (eng == 1 ? "系统" : "Media3"));
         }
+        java.util.List<StartSpecBanner.Badge> filteredBadges = new java.util.ArrayList<>();
+        for (StartSpecBanner.Badge b : latestMobileSpecBadges) {
+            if (b == null || isAudioFormatBadgeLabel(b.label)) continue;
+            filteredBadges.add(b);
+            if (filteredBadges.size() >= 2) break;
+        }
         StringBuilder sig = new StringBuilder();
-        int limit = Math.min(2, latestMobileSpecBadges.size());
-        for (int i = 0; i < limit; i++) {
-            sig.append(latestMobileSpecBadges.get(i).label).append('|');
+        for (StartSpecBanner.Badge b : filteredBadges) {
+            sig.append(b.label).append('|');
         }
         sig.append("k:").append(kernelLabel);
         String nextSig = sig.toString();
@@ -2274,8 +2353,7 @@ final class PlayerChrome {
         mobileSpecBadgeRow.removeAllViews();
         boolean solid = a.prefs != null && a.prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
         int added = 0;
-        for (int i = 0; i < limit; i++) {
-            StartSpecBanner.Badge b = latestMobileSpecBadges.get(i);
+        for (StartSpecBanner.Badge b : filteredBadges) {
             TextView pill = a.text(b.label, 9.5f, b.textArgb);
             pill.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
             pill.setSingleLine(true);
@@ -2326,7 +2404,7 @@ final class PlayerChrome {
                     a.activeEpisode != null && a.activeEpisode.name != null
                             ? a.activeEpisode.name
                             : "";
-            boolean specEnabled = PlayerHudPrefs.isStartSpecHudEnabled(a);
+            boolean specEnabled = a.isTvDevice() && PlayerHudPrefs.isStartSpecHudEnabled(a);
             startSpecBanner.scheduleIfReady(
                     trackBadges,
                     width,
@@ -2395,7 +2473,22 @@ final class PlayerChrome {
             if (titleView != null) {
                 String nextHeaderTitle =
                         formatMobileHeaderTitle(
-                                chromeVideo != null ? chromeVideo.title : "", epName, multiEp);
+                                chromeVideo != null ? chromeVideo.title : "",
+                                epName,
+                                multiEp,
+                                isLiveStream
+                                                || chromeVideo == null
+                                                || !chromeVideo.lines.contains(line)
+                                        ? ""
+                                        : MobileDetailScreen.resolveActiveEpisodeTitle(
+                                                a,
+                                                chromeSite,
+                                                chromeVideo,
+                                                episode,
+                                                line != null && line.episodes != null
+                                                        ? Math.max(
+                                                                0, line.episodes.indexOf(episode))
+                                                        : 0));
                 if (!nextHeaderTitle.contentEquals(titleView.getText())) {
                     titleView.setText(nextHeaderTitle);
                 }
@@ -2852,7 +2945,7 @@ final class PlayerChrome {
         }
         if (mobileTopClockView != null
                 && (timeChanged || mobileTopClockView.getText().length() == 0)) {
-            mobileTopClockView.setText(now);
+            mobileTopClockView.setText(styledWallTime(now));
         }
         boolean alwaysShow =
                 !a.miniMode

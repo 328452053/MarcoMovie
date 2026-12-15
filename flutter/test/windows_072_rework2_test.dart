@@ -749,11 +749,8 @@ void main() {
         ));
         await tester.pumpAndSettle();
 
-        // Expand unified episodes drawer.
-        await tester.tap(
-          find.byKey(const ValueKey('windows-detail-episode-toggle')),
-        );
-        await tester.pumpAndSettle();
+        // Unified episodes drawer starts expanded by default.
+        expect(find.byKey(const ValueKey('windows-detail-episodes-panel')), findsOneWidget);
 
         // Ep 1, Ep 2, Ep 3 each appear ONCE (Site C remake excluded!).
         expect(find.byKey(const ValueKey('unified_ep_card_ep_1')), findsOneWidget);

@@ -147,7 +147,7 @@ public final class MediaBadgeRowView: UIView {
 
     // MARK: - Public Configuration
 
-    /// Extracts media spec badges + Douban & Rotten Tomatoes score pills from `video` and optional `line`.
+    /// Extracts media spec badges + Douban, TMDB & Rotten Tomatoes score pills from `video` and optional `line`.
     public func configure(
         video: CmsVideo,
         line: CmsLine? = nil,
@@ -157,9 +157,10 @@ public final class MediaBadgeRowView: UIView {
         let extracted = MediaBadges.videoBadges(for: video, line: line, maxBadges: max(maxBadges, 0))
         let combinedMeta = "\(video.remarks) \(video.description)"
         let douban = video.doubanScore ?? MediaBadges.extractDoubanScore(from: combinedMeta)
+        let tmdb = video.tmdbScore ?? MediaBadges.extractTmdbScore(from: combinedMeta)
         let rt = video.rtScore ?? MediaBadges.extractRtScore(from: combinedMeta)
 
-        var merged = buildScoreBadges(doubanScore: douban, rtScore: rt)
+        var merged = buildScoreBadges(doubanScore: douban, tmdbScore: tmdb, rtScore: rt)
         var seenIds = Set(merged.map(\.id))
 
         let remainingSlots = maxBadges > 0 ? max(0, maxBadges - merged.count) : Int.max
@@ -188,11 +189,12 @@ public final class MediaBadgeRowView: UIView {
     public func configure(
         badges: [MediaBadge],
         doubanScore: Double? = nil,
+        tmdbScore: Double? = nil,
         rtScore: Int? = nil,
         maxBadges: Int = 6,
         compact: Bool = false
     ) {
-        var merged = buildScoreBadges(doubanScore: doubanScore, rtScore: rtScore)
+        var merged = buildScoreBadges(doubanScore: doubanScore, tmdbScore: tmdbScore, rtScore: rtScore)
         var seen = Set(merged.map(\.id))
         for b in badges where seen.insert(b.id).inserted {
             if maxBadges > 0 && merged.count >= maxBadges { break }
@@ -203,7 +205,7 @@ public final class MediaBadgeRowView: UIView {
         rebuildPills()
     }
 
-    private func buildScoreBadges(doubanScore: Double?, rtScore: Int?) -> [MediaBadge] {
+    private func buildScoreBadges(doubanScore: Double?, tmdbScore: Double?, rtScore: Int?) -> [MediaBadge] {
         var out: [MediaBadge] = []
         if let score = doubanScore, score >= 2.0 && score <= 10.0 {
             out.append(
@@ -216,13 +218,24 @@ public final class MediaBadgeRowView: UIView {
                 )
             )
         }
+        if let score = tmdbScore, score >= 1.0 && score <= 10.0 {
+            out.append(
+                MediaBadge(
+                    id: "score_tmdb",
+                    group: "score",
+                    label: String(format: "TMDB %.1f", score),
+                    priority: 2,
+                    style: .scoreTmdb
+                )
+            )
+        }
         if let rt = rtScore, rt >= 1 && rt <= 100 {
             out.append(
                 MediaBadge(
                     id: "score_rt",
                     group: "score",
                     label: "烂番茄 \(rt)%",
-                    priority: 2,
+                    priority: 3,
                     style: .scoreRottenTomatoes
                 )
             )
@@ -478,6 +491,17 @@ public final class MediaBadgeRowView: UIView {
                 symbolName: "star.fill"
             )
         }
+        if badge.style == .scoreTmdb || id == "score_tmdb" {
+            return MediaBadgePalette(
+                text: UIColor(red: 0.282, green: 0.843, blue: 0.973, alpha: 1.0),
+                glassFill: UIColor(red: 0.004, green: 0.573, blue: 0.753, alpha: 0.26),
+                solidFill: UIColor(red: 0.024, green: 0.141, blue: 0.200, alpha: 0.94),
+                lightFill: UIColor(red: 0.004, green: 0.573, blue: 0.753, alpha: 0.13),
+                lightText: UIColor(red: 0.004, green: 0.427, blue: 0.576, alpha: 1.0),
+                border: UIColor(red: 0.282, green: 0.843, blue: 0.973, alpha: 0.55),
+                symbolName: "film.fill"
+            )
+        }
         if badge.style == .scoreRottenTomatoes || id == "score_rt" {
             return MediaBadgePalette(
                 text: UIColor(red: 1.000, green: 0.467, blue: 0.431, alpha: 1.0),
@@ -687,7 +711,7 @@ public final class MediaBadgeRowView: UIView {
                 border: UIColor(red: 0.188, green: 0.820, blue: 0.345, alpha: 0.40),
                 symbolName: nil
             )
-        case .sdNeutral, .standardAudio, .codecSlate, .platformTag, .scoreDouban, .scoreRottenTomatoes:
+        case .sdNeutral, .standardAudio, .codecSlate, .platformTag, .scoreDouban, .scoreTmdb, .scoreRottenTomatoes:
             return MediaBadgePalette(
                 text: UIColor(red: 0.855, green: 0.863, blue: 0.898, alpha: 1.0),
                 glassFill: UIColor(red: 0.471, green: 0.471, blue: 0.518, alpha: 0.22),

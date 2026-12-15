@@ -1504,7 +1504,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // Navigate to 直播 and click 双线测试台
-        await tester.tap(find.text('直播').first);
+        await tester.tap(find.byKey(const ValueKey('win-nav-live')).first);
         await tester.pumpAndSettle();
         await tester.tap(find.text('双线测试台').first);
         for (var i = 0; i < 20; i++) {
@@ -1869,7 +1869,7 @@ void main() {
 
         // 1. 我的 -> 收藏 (120 favorites)
         final swFavFirst = Stopwatch()..start();
-        await tester.tap(find.text('我的').first);
+        await tester.tap(find.byKey(const ValueKey('win-nav-library')).first);
         await tester.pump();
         swFavFirst.stop();
         await tester.pumpAndSettle();

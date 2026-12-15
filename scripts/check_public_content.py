@@ -100,6 +100,13 @@ TEST_AUTHORITIES = {
     'shared/conformance/case_06_base64/meta.json': {'example.com'},
     'shared/conformance/case_06_base64/expected.json': {'base64.example.com'},
     'ios/Tests/MarcoIOSCoreTests/EcosystemAndPrivacyTests.swift': {'10.0.2.15:18652'},
+    'flutter/test/windows_fluent_overhaul_test.dart': {
+        'images.metahub.space',
+        'p0.pipi.cn',
+        'pic0.iqiyipic.com',
+        'img9.doubanio.com',
+        'img-proxy.example.com',
+    },
 }
 
 # Exact SHA-256 hashes of reviewed binary/text conformance inputs under shared/conformance/.
@@ -172,10 +179,10 @@ CLOUD_SHARE_HOSTS = {
     'lite/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
     'android-tv/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
     'android-mobile/src/main/java/com/github/catvod/crawler/Spider.java': {'223.5.5.5', '1.12.12.12'},
-    'android-mobile/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12'},
-    'android-mobile/src/main/java/com/pilipala/marcomovie/NetdiskAuthService.java': {'auth.aliyundrive.com', 'login.123pan.com', 'passport.bilibili.com', 'qrcodeapi.115.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/Cms.java': {'223.5.5.5', '1.12.12.12', '1.0.0.1', 'doh.dns.sb', 'mozilla.cloudflare-dns.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/NetdiskAuthService.java': {'auth.aliyundrive.com', 'login.123pan.com', 'passport.bilibili.com', 'qrcodeapi.115.com', 'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com'},
     'android-mobile/src/main/java/com/pilipala/marcomovie/ExtendedQrLogin.java': {'www.123pan.com'},
-    'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'd.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
+    'android-mobile/src/main/java/com/pilipala/marcomovie/PersonalNetdiskLibrary.java': {'pc-api.uc.cn', 'open-api-drive.uc.cn', 'api.extscreen.com', 'd.pcs.baidu.com', 'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/ali_share.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'flutter/lib/core/ai_service.dart': {
         'auth.openai.com',
@@ -193,6 +200,14 @@ CLOUD_SHARE_HOSTS = {
     'flutter/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},
     'flutter/lib/core/cloud_share.dart': {'fast.uc.cn'},
     'flutter/lib/core/doh_resolver.dart': {'dns.alidns.com', 'cloudflare-dns.com', 'dns.google'},
+    # Windows Hero artwork coordinator's read-only public metadata/artwork endpoints (zero API keys).
+    'flutter/lib/core/artwork/hero_artwork_coordinator.dart': {
+        'm.maoyan.com',
+        'search.video.iqiyi.com',
+        'images.metahub.space',
+        'v3.sg.media-imdb.com',
+        'v3-cinemeta.strem.io',
+    },
     'macos/lib/core/ali_share.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'macos/lib/core/personal_netdisk_library.dart': {'api.aliyundrive.com', 'auth.aliyundrive.com', 'bj29.api.aliyunpds.com'},
     'macos/lib/core/netdisk_service.dart': {'auth.aliyundrive.com'},
@@ -260,14 +275,14 @@ for p in files:
         if hashlib.sha256(p.read_bytes()).hexdigest() != '8dfd0b6b85f6b3795564196920b4e31bde8db2568f87f8b1e5aeecb3a7466009':
             issues.append(f'{relative}: unreviewed film artwork')
         continue
-    if relative.as_posix() in {
+    expected_qr_map = {
         'docs/images/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
         'docs/images/donate-wechat.jpg': 'bdd17706be7c0925cec3a93c3a5484a82a4a2cf2c1231ab23204b89254d0c045',
-    }:
-        expected_qr = {
-            'docs/images/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
-            'docs/images/donate-wechat.jpg': 'bdd17706be7c0925cec3a93c3a5484a82a4a2cf2c1231ab23204b89254d0c045',
-        }[relative.as_posix()]
+        'android-mobile/src/main/assets/donate/donate-alipay.jpg': '2c231a2f751c9640f9271da3941114967e1a78cc75d02919f6e5c3e4345a12a9',
+        'android-mobile/src/main/assets/donate/donate-wechat.jpg': 'bdd17706be7c0925cec3a93c3a5484a82a4a2cf2c1231ab23204b89254d0c045',
+    }
+    if relative.as_posix() in expected_qr_map:
+        expected_qr = expected_qr_map[relative.as_posix()]
         if hashlib.sha256(p.read_bytes()).hexdigest() != expected_qr:
             issues.append(f'{relative}: unreviewed image asset')
         continue

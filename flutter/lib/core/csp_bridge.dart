@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show Platform;
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'cms_parser.dart';
 import 'csp_rule_engines.dart';
 import 'episode_scraper.dart';
@@ -137,10 +139,14 @@ class CspBridge {
             '${doubanCount > 0 && liveCount > 0 ? "与" : ""}'
             '${liveCount > 0 ? "直播频道" : ""}可正常浏览；'
         : '';
+    final isDesktopWindows = !kIsWeb && Platform.isWindows;
+    final platformReason = isDesktopWindows
+        ? 'Windows 桌面端无法直接运行安卓专属字节码（.jar / .so）。你可在「设置 → 蜘蛛扩展与网关」导入脚本扩展包，或配对局域网 Android / Docker 蜘蛛网关运行这些线路；'
+        : '当前系统沙盒无法直接运行安卓字节码（.jar / .so），你可在「设置 → 蜘蛛扩展与网关」导入脚本扩展包或配对局域网 Android 网关；';
     return (
       title: '订阅已解析（含安卓插件限制）',
-      message: '共识别 $totalSites 个站点$livePart，其中 $jarBlockedCount 个点播站依赖专属加密 Android JAR 插件（spider.jar），'
-          'iOS 系统沙盒无法直接运行安卓字节码。${usablePart}如需完整点播体验，建议添加标准 VOD / JS / XBPQ 订阅或连接网盘 / Emby。',
+      message: '共识别 $totalSites 个站点$livePart，其中 $jarBlockedCount 个点播站依赖专属加密 Android JAR 插件（spider.jar / .so），'
+          '$platformReason${usablePart}也可继续添加标准 VOD / JS / XBPQ / Python / CatPaw 订阅或连接网盘 / Emby。',
     );
   }
 
@@ -1076,6 +1082,8 @@ class CspBridge {
     CmsCategory(id: 'hot_gaia', name: '热播电影'),
     CmsCategory(id: 'tv_hot', name: '热播剧集'),
     CmsCategory(id: 'show_hot', name: '热播综艺'),
+    CmsCategory(id: 'tv_animation', name: '热播动漫'),
+    CmsCategory(id: 'tv_documentary', name: '热播纪录片'),
     CmsCategory(id: 'movie', name: '电影筛选'),
     CmsCategory(id: 'tv', name: '电视筛选'),
     CmsCategory(id: 'rank_list_movie', name: '电影榜单'),
@@ -1170,9 +1178,17 @@ class CspBridge {
       case 'hot_gaia':
         return 'movie_hot_gaia';
       case 'tv_hot':
+      case 'series':
         return 'tv_hot';
       case 'show_hot':
+      case 'variety':
         return 'show_hot';
+      case 'tv_animation':
+      case 'anime':
+        return 'tv_animation';
+      case 'tv_documentary':
+      case 'documentary':
+        return 'tv_documentary';
       case 'movie':
         return 'movie_real_time_hotest';
       case 'tv':

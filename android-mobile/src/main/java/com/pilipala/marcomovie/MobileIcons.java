@@ -100,6 +100,10 @@ final class MobileIcons {
     static final int IC_SLIDERS = 90;
     static final int IC_SWITCH_SOURCE = 91;
     static final int IC_BELL = 92;
+    static final int IC_LAYOUT_LIST = 93;
+    static final int IC_LAYOUT_GRID = 94;
+    static final int IC_LAYOUT_CARDS = 95;
+    static final int IC_LAYOUT_TIMELINE = 96;
 
     private MobileIcons() {}
 
@@ -622,6 +626,18 @@ final class MobileIcons {
             case IC_BELL:
                 drawBell(c, sp);
                 break;
+            case IC_LAYOUT_LIST:
+                drawLayoutList(c, sp, fp);
+                break;
+            case IC_LAYOUT_GRID:
+                drawLayoutGrid(c, sp);
+                break;
+            case IC_LAYOUT_CARDS:
+                drawLayoutCards(c, sp);
+                break;
+            case IC_LAYOUT_TIMELINE:
+                drawLayoutTimeline(c, sp, fp);
+                break;
             default:
                 c.drawCircle(12f, 12f, 7.5f, sp);
                 break;
@@ -640,13 +656,17 @@ final class MobileIcons {
         c.drawPath(path, p);
     }
 
+    /** Redesigned Editorial Discover: crisp 4-point cinema aperture north-star. */
     private static void drawDiscover(Canvas c, Paint sp, Paint fp, boolean filled) {
         Path star = new Path();
-        star.moveTo(12f, 2.6f);
-        star.quadTo(12.6f, 11.4f, 21.4f, 12f);
-        star.quadTo(12.6f, 12.6f, 12f, 21.4f);
-        star.quadTo(11.4f, 12.6f, 2.6f, 12f);
-        star.quadTo(11.4f, 11.4f, 12f, 2.6f);
+        star.moveTo(12f, 3.0f);
+        star.lineTo(14.35f, 9.65f);
+        star.lineTo(21.0f, 12f);
+        star.lineTo(14.35f, 14.35f);
+        star.lineTo(12f, 21.0f);
+        star.lineTo(9.65f, 14.35f);
+        star.lineTo(3.0f, 12f);
+        star.lineTo(9.65f, 9.65f);
         star.close();
         if (filled) {
             c.drawPath(star, fp);
@@ -654,74 +674,85 @@ final class MobileIcons {
         c.drawPath(star, sp);
     }
 
+    /** Redesigned Editorial Live: dynamic broadcast waveform pulse (replaces boxy CRT TV). */
     private static void drawLive(Canvas c, Paint sp, Paint fp, boolean filled) {
-        RectF screen = new RectF(3f, 7.8f, 21f, 18.6f);
+        drawPolyline(
+                c, sp, 3.4f, 12.6f, 6.8f, 12.6f, 9.1f, 6.4f, 12.9f, 17.6f, 15.6f, 12.6f, 20.6f,
+                12.6f);
         if (filled) {
-            c.drawRoundRect(screen, 2.6f, 2.6f, sp);
-            Path play = new Path();
-            play.moveTo(10.4f, 10.7f);
-            play.lineTo(15.0f, 13.2f);
-            play.lineTo(10.4f, 15.7f);
-            play.close();
-            c.drawPath(play, fp);
+            c.drawCircle(19.2f, 6.4f, 2.2f, fp);
         } else {
-            c.drawRoundRect(screen, 2.6f, 2.6f, sp);
+            c.drawCircle(19.2f, 6.4f, 1.8f, sp);
         }
-        c.drawLine(8.6f, 21f, 15.4f, 21f, sp);
-        // Broadcast signal arcs above screen
-        c.drawArc(new RectF(9.2f, 4.4f, 14.8f, 10f), -135f, 90f, false, sp);
-        c.drawArc(new RectF(6.8f, 2f, 17.2f, 12.4f), -135f, 90f, false, sp);
     }
 
+    /** Redesigned Editorial Library: minimalist bookmark vault with active cinema fill. */
     private static void drawLibrary(Canvas c, Paint sp, Paint fp, boolean filled) {
-        c.drawLine(8.2f, 3.6f, 15.8f, 3.6f, sp);
-        c.drawLine(5.8f, 6.2f, 18.2f, 6.2f, sp);
-        RectF card = new RectF(3.5f, 8.8f, 20.5f, 20.2f);
-        c.drawRoundRect(card, 2.5f, 2.5f, sp);
-        Path play = new Path();
-        play.moveTo(10.3f, 11.9f);
-        play.lineTo(15.1f, 14.5f);
-        play.lineTo(10.3f, 17.1f);
-        play.close();
+        Path ribbon = new Path();
+        ribbon.moveTo(6.2f, 4.6f);
+        ribbon.lineTo(17.8f, 4.6f);
+        ribbon.quadTo(19.2f, 4.6f, 19.2f, 6.0f);
+        ribbon.lineTo(19.2f, 19.6f);
+        ribbon.lineTo(12f, 15.2f);
+        ribbon.lineTo(4.8f, 19.6f);
+        ribbon.lineTo(4.8f, 6.0f);
+        ribbon.quadTo(4.8f, 4.6f, 6.2f, 4.6f);
+        ribbon.close();
         if (filled) {
-            c.drawPath(play, fp);
-        } else {
-            c.drawPath(play, sp);
+            c.drawPath(ribbon, fp);
         }
+        c.drawPath(ribbon, sp);
     }
 
-    /** Precision 6-tooth mechanical gear (never concentric target circles). */
+    /** Redesigned Editorial Settings: modern 4-node precision studio tuner (replaces cliché gear). */
     private static void drawSettingsGear(Canvas c, Paint sp, Paint fp, boolean filled) {
-        Path gear = new Path();
-        final float cx = 12f;
-        final float cy = 12f;
-        final float rInner = 6.7f;
-        final float rOuter = 9.5f;
-        for (int i = 0; i < 6; i++) {
-            double baseDeg = -90.0 + i * 60.0;
-            double[] degs = {
-                baseDeg - 26.0, baseDeg - 15.0, baseDeg - 10.5, baseDeg + 10.5, baseDeg + 15.0
-            };
-            float[] radii = {rInner, rInner, rOuter, rOuter, rInner};
-            for (int j = 0; j < degs.length; j++) {
-                double rad = Math.toRadians(degs[j]);
-                float px = cx + (float) (Math.cos(rad) * radii[j]);
-                float py = cy + (float) (Math.sin(rad) * radii[j]);
-                if (i == 0 && j == 0) gear.moveTo(px, py);
-                else gear.lineTo(px, py);
-            }
-        }
-        gear.close();
+        RectF tl = new RectF(4.4f, 4.4f, 10.6f, 10.6f);
+        RectF tr = new RectF(13.4f, 4.4f, 19.6f, 10.6f);
+        RectF bl = new RectF(4.4f, 13.4f, 10.6f, 19.6f);
+        RectF br = new RectF(13.4f, 13.4f, 19.6f, 19.6f);
         if (filled) {
-            Path donut = new Path();
-            donut.addPath(gear);
-            donut.addCircle(cx, cy, 3.3f, Path.Direction.CCW);
-            donut.setFillType(Path.FillType.EVEN_ODD);
-            c.drawPath(donut, fp);
-        } else {
-            c.drawPath(gear, sp);
-            c.drawCircle(cx, cy, 3.1f, sp);
+            c.drawRoundRect(tl, 1.9f, 1.9f, fp);
+            c.drawRoundRect(br, 1.9f, 1.9f, fp);
         }
+        c.drawRoundRect(tl, 1.9f, 1.9f, sp);
+        c.drawRoundRect(tr, 3.1f, 3.1f, sp);
+        c.drawRoundRect(bl, 3.1f, 3.1f, sp);
+        c.drawRoundRect(br, 1.9f, 1.9f, sp);
+    }
+
+    private static void drawLayoutList(Canvas c, Paint sp, Paint fp) {
+        c.drawCircle(4.8f, 6.5f, 1.3f, fp);
+        c.drawCircle(4.8f, 12f, 1.3f, fp);
+        c.drawCircle(4.8f, 17.5f, 1.3f, fp);
+        c.drawLine(8.6f, 6.5f, 20f, 6.5f, sp);
+        c.drawLine(8.6f, 12f, 20f, 12f, sp);
+        c.drawLine(8.6f, 17.5f, 20f, 17.5f, sp);
+    }
+
+    private static void drawLayoutGrid(Canvas c, Paint sp) {
+        c.drawRoundRect(new RectF(3.2f, 3.8f, 7.8f, 10.8f), 1.1f, 1.1f, sp);
+        c.drawRoundRect(new RectF(9.7f, 3.8f, 14.3f, 10.8f), 1.1f, 1.1f, sp);
+        c.drawRoundRect(new RectF(16.2f, 3.8f, 20.8f, 10.8f), 1.1f, 1.1f, sp);
+        c.drawRoundRect(new RectF(3.2f, 13.2f, 7.8f, 20.2f), 1.1f, 1.1f, sp);
+        c.drawRoundRect(new RectF(9.7f, 13.2f, 14.3f, 20.2f), 1.1f, 1.1f, sp);
+        c.drawRoundRect(new RectF(16.2f, 13.2f, 20.8f, 20.2f), 1.1f, 1.1f, sp);
+    }
+
+    private static void drawLayoutCards(Canvas c, Paint sp) {
+        c.drawRoundRect(new RectF(3.4f, 4.2f, 10.8f, 10.8f), 1.5f, 1.5f, sp);
+        c.drawRoundRect(new RectF(13.2f, 4.2f, 20.6f, 10.8f), 1.5f, 1.5f, sp);
+        c.drawRoundRect(new RectF(3.4f, 13.2f, 10.8f, 19.8f), 1.5f, 1.5f, sp);
+        c.drawRoundRect(new RectF(13.2f, 13.2f, 20.6f, 19.8f), 1.5f, 1.5f, sp);
+    }
+
+    private static void drawLayoutTimeline(Canvas c, Paint sp, Paint fp) {
+        c.drawLine(6.2f, 4.2f, 6.2f, 19.8f, sp);
+        c.drawCircle(6.2f, 6.8f, 1.8f, fp);
+        c.drawCircle(6.2f, 12f, 1.8f, fp);
+        c.drawCircle(6.2f, 17.2f, 1.8f, fp);
+        c.drawLine(10.8f, 6.8f, 20f, 6.8f, sp);
+        c.drawLine(10.8f, 12f, 18.2f, 12f, sp);
+        c.drawLine(10.8f, 17.2f, 20f, 17.2f, sp);
     }
 
     private static void drawFilter(Canvas c, Paint sp, Paint fp, boolean filled) {

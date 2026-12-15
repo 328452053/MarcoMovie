@@ -258,18 +258,48 @@ final class AccountPanel {
         }
     }
 
+    static void clearObservedSpiderStatus(MainActivity a, String driveKey) {
+        if (a == null || a.prefs == null || driveKey == null || driveKey.trim().isEmpty()) return;
+        String dk = driveKey.trim().toLowerCase(Locale.ROOT);
+        try {
+            java.util.Map<String, ?> all = a.prefs.getAll();
+            if (all == null || all.isEmpty()) return;
+            SharedPreferences.Editor ed = a.prefs.edit();
+            boolean dirty = false;
+            for (String key : all.keySet()) {
+                if (key == null) continue;
+                boolean isObs =
+                        key.startsWith(PREF_LOGIN_PREFIX) || key.startsWith(PREF_ENABLED_PREFIX);
+                if (isObs && (key.endsWith("_" + dk) || key.equals(PREF_LOGIN_PREFIX + dk))) {
+                    ed.remove(key);
+                    dirty = true;
+                }
+            }
+            if (dirty) ed.apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     static boolean isDriveLoggedIn(MainActivity a, String driveKey) {
         if (a == null || driveKey == null) return false;
         if (NetdiskStore.isLoggedIn(a, driveKey)) return true;
+        if (NetdiskStore.DRIVE_UC.equalsIgnoreCase(driveKey)
+                && NetdiskStore.hasUcTvCredential(a)) {
+            return true;
+        }
         boolean bili = "bili".equals(driveKey);
         if (bili
                 ? BiliPlayback.hasSessionMarker(NetdiskCookieSync.getDriveCredential(a, driveKey))
                 : NetdiskCookieSync.hasExtendedVaultCredential(a, driveKey)) return true;
+        long loggedOutAt = NetdiskStore.loggedOutAt(a, driveKey);
+        if (loggedOutAt > 0L) {
+            return hasNonEmptyCookieFile(a, driveKey, loggedOutAt);
+        }
         if (a.prefs != null) {
             int obs = a.prefs.getInt(PREF_LOGIN_PREFIX + configScopePrefix(a) + driveKey, -1);
             if (obs >= 0) return obs == 1;
         }
-        return hasNonEmptyCookieFile(a, driveKey);
+        return hasNonEmptyCookieFile(a, driveKey, 0L);
     }
 
     static boolean isDriveEnabled(MainActivity a, String driveKey) {
@@ -285,13 +315,14 @@ final class AccountPanel {
         return count;
     }
 
-    private static boolean hasAccountFile(File file, String key) {
+    private static boolean hasAccountFile(File file, String key, long loggedOutAt) {
         if (!file.isFile() || file.length() <= 8) return false;
+        if (loggedOutAt > 0L && file.lastModified() <= loggedOutAt + 1000L) return false;
         return !"bili".equals(key)
                 || BiliPlayback.hasSessionMarker(NetdiskCookieSync.readTextFile(file, 16384));
     }
 
-    private static boolean hasNonEmptyCookieFile(MainActivity a, String driveKey) {
+    private static boolean hasNonEmptyCookieFile(MainActivity a, String driveKey, long loggedOutAt) {
         try {
             File[] roots = {
                 a.getCacheDir(),
@@ -353,9 +384,9 @@ final class AccountPanel {
                 if (root == null || !root.isDirectory()) continue;
                 for (String name : names) {
                     File f = new File(root, name);
-                    if (hasAccountFile(f, driveKey)) return true;
+                    if (hasAccountFile(f, driveKey, loggedOutAt)) return true;
                     File tvSub = new File(new File(root, "TV"), name);
-                    if (hasAccountFile(tvSub, driveKey)) return true;
+                    if (hasAccountFile(tvSub, driveKey, loggedOutAt)) return true;
                 }
             }
         } catch (Throwable ignored) {
@@ -1200,8 +1231,16 @@ final class AccountPanel {
         banner.addView(hint, new LinearLayout.LayoutParams(-1, -2));
 
         int readyCount = NetdiskCookieSync.countConfiguredDrives(a);
+        boolean ucTvReady = NetdiskStore.hasUcTvCredential(a);
         String syncLabel =
-                readyCount > 0 ? ("一键同步到所有订阅源（含多仓）· " + readyCount + " 盘就绪") : "一键同步到所有订阅源（含多仓）";
+                readyCount > 0
+                        ? ("一键同步到所有订阅源（含多仓）· "
+                                + readyCount
+                                + " 盘就绪"
+                                + (ucTvReady ? " + UC多端加速" : ""))
+                        : (ucTvReady
+                                ? "一键同步到所有订阅源（含多仓）· UC多端加速"
+                                : "一键同步到所有订阅源（含多仓）");
         final LinearLayout syncAllBtn = a.row();
         syncAllBtn.setTag("netdisk-sync-all-sources");
         syncAllBtn.setGravity(Gravity.CENTER);
@@ -1295,6 +1334,9 @@ final class AccountPanel {
     private static View buildIosDriveTile(
             final MainActivity a, final Cms.Site configSite, final DriveSpec drive) {
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final boolean isUc = NetdiskStore.DRIVE_UC.equals(drive.key);
+        final boolean ucWebLogged = isUc && NetdiskStore.isLoggedIn(a, NetdiskStore.DRIVE_UC);
+        final boolean ucTvLogged = isUc && NetdiskStore.hasUcTvCredential(a);
         final boolean loggedIn = isDriveLoggedIn(a, drive.key);
         final boolean core = NetdiskCookieSync.isCoreDrive(drive.key);
         final boolean nativeQr = core || ExtendedQrLogin.supports(drive.key);
@@ -1341,7 +1383,17 @@ final class AccountPanel {
         infoCol.addView(nameRow);
 
         String tileSub;
-        if (core) {
+        if (isUc) {
+            if (ucWebLogged && ucTvLogged) {
+                tileSub = "网页 + TV 多端加速已就绪 · 同步全源";
+            } else if (ucWebLogged) {
+                tileSub = "网页已登录 · 可扫 TV 码②开启加速";
+            } else if (ucTvLogged) {
+                tileSub = "TV 多端加速已就绪 · 可补扫网页①";
+            } else {
+                tileSub = "支持网页扫码① + TV 多端加速②";
+            }
+        } else if (core) {
             tileSub = loggedIn ? "可打开我的文件或同步片源" : "支持扫码授权或手动填写凭据";
         } else if (loggedIn) {
             tileSub = "管理凭据或重新同步至片源";
@@ -1355,7 +1407,27 @@ final class AccountPanel {
         infoCol.addView(lineTv);
         topRow.addView(infoCol, new LinearLayout.LayoutParams(0, -2, 1f));
 
-        String badgeText = core ? (loggedIn ? "已登录" : "未登录") : (loggedIn ? "已配置" : "未配置");
+        if (isUc && ucTvLogged) {
+            TextView tvPill = a.text("TV多端加速", 10.5f, p.success);
+            tvPill.setTag("netdisk-uc-tv-badge");
+            tvPill.setTypeface(null, Typeface.BOLD);
+            tvPill.setSingleLine(true);
+            tvPill.setPadding(a.dp(8), a.dp(3.5f), a.dp(8), a.dp(3.5f));
+            tvPill.setBackground(
+                    MobileTheme.outlinedBg(
+                            a,
+                            MobileTheme.withAlpha(p.success, p.isDark ? 0x2B : 0x1A),
+                            MobileTheme.withAlpha(p.success, p.isDark ? 0x66 : 0x45),
+                            999));
+            LinearLayout.LayoutParams tvpLp = new LinearLayout.LayoutParams(-2, -2);
+            tvpLp.leftMargin = a.dp(6);
+            topRow.addView(tvPill, tvpLp);
+        }
+
+        String badgeText =
+                isUc
+                        ? (ucWebLogged ? "已登录" : (ucTvLogged ? "仅TV加速" : "未登录"))
+                        : (core ? (loggedIn ? "已登录" : "未登录") : (loggedIn ? "已配置" : "未配置"));
         TextView statusPill = a.text(badgeText, 11f, loggedIn ? p.success : p.textSecondary);
         statusPill.setTypeface(null, Typeface.BOLD);
         statusPill.setSingleLine(true);
@@ -1376,22 +1448,36 @@ final class AccountPanel {
 
         if (loggedIn) {
             TextView logoutBtn = a.text("退出", 11.5f, p.danger);
+            logoutBtn.setTag("netdisk-logout-" + drive.key);
             logoutBtn.setTypeface(null, Typeface.BOLD);
-            logoutBtn.setPadding(a.dp(8), a.dp(4), a.dp(2), a.dp(4));
+            logoutBtn.setSingleLine(true);
+            logoutBtn.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+            logoutBtn.setBackground(
+                    MobileTheme.outlinedBg(
+                            a,
+                            MobileTheme.withAlpha(p.danger, p.isDark ? 0x24 : 0x12),
+                            MobileTheme.withAlpha(p.danger, p.isDark ? 0x60 : 0x40),
+                            999));
+            MobileMotion.bindPress(logoutBtn, 0.92f);
             logoutBtn.setOnClickListener(
                     v ->
                             MobileBottomSheet.showConfirm(
                                     a,
                                     "退出" + title + "？",
-                                    "将从本机及所有已同步的订阅源中清除该网盘登录凭据。",
+                                    "将从本机及所有已同步的订阅源中彻底清除该网盘登录凭据。",
                                     "退出登录",
                                     true,
                                     () ->
                                             NetdiskCookieSync.purgeDriveCredentialsEverywhere(
                                                     a,
                                                     drive.key,
-                                                    AccountPanel::refreshActivePage)));
-            topRow.addView(logoutBtn, new LinearLayout.LayoutParams(-2, -2));
+                                                    () -> {
+                                                        refreshActivePage();
+                                                        a.toast("已退出 " + title);
+                                                    })));
+            LinearLayout.LayoutParams lgLp = new LinearLayout.LayoutParams(-2, -2);
+            lgLp.leftMargin = a.dp(6);
+            topRow.addView(logoutBtn, lgLp);
         }
 
         tile.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
@@ -1404,6 +1490,78 @@ final class AccountPanel {
         divLp.topMargin = a.dp(10);
         divLp.bottomMargin = a.dp(10);
         tile.addView(divider, divLp);
+
+        if (isUc) {
+            // UC Dual-QR Row 1: ① Web Cookie QR + ② UC TV Multi-End Acceleration QR
+            LinearLayout ucQrRow = a.row();
+            ucQrRow.setGravity(Gravity.CENTER_VERTICAL);
+            View webScanBtn =
+                    buildIosCapsuleButton(
+                            a,
+                            ICON_QR,
+                            ucWebLogged ? "重扫网页码①" : "网页扫码①",
+                            !ucWebLogged,
+                            false,
+                            () ->
+                                    PersonalNetdiskBrowser.showQrLoginSheet(
+                                            a,
+                                            NetdiskStore.DRIVE_UC,
+                                            true,
+                                            AccountPanel::refreshActivePage));
+            webScanBtn.setTag("netdisk-uc-web-qr");
+            LinearLayout.LayoutParams leftQr = new LinearLayout.LayoutParams(0, a.dp(36), 1f);
+            leftQr.rightMargin = a.dp(8);
+            ucQrRow.addView(webScanBtn, leftQr);
+
+            View tvScanBtn =
+                    buildIosCapsuleButton(
+                            a,
+                            ICON_QR,
+                            ucTvLogged ? "重扫 TV 加速②" : "TV 多端加速②",
+                            ucWebLogged && !ucTvLogged,
+                            false,
+                            () ->
+                                    PersonalNetdiskBrowser.showQrLoginSheet(
+                                            a,
+                                            NetdiskStore.DRIVE_UC_TV,
+                                            true,
+                                            AccountPanel::refreshActivePage));
+            tvScanBtn.setTag("netdisk-uc-tv-qr");
+            ucQrRow.addView(tvScanBtn, new LinearLayout.LayoutParams(0, a.dp(36), 1f));
+            tile.addView(ucQrRow, new LinearLayout.LayoutParams(-1, -2));
+
+            // UC Row 2: My Files (when web logged in) + Manual Credential Config
+            LinearLayout ucSecRow = a.row();
+            ucSecRow.setGravity(Gravity.CENTER_VERTICAL);
+            if (ucWebLogged) {
+                View filesBtn =
+                        buildIosCapsuleButton(
+                                a,
+                                ICON_CLOUD,
+                                "我的文件",
+                                false,
+                                false,
+                                () -> PersonalNetdiskBrowser.openDriveFiles(a, drive.key));
+                LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(0, a.dp(34), 1f);
+                fLp.rightMargin = a.dp(8);
+                ucSecRow.addView(filesBtn, fLp);
+            }
+            View manualBtn =
+                    buildIosCapsuleButton(
+                            a,
+                            ICON_PENCIL,
+                            loggedIn ? "管理凭据" : "手动填写凭据",
+                            false,
+                            false,
+                            () ->
+                                    PersonalNetdiskBrowser.showManualCredentialSheet(
+                                            a, drive.key, AccountPanel::refreshActivePage));
+            ucSecRow.addView(manualBtn, new LinearLayout.LayoutParams(0, a.dp(34), 1f));
+            LinearLayout.LayoutParams secRowLp = new LinearLayout.LayoutParams(-1, -2);
+            secRowLp.topMargin = a.dp(8);
+            tile.addView(ucSecRow, secRowLp);
+            return tile;
+        }
 
         LinearLayout actionRow = a.row();
         actionRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1711,7 +1869,12 @@ final class AccountPanel {
                     v -> {
                         if (handleRef[0] != null) handleRef[0].dismiss();
                         NetdiskCookieSync.purgeDriveCredentialsEverywhere(
-                                a, drive.key, AccountPanel::refreshActivePage);
+                                a,
+                                drive.key,
+                                () -> {
+                                    refreshActivePage();
+                                    a.toast("已清除 " + drive.tvAlias + " 凭据");
+                                });
                     });
             body.addView(clearBtn, new LinearLayout.LayoutParams(-1, -2));
         }

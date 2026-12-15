@@ -24,6 +24,7 @@ final class WatchHistory {
     static void bumpRevision() {
         REVISION.incrementAndGet();
     }
+
     static final ExecutorService STORAGE_EXECUTOR =
             Executors.newSingleThreadExecutor(
                     r -> {
@@ -1613,18 +1614,25 @@ final class WatchHistory {
                 } else {
                     e.shareUrl = "";
                 }
-                e.index = (int) Math.min(Integer.MAX_VALUE, optNonNegativeLong(o, "index", "episodeIndex"));
+                e.index =
+                        (int)
+                                Math.min(
+                                        Integer.MAX_VALUE,
+                                        optNonNegativeLong(o, "index", "episodeIndex"));
                 e.position =
                         (int)
                                 Math.min(
                                         Integer.MAX_VALUE,
-                                        optNonNegativeLong(o, "position", "positionMs", "position_ms"));
+                                        optNonNegativeLong(
+                                                o, "position", "positionMs", "position_ms"));
                 e.duration =
                         (int)
                                 Math.min(
                                         Integer.MAX_VALUE,
-                                        optNonNegativeLong(o, "duration", "durationMs", "duration_ms"));
-                e.updated = parseEpochMs(o, "updated", "updatedAt", "updated_at", "timestamp", "time");
+                                        optNonNegativeLong(
+                                                o, "duration", "durationMs", "duration_ms"));
+                e.updated =
+                        parseEpochMs(o, "updated", "updatedAt", "updated_at", "timestamp", "time");
                 if (!e.site.isEmpty() && !e.id.isEmpty() && keys.add(e.key())) out.add(e);
             }
         } catch (Exception e) {
@@ -1674,17 +1682,152 @@ final class WatchHistory {
     }
 
     static String remove(String text, String key) {
+        if (key == null || key.isEmpty()) return text;
+        return removeAll(text, Collections.singleton(key));
+    }
+
+    static String removeAll(String text, Collection<String> keys) {
         if (historyCorrupted || isMalformed(text)) {
             historyCorrupted = true;
             return text;
         }
+        if (keys == null || keys.isEmpty()) return text;
+        Set<String> drop = new HashSet<>();
+        for (String k : keys) {
+            if (k != null && !k.isEmpty()) drop.add(k);
+        }
+        if (drop.isEmpty()) return text;
         JSONArray a = new JSONArray();
         for (Entry e : read(text))
-            if (!e.key().equals(key))
+            if (!drop.contains(e.key()))
                 try {
                     a.put(e.json());
                 } catch (Exception ignored) {
                 }
         return a.toString();
+    }
+
+    /**
+     * Computes a canonical cross-device display group key so TV-scoped ({@code site::8hex}) and
+     * mobile/local ({@code site}) WebDAV-synced entries for the same program collapse into one
+     * unified history row without mutating underlying storage keys or breaking tombstones (#266,
+     * #274).
+     */
+    static String crossDeviceDisplayGroupKey(Entry entry, List<Cms.Site> availableSites) {
+        if (entry == null) return "";
+        String rawSite = entry.site == null ? "" : entry.site.trim();
+        String rawId = entry.id == null ? "" : entry.id.trim();
+        String canonicalSite = "";
+        if (availableSites != null && !availableSites.isEmpty() && !rawSite.isEmpty()) {
+            Cms.Site matched = CatalogScreen.findSiteForHistory(availableSites, rawSite);
+            if (matched != null && matched.key != null && !matched.key.trim().isEmpty()) {
+                canonicalSite = "resolved:" + matched.key.trim().toLowerCase(Locale.ROOT);
+            }
+        }
+        if (canonicalSite.isEmpty()) {
+            String baseSite = CatalogScreen.stripTvScopedKey(rawSite);
+            String stripped = CatalogScreen.stripSiteNamespace(baseSite);
+            String chosen = stripped.isEmpty() ? baseSite : stripped;
+            canonicalSite = "base:" + chosen.toLowerCase(Locale.ROOT);
+        }
+        if (!rawId.isEmpty() && !Cms.Site.isGenericPlaceholderVodId(rawId)) {
+            return canonicalSite + "\u0000id:" + rawId;
+        }
+        String normTitle = normalizeCrossDeviceTitle(entry.title);
+        if (!normTitle.isEmpty()) {
+            return canonicalSite + "\u0000title:" + normTitle;
+        }
+        return "exact:" + entry.key();
+    }
+
+    private static String normalizeCrossDeviceTitle(String title) {
+        if (title == null) return "";
+        String t = title.trim().toLowerCase(Locale.ROOT);
+        if (t.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(t.length());
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (Character.isLetterOrDigit(c) || c >= 0x4E00) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static boolean isEntryNewer(Entry candidate, Entry incumbent) {
+        if (incumbent == null) return true;
+        if (candidate == null) return false;
+        if (candidate.updated != incumbent.updated) {
+            return candidate.updated > incumbent.updated;
+        }
+        return candidate.position > incumbent.position;
+    }
+
+    /**
+     * Collapses duplicate cross-device history rows (e.g. TV {@code site::8hex} + Mobile {@code
+     * site} for the same show after WebDAV sync) into a single newest-first display list, backfilling
+     * missing poster/title metadata from older siblings while preserving storage & tombstone
+     * compatibility (#266, #274).
+     */
+    static List<Entry> collapseCrossDeviceDuplicates(
+            List<Entry> entries, List<Cms.Site> availableSites) {
+        if (entries == null || entries.size() <= 1) {
+            return entries == null ? Collections.<Entry>emptyList() : new ArrayList<>(entries);
+        }
+        Map<String, Entry> grouped = new LinkedHashMap<>();
+        for (Entry raw : entries) {
+            if (raw == null) continue;
+            String groupKey = crossDeviceDisplayGroupKey(raw, availableSites);
+            Entry cur = grouped.get(groupKey);
+            if (cur == null) {
+                grouped.put(groupKey, cloneEntry(raw));
+            } else if (isEntryNewer(raw, cur)) {
+                Entry winner = cloneEntry(raw);
+                if ((winner.poster == null || winner.poster.trim().isEmpty())
+                        && cur.poster != null
+                        && !cur.poster.trim().isEmpty()) {
+                    winner.poster = cur.poster;
+                }
+                if ((winner.title == null || winner.title.trim().isEmpty())
+                        && cur.title != null
+                        && !cur.title.trim().isEmpty()) {
+                    winner.title = cur.title;
+                }
+                grouped.put(groupKey, winner);
+            } else {
+                if ((cur.poster == null || cur.poster.trim().isEmpty())
+                        && raw.poster != null
+                        && !raw.poster.trim().isEmpty()) {
+                    cur.poster = raw.poster;
+                }
+                if ((cur.title == null || cur.title.trim().isEmpty())
+                        && raw.title != null
+                        && !raw.title.trim().isEmpty()) {
+                    cur.title = raw.title;
+                }
+            }
+        }
+        List<Entry> result = new ArrayList<>(grouped.values());
+        Collections.sort(result, (a, b) -> Long.compare(b.updated, a.updated));
+        return result;
+    }
+
+    /** Returns every storage key belonging to the same cross-device display group as {@code target}. */
+    static List<String> matchingDuplicateKeys(
+            List<Entry> allEntries, Entry target, List<Cms.Site> availableSites) {
+        if (target == null) return Collections.emptyList();
+        LinkedHashSet<String> keys = new LinkedHashSet<>();
+        String targetKey = target.key();
+        if (targetKey != null && !targetKey.isEmpty()) keys.add(targetKey);
+        if (allEntries == null || allEntries.isEmpty()) return new ArrayList<>(keys);
+        String group = crossDeviceDisplayGroupKey(target, availableSites);
+        for (Entry e : allEntries) {
+            if (e == null) continue;
+            if (group.equals(crossDeviceDisplayGroupKey(e, availableSites))) {
+                String k = e.key();
+                if (k != null && !k.isEmpty()) keys.add(k);
+            }
+        }
+        return new ArrayList<>(keys);
     }
 }

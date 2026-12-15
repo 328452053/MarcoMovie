@@ -712,14 +712,14 @@ public enum CuratedDiscoveryService {
             referer: "https://m.douban.com/movie/",
             wave: 1,
             seedItems: [
-                CmsVideo(id: "curated:rt:1", title: "沙丘2", remarks: "新鲜度 92%", year: "2024", area: "美国", actor: "提莫西·查拉梅, 赞达亚", doubanScore: 8.2, rtScore: 92),
-                CmsVideo(id: "curated:rt:2", title: "奥本海默", remarks: "新鲜度 93%", year: "2023", area: "美国", actor: "基里安·墨菲, 艾米莉·布朗特", doubanScore: 8.8, rtScore: 93),
-                CmsVideo(id: "curated:rt:3", title: "蜘蛛侠：纵横宇宙", remarks: "新鲜度 95%", year: "2023", area: "美国", actor: "沙梅克·摩尔, 海莉·斯坦菲尔德", doubanScore: 8.5, rtScore: 95),
-                CmsVideo(id: "curated:rt:4", title: "瞬息全宇宙", remarks: "新鲜度 94%", year: "2022", area: "美国", actor: "杨紫琼, 关继威", doubanScore: 7.7, rtScore: 94),
-                CmsVideo(id: "curated:rt:5", title: "寄生虫", remarks: "新鲜度 99%", year: "2019", area: "韩国", actor: "宋康昊, 李善均", doubanScore: 8.8, rtScore: 99),
-                CmsVideo(id: "curated:rt:6", title: "疯狂的麦克斯4：狂暴之路", remarks: "新鲜度 97%", year: "2015", area: "澳大利亚", actor: "汤姆·哈迪, 查理兹·塞隆", doubanScore: 8.7, rtScore: 97),
-                CmsVideo(id: "curated:rt:7", title: "荒野机器人", remarks: "新鲜度 98%", year: "2024", area: "美国", actor: "露皮塔·尼永奥, 佩德罗·帕斯卡", doubanScore: 8.0, rtScore: 98),
-                CmsVideo(id: "curated:rt:8", title: "壮志凌云2：独行侠", remarks: "新鲜度 96%", year: "2022", area: "美国", actor: "汤姆·克鲁斯, 迈尔斯·特勒", doubanScore: 8.0, rtScore: 96),
+                CmsVideo(id: "curated:rt:1", title: "沙丘2", remarks: "新鲜度 92%", year: "2024", area: "美国", actor: "提莫西·查拉梅, 赞达亚", tag: "科幻 / 冒险 / 剧情", doubanScore: 8.2, tmdbScore: 8.2, rtScore: 92, mediaCategory: "电影"),
+                CmsVideo(id: "curated:rt:2", title: "奥本海默", remarks: "新鲜度 93%", year: "2023", area: "美国", actor: "基里安·墨菲, 艾米莉·布朗特", tag: "传记 / 历史 / 剧情", doubanScore: 8.8, tmdbScore: 8.1, rtScore: 93, mediaCategory: "电影"),
+                CmsVideo(id: "curated:rt:3", title: "蜘蛛侠：纵横宇宙", remarks: "新鲜度 95%", year: "2023", area: "美国", actor: "沙梅克·摩尔, 海莉·斯坦菲尔德", tag: "动画 / 科幻 / 动作", doubanScore: 8.5, tmdbScore: 8.4, rtScore: 95, mediaCategory: "动漫"),
+                CmsVideo(id: "curated:rt:4", title: "瞬息全宇宙", remarks: "新鲜度 94%", year: "2022", area: "美国", actor: "杨紫琼, 关继威", tag: "科幻 / 奇幻 / 喜剧", doubanScore: 7.7, tmdbScore: 7.8, rtScore: 94, mediaCategory: "电影"),
+                CmsVideo(id: "curated:rt:5", title: "寄生虫", remarks: "新鲜度 99%", year: "2019", area: "韩国", actor: "宋康昊, 李善均", tag: "剧情 / 惊悚 / 喜剧", doubanScore: 8.8, tmdbScore: 8.5, rtScore: 99, mediaCategory: "电影"),
+                CmsVideo(id: "curated:rt:6", title: "疯狂的麦克斯4：狂暴之路", remarks: "新鲜度 97%", year: "2015", area: "澳大利亚", actor: "汤姆·哈迪, 查理兹·塞隆", tag: "动作 / 科幻 / 冒险", doubanScore: 8.7, tmdbScore: 7.6, rtScore: 97, mediaCategory: "电影"),
+                CmsVideo(id: "curated:rt:7", title: "荒野机器人", remarks: "新鲜度 98%", year: "2024", area: "美国", actor: "露皮塔·尼永奥, 佩德罗·帕斯卡", tag: "动画 / 科幻 / 冒险", doubanScore: 8.0, tmdbScore: 8.4, rtScore: 98, mediaCategory: "动漫"),
+                CmsVideo(id: "curated:rt:8", title: "壮志凌云2：独行侠", remarks: "新鲜度 96%", year: "2022", area: "美国", actor: "汤姆·克鲁斯, 迈尔斯·特勒", tag: "动作 / 剧情", doubanScore: 8.0, tmdbScore: 8.2, rtScore: 96, mediaCategory: "电影"),
             ]
         ),
         CuratedModuleSpec(
@@ -1784,6 +1784,22 @@ public enum CuratedDiscoveryService {
                 newBackdrops[videoId] = backdrop
             }
 
+            let genreIds: [Int] = ((raw["genre_ids"] as? [NSNumber]) ?? []).map(\.intValue)
+            let isTvItem = raw["first_air_date"] != nil && raw["release_date"] == nil
+            let mediaTypeStr = isTvItem ? "tv" : "movie"
+            let mediaCategory = TmdbNetworkCoordinator.tmdbMediaCategory(mediaType: mediaTypeStr, genreIds: genreIds)
+            let genreTokens = genreIds.compactMap { TmdbNetworkCoordinator.tmdbGenreName(forId: $0) }
+            let genreTag = Array(genreTokens.prefix(3)).joined(separator: " / ")
+            let originCodes = (raw["origin_country"] as? [String]) ?? []
+            var areaTokens = originCodes
+                .map { TmdbNetworkCoordinator.tmdbCountryName(forIsoCode: $0) }
+                .filter { !$0.isEmpty }
+            if areaTokens.isEmpty {
+                let langArea = TmdbNetworkCoordinator.tmdbAreaFromLanguage(stringValue(raw["original_language"]))
+                if !langArea.isEmpty { areaTokens.append(langArea) }
+            }
+            let areaStr = Array(areaTokens.prefix(2)).joined(separator: " / ")
+
             out.append(
                 CmsVideo(
                     id: videoId,
@@ -1791,8 +1807,11 @@ public enum CuratedDiscoveryService {
                     poster: poster,
                     remarks: remarks,
                     year: year,
+                    area: areaStr,
                     description: overview,
-                    doubanScore: score,
+                    tag: genreTag,
+                    tmdbScore: score,
+                    mediaCategory: mediaCategory,
                     backdropUrl: backdrop
                 )
             )
@@ -2269,6 +2288,33 @@ public enum CuratedDiscoveryService {
         return ""
     }
 
+    /// Looks up a known Rotten Tomatoes freshness score (1...100) from curated seed or cached modules by normalized title.
+    public static func lookupKnownRtScore(forTitle title: String) -> Int? {
+        let clean = CanonicalTitleCleaner.clean(title).trimmingCharacters(in: .whitespacesAndNewlines)
+        let normTarget = normalizeMatchKey(clean.isEmpty ? title : clean)
+        guard !normTarget.isEmpty else { return nil }
+
+        state.lock.lock()
+        let cachedLists = state.cache.values.map(\.items)
+        state.lock.unlock()
+
+        for list in cachedLists {
+            for item in list {
+                guard let rt = item.rtScore, (1...100).contains(rt) else { continue }
+                let normItem = normalizeMatchKey(CanonicalTitleCleaner.clean(item.title))
+                if normItem == normTarget { return rt }
+            }
+        }
+        for spec in modules {
+            for item in spec.seedItems {
+                guard let rt = item.rtScore, (1...100).contains(rt) else { continue }
+                let normItem = normalizeMatchKey(CanonicalTitleCleaner.clean(item.title))
+                if normItem == normTarget { return rt }
+            }
+        }
+        return nil
+    }
+
     private static func videoToSnapshotDict(_ v: CmsVideo) -> [String: Any] {
         var out: [String: Any] = [
             "id": v.id,
@@ -2285,7 +2331,9 @@ public enum CuratedDiscoveryService {
         if !v.description.isEmpty { out["description"] = v.description }
         if !v.tag.isEmpty { out["tag"] = v.tag }
         if let score = v.doubanScore { out["doubanScore"] = score }
+        if let tmdb = v.tmdbScore { out["tmdbScore"] = tmdb }
         if let rt = v.rtScore { out["rtScore"] = rt }
+        if !v.mediaCategory.isEmpty { out["mediaCategory"] = v.mediaCategory }
         return out
     }
 
@@ -2304,7 +2352,9 @@ public enum CuratedDiscoveryService {
             description: stringValue(dict["description"]),
             tag: stringValue(dict["tag"]),
             doubanScore: (dict["doubanScore"] as? NSNumber)?.doubleValue,
+            tmdbScore: (dict["tmdbScore"] as? NSNumber)?.doubleValue,
             rtScore: (dict["rtScore"] as? NSNumber)?.intValue,
+            mediaCategory: stringValue(dict["mediaCategory"]),
             backdropUrl: stringValue(dict["backdropUrl"]),
             logoUrl: stringValue(dict["logoUrl"])
         )

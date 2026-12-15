@@ -62,25 +62,7 @@ final class MobileSettingsIndex {
                 "深色 浅色 跟随系统 日夜 夜间 日间 主题 暗黑 亮色 theme dark light");
         add(SUB_APPEARANCE, "ms-accent", "外观与导航", "主题强调色", "配色 主题色 蔚蓝 绯红 翡翠 霓紫 琥珀 石墨 强调色");
         add(SUB_APPEARANCE, "ms-ui-scale", "外观与导航", "界面整体缩放", "字号 放大 缩小 比例 dpi 缩放");
-        add(
-                SUB_APPEARANCE,
-                "ms-nav-style",
-                "外观与导航",
-                "底部导航栏形态",
-                "Dock 底栏 搜索按钮 分离 胶囊 导航 3+1 4+1 四栏一体 五栏一体");
-        add(
-                SUB_APPEARANCE,
-                "ms-nav-hidden-tab",
-                "外观与导航",
-                "隐藏 Dock 入口",
-                "底部导航栏 图标 关闭 恢复 显示 发现 直播 我的 设置");
-        addTabletOnly(
-                SUB_APPEARANCE,
-                "ms-tablet-dock-pos",
-                "外观与导航",
-                "大屏导航栏位置 (Dock)",
-                "平板 折叠屏 dock 导航栏 位置 上下左右 顶部 底部 左侧 右侧 边栏");
-        add(SUB_APPEARANCE, "ms-nav-scroll", "外观与导航", "滑动时自动收起底栏", "上滑 折叠 隐藏 常驻 滚动 导航");
+        add(SUB_APPEARANCE, "ms-reduced-motion", "外观与导航", "减弱界面动态效果", "动画 动效 精简 流畅 减弱");
         add(
                 SUB_APPEARANCE,
                 "ms-home-sections",
@@ -89,10 +71,6 @@ final class MobileSettingsIndex {
                 "首页 专题 栏目 隐藏 显示 开关 排序 发现 模块 轮播 海报 头图 横幅 继续观看 续播 历史");
         add(SUB_APPEARANCE, "ms-poster-density", "外观与导航", "海报墙排布密度", "海报 列数 紧凑 标准 宽敞 密度 网格");
         add(SUB_APPEARANCE, "ms-card-subtitle", "外观与导航", "海报下方信息显示", "副标题 角标 海报 标题 清晰度");
-        add(SUB_APPEARANCE, "ms-cover-ambient", "外观与导航", "封面氛围柔光背景", "氛围 取色 背景 柔光 自适应");
-        add(SUB_APPEARANCE, "ms-wallpaper", "外观与导航", "背景壁纸与暗度", "壁纸 背景图 遮挡 压暗 相册");
-        add(SUB_APPEARANCE, "ms-glass-toggle", "外观与导航", "关闭半透明毛玻璃", "毛玻璃 透明 模糊 流畅 省电 性能");
-        add(SUB_APPEARANCE, "ms-reduced-motion", "外观与导航", "减弱界面动态效果", "动画 动效 精简 流畅 减弱");
 
         // Cluster 2: 内容与观影 — 片源与直播 (subPage = 1)
         add(SUB_SOURCES, "ms-url-import", "片源与直播", "导入订阅或片源", "粘贴 剪贴板 多仓 zip 本地 文件 订阅源 导入 配置");
@@ -166,7 +144,7 @@ final class MobileSettingsIndex {
                 "按钮 排序 工具栏 自定义 添减 添加 移除 隐藏 显示 hud");
         add(SUB_PLAYBACK, "ms-skip-intro", "播放与触控手势", "自动跳过剧集片头", "片头 theintrodb introdb 自动跳过");
         add(SUB_PLAYBACK, "ms-manual-skip", "播放与触控手势", "跳过片头 / 片尾秒数", "片头 片尾 秒数 跳过");
-        add(SUB_PLAYBACK, "ms-pip-bg", "播放与触控手势", "返回桌面悬浮小窗", "小窗 画中画 pip home");
+        add(SUB_PLAYBACK, "ms-pip-bg", "播放与触控手势", "播放时返回桌面自动画中画", "悬浮小窗 画中画 pip home");
         add(SUB_PLAYBACK, "ms-bg-audio", "播放与触控手势", "后台与锁屏继续听剧", "后台 锁屏 音频 听剧");
         add(SUB_PLAYBACK, "ms-tunneled", "播放与触控手势", "4K HDR 硬件直通", "隧道 4k hdr tunneled 直通 高级 调试");
         add(SUB_PLAYBACK, "ms-sw-audio", "播放与触控手势", "兼容音频软解码", "音频 软解 声音 无声 media3 高级 调试");
@@ -217,6 +195,18 @@ final class MobileSettingsIndex {
                 "网盘、追剧与 AI 助手",
                 "TMDB 个人 API 与反代",
                 "TMBD TMDB 个人密钥 反代 代理 域名 镜像 图床 proxy doh 申请 填写 电影 元数据 影片资料 评分 海报 API Key Read Access Token");
+        add(
+                SUB_SERVICES,
+                "ms-detail-ratings",
+                "网盘、追剧与 AI 助手",
+                "详情页评分铭牌",
+                "评分 铭牌 图标 开关 豆瓣 TMDB TMBD MDBList 烂番茄 详情页 rating rotten tomatoes");
+        add(
+                SUB_SERVICES,
+                "ms-mdblist-key",
+                "网盘、追剧与 AI 助手",
+                "MDBList 评分 API",
+                "MDBList mdblist 烂番茄 rotten tomatoes imdb trakt 评分 密钥 API Key 免费");
         add(SUB_SERVICES, "ms-alist", "网盘、追剧与 AI 助手", "AList 网盘挂载", "alist webdav 挂载 网盘");
         add(SUB_SERVICES, "ms-emby", "网盘、追剧与 AI 助手", "Emby 私有媒体库", "emby 媒体库 服务器 挂载");
         add(

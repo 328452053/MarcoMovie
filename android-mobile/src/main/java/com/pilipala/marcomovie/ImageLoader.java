@@ -48,6 +48,43 @@ final class ImageLoader {
                         }
                     });
     private static final String DOUBAN_BID = "M9kL2pQ7xR4";
+    private static final java.util.concurrent.ExecutorService TITLE_POSTER_POOL =
+            java.util.concurrent.Executors.newFixedThreadPool(
+                    6,
+                    r -> {
+                        Thread t = new Thread(r, "marco-title-poster");
+                        t.setDaemon(true);
+                        return t;
+                    });
+    private static final java.util.Map<String, java.util.List<TitlePosterWaiter>>
+            TITLE_POSTER_WAITERS = new java.util.HashMap<>();
+
+    private static final class TitlePosterWaiter {
+        final MainActivity activity;
+        final Cms.Video video;
+        final ImageView image;
+        final String pendingTag;
+        final boolean compact;
+        final int maxWidthPx;
+        final int maxHeightPx;
+
+        TitlePosterWaiter(
+                MainActivity activity,
+                Cms.Video video,
+                ImageView image,
+                String pendingTag,
+                boolean compact,
+                int maxWidthPx,
+                int maxHeightPx) {
+            this.activity = activity;
+            this.video = video;
+            this.image = image;
+            this.pendingTag = pendingTag;
+            this.compact = compact;
+            this.maxWidthPx = maxWidthPx;
+            this.maxHeightPx = maxHeightPx;
+        }
+    }
 
     interface BitmapCallback {
         void onBitmap(Bitmap bitmap);
@@ -310,7 +347,10 @@ final class ImageLoader {
             if (TmdbService.isConfigured(a)) {
                 found = queryTmdbHdPosterUrl(a, cleanTitle);
             }
-            // 2. Douban Subject Suggest -> upgraded l_ratio_poster (zero API key, 1080p+ official)
+            // 2. Douban Rexxar / Subject Suggest -> upgraded l_ratio_poster (zero API key, 1080p+ official)
+            if (found.isEmpty()) {
+                found = queryDoubanRexxarPosterUrl(cleanTitle, year);
+            }
             if (found.isEmpty()) {
                 found = queryDoubanHdPosterUrl(cleanTitle, year);
             }
@@ -349,7 +389,7 @@ final class ImageLoader {
                 byte[] buf = new byte[4096];
                 int n;
                 while ((n = in.read(buf)) != -1) {
-                    RequestScope.current().check();
+                    RequestScope.checkCurrent();
                     if (out.size() + n > 512 * 1024) break;
                     out.write(buf, 0, n);
                 }
@@ -403,6 +443,68 @@ final class ImageLoader {
         } catch (Throwable ignored) {
         }
         return "";
+    }
+
+    private static String queryDoubanRexxarPosterUrl(String cleanTitle, String year) {
+        try {
+            String url =
+                    "https://m.douban.com/rexxar/api/v2/search?q="
+                            + java.net.URLEncoder.encode(cleanTitle, "UTF-8")
+                            + "&type=movie&start=0&count=5";
+            String body = fetchJsonText(url, "https://m.douban.com/search/", null);
+            if (body == null || !body.trim().startsWith("{")) return "";
+            org.json.JSONObject obj = new org.json.JSONObject(body);
+            org.json.JSONObject subjects = obj.optJSONObject("subjects");
+            org.json.JSONArray items = subjects == null ? null : subjects.optJSONArray("items");
+            if (items == null || items.length() == 0) return "";
+            String bestFallback = "";
+            String firstValid = "";
+            for (int i = 0; i < items.length(); i++) {
+                org.json.JSONObject entry = items.optJSONObject(i);
+                if (entry == null) continue;
+                org.json.JSONObject target = entry.optJSONObject("target");
+                if (target == null) continue;
+                String cover = target.optString("cover_url", "").trim();
+                if (!Cms.isHttp(cover)
+                        || cover.contains("/personage/")
+                        || cover.contains("/celebrity/")
+                        || cover.contains("movie_default")) {
+                    continue;
+                }
+                String resolvedCover = promoteDoubanRexxarCover(cover);
+                if (firstValid.isEmpty()) firstValid = resolvedCover;
+                String title = target.optString("title", "").trim();
+                String itemYear = target.optString("year", "").trim();
+                boolean titleMatch =
+                        title.equalsIgnoreCase(cleanTitle)
+                                || title.contains(cleanTitle)
+                                || (!title.isEmpty() && cleanTitle.contains(title));
+                if (!year.isEmpty() && year.equals(itemYear) && titleMatch) {
+                    return resolvedCover;
+                }
+                if (bestFallback.isEmpty() && titleMatch) {
+                    bestFallback = resolvedCover;
+                }
+            }
+            return !bestFallback.isEmpty() ? bestFallback : firstValid;
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static String promoteDoubanRexxarCover(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return "";
+        java.util.regex.Matcher m =
+                java.util.regex.Pattern.compile("/public/(p\\d+\\.(?:jpg|jpeg|webp|png))")
+                        .matcher(rawUrl);
+        if (m.find()) {
+            String file = m.group(1);
+            if (file.endsWith(".webp")) {
+                file = file.substring(0, file.length() - 5) + ".jpg";
+            }
+            return "https://img3.doubanio.com/view/photo/l_ratio_poster/public/" + file;
+        }
+        return upgradePosterUrl(rawUrl, true);
     }
 
     private static String queryDoubanHdPosterUrl(String cleanTitle, String year) {
@@ -469,6 +571,9 @@ final class ImageLoader {
                 org.json.JSONObject images = it.optJSONObject("images");
                 if (images == null) continue;
                 String large = images.optString("large", "").trim();
+                if (large.startsWith("http://")) {
+                    large = "https://" + large.substring(7);
+                }
                 if (Cms.isHttp(large)
                         && !large.contains("/pic/crt/")
                         && !large.contains("/pic/user/")) {
@@ -563,6 +668,136 @@ final class ImageLoader {
                 detachImageViews(group.getChildAt(i));
             }
         }
+    }
+
+    /**
+     * Loads a card/tile poster and automatically resolves missing poster URLs by title + year
+     * (Douban subject_suggest first for fast China network delivery, then Bangumi, Baike, and
+     * TMDB fallback). Resolved URLs are written back to {@code video.poster} and cached so
+     * Studio Archive cards never stay blank text tiles.
+     */
+    static void posterWithTitleFallback(
+            final MainActivity a,
+            final Cms.Video video,
+            final ImageView image,
+            final boolean compact,
+            final int maxWidthPx,
+            final int maxHeightPx) {
+        if (a == null || video == null || image == null) return;
+        String current = video.poster == null ? "" : video.poster.trim();
+        if (Cms.isHttp(current) || current.startsWith("catpaw://")) {
+            if (compact) {
+                posterCompact(a, current, image, maxWidthPx, maxHeightPx);
+            } else {
+                poster(a, current, image, false);
+            }
+            return;
+        }
+        final String cleanTitle =
+                SeasonParser.stripSeriesEditionSuffix(video.title == null ? "" : video.title).trim();
+        if (cleanTitle.isEmpty()) {
+            image.setImageDrawable(null);
+            return;
+        }
+        final String year = video.year == null ? "" : video.year.trim();
+        final String cacheKey = "title:" + cleanTitle + "|" + year;
+        String cachedUrl = HERO_HD_URL_CACHE.get(cacheKey);
+        if (cachedUrl == null && video.id != null) {
+            cachedUrl = MobileCuratedDiscovery.peekResolvedPoster(video.id);
+        }
+        if (cachedUrl != null && Cms.isHttp(cachedUrl)) {
+            video.poster = cachedUrl;
+            if (compact) {
+                posterCompact(a, cachedUrl, image, maxWidthPx, maxHeightPx);
+            } else {
+                poster(a, cachedUrl, image, false);
+            }
+            return;
+        }
+        final String pendingTag = "pending-title:" + cacheKey;
+        image.setTag(pendingTag);
+        image.setImageDrawable(null);
+        if (a.privateMode) return;
+        final TitlePosterWaiter waiter =
+                new TitlePosterWaiter(a, video, image, pendingTag, compact, maxWidthPx, maxHeightPx);
+        final boolean leader;
+        synchronized (TITLE_POSTER_WAITERS) {
+            java.util.List<TitlePosterWaiter> list = TITLE_POSTER_WAITERS.get(cacheKey);
+            if (list != null) {
+                list.add(waiter);
+                leader = false;
+            } else {
+                list = new java.util.ArrayList<>(2);
+                list.add(waiter);
+                TITLE_POSTER_WAITERS.put(cacheKey, list);
+                leader = true;
+            }
+        }
+        if (!leader) return;
+        TITLE_POSTER_POOL.execute(
+                () -> {
+                    String resolved = HERO_HD_URL_CACHE.get(cacheKey);
+                    try {
+                        if (resolved == null || resolved.isEmpty()) {
+                            // Prefer TMDB first when configured (fast & unthrottled via Global DoH)
+                            if (TmdbService.isAllowedForArtwork(a)) {
+                                resolved = queryTmdbHdPosterUrl(a, cleanTitle);
+                                if ((resolved == null || resolved.isEmpty())
+                                        && video.title != null
+                                        && !cleanTitle.equals(video.title.trim())) {
+                                    resolved = queryTmdbHdPosterUrl(a, video.title.trim());
+                                }
+                            }
+                            if (resolved == null || resolved.isEmpty()) {
+                                resolved = queryDoubanRexxarPosterUrl(cleanTitle, year);
+                            }
+                            if ((resolved == null || resolved.isEmpty())
+                                    && video.title != null
+                                    && !cleanTitle.equals(video.title.trim())) {
+                                resolved = queryDoubanRexxarPosterUrl(video.title.trim(), year);
+                            }
+                            if (resolved == null || resolved.isEmpty()) {
+                                resolved = queryDoubanHdPosterUrl(cleanTitle, year);
+                            }
+                            if (resolved == null || resolved.isEmpty()) {
+                                resolved = queryBangumiHdPosterUrl(cleanTitle);
+                            }
+                            if (resolved != null && Cms.isHttp(resolved)) {
+                                HERO_HD_URL_CACHE.put(cacheKey, resolved);
+                            }
+                        }
+                    } finally {
+                        final java.util.List<TitlePosterWaiter> waiters;
+                        synchronized (TITLE_POSTER_WAITERS) {
+                            waiters = TITLE_POSTER_WAITERS.remove(cacheKey);
+                        }
+                        final String finalUrl = resolved == null ? "" : resolved.trim();
+                        if (Cms.isHttp(finalUrl) && waiters != null) {
+                            for (final TitlePosterWaiter w : waiters) {
+                                w.video.poster = finalUrl;
+                                MobileCuratedDiscovery.onPosterResolved(
+                                        w.activity, w.video.id, finalUrl);
+                                w.activity.ui.post(
+                                        () -> {
+                                            if (w.activity.isFinishing()
+                                                    || !w.pendingTag.equals(w.image.getTag())) {
+                                                return;
+                                            }
+                                            if (w.compact) {
+                                                posterCompact(
+                                                        w.activity,
+                                                        finalUrl,
+                                                        w.image,
+                                                        w.maxWidthPx,
+                                                        w.maxHeightPx);
+                                            } else {
+                                                poster(w.activity, finalUrl, w.image, false);
+                                            }
+                                        });
+                            }
+                        }
+                    }
+                });
     }
 
     /**

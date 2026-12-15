@@ -1070,6 +1070,7 @@ final class MobilePosterTransition {
         a.watchRootLayout(prevRoot);
         ImageLoader.resumeMissingPosters(a, prevRoot);
         if (entry.prevScreen.mobileHome != null) {
+            entry.prevScreen.mobileHome.refreshDynamicPill(true);
             if (MobileRootShell.activeTab == MobileRootShell.TAB_LIBRARY) {
                 String favNow = a.prefs != null ? a.prefs.getString(Prefs.FAVORITES, "[]") : "";
                 int histNow = a.watchHistory().size();

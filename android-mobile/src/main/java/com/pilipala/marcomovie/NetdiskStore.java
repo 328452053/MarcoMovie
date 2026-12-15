@@ -31,8 +31,11 @@ import org.json.JSONObject;
  */
 final class NetdiskStore {
     private static final String KEY_QUARK_TICKET = "quark_mobile_ticket_enc";
+    private static final String KEY_UC_TV_ENC = "uc_tv_token_enc";
+    private static final String KEY_UC_TV_PLAIN = "uc_tv_token";
     static final String DRIVE_QUARK = "quark";
     static final String DRIVE_UC = "uc";
+    static final String DRIVE_UC_TV = "uc_tv";
     static final String DRIVE_BAIDU = "baidu";
     static final String DRIVE_ALI = "ali";
 
@@ -46,6 +49,7 @@ final class NetdiskStore {
     private static final String KEY_OWNER_ID_PREFIX = "netdisk_owner_id_";
     private static final String KEY_VERIFIED_COOKIES_PREFIX = "netdisk_verified_cookies_";
     private static final String KEY_VERIFIED_AT_PREFIX = "netdisk_verified_at_";
+    private static final String KEY_LOGGED_OUT_AT_PREFIX = "netdisk_logged_out_at_";
     private static final String KEY_ORDER = "netdisk_drive_order";
 
     private static final AtomicLong REVISION = new AtomicLong(1L);
@@ -519,6 +523,7 @@ final class NetdiskStore {
         }
         store.putString(KEY_ACCOUNT_ID_PREFIX + key, effectiveAccountId);
         store.putString(KEY_VERIFIED_AT_PREFIX + key, String.valueOf(System.currentTimeMillis()));
+        clearExplicitlyLoggedOutLocked(store, key);
         if (DRIVE_QUARK.equals(key)) {
             if (validQuarkServiceTicket(quarkTicket)) {
                 String protectedTicket =
@@ -578,6 +583,271 @@ final class NetdiskStore {
             store.remove(KEY_QUARK_TICKET);
             FtyQuarkSession.clearRestoredAccounts();
         }
+        if (DRIVE_UC.equals(key)) {
+            store.remove(KEY_UC_TV_ENC);
+            store.remove(KEY_UC_TV_PLAIN);
+        }
+        markExplicitlyLoggedOutLocked(store, key, System.currentTimeMillis());
+        notifyChanged();
+    }
+
+    private static String normalizeLogoutDriveKey(String driveKey) {
+        if (driveKey == null) return "";
+        String k = driveKey.trim().toLowerCase(Locale.ROOT);
+        if (k.isEmpty()) return "";
+        if (DRIVE_UC_TV.equals(k)) return DRIVE_UC;
+        String core = normalizeDriveKey(k);
+        return !core.isEmpty() ? core : k;
+    }
+
+    static long loggedOutAt(Context context, String driveKey) {
+        return loggedOutAt(storeFor(context), driveKey);
+    }
+
+    static synchronized long loggedOutAt(KeyValueStore store, String driveKey) {
+        String key = normalizeLogoutDriveKey(driveKey);
+        if (store == null || key.isEmpty()) return 0L;
+        String raw = store.getString(KEY_LOGGED_OUT_AT_PREFIX + key, "");
+        if (raw == null || raw.trim().isEmpty()) return 0L;
+        try {
+            long ts = Long.parseLong(raw.trim());
+            return ts > 0L ? ts : 0L;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
+    static boolean isExplicitlyLoggedOut(Context context, String driveKey) {
+        return loggedOutAt(context, driveKey) > 0L;
+    }
+
+    static boolean isExplicitlyLoggedOut(KeyValueStore store, String driveKey) {
+        return loggedOutAt(store, driveKey) > 0L;
+    }
+
+    static void markExplicitlyLoggedOut(Context context, String driveKey, long nowMs) {
+        markExplicitlyLoggedOut(storeFor(context), driveKey, nowMs);
+    }
+
+    static synchronized void markExplicitlyLoggedOut(
+            KeyValueStore store, String driveKey, long nowMs) {
+        markExplicitlyLoggedOutLocked(store, driveKey, nowMs);
+    }
+
+    private static void markExplicitlyLoggedOutLocked(
+            KeyValueStore store, String driveKey, long nowMs) {
+        String key = normalizeLogoutDriveKey(driveKey);
+        if (store == null || key.isEmpty()) return;
+        long ts = nowMs > 0L ? nowMs : System.currentTimeMillis();
+        store.putString(KEY_LOGGED_OUT_AT_PREFIX + key, String.valueOf(ts));
+    }
+
+    static void clearExplicitlyLoggedOut(Context context, String driveKey) {
+        clearExplicitlyLoggedOut(storeFor(context), driveKey);
+    }
+
+    static synchronized void clearExplicitlyLoggedOut(KeyValueStore store, String driveKey) {
+        clearExplicitlyLoggedOutLocked(store, driveKey);
+    }
+
+    private static void clearExplicitlyLoggedOutLocked(KeyValueStore store, String driveKey) {
+        String key = normalizeLogoutDriveKey(driveKey);
+        if (store == null || key.isEmpty()) return;
+        store.remove(KEY_LOGGED_OUT_AT_PREFIX + key);
+    }
+
+    /**
+     * Structured UC TV Open-API multi-end acceleration credential ({@code refresh_token} + {@code
+     * access_token} + signed {@code device_id}), stored encrypted inside app-private {@link
+     * Prefs#SECRETS_FILE} without modifying {@link Prefs#KEYS}.
+     */
+    static final class UcTvCredential {
+        final String refreshToken;
+        final String accessToken;
+        final String deviceId;
+        final long expiresAtMs;
+
+        UcTvCredential(
+                String refreshToken, String accessToken, String deviceId, long expiresAtMs) {
+            this.refreshToken = refreshToken == null ? "" : refreshToken.trim();
+            this.accessToken = accessToken == null ? "" : accessToken.trim();
+            this.deviceId = deviceId == null ? "" : deviceId.trim();
+            this.expiresAtMs = expiresAtMs;
+        }
+
+        boolean isValid() {
+            return validUcTvToken(refreshToken);
+        }
+
+        boolean isAccessTokenFresh(long nowMs) {
+            return !accessToken.isEmpty() && (expiresAtMs <= 0L || nowMs + 120_000L < expiresAtMs);
+        }
+
+        String toJsonString() {
+            try {
+                return new JSONObject()
+                        .put("refresh_token", refreshToken)
+                        .put("access_token", accessToken)
+                        .put("device_id", deviceId)
+                        .put("expires_at", expiresAtMs)
+                        .toString();
+            } catch (Exception e) {
+                return "";
+            }
+        }
+    }
+
+    static boolean validUcTvToken(String token) {
+        if (token == null) return false;
+        String t = token.trim();
+        if (t.length() < 12 || t.length() > 4096 || looksLikeHttpUrl(t)) return false;
+        if (t.contains(" ") || t.contains("\n") || t.contains("\r") || t.contains("__pus=")) {
+            return false;
+        }
+        return t.matches("[A-Za-z0-9._~+/=%:-]+");
+    }
+
+    static UcTvCredential parseUcTvCredential(String raw, String fallbackDeviceId) {
+        if (raw == null) return null;
+        String t = raw.trim();
+        if (t.isEmpty() || looksLikeHttpUrl(t)) return null;
+        String rt = "";
+        String at = "";
+        String dev = fallbackDeviceId == null ? "" : fallbackDeviceId.trim();
+        long exp = 0L;
+        if (t.startsWith("{") && t.endsWith("}")) {
+            try {
+                JSONObject obj = new JSONObject(t);
+                rt = obj.optString("refresh_token", "").trim();
+                if (rt.isEmpty()) rt = obj.optString("refreshToken", "").trim();
+                if (rt.isEmpty()) rt = obj.optString("uc_token", "").trim();
+                if (rt.isEmpty()) rt = obj.optString("uc_tv_token", "").trim();
+                at = obj.optString("access_token", "").trim();
+                if (at.isEmpty()) at = obj.optString("accessToken", "").trim();
+                String d = obj.optString("device_id", "").trim();
+                if (d.isEmpty()) d = obj.optString("deviceId", "").trim();
+                if (!d.isEmpty()) dev = d;
+                exp = obj.optLong("expires_at", 0L);
+            } catch (Exception ignored) {
+                return null;
+            }
+        } else {
+            rt = t;
+            if (rt.toLowerCase(Locale.ROOT).startsWith("uc_token=")) {
+                rt = rt.substring("uc_token=".length()).trim();
+            } else if (rt.toLowerCase(Locale.ROOT).startsWith("uc_tv_token=")) {
+                rt = rt.substring("uc_tv_token=".length()).trim();
+            }
+            int semi = rt.indexOf(';');
+            if (semi >= 0) rt = rt.substring(0, semi).trim();
+        }
+        if (!validUcTvToken(rt)) return null;
+        if (dev.isEmpty()) {
+            dev = sha256Hex("uctv|" + rt).substring(0, 32);
+        }
+        return new UcTvCredential(rt, at, dev, exp);
+    }
+
+    static UcTvCredential getUcTvCredential(Context context) {
+        return getUcTvCredential(storeFor(context));
+    }
+
+    static UcTvCredential getUcTvCredential(KeyValueStore store) {
+        if (store == null) return null;
+        String enc = store.getString(KEY_UC_TV_ENC, "");
+        if (enc != null && !enc.isEmpty()) {
+            String dec = decryptBestEffort(enc);
+            UcTvCredential parsed = parseUcTvCredential(dec, "");
+            if (parsed != null && parsed.isValid()) return parsed;
+        }
+        String plain = store.getString(KEY_UC_TV_PLAIN, "");
+        if (plain != null && !plain.isEmpty()) {
+            UcTvCredential parsed = parseUcTvCredential(plain, "");
+            if (parsed != null && parsed.isValid()) return parsed;
+        }
+        return null;
+    }
+
+    static String getUcTvRefreshToken(Context context) {
+        return getUcTvRefreshToken(storeFor(context));
+    }
+
+    static String getUcTvRefreshToken(KeyValueStore store) {
+        UcTvCredential cred = getUcTvCredential(store);
+        return cred != null ? cred.refreshToken : "";
+    }
+
+    static boolean hasUcTvCredential(Context context) {
+        return hasUcTvCredential(storeFor(context));
+    }
+
+    static boolean hasUcTvCredential(KeyValueStore store) {
+        return !getUcTvRefreshToken(store).isEmpty();
+    }
+
+    static boolean setUcTvRawToken(Context context, String raw) {
+        return setUcTvRawToken(storeFor(context), raw);
+    }
+
+    static synchronized boolean setUcTvRawToken(KeyValueStore store, String raw) {
+        if (store == null) return false;
+        if (raw == null || raw.trim().isEmpty()) {
+            clearUcTvCredential(store);
+            return true;
+        }
+        UcTvCredential prev = getUcTvCredential(store);
+        UcTvCredential parsed =
+                parseUcTvCredential(raw, prev != null ? prev.deviceId : "");
+        if (parsed == null || !parsed.isValid()) return false;
+        return setUcTvCredential(
+                store, parsed.refreshToken, parsed.accessToken, parsed.deviceId, parsed.expiresAtMs);
+    }
+
+    static boolean setUcTvCredential(
+            Context context,
+            String refreshToken,
+            String accessToken,
+            String deviceId,
+            long expiresAtMs) {
+        return setUcTvCredential(
+                storeFor(context), refreshToken, accessToken, deviceId, expiresAtMs);
+    }
+
+    static synchronized boolean setUcTvCredential(
+            KeyValueStore store,
+            String refreshToken,
+            String accessToken,
+            String deviceId,
+            long expiresAtMs) {
+        if (store == null || !validUcTvToken(refreshToken)) return false;
+        String cleanDev =
+                deviceId != null && !deviceId.trim().isEmpty()
+                        ? deviceId.trim()
+                        : sha256Hex("uctv|" + refreshToken.trim()).substring(0, 32);
+        UcTvCredential next = new UcTvCredential(refreshToken, accessToken, cleanDev, expiresAtMs);
+        String json = next.toJsonString();
+        if (json.isEmpty()) return false;
+        String enc = encryptBestEffort(json);
+        if (!enc.isEmpty()) {
+            store.putString(KEY_UC_TV_ENC, enc);
+            store.remove(KEY_UC_TV_PLAIN);
+        } else {
+            store.putString(KEY_UC_TV_PLAIN, json);
+            store.remove(KEY_UC_TV_ENC);
+        }
+        clearExplicitlyLoggedOutLocked(store, DRIVE_UC);
+        notifyChanged();
+        return true;
+    }
+
+    static void clearUcTvCredential(Context context) {
+        clearUcTvCredential(storeFor(context));
+    }
+
+    static synchronized void clearUcTvCredential(KeyValueStore store) {
+        if (store == null) return;
+        store.remove(KEY_UC_TV_ENC);
+        store.remove(KEY_UC_TV_PLAIN);
         notifyChanged();
     }
 

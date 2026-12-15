@@ -15,6 +15,7 @@ final class CatPawEngine implements SourceEngine {
     }
 
     private String query(String... pairs) throws Exception {
+        RequestScope.checkCurrent();
         StringBuilder address = new StringBuilder(api);
         for (int i = 0; i < pairs.length; i += 2) {
             address.append(address.indexOf("?") < 0 ? '?' : '&');
@@ -22,7 +23,22 @@ final class CatPawEngine implements SourceEngine {
                     .append('=')
                     .append(URLEncoder.encode(pairs[i + 1], "UTF-8"));
         }
-        return host.read(address.toString());
+        int timeoutMs = RequestScope.boundedTimeoutMs(35000, 1500);
+        return host.read(
+                address.toString(),
+                new CatPawHost.ConnectionObserver() {
+                    @Override
+                    public void opened(java.net.HttpURLConnection connection)
+                            throws java.io.IOException {
+                        RequestScope.attach(connection);
+                    }
+
+                    @Override
+                    public void closed(java.net.HttpURLConnection connection) {
+                        RequestScope.detach(connection);
+                    }
+                },
+                timeoutMs);
     }
 
     public String home() throws Exception {
@@ -56,7 +72,12 @@ final class CatPawEngine implements SourceEngine {
     }
 
     public String search(String word, int page) throws Exception {
-        return query("wd", word, "pg", "" + page);
+        return search(word, page, false);
+    }
+
+    @Override
+    public String search(String word, int page, boolean quick) throws Exception {
+        return query("wd", word, "pg", "" + page, "quick", quick ? "true" : "false");
     }
 
     public String player(String flag, String id) throws Exception {

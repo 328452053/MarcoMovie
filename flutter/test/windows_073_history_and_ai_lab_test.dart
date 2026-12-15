@@ -748,7 +748,7 @@ void main() {
         await tester.pumpAndSettle();
 
         // 1. Verify Windows Continue Watching 2:3 vertical poster wall + delete & undo
-        await tester.tap(find.text('我的').first);
+        await tester.tap(find.byKey(const ValueKey('win-nav-library')));
         await tester.pumpAndSettle();
         await tester.tap(find.text('继续观看').first);
         await tester.pumpAndSettle();
@@ -869,7 +869,7 @@ void main() {
         expect(client.searchedKeywords, contains('盗梦空间'));
 
         // 5. 「我的」 -> 「AI 为你挑片」 now visible -> generates picks -> triggers search
-        await tester.tap(find.text('我的').first);
+        await tester.tap(find.byKey(const ValueKey('win-nav-library')));
         await tester.pumpAndSettle();
         expect(
           find.byKey(const ValueKey('windows-ai-picks-btn')),
@@ -919,10 +919,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(
-          find.byKey(const ValueKey('windows-detail-episode-toggle')),
-        );
-        await tester.pumpAndSettle();
+        // Episodes panel opens expanded by default.
         final aiCleanBtn =
             find.byKey(const ValueKey('windows-detail-ai-clean-episodes'));
         expect(aiCleanBtn, findsOneWidget);

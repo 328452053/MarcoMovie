@@ -372,7 +372,13 @@ final class CloudMediaProxy implements Closeable {
                     window.cancel();
                 }
             }
-        } catch (Throwable ignored) {
+        } catch (Throwable err) {
+            if (!closed && !(err instanceof java.net.SocketException)) {
+                AppLog.w(
+                        "CloudMediaProxy",
+                        "serve error: " + err.getClass().getSimpleName(),
+                        null);
+            }
         }
     }
 
@@ -405,25 +411,54 @@ final class CloudMediaProxy implements Closeable {
         }
 
         long start = reqRange.start;
+        // Fast initial probe window (up to 256 KiB) cuts time-to-first-byte and MKV header/Cues
+        // seek latency by ~4x on rate-limited cloud drives while keeping full chunkSize for stream.
+        long firstSpan = Math.min(lease.chunkSize, 256 * 1024);
         long initialEnd =
                 reqRange.end >= start
-                        ? Math.min(reqRange.end, start + lease.chunkSize - 1L)
-                        : (start + lease.chunkSize - 1L);
+                        ? Math.min(reqRange.end, start + firstSpan - 1L)
+                        : (start + firstSpan - 1L);
 
-        // Probe first chunk (bounded to chunkSize so open-ended bytes=0- never triggers multi-GiB
+        // Probe first chunk (bounded to firstSpan so open-ended bytes=0- never triggers multi-GiB
         // download)
+        long t0 = System.currentTimeMillis();
         ChunkFetchResult first = fetchValidatedChunk(lease, window, start, initialEnd);
+        long elapsedMs = System.currentTimeMillis() - t0;
         if (first == null || !lease.isWindowCurrent(window)) {
             return;
         }
         if (first.statusCode == 416) {
+            AppLog.i("CloudMediaProxy", "range 416 start=" + start + " ms=" + elapsedMs);
             sendError(out, 416, "Range Not Satisfiable");
             return;
         }
         if (first.statusCode != 206 && !(first.statusCode == 200 && start == 0L)) {
+            AppLog.w(
+                    "CloudMediaProxy",
+                    "upstream first chunk rejected status="
+                            + first.statusCode
+                            + " start="
+                            + start
+                            + " ms="
+                            + elapsedMs,
+                    null);
             sendError(
                     out, first.statusCode >= 400 ? first.statusCode : 502, "Upstream Range error");
             return;
+        }
+        if (elapsedMs >= 1500L || start == 0L) {
+            AppLog.i(
+                    "CloudMediaProxy",
+                    "first chunk ok status="
+                            + first.statusCode
+                            + " bytes="
+                            + first.bytes.length
+                            + " total="
+                            + first.totalSize
+                            + " start="
+                            + start
+                            + " ms="
+                            + elapsedMs);
         }
 
         long totalSize = first.totalSize > 0 ? first.totalSize : lease.knownTotalSize;
@@ -481,13 +516,17 @@ final class CloudMediaProxy implements Closeable {
             return;
         }
 
-        // Bounded concurrent prefetch pipeline for remaining chunks (with short-206 resync).
+        // Bounded concurrent prefetch pipeline with slow-start ramp (1 -> chunkWorkers) so short
+        // MKV header / EOF Cues probes never blast 6 parallel 1 MiB connections at throttled cloud
+        // CDNs, while sustained playback ramps to full concurrency.
         Map<Long, InflightChunk> inflight = new LinkedHashMap<>();
         long scheduleOffset = nextOffset;
+        int chunksStreamed = 0;
         try {
             while (nextOffset <= finalEnd && lease.isWindowCurrent(window) && !closed) {
+                int targetWorkers = Math.min(lease.chunkWorkers, 1 + chunksStreamed);
                 while (scheduleOffset <= finalEnd
-                        && inflight.size() < lease.chunkWorkers
+                        && inflight.size() < targetWorkers
                         && lease.isWindowCurrent(window)) {
                     final long cStart = scheduleOffset;
                     final long cEnd = Math.min(finalEnd, cStart + lease.chunkSize - 1L);
@@ -559,6 +598,7 @@ final class CloudMediaProxy implements Closeable {
                     out.write(chunk.bytes, 0, toWrite);
                     out.flush();
                     nextOffset += toWrite;
+                    chunksStreamed++;
                     lease.metrics.completedChunks.incrementAndGet();
                     // Handle short 206: upstream returned fewer bytes than requested cEnd.
                     // Cancel stale speculative prefetches beyond the gap and resume from exact
@@ -738,6 +778,14 @@ final class CloudMediaProxy implements Closeable {
                     } catch (Exception badNext) {
                         return new ChunkFetchResult(502, start, end, -1L, "", new byte[0]);
                     }
+                    AppLog.i(
+                            "CloudMediaProxy",
+                            "redirect "
+                                    + code
+                                    + " hop="
+                                    + (redirect + 1)
+                                    + " crossedOrigin="
+                                    + crossedOrigin);
                     currentUrl = nextUrl.toString();
                     continue;
                 }

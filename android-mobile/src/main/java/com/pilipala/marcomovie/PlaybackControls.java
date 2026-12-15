@@ -315,11 +315,13 @@ final class PlaybackControls {
     private boolean audioPrefAppliedForEpisode = false;
 
     void resetEpisodeTransientState() {
+        if (timeline != null) timeline.setSecondaryProgress(0);
         cancelPendingSkipTap();
         outroSkipCancelledForEpisode = false;
         subtitlePrefAppliedForEpisode = false;
         audioPrefAppliedForEpisode = false;
         pendingIntroSkipMs = 0;
+        pendingResumeMs = 0;
         if (skipCountdownPill != null) skipCountdownPill.dismissSilently();
         closeSegmentedDanmuSession();
         danmakuLoaded = false;
@@ -416,10 +418,21 @@ final class PlaybackControls {
         return touchSeeking || sliderSeeking;
     }
 
+    private void clearPendingIntro() {
+        pendingIntroSkipMs = 0;
+        if (skipCountdownPill != null && skipCountdownPill.isIntroActive()) {
+            skipCountdownPill.dismissSilently();
+        }
+    }
+
     void recordUserSeek(int targetMs) {
+        // Never override an explicit scrub when duration becomes available later.
+        pendingResumeMs = 0;
+        clearPendingIntro();
         lastSeekTimeMs = android.os.SystemClock.uptimeMillis();
         lastSeekTargetMs = Math.max(0, targetMs);
         SeekCommitGuard.forHost(a).beginSeek(lastSeekTargetMs);
+        timeline.setSecondaryProgress(0);
         timeline.setProgress(lastSeekTargetMs);
         onDanmuSeekSettled(lastSeekTargetMs);
     }
@@ -1882,6 +1895,7 @@ final class PlaybackControls {
                             a.player.seekTo(0);
                             a.player.start();
                             a.playing = true;
+                            a.syncAutoPip();
                         } else {
                             a.resumeAt = -1;
                             reload(false);
@@ -4381,6 +4395,7 @@ final class PlaybackControls {
                                     a.player.seekTo(0);
                                     a.player.start();
                                     a.playing = true;
+                                    a.syncAutoPip();
                                 } else {
                                     a.resumeAt = -1;
                                     reload(false);
@@ -4437,7 +4452,139 @@ final class PlaybackControls {
         dlgRef[0] = openMobilePlayerSheet("投屏与播放模式", body, this::showMobileMoreSheet);
     }
 
+    private int versionRequest;
+
+    private boolean currentVersionRequest(int request, int session, int serial) {
+        return a.playbackControls == this
+                && request == versionRequest
+                && session == a.fullscreenPlaybackSession
+                && serial == a.playbackResolveSerial
+                && (android.os.Build.VERSION.SDK_INT < 26 || !a.isInPictureInPictureMode())
+                && a.player != null
+                && a.prepared
+                && a.playbackLoading == null
+                && a.foreground
+                && !a.isFinishing()
+                && !a.switchingPrivacy;
+    }
+
+    private void showEmbyVersions(org.json.JSONObject metadata) {
+        final int request = ++versionRequest;
+        final int session = a.fullscreenPlaybackSession, serial = a.playbackResolveSerial;
+        final String itemId = metadata.optString("ItemId");
+        final String current = metadata.optString("MediaSourceId");
+        a.toast("正在获取 Emby 媒体版本…");
+        a.worker.execute(
+                () -> {
+                    try {
+                        MobileEmbyLibrary library = MobileEmbyAccounts.open(a, site.api);
+                        List<MobileEmbyLibrary.VideoVersion> versions =
+                                library.videoVersions(itemId);
+                        a.ui.post(
+                                () -> {
+                                    if (!currentVersionRequest(request, session, serial)) return;
+                                    List<String> labels = new ArrayList<>();
+                                    int selected = -1;
+                                    for (MobileEmbyLibrary.VideoVersion version : versions) {
+                                        boolean active = version.id.equals(current);
+                                        if (active) selected = labels.size();
+                                        labels.add(version.label + (active ? "（当前）" : ""));
+                                    }
+                                    if (labels.isEmpty() || (labels.size() == 1 && selected == 0)) {
+                                        message("Emby 未提供其他媒体版本");
+                                        return;
+                                    }
+                                    choose(
+                                            "Emby 媒体版本",
+                                            labels.toArray(new String[0]),
+                                            selected,
+                                            index -> {
+                                                if (index < 0
+                                                        || index >= versions.size()
+                                                        || !currentVersionRequest(
+                                                                request, session, serial)) return;
+                                                MobileEmbyLibrary.VideoVersion version =
+                                                        versions.get(index);
+                                                if (!current.equals(version.id))
+                                                    switchEmbyVersion(
+                                                            itemId, version, session, serial);
+                                            });
+                                });
+                    } catch (Exception unavailable) {
+                        a.ui.post(
+                                () -> {
+                                    if (currentVersionRequest(request, session, serial))
+                                        a.toast("无法获取 Emby 媒体版本");
+                                });
+                    }
+                });
+    }
+
+    private void switchEmbyVersion(
+            String itemId, MobileEmbyLibrary.VideoVersion version, int session, int serial) {
+        final int request = ++versionRequest;
+        final Cms.Episode raw = a.activeEpisode;
+        if (raw == null) return;
+        a.toast("正在切换 Emby 媒体版本…");
+        a.worker.execute(
+                () -> {
+                    try {
+                        MobileEmbyLibrary library = MobileEmbyAccounts.open(a, site.api);
+                        // Negotiate a fresh PlaybackInfo; never carry a prior URL or session
+                        // headers.
+                        org.json.JSONObject result = library.resolveVersion(itemId, version);
+                        Cms.Episode next = MediaOptions.episode(site, raw, result);
+                        a.ui.post(
+                                () -> {
+                                    if (!currentVersionRequest(request, session, serial)
+                                            || a.activeEpisode != raw) {
+                                        try {
+                                            library.track(result.getJSONObject("embySession"))
+                                                    .stop(0);
+                                        } catch (Exception ignored) {
+                                        }
+                                        return;
+                                    }
+                                    // Carry episode identity, never the previous version's playback
+                                    // URL.
+                                    for (String key :
+                                            new String[] {
+                                                "_tmdbId", "_isTv", "_seasonNum", "_epNum"
+                                            }) {
+                                        try {
+                                            if (resolved.media.has(key))
+                                                next.media.put(key, resolved.media.get(key));
+                                        } catch (org.json.JSONException ignored) {
+                                        }
+                                    }
+                                    VideoTrackOption.SwitchState state =
+                                            VideoTrackOption.SwitchState.capture(
+                                                    false,
+                                                    true,
+                                                    a.player.getCurrentPosition(),
+                                                    a.player.isPlaying());
+                                    // Zero means "look up history"; mark explicit start instead.
+                                    a.resumeAt =
+                                            state.resumePositionMs > 0
+                                                    ? state.resumePositionMs
+                                                    : -1;
+                                    SeekCommitGuard.forHost(a).pendingStartPaused =
+                                            state.startPaused;
+                                    markSleepTimerInPlaceSwitch();
+                                    a.playerPage(site, video, next);
+                                });
+                    } catch (Exception unavailable) {
+                        a.ui.post(
+                                () -> {
+                                    if (currentVersionRequest(request, session, serial))
+                                        a.toast("版本不可用，保留原播放");
+                                });
+                    }
+                });
+    }
+
     void showQualityAndVideoTrackSheet() {
+        ++versionRequest;
         final boolean isLiveMode = "live".equals(site.key);
         final org.json.JSONArray qualities =
                 resolved != null && resolved.media != null
@@ -4458,6 +4605,18 @@ final class PlaybackControls {
                         : new VideoTrackOption.SelectionState(true, -1, -1, "");
         final String activeRes = vtState.decodedResolution;
 
+        final org.json.JSONObject emby =
+                !isLiveMode
+                                && site.api != null
+                                && site.api.startsWith(MobileEmbyLibrary.PREFIX)
+                                && resolved != null
+                                && resolved.media != null
+                        ? resolved.media.optJSONObject("embySession")
+                        : null;
+        if (emby != null && qCount == 0 && videoTracks.size() < 2) {
+            showEmbyVersions(emby);
+            return;
+        }
         if (qCount == 0 && videoTracks.size() < 2) {
             message(
                     activeRes.isEmpty()
@@ -4467,6 +4626,7 @@ final class PlaybackControls {
         }
 
         List<String> items = new ArrayList<>();
+        if (emby != null) items.add("Emby 媒体版本 · 切换清晰度");
         final int qStart = items.size();
         for (int q = 0; q < qCount; q++) {
             org.json.JSONObject qObj = qualities.optJSONObject(q);
@@ -4494,6 +4654,10 @@ final class PlaybackControls {
                 items.toArray(new String[0]),
                 selected,
                 idx -> {
+                    if (idx == 0 && emby != null) {
+                        showEmbyVersions(emby);
+                        return;
+                    }
                     int qChoice = idx - qStart;
                     if (qChoice >= 0 && qChoice < qCount && qualities != null) {
                         org.json.JSONObject qObj = qualities.optJSONObject(qChoice);
@@ -4781,6 +4945,21 @@ final class PlaybackControls {
 
     static final int EPISODE_GROUP_SIZE = 50;
 
+    private String formatEpisodePickerLabel(Cms.Episode ep, int epIndex) {
+        if (ep == null) return "";
+        String raw = ep.name == null ? "" : ep.name;
+        if (a != null && !a.isTvDevice()) {
+            String title =
+                    MobileDetailScreen.resolveActiveEpisodeTitle(a, site, video, ep, epIndex);
+            if (!title.isEmpty()) {
+                int epNum = MobileDetailScreen.resolveEpisodeNumberForStill(ep, epIndex, 0);
+                int shown = epNum > 0 ? epNum : (epIndex + 1);
+                return "第" + shown + "集 · " + title;
+            }
+        }
+        return raw;
+    }
+
     void chooseEpisodes() {
         int l = lineIndex();
         if (l < 0) {
@@ -4792,7 +4971,9 @@ final class PlaybackControls {
         int current = episodeIndex();
         if (total <= EPISODE_GROUP_SIZE) {
             String[] labels = new String[total];
-            for (int i = 0; i < total; i++) labels[i] = line.episodes.get(i).name;
+            for (int i = 0; i < total; i++) {
+                labels[i] = formatEpisodePickerLabel(line.episodes.get(i), i);
+            }
             choose(
                     line.name + " · 选集",
                     labels,
@@ -4820,7 +5001,7 @@ final class PlaybackControls {
         int selected = 0;
         for (int i = 0; i < count; i++) {
             int epIndex = start + i;
-            labels[i + 1] = line.episodes.get(epIndex).name;
+            labels[i + 1] = formatEpisodePickerLabel(line.episodes.get(epIndex), epIndex);
             if (epIndex == current) selected = i + 1;
         }
         choose(
@@ -5086,9 +5267,7 @@ final class PlaybackControls {
     void replaceSurface(VideoOutput nextSurface) {
         if (nextSurface == null) return;
         this.surface = nextSurface;
-        if (videoWidth > 0 && videoHeight > 0) {
-            resize(videoWidth, videoHeight);
-        }
+        resize(videoWidth, videoHeight);
     }
 
     void reload(boolean preserve) {
@@ -5142,10 +5321,18 @@ final class PlaybackControls {
         choose(
                 "画面比例",
                 labels,
-                a.prefs.getInt(Prefs.ASPECT, 0),
+                VideoAspectPolicy.clampMode(a.prefs.getInt(Prefs.ASPECT, 0)),
                 i -> {
-                    a.prefs.edit().putInt(Prefs.ASPECT, i).apply();
-                    resize(videoWidth, videoHeight);
+                    a.prefs.edit().putInt(Prefs.ASPECT, VideoAspectPolicy.clampMode(i)).apply();
+                    int w =
+                            videoWidth > 0
+                                    ? videoWidth
+                                    : (a.player != null ? a.player.getVideoWidth() : 0);
+                    int h =
+                            videoHeight > 0
+                                    ? videoHeight
+                                    : (a.player != null ? a.player.getVideoHeight() : 0);
+                    resize(w, h);
                     updateLabels();
                 });
     }
@@ -5397,7 +5584,9 @@ final class PlaybackControls {
                                     }
                                     danmuMatchToken = null;
                                     DanmuSettingsPanel.DanmuConfig latestCfg =
-                                            DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                                            withSubscriptionDanmuServers(
+                                                    DanmuSettingsPanel.loadConfig(
+                                                            a, a.isTvDevice()));
                                     if (!shouldApplyAsyncMatchResult(cfg, latestCfg)) {
                                         return;
                                     }
@@ -5489,6 +5678,15 @@ final class PlaybackControls {
         }
         if (a.touchPlayerGesture != null) {
             a.touchPlayerGesture.onDialogOpened();
+        }
+        if (danmakuLoaded && a.prefs != null && !a.prefs.contains(DanmuSettingsPanel.KEY_ENABLED)) {
+            DanmuSettingsPanel.DanmuConfig curCfg =
+                    DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+            if (!curCfg.enabled) {
+                DanmuSettingsPanel.DanmuConfig.Builder b = curCfg.toBuilder();
+                b.enabled = true;
+                DanmuSettingsPanel.saveConfig(a, b.build());
+            }
         }
         lastObservedDanmuServerSignature =
                 danmuServerSignature(DanmuSettingsPanel.loadConfig(a, a.isTvDevice()));
@@ -7103,7 +7301,103 @@ final class PlaybackControls {
             int currentPlayerPosMs,
             int currentPlayerDurMs,
             Runnable onChanged) {
-        showVideoSkipRecordsDialog(a, onChanged);
+        if (a == null || a.prefs == null) return;
+        if (a.isTvDevice()) {
+            showVideoSkipRecordsDialog(a, onChanged);
+            return;
+        }
+        final String prefKey = intro ? Prefs.SKIP_INTRO : Prefs.SKIP_OUTRO;
+        final String title = intro ? "全局跳过片头秒数" : "全局跳过片尾秒数";
+        final String subtitle =
+                intro ? "未单独设置片头的剧集将自动跳过此处设定的片头时长" : "未单独设置片尾的剧集将在距结尾此处设定秒数时自动切换下一集";
+        final int[] val = {Prefs.clampSkipSeconds(a.prefs.getInt(prefKey, 0))};
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        final MobileBottomSheet.SheetHandle[] sheetRef = new MobileBottomSheet.SheetHandle[1];
+
+        LinearLayout box = a.vertical();
+        box.setPadding(0, a.dp(4), 0, a.dp(6));
+
+        final TextView valueLabel = a.text(val[0] + " 秒", 28f, p.accent);
+        valueLabel.setTypeface(null, android.graphics.Typeface.BOLD);
+        valueLabel.setGravity(Gravity.CENTER);
+        box.addView(valueLabel, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(box, 12);
+
+        final Runnable refreshValue =
+                () -> {
+                    val[0] = Prefs.clampSkipSeconds(val[0]);
+                    valueLabel.setText(val[0] == 0 ? "已关闭 (0 秒)" : (val[0] + " 秒"));
+                    valueLabel.setTextColor(val[0] > 0 ? p.accent : p.textSecondary);
+                };
+        refreshValue.run();
+
+        LinearLayout stepRow = a.row();
+        stepRow.setGravity(Gravity.CENTER);
+        int[] deltas = {-15, -5, -1, 1, 5, 15};
+        for (int i = 0; i < deltas.length; i++) {
+            final int delta = deltas[i];
+            String lbl = (delta > 0 ? "+" : "") + delta + "s";
+            TextView btn = a.text(lbl, 12.5f, p.textPrimary);
+            btn.setTypeface(null, android.graphics.Typeface.BOLD);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(a.dp(10), a.dp(9), a.dp(10), a.dp(9));
+            btn.setBackground(MobileTheme.subtleBg(a, 12));
+            MobileMotion.bindPress(btn, 0.93f);
+            btn.setOnClickListener(
+                    v -> {
+                        val[0] = Prefs.clampSkipSeconds(val[0] + delta);
+                        refreshValue.run();
+                    });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) blp.leftMargin = a.dp(6);
+            stepRow.addView(btn, blp);
+        }
+        box.addView(stepRow, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(box, 12);
+
+        int[] presets = {0, 30, 60, 90, 120, 150};
+        LinearLayout presetRow = a.row();
+        presetRow.setGravity(Gravity.CENTER);
+        for (int i = 0; i < presets.length; i++) {
+            final int sec = presets[i];
+            TextView chip = a.text(sec == 0 ? "关闭" : (sec + "s"), 12f, p.textSecondary);
+            chip.setTypeface(null, android.graphics.Typeface.BOLD);
+            chip.setGravity(Gravity.CENTER);
+            chip.setPadding(a.dp(8), a.dp(7), a.dp(8), a.dp(7));
+            chip.setBackground(MobileTheme.pillBg(a, false, 999));
+            MobileMotion.bindPress(chip, 0.93f);
+            chip.setOnClickListener(
+                    v -> {
+                        val[0] = sec;
+                        refreshValue.run();
+                    });
+            LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
+            if (i > 0) clp.leftMargin = a.dp(6);
+            presetRow.addView(chip, clp);
+        }
+        box.addView(presetRow, new LinearLayout.LayoutParams(-1, -2));
+        a.gap(box, 16);
+
+        TextView saveBtn = a.text("保存设置", 15f, p.accentOnFill);
+        saveBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        saveBtn.setGravity(Gravity.CENTER);
+        saveBtn.setMinimumHeight(a.dp(46));
+        saveBtn.setPadding(a.dp(16), a.dp(12), a.dp(16), a.dp(12));
+        saveBtn.setBackground(a.bg(p.accent, 14));
+        MobileMotion.bindPress(saveBtn, 0.96f);
+        saveBtn.setOnClickListener(
+                v -> {
+                    int saved = Prefs.clampSkipSeconds(val[0]);
+                    a.prefs.edit().putInt(prefKey, saved).apply();
+                    if (sheetRef[0] != null) sheetRef[0].dismiss();
+                    a.toast(
+                            (intro ? "全局跳过片头" : "全局跳过片尾")
+                                    + (saved > 0 ? ("已设为 " + saved + " 秒") : "已关闭"));
+                    if (onChanged != null) onChanged.run();
+                });
+        box.addView(saveBtn, new LinearLayout.LayoutParams(-1, -2));
+
+        sheetRef[0] = MobileBottomSheet.showHandle(a, title, subtitle, null, null, box, false);
     }
 
     static void showVideoSkipRecordsDialog(MainActivity a, Runnable onChanged) {
@@ -7556,6 +7850,7 @@ final class PlaybackControls {
             }
         }
         a.playing = false;
+        a.syncAutoPip();
         if (a.getWindow() != null) {
             a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
@@ -7594,6 +7889,7 @@ final class PlaybackControls {
             transitioning = true;
             a.player.pause();
             a.playing = false;
+            a.syncAutoPip();
             a.playStatus.setText("已跳过片尾");
             a.showControls(true);
         }
@@ -7652,6 +7948,7 @@ final class PlaybackControls {
                         try {
                             a.player.pause();
                             a.playing = false;
+                            a.syncAutoPip();
                             if (a.playerChrome != null) a.playerChrome.update();
                         } catch (Throwable ignored) {
                         }
@@ -7795,6 +8092,7 @@ final class PlaybackControls {
                                 a.player.seekTo(0);
                                 a.player.start();
                                 a.playing = true;
+                                a.syncAutoPip();
                             } else {
                                 a.resumeAt = -1;
                                 reload(false);
@@ -8046,6 +8344,108 @@ final class PlaybackControls {
         }
     }
 
+    static String resolveSubscriptionDanmakuUrl(
+            String rawTemplate, String episodeUrl, String videoTitle) {
+        if (rawTemplate == null) return "";
+        String t = rawTemplate.trim();
+        if (t.isEmpty()) return "";
+        String safeEp = episodeUrl == null ? "" : episodeUrl.trim();
+        String safeTitle = videoTitle == null ? "" : videoTitle.trim();
+        if (t.contains("{url}") || t.contains("{playUrl}") || t.contains("%s")) {
+            if (!Cms.isHttp(safeEp)) return "";
+            String enc = DandanplayProvider.percentEncode(safeEp);
+            String out = t.replace("{url}", enc).replace("{playUrl}", enc).replace("%s", enc);
+            if (out.contains("{title}") || out.contains("{name}")) {
+                String encTitle = DandanplayProvider.percentEncode(safeTitle);
+                out = out.replace("{title}", encTitle).replace("{name}", encTitle);
+            }
+            return out;
+        }
+        if (t.contains("{title}") || t.contains("{name}")) {
+            if (safeTitle.isEmpty()) return "";
+            String encTitle = DandanplayProvider.percentEncode(safeTitle);
+            return t.replace("{title}", encTitle).replace("{name}", encTitle);
+        }
+        String lower = t.toLowerCase(Locale.ROOT);
+        if (lower.endsWith("url=")
+                || lower.endsWith("?v=")
+                || lower.endsWith("&v=")
+                || lower.endsWith("?id=")
+                || lower.endsWith("&id=")) {
+            if (!Cms.isHttp(safeEp)) return "";
+            return t + DandanplayProvider.percentEncode(safeEp);
+        }
+        if (lower.contains(".xml")
+                || lower.contains(".json")
+                || lower.contains("ac=dm")
+                || lower.contains("do=danm")
+                || lower.startsWith("proxy://")
+                || lower.contains("/proxy?")) {
+            return t;
+        }
+        return "";
+    }
+
+    static String mergeSubscriptionDanmuServerUrls(
+            String userServerUrls, List<String> configDanmakuUrls) {
+        LinkedHashSet<String> merged = new LinkedHashSet<>();
+        if (userServerUrls != null && !userServerUrls.trim().isEmpty()) {
+            for (String line : userServerUrls.split("\\r?\\n")) {
+                String norm = DanmuSourceManager.normalizeServiceOrigin(line);
+                if (norm != null && !norm.isEmpty()) merged.add(norm);
+            }
+        }
+        if (configDanmakuUrls != null) {
+            for (String raw : configDanmakuUrls) {
+                if (raw == null) continue;
+                String s = raw.trim();
+                if (s.isEmpty() || !Cms.isHttp(s)) continue;
+                String lower = s.toLowerCase(Locale.ROOT);
+                if (s.contains("{")
+                        || s.contains("%s")
+                        || lower.contains("?")
+                        || lower.endsWith(".xml")
+                        || lower.endsWith(".json")) {
+                    continue;
+                }
+                String norm = DanmuSourceManager.normalizeServiceOrigin(s);
+                if (norm != null && !norm.isEmpty()) merged.add(norm);
+            }
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String origin : merged) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(origin);
+        }
+        return sb.toString();
+    }
+
+    private DanmuSettingsPanel.DanmuConfig withSubscriptionDanmuServers(
+            DanmuSettingsPanel.DanmuConfig cfg) {
+        if (cfg == null) return null;
+        List<String> cfgUrls = new ArrayList<>();
+        if (site != null && site.danmakuUrl != null && !site.danmakuUrl.trim().isEmpty()) {
+            cfgUrls.add(site.danmakuUrl.trim());
+        }
+        Cms.Config activeCfg =
+                site != null && site.ownerConfig != null ? site.ownerConfig : a.config;
+        if (activeCfg != null && activeCfg.danmakuUrls != null) {
+            cfgUrls.addAll(activeCfg.danmakuUrls);
+        }
+        if (cfgUrls.isEmpty()) return cfg;
+        String merged = mergeSubscriptionDanmuServerUrls(cfg.serverUrls, cfgUrls);
+        if (merged.equals(cfg.serverUrls)) return cfg;
+        DanmuSettingsPanel.DanmuConfig.Builder b = cfg.toBuilder();
+        b.serverUrls = merged;
+        if (!cfg.enabled
+                && a.prefs != null
+                && !a.prefs.contains(DanmuSettingsPanel.KEY_ENABLED)
+                && a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true)) {
+            b.enabled = true;
+        }
+        return b.build();
+    }
+
     private List<String> collectResolvedDanmakuUrls() {
         LinkedHashSet<String> out = new LinkedHashSet<>();
         if (resolved != null && resolved.media != null) {
@@ -8059,6 +8459,23 @@ final class PlaybackControls {
             String primary = resolved.media.optString("danmaku", "").trim();
             if (!primary.isEmpty()) out.add(primary);
         }
+        String rawEpUrl =
+                a.activeEpisode != null && Cms.isHttp(a.activeEpisode.url)
+                        ? a.activeEpisode.url
+                        : (resolved != null ? resolved.url : "");
+        String vTitle = video != null && video.title != null ? video.title : "";
+        if (site != null && site.danmakuUrl != null && !site.danmakuUrl.trim().isEmpty()) {
+            String cand = resolveSubscriptionDanmakuUrl(site.danmakuUrl, rawEpUrl, vTitle);
+            if (!cand.isEmpty()) out.add(LocalProxy.rewrite(cand));
+        }
+        Cms.Config activeCfg =
+                site != null && site.ownerConfig != null ? site.ownerConfig : a.config;
+        if (activeCfg != null && activeCfg.danmakuUrls != null) {
+            for (String cfgDm : activeCfg.danmakuUrls) {
+                String cand = resolveSubscriptionDanmakuUrl(cfgDm, rawEpUrl, vTitle);
+                if (!cand.isEmpty()) out.add(LocalProxy.rewrite(cand));
+            }
+        }
         return new ArrayList<>(out);
     }
 
@@ -8068,7 +8485,8 @@ final class PlaybackControls {
             danmakuLoaded = false;
             if (!a.isLive() && !a.isCast()) {
                 DanmuSettingsPanel.DanmuConfig dmCfg =
-                        DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+                        withSubscriptionDanmuServers(
+                                DanmuSettingsPanel.loadConfig(a, a.isTvDevice()));
                 danmaku.applyConfig(dmCfg);
                 if (dmCfg.enabled && !dmCfg.serverUrls.isEmpty()) {
                     startSegmentedDanmuSession(dmCfg, showUserError);
@@ -8304,6 +8722,25 @@ final class PlaybackControls {
         }
     }
 
+    static int initialSeekTarget(boolean live, int resumeMs, int introMs) {
+        if (live || resumeMs < 0) return 0; // Explicit restart means play from the start.
+        return resumeMs > 0 ? resumeMs : Math.max(0, introMs);
+    }
+
+    enum DeferredIntro {
+        WAIT,
+        DROP,
+        COUNTDOWN,
+        SEEK
+    }
+
+    static DeferredIntro deferredIntro(int target, int duration, int position, boolean countdown) {
+        if (target <= 0) return DeferredIntro.DROP;
+        if (duration <= 0 || position < 0) return DeferredIntro.WAIT;
+        if (target >= duration - 1000 || position >= target - 1000) return DeferredIntro.DROP;
+        return countdown ? DeferredIntro.COUNTDOWN : DeferredIntro.SEEK;
+    }
+
     void prepared() {
         prepared(false);
     }
@@ -8324,6 +8761,9 @@ final class PlaybackControls {
         }
         if (a.player == null) return;
         updateLabels();
+        int prepW = videoWidth > 0 ? videoWidth : a.player.getVideoWidth();
+        int prepH = videoHeight > 0 ? videoHeight : a.player.getVideoHeight();
+        resize(prepW, prepH);
         if (resolved.media.optString("danmaku").isEmpty()) {
             String recentDm = CspEngine.consumeRecentPluginDanmaku(25000L);
             if (!recentDm.isEmpty()) {
@@ -8335,7 +8775,8 @@ final class PlaybackControls {
         if (defaultDanmuOn && !danmakuLoaded && !dmCandidates.isEmpty()) {
             loadDanmakuCandidateChain(dmCandidates, 0, false);
         } else if (!danmakuLoaded && !a.isLive() && !a.isCast()) {
-            DanmuSettingsPanel.DanmuConfig dmCfg = DanmuSettingsPanel.loadConfig(a, a.isTvDevice());
+            DanmuSettingsPanel.DanmuConfig dmCfg =
+                    withSubscriptionDanmuServers(DanmuSettingsPanel.loadConfig(a, a.isTvDevice()));
             if (!dmCfg.enabled
                     && defaultDanmuOn
                     && !a.isTvDevice()
@@ -8382,12 +8823,10 @@ final class PlaybackControls {
                 timeline.setProgress(Math.min(curPos, duration));
             }
         } else {
-            boolean explicitRestart = a.resumeAt < 0;
+            boolean live = "live".equals(site.key);
             boolean historyResume = a.resumeAt > 0;
-            int seek =
-                    ("live".equals(site.key) || explicitRestart)
-                            ? 0
-                            : historyResume ? a.resumeAt : introPosition(a.player.getDuration());
+            int intro = !live && a.resumeAt == 0 ? introPosition(a.player.getDuration()) : 0;
+            int seek = initialSeekTarget(live, a.resumeAt, intro);
             a.resumeAt = 0;
             if (seek > 0) {
                 if (duration > 0) {
@@ -8409,8 +8848,12 @@ final class PlaybackControls {
                             a.player.seekTo(seek);
                         }
                     }
-                } else {
+                } else if (historyResume) {
                     pendingResumeMs = seek;
+                } else {
+                    // A manual intro is not a history bookmark. Some streams report duration
+                    // after more than five seconds, beyond the conservative history-seek window.
+                    pendingIntroSkipMs = seek;
                 }
             }
         }
@@ -8514,16 +8957,23 @@ final class PlaybackControls {
             syncTimelineView(position, duration);
         }
         if (pendingIntroSkipMs > 0 && duration > 0) {
-            if (actualPosition >= pendingIntroSkipMs - 1000
-                    || pendingIntroSkipMs >= duration - 1000) {
-                pendingIntroSkipMs = 0;
-            } else if (skipCountdownPill != null
+            boolean countdown =
+                    skipCountdownPill != null && PlayerHudPrefs.isSkipCountdownEnabled(a);
+            DeferredIntro action =
+                    deferredIntro(pendingIntroSkipMs, duration, actualPosition, countdown);
+            if (action == DeferredIntro.DROP) {
+                clearPendingIntro();
+            } else if (action == DeferredIntro.COUNTDOWN
                     && !skipCountdownPill.isActive()
-                    && PlayerHudPrefs.isSkipCountdownEnabled(a)
                     && canRunSkipCountdown()) {
                 boolean hasModalDialog = activeDialog != null && activeDialog.isShowing();
                 skipCountdownPill.start(
                         true, pendingIntroSkipMs, !a.controlsVisible, hasModalDialog);
+            } else if (action == DeferredIntro.SEEK && canRunSkipCountdown()) {
+                int target = pendingIntroSkipMs;
+                recordUserSeek(target);
+                a.player.seekTo(target);
+                return;
             }
         }
         long tailNode = outroPosition(duration);
@@ -8564,29 +9014,78 @@ final class PlaybackControls {
     }
 
     void resize(int width, int height) {
-        videoWidth = width;
-        videoHeight = height;
-        if (a.playerChrome != null) a.playerChrome.resolution(width, height);
-        if (width <= 0 || height <= 0 || a.playbackLayer.getWidth() == 0) return;
-        int w = a.playbackLayer.getWidth();
+        if (width > 0 && height > 0) {
+            videoWidth = width;
+            videoHeight = height;
+            if (a.playerChrome != null) a.playerChrome.resolution(width, height);
+        } else if ((videoWidth <= 0 || videoHeight <= 0) && a.player != null) {
+            int pw = a.player.getVideoWidth();
+            int ph = a.player.getVideoHeight();
+            if (pw > 0 && ph > 0) {
+                videoWidth = pw;
+                videoHeight = ph;
+                if (a.playerChrome != null) a.playerChrome.resolution(pw, ph);
+            }
+        }
+        int mode = VideoAspectPolicy.clampMode(a.prefs.getInt(Prefs.ASPECT, 0));
+        boolean isMpv = a.player instanceof MpvPlayer;
+        if (surface == null || a.playbackLayer == null) {
+            if (isMpv && a.player != null) {
+                a.player.setAspectMode(mode);
+            }
+            return;
+        }
+        int stageW = a.playbackLayer.getWidth();
         int rawH = a.playbackLayer.getHeight();
-        int h =
+        if (stageW <= 0 || rawH <= 0) {
+            if (isMpv && a.player != null) {
+                a.player.setAspectMode(mode);
+            }
+            return;
+        }
+        int stageH =
                 !a.isTvDevice() && a.foldableTabletop != null
                         ? Math.max(1, a.foldableTabletop.effectiveVideoStageHeight(rawH))
                         : rawH;
-        int mode = a.prefs.getInt(Prefs.ASPECT, 0);
-        float ratio = mode == 2 ? 16f / 9 : mode == 3 ? 4f / 3 : (float) width / height;
-        if (mode != 1) {
-            if (mode == 4) {
-                if ((float) w / h > ratio) h = Math.round(w / ratio);
-                else w = Math.round(h * ratio);
-            } else if ((float) w / h > ratio) w = Math.round(h * ratio);
-            else h = Math.round(w / ratio);
+        VideoAspectPolicy.LayoutPlan plan =
+                VideoAspectPolicy.compute(
+                        stageW,
+                        stageH,
+                        videoWidth,
+                        videoHeight,
+                        mode,
+                        isMpv,
+                        surface.usesSurfaceView());
+        if (plan == null) return;
+        if (a.player != null) {
+            a.player.setAspectMode(plan.playerAspectMode);
         }
-        surface.setLayoutParams(new FrameLayout.LayoutParams(w, h, Gravity.CENTER));
+        surface.setCropScale(plan.textureScaleX, plan.textureScaleY);
+        ViewGroup.LayoutParams curLp = surface.getLayoutParams();
+        if (!(curLp instanceof FrameLayout.LayoutParams)
+                || curLp.width != plan.viewWidth
+                || curLp.height != plan.viewHeight
+                || ((FrameLayout.LayoutParams) curLp).gravity != Gravity.CENTER) {
+            surface.setLayoutParams(
+                    new FrameLayout.LayoutParams(plan.viewWidth, plan.viewHeight, Gravity.CENTER));
+        }
     }
 
     private void syncTimelineView(int position, int duration) {
+        boolean unavailable =
+                duration <= 0
+                        || a.player == null
+                        || !a.prepared
+                        || a.isLive()
+                        || a.isCast()
+                        || isUserSeeking()
+                        || SeekCommitGuard.forHost(a).isPendingSeek();
+        int buffered =
+                HudBuffer.secondary(
+                        position,
+                        duration,
+                        unavailable ? 0 : a.player.getBufferedPosition(),
+                        unavailable);
         if (duration > 0) {
             if (!timeline.isEnabled()) timeline.setEnabled(true);
             int max = Math.max(duration, position);
@@ -8598,6 +9097,7 @@ final class PlaybackControls {
             if (timeline.getMax() != 100) timeline.setMax(100);
             if (timeline.getProgress() != 0) timeline.setProgress(0);
         }
+        if (timeline.getSecondaryProgress() != buffered) timeline.setSecondaryProgress(buffered);
     }
 
     void visible(boolean visible) {
