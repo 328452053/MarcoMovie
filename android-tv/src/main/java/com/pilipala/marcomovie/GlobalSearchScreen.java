@@ -7931,6 +7931,32 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
+    String currentRemoteQuery() {
+        return !current() || keyboard == null ? "" : keyboard.query().trim();
+    }
+
+    void applyRemoteSearch(String query, boolean autoSearch) {
+        if (!current() || keyboard == null) return;
+        String safe = query == null ? "" : query;
+        if (autoSearch) {
+            if (qrDialog != null && qrDialog.isShowing()) {
+                qrDialog.dismiss();
+            }
+            TvQrInputHelper.dismissActive();
+        }
+        imeDraft.clear();
+        keyboard.set(safe);
+        changed();
+        if (autoSearch && !safe.isEmpty()) {
+            submit(true);
+            a.toast("已接收手机遥控搜索：" + safe);
+        } else if (safe.isEmpty()) {
+            a.toast("已清空电视搜索框");
+        } else {
+            a.toast("已同步搜索词：" + safe);
+        }
+    }
+
     Bitmap createQrBitmap(String content, int sizePx) throws Exception {
         int px = Math.max(96, sizePx);
         String key = content + "|" + px;
@@ -8622,5 +8648,6 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 }
         }
         cacheResults();
+        if (a.marcoRemote != null) a.marcoRemote.onScreenChanged();
     }
 }

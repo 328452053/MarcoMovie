@@ -348,6 +348,44 @@ final class TvQrInputHelper {
         qrLp.leftMargin = a.dp(8);
         if (multiline) qrLp.topMargin = a.dp(2);
         row.addView(qrBtn, qrLp);
+        if (a.marcoRemote != null) {
+            final View.OnFocusChangeListener prevFocus = input.getOnFocusChangeListener();
+            input.setOnFocusChangeListener(
+                    (v, hasFocus) -> {
+                        if (prevFocus != null) prevFocus.onFocusChange(v, hasFocus);
+                        if (hasFocus && !PrivacySpace.isPromptOpen() && a.marcoRemote != null) {
+                            a.marcoRemote.registerActiveInput(
+                                    input,
+                                    fieldLabel,
+                                    multiline,
+                                    password,
+                                    numericPin,
+                                    onSubmitted);
+                        }
+                    });
+            input.addOnAttachStateChangeListener(
+                    new View.OnAttachStateChangeListener() {
+                        @Override
+                        public void onViewAttachedToWindow(View v) {
+                            if (!PrivacySpace.isPromptOpen() && a.marcoRemote != null) {
+                                a.marcoRemote.registerActiveInput(
+                                        input,
+                                        fieldLabel,
+                                        multiline,
+                                        password,
+                                        numericPin,
+                                        onSubmitted);
+                            }
+                        }
+
+                        @Override
+                        public void onViewDetachedFromWindow(View v) {
+                            if (a.marcoRemote != null) {
+                                a.marcoRemote.clearActiveInput(input);
+                            }
+                        }
+                    });
+        }
         return row;
     }
 

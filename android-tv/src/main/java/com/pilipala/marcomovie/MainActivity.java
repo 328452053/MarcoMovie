@@ -113,6 +113,7 @@ public final class MainActivity extends Activity {
     CastService castService;
     CastScreen activeCastScreen;
     SpiderGatewayServer spiderGateway;
+    MarcoRemoteManager marcoRemote;
     LiveSession liveSession;
     final LiveEpgService.Flights liveEpgFlights = new LiveEpgService.Flights();
     LiveSession restoredLiveLine;
@@ -1342,6 +1343,7 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(DARK);
         presentRoot(root, false);
         if (isTvDevice()) {
+            marcoRemote = new MarcoRemoteManager(this);
             StartupIntro.show(this);
             observeStartupDraw();
             TvFocusSound.prewarm(this);
@@ -2821,6 +2823,7 @@ public final class MainActivity extends Activity {
         current = s;
         s.render.run();
         restore(s);
+        if (marcoRemote != null) marcoRemote.onScreenChanged();
     }
 
     void open(Screen s, boolean history) {
@@ -3245,8 +3248,12 @@ public final class MainActivity extends Activity {
             PlaybackControls.resetTvSessionSpeed();
         }
         if (!isTvDevice() && screen.mobileHome != null && screen.mobileHome.resume()) return;
-        if (isTvDevice() && screen.retainedHome != null && screen.retainedHome.resume()) return;
+        if (isTvDevice() && screen.retainedHome != null && screen.retainedHome.resume()) {
+            if (marcoRemote != null) marcoRemote.onScreenChanged();
+            return;
+        }
         screen.render.run();
+        if (marcoRemote != null) marcoRemote.onScreenChanged();
     }
 
     @Override
@@ -3484,10 +3491,12 @@ public final class MainActivity extends Activity {
 
     void minimizePlayback() {
         PlaybackController.minimizePlayback(this);
+        if (marcoRemote != null) marcoRemote.onScreenChanged();
     }
 
     void expandPlayback() {
         PlaybackController.expandPlayback(this);
+        if (marcoRemote != null) marcoRemote.onScreenChanged();
     }
 
     /**
@@ -4240,6 +4249,7 @@ public final class MainActivity extends Activity {
 
     void leavePlayback() {
         PlaybackController.leavePlayback(this);
+        if (marcoRemote != null) marcoRemote.onScreenChanged();
     }
 
     void showControls(boolean visible) {
@@ -4777,6 +4787,7 @@ public final class MainActivity extends Activity {
             }
         }
         SourceController.onActivityFocusChanged(this, focus);
+        if (marcoRemote != null) marcoRemote.onWindowFocusChanged(focus);
     }
 
     @Override
@@ -4826,6 +4837,12 @@ public final class MainActivity extends Activity {
                     tvBackgroundServiceDeferCount = 0;
                     syncCastService();
                     syncSpiderGateway();
+                    if (marcoRemote != null && marcoRemote.isEnabled()) {
+                        worker.execute(
+                                () -> {
+                                    if (marcoRemote != null) marcoRemote.startIfEnabled();
+                                });
+                    }
                 }
             };
 
@@ -4845,6 +4862,12 @@ public final class MainActivity extends Activity {
         } else {
             syncCastService();
             syncSpiderGateway();
+            if (marcoRemote != null && marcoRemote.isEnabled()) {
+                worker.execute(
+                        () -> {
+                            if (marcoRemote != null) marcoRemote.startIfEnabled();
+                        });
+            }
         }
         UpdateManager.get(this)
                 .listen(
@@ -4881,6 +4904,7 @@ public final class MainActivity extends Activity {
             syncCastService();
             syncSpiderGateway();
         }
+        if (marcoRemote != null) marcoRemote.onResume();
         if (layoutReady && !privateMode) {
             SourceController.runDailyAutoUpdateIfNeeded(this, false);
         }
@@ -4937,6 +4961,7 @@ public final class MainActivity extends Activity {
             }
         }
         stopCastService();
+        if (marcoRemote != null) marcoRemote.onStop();
         LiveController.cancelLiveStep(this);
         clearLiveNumber();
         if (startupIntro != null) startupIntro.stopMotion();
@@ -4984,6 +5009,10 @@ public final class MainActivity extends Activity {
         if (phoneConfig != null) phoneConfig.close();
         stopCastService();
         stopSpiderGateway();
+        if (marcoRemote != null) {
+            marcoRemote.onDestroy();
+            marcoRemote = null;
+        }
         TvLanConfigBridge.disarm();
         pendingStartupHome = null;
         if (startupIntro != null) startupIntro.cancel();

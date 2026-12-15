@@ -1452,6 +1452,13 @@ final class SettingsScreen {
     }
 
     private void tvAppearanceRemoteRows() {
+        if (a.marcoRemote != null) {
+            link(
+                    "手机遥控（MarcoRemote）",
+                    a.marcoRemote.settingsSummary(),
+                    "settings-marco-remote",
+                    () -> a.marcoRemote.show());
+        }
         ints(
                 "沉浸推荐类别",
                 TvHomeRecommendationPolicy.CATEGORY_KEY,
@@ -1470,7 +1477,6 @@ final class SettingsScreen {
                 TvHomeRecommendationPolicy.GREEN_KEY,
                 false,
                 null);
-
         addTvHomeSectionsCapsuleCard();
         toggle("选集详情卡", "显示每集剧照和小结，关闭后使用原版集数按钮", Prefs.TV_EPISODE_CARDS, true, null);
         toggle("快进预览小窗", "移动进度时在节点上方预览画面，关闭后使用原版进度提示", Prefs.TV_SEEK_PREVIEW, true, null);

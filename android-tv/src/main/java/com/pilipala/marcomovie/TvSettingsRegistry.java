@@ -250,6 +250,7 @@ final class TvSettingsRegistry {
         // Appearance & Remote
         for (String tag :
                 new String[] {
+                    "settings-marco-remote",
                     "setting-" + Prefs.TV_DOCK_POSITION,
                     "setting-" + Prefs.TV_EPISODE_CARDS,
                     "setting-" + Prefs.TV_SEEK_PREVIEW,

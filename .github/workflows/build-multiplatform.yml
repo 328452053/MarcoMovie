@@ -120,6 +120,7 @@ jobs:
           python android-tv/tests/run_cast_search_picker_checks.py
           python android-tv/tests/run_tv_playback_and_ratings_checks.py
           python android-tv/tests/run_player_lock_checks.py
+          python android-tv/tests/run_marco_remote_v1_checks.py
           python android-tv/tests/run_conformance_checks.py
           python android-mobile/tests/run_checks.py
           python android-mobile/tests/run_review_fix_checks.py

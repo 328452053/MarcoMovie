@@ -17,6 +17,10 @@ final class PrivacySpace {
     private static boolean dialogOpen;
     private static AppDialog pendingDialog;
 
+    static boolean isPromptOpen() {
+        return dialogOpen;
+    }
+
     static void cancelPrompt(MainActivity owner) {
         if (pendingDialog != null && pendingDialog.a == owner) pendingDialog.dismiss();
         taps = 0;
@@ -119,6 +123,10 @@ final class PrivacySpace {
                                 }));
         }
         dialogOpen = true;
+        if (a.marcoRemote != null) {
+            a.marcoRemote.clearActiveInput(null);
+            a.marcoRemote.notifyStateChanged();
+        }
         AppDialog dialog =
                 new AppDialog.Builder(a)
                         .setTitle(setup ? "设置隐私密码" : "隐私空间")
@@ -131,6 +139,7 @@ final class PrivacySpace {
                 d -> {
                     dialogOpen = false;
                     if (pendingDialog == dialog) pendingDialog = null;
+                    if (a.marcoRemote != null) a.marcoRemote.notifyStateChanged();
                 });
         dialog.show();
         final android.widget.Button submit = dialog.getButton(-1);

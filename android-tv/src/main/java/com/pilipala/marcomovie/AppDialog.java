@@ -845,6 +845,7 @@ final class AppDialog extends TvRemoteDialog {
             AccountPanel.setTvOverlaySuspended(a, false);
         }
         TvDialogFocusCoordinator.onDismiss(a, this, focusToken, false);
+        if (a.marcoRemote != null) a.marcoRemote.notifyStateChanged();
     }
 
     static final class Builder {
