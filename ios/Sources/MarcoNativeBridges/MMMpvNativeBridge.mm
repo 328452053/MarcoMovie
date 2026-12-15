@@ -98,6 +98,7 @@ static MMDrawableSize MMClampDrawableSize(CGSize size, int fallbackW, int fallba
     int _desiredWidth;
     int _desiredHeight;
     std::atomic<bool> _destroyed;
+    std::atomic<bool> _renderingPaused;
     std::atomic<bool> _renderPending;
     std::atomic<bool> _halfFloatFboActive;
     std::atomic<uint64_t> _committedColorEpoch;
@@ -199,6 +200,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 - (nullable instancetype)initWithRenderSize:(CGSize)size {
     if ((self = [super init])) {
         _destroyed.store(false);
+        _renderingPaused.store(false);
         _renderPending.store(false);
         _halfFloatFboActive.store(false);
         _committedColorEpoch.store(0);
@@ -521,7 +523,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 }
 
 - (void)scheduleRenderFromCallback {
-    if (_destroyed.load()) {
+    if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire)) {
         return;
     }
     bool expected = false;
@@ -533,12 +535,15 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf) return;
         strongSelf->_renderPending.store(false);
+        if (strongSelf->_renderingPaused.load(std::memory_order_acquire)) {
+            return;
+        }
         [strongSelf renderOnRenderQueueForce:NO];
     });
 }
 
 - (void)renderOnRenderQueueForce:(BOOL)force {
-    if (_destroyed.load() || !_renderContext || !_eaglContext) {
+    if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire) || !_renderContext || !_eaglContext) {
         return;
     }
     if (![EAGLContext setCurrentContext:_eaglContext]) {
@@ -952,6 +957,9 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         MMDrawableSize target = MMClampDrawableSize(size, fallbackW, fallbackH);
         strongSelf->_desiredWidth = target.width;
         strongSelf->_desiredHeight = target.height;
+        if (strongSelf->_renderingPaused.load(std::memory_order_acquire)) {
+            return;
+        }
         BOOL hasValidFbo = (strongSelf->_fbos[0] != 0 && strongSelf->_pixelBuffers[0] != NULL);
         if (hasValidFbo && strongSelf->_width == target.width && strongSelf->_height == target.height) {
             return;
@@ -964,12 +972,65 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     });
 }
 
-- (void)renderIfNeeded {
+- (void)setRenderingPaused:(BOOL)paused {
     if (_destroyed.load()) return;
+    _renderingPaused.store(paused ? true : false, std::memory_order_release);
+    if (!_renderQueue) return;
+
+    if (paused) {
+        // Synchronously drain _renderQueue and call glFinish() before iOS suspends background
+        // GPU execution so EAGLContext / IOSurface FBOs never corrupt across background cycles.
+        dispatch_block_t glDrain = ^{
+            if (self->_destroyed.load() || !self->_eaglContext) {
+                return;
+            }
+            if ([EAGLContext setCurrentContext:self->_eaglContext]) {
+                glFinish();
+                if (self->_textureCache) {
+                    CVOpenGLESTextureCacheFlush(self->_textureCache, 0);
+                }
+                [EAGLContext setCurrentContext:nil];
+            }
+        };
+        if (dispatch_get_specific(&kMpvRenderQueueKey) == &kMpvRenderQueueKey) {
+            glDrain();
+        } else {
+            dispatch_sync(_renderQueue, glDrain);
+        }
+        return;
+    }
+
     __weak typeof(self) weakSelf = self;
     dispatch_async(_renderQueue, ^{
         MMMpvNativeBridge *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        if (!strongSelf || strongSelf->_destroyed.load() || strongSelf->_renderingPaused.load(std::memory_order_acquire)) {
+            return;
+        }
+        if (!strongSelf->_eaglContext) return;
+        if (![EAGLContext setCurrentContext:strongSelf->_eaglContext]) {
+            return;
+        }
+        if (strongSelf->_textureCache) {
+            CVOpenGLESTextureCacheFlush(strongSelf->_textureCache, 0);
+        }
+        BOOL needsRebuild = (strongSelf->_fbos[0] == 0
+            || strongSelf->_pixelBuffers[0] == NULL
+            || (strongSelf->_desiredWidth >= 2 && strongSelf->_desiredHeight >= 2
+                && (strongSelf->_width != strongSelf->_desiredWidth || strongSelf->_height != strongSelf->_desiredHeight)));
+        if (needsRebuild && strongSelf->_desiredWidth >= 2 && strongSelf->_desiredHeight >= 2) {
+            [strongSelf rebuildFramebuffersOnRenderQueueWidth:strongSelf->_desiredWidth
+                                                       height:strongSelf->_desiredHeight];
+        }
+        [strongSelf renderOnRenderQueueForce:YES];
+    });
+}
+
+- (void)renderIfNeeded {
+    if (_destroyed.load() || _renderingPaused.load(std::memory_order_acquire)) return;
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(_renderQueue, ^{
+        MMMpvNativeBridge *strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_renderingPaused.load(std::memory_order_acquire)) return;
         [strongSelf renderOnRenderQueueForce:YES];
     });
 }
@@ -981,6 +1042,7 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
         MMMpvNativeBridge *strongSelf = weakSelf;
         if (!strongSelf || strongSelf->_destroyed.load()) return;
         strongSelf->_committedColorEpoch.store(epoch, std::memory_order_release);
+        if (strongSelf->_renderingPaused.load(std::memory_order_acquire)) return;
         [strongSelf renderOnRenderQueueForce:YES];
     });
 }
@@ -1153,6 +1215,10 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
 
 - (void)resizeDrawable:(CGSize)size {
     (void)size;
+}
+
+- (void)setRenderingPaused:(BOOL)paused {
+    (void)paused;
 }
 
 - (void)renderIfNeeded {

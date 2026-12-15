@@ -487,14 +487,26 @@ public final class PlaybackStreamPrewarmer: @unchecked Sendable {
         headerProxy: LocalHeaderProxyServer?,
         rangeProxy: NetdiskRangeProxyServer?
     ) -> Bool {
+        let playbackPort = playback.playableUrl.port
+        let isLoopback = LoopbackTcpListener.isLoopbackHostString(playback.playableUrl.host)
         if let sid = playback.headerProxySessionId, !sid.isEmpty {
-            if let hp = headerProxy, !hp.hasActiveSession(sid) {
-                return false
+            if let hp = headerProxy {
+                guard hp.hasActiveSession(sid) && hp.isListenerHealthy else {
+                    return false
+                }
+                if isLoopback, let p = playbackPort, hp.port > 0, p != Int(hp.port) {
+                    return false
+                }
             }
         }
         if let rid = playback.rangeProxyResourceId, !rid.isEmpty {
-            if let rp = rangeProxy, !rp.hasActiveResource(rid) {
-                return false
+            if let rp = rangeProxy {
+                guard rp.hasActiveResource(rid) && rp.isListenerHealthy else {
+                    return false
+                }
+                if isLoopback, let p = playbackPort, rp.port > 0, p != Int(rp.port) {
+                    return false
+                }
             }
         }
         return true

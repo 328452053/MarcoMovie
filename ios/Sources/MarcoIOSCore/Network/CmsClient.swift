@@ -4951,6 +4951,28 @@ public final class CmsClient: @unchecked Sendable {
         headerProxy: LocalHeaderProxyServer? = nil,
         rangeProxy: NetdiskRangeProxyServer? = nil
     ) async throws -> ResolvedPlayback {
+        let trimmedInitialEpisodeUrl = episode.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedInitialEpisodeUrl.hasPrefix("/")
+            || trimmedInitialEpisodeUrl.lowercased().hasPrefix("file://")
+        {
+            let fileNameHint = episode.originalFileName.isEmpty ? episode.name : episode.originalFileName
+            return try await finalizePlayableUrl(
+                urlStr: trimmedInitialEpisodeUrl,
+                headers: [:],
+                lineName: lineName,
+                episodeName: episode.name,
+                storage: storage,
+                headerProxy: headerProxy,
+                rangeProxy: rangeProxy,
+                allowInvalidCert: false,
+                subtitleUrls: episode.subtitleUrls,
+                externalSubtitles: episode.externalSubtitles,
+                containerHint: episode.containerHint,
+                audioCodecHint: episode.audioCodecHint,
+                fileNameHint: fileNameHint
+            )
+        }
+
         let site = await materializeEffectiveSite(rawSite, storage: storage)
         if site.isExternalMediaLibrary || episode.isExternalLibraryUrl, let storage = storage {
             // Direct SMB2 Blu-ray / DVD ISO streaming without double loopback HTTP proxying.

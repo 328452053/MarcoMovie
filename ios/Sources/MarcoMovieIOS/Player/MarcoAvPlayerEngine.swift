@@ -1643,7 +1643,13 @@ public final class MarcoAvPlayerEngine: NSObject,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.isAppForegroundActive = false
+                guard let self = self else { return }
+                self.isAppForegroundActive = false
+                if !self.isPipActiveOrStarting {
+                    // iOS deactivates AVAudioSession after extended background suspension;
+                    // mark inactive so foreground resume always re-activates cleanly.
+                    self.audioSessionActive = false
+                }
             }
         )
         globalNotificationTokens.append(
@@ -1652,7 +1658,21 @@ public final class MarcoAvPlayerEngine: NSObject,
                 object: nil,
                 queue: .main
             ) { [weak self] _ in
-                self?.isAppForegroundActive = true
+                guard let self = self else { return }
+                self.isAppForegroundActive = true
+                if let player = self.queuePlayer {
+                    if let layer = self.visiblePlayerLayer, layer.player !== player {
+                        CATransaction.begin()
+                        CATransaction.setDisableActions(true)
+                        layer.player = player
+                        CATransaction.commit()
+                    }
+                    if player.currentItem != nil,
+                       (self.state.isPlaying || player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+                    {
+                        self.configureAudioSession(forceActivate: true)
+                    }
+                }
             }
         )
         globalNotificationTokens.append(
@@ -1672,11 +1692,25 @@ public final class MarcoAvPlayerEngine: NSObject,
                 object: nil,
                 queue: .main
             ) { [weak self] notif in
-                guard let rawType = notif.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+                guard let self = self,
+                      let rawType = notif.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
                       let type = AVAudioSession.InterruptionType(rawValue: rawType)
                 else { return }
                 if type == .began {
-                    self?.audioSessionActive = false
+                    self.audioSessionActive = false
+                } else if type == .ended {
+                    let rawOpts = notif.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                    let options = AVAudioSession.InterruptionOptions(rawValue: rawOpts)
+                    if options.contains(.shouldResume),
+                       let player = self.queuePlayer,
+                       player.currentItem != nil
+                    {
+                        self.configureAudioSession(forceActivate: true)
+                        player.play()
+                        if self.requestedRate != 1.0 && !self.isLiveStream {
+                            player.rate = self.requestedRate
+                        }
+                    }
                 }
             }
         )

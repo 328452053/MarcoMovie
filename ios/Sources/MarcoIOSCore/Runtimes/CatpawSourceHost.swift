@@ -2570,10 +2570,12 @@ public actor CatpawSourceHost {
     }
 
     /// Proactively recovers the loopback socket after iOS background suspension (XNU socket defuncting).
-    public func onAppResumed() async {
-        guard let current = baseUrl else { return }
-        if await probeHealth(base: current) { return }
+    @discardableResult
+    public func onAppResumed() async -> Bool {
+        guard let current = baseUrl else { return false }
+        if await probeHealth(base: current) { return false }
         _ = try? await recoverLoopback(failedBase: current)
+        return true
     }
 
     private func recoverLoopback(failedBase: URL) async throws -> URL {

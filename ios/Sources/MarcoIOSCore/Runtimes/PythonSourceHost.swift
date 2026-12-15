@@ -550,10 +550,54 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         )
     }
 
-    private func startIfNeeded() async throws -> UInt16 {
+    public var isListenerHealthy: Bool {
         lock.lock()
-        let existing = (listener != nil && port > 0) ? port : nil
+        defer { lock.unlock() }
+        guard let active = listener, port > 0 else { return false }
+        return active.isListeningHealthy()
+    }
+
+    /// Probes loopback reachability after returning from iOS background suspension and rebinds
+    /// a fresh listener when XNU reclaimed the previous socket.
+    @discardableResult
+    public func recoverAfterForegroundResume(forceRebind: Bool = false) async -> Bool {
+        lock.lock()
+        let existing = listener
         lock.unlock()
+        guard let active = existing else { return false }
+        if !forceRebind && active.verifyLoopbackReachable() {
+            return false
+        }
+        lock.lock()
+        let dead: LoopbackTcpListener?
+        if listener === active || forceRebind {
+            dead = listener
+            listener = nil
+            port = 0
+        } else {
+            dead = nil
+        }
+        lock.unlock()
+        dead?.cancel()
+        _ = try? await startIfNeeded()
+        return true
+    }
+
+    private func startIfNeeded() async throws -> UInt16 {
+        var deadToCancel: LoopbackTcpListener?
+        lock.lock()
+        var existing: UInt16?
+        if let current = listener, port > 0 {
+            if current.isListeningHealthy() {
+                existing = port
+            } else {
+                deadToCancel = current
+                listener = nil
+                port = 0
+            }
+        }
+        lock.unlock()
+        deadToCancel?.cancel()
         if let existing = existing {
             return existing
         }
@@ -566,17 +610,34 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         }
         let boundPort = startedListener.port
 
+        var duplicateToCancel: LoopbackTcpListener?
+        var adopted = false
         lock.lock()
-        if let prev = self.listener, self.port > 0 {
+        if let prev = self.listener, self.port > 0, prev.isListeningHealthy() {
             let existingPort = self.port
             lock.unlock()
             startedListener.cancel()
-            _ = prev
             return existingPort
+        }
+        if let stale = self.listener {
+            duplicateToCancel = stale
         }
         self.listener = startedListener
         self.port = boundPort
+        adopted = true
         lock.unlock()
+        if adopted {
+            startedListener.setInvalidationHandler { [weak self, weak startedListener] in
+                guard let self = self, let dead = startedListener else { return }
+                self.lock.lock()
+                if self.listener === dead {
+                    self.listener = nil
+                    self.port = 0
+                }
+                self.lock.unlock()
+            }
+        }
+        duplicateToCancel?.cancel()
         return boundPort
     }
 
@@ -1047,6 +1108,13 @@ public actor PythonSourceHost {
             }
         }
         await closeAll()
+    }
+
+    /// Probes the embedded Python local loopback proxy after iOS background suspension
+    /// and rebinds it if XNU reclaimed the listening socket.
+    @discardableResult
+    public func onAppResumed() async -> Bool {
+        await proxyServer.recoverAfterForegroundResume()
     }
 
     public nonisolated var isRuntimeAvailable: Bool {

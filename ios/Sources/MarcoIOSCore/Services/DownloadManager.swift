@@ -1478,3 +1478,235 @@ private final class StreamingDirectFileDelegate: NSObject, URLSessionDataDelegat
         cont.resume(returning: (finalReceived, finalTotal))
     }
 }
+
+// MARK: - Offline Cached Series Playlist Builder (Auto-Next Support)
+
+/// Resolved multi-episode playback plan constructed from locally cached/downloaded tasks
+/// belonging to the same series, enabling seamless automatic next-episode playback offline.
+public struct OfflineDownloadPlaybackPlan: Equatable, Sendable {
+    public let lines: [CmsLine]
+    public let initialLineIndex: Int
+    public let initialEpisodeIndex: Int
+    public let video: CmsVideo
+
+    public init(
+        lines: [CmsLine],
+        initialLineIndex: Int,
+        initialEpisodeIndex: Int,
+        video: CmsVideo
+    ) {
+        self.lines = lines
+        self.initialLineIndex = initialLineIndex
+        self.initialEpisodeIndex = initialEpisodeIndex
+        self.video = video
+    }
+}
+
+/// Pure, UIKit-free playlist builder that groups completed `DownloadTask` entries of the
+/// same series into a naturally ordered offline `CmsLine` playlist with accurate initial
+/// line/episode indices for continuous auto-next playback.
+public enum OfflineDownloadPlaylistBuilder {
+    /// Canonical series identity key shared by Downloads library grouping and offline playlist assembly.
+    public static func seriesIdentityKey(for task: DownloadTask) -> String {
+        let priv = task.isPrivate ? "priv" : "pub"
+        let subId = task.subscriptionId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let siteKey = task.sourceKey.isEmpty ? task.siteKey : task.sourceKey
+        let siteApi = task.sourceApi.isEmpty ? task.siteApi : task.sourceApi
+        let vid = task.videoId.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !vid.isEmpty {
+            return "v|\(priv)|\(subId)|\(task.siteType)|\(siteApi)|\(siteKey)|\(vid)"
+        }
+        let title = task.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !title.isEmpty {
+            return "t|\(priv)|\(subId)|\(task.siteType)|\(siteApi)|\(siteKey)|\(title)"
+        }
+        return "u|\(task.id)"
+    }
+
+    /// Naturally orders downloaded episodes by `episodeIndex`, then natural numeric `episodeName`
+    /// (`localizedStandardCompare`, so "第2集" precedes "第10集"), then `createdAt` and `id`.
+    public static func sortTasksNaturally(_ tasks: [DownloadTask]) -> [DownloadTask] {
+        tasks.sorted { a, b in
+            if a.episodeIndex != b.episodeIndex {
+                return a.episodeIndex < b.episodeIndex
+            }
+            let cmp = a.episodeName.localizedStandardCompare(b.episodeName)
+            if cmp != .orderedSame {
+                return cmp == .orderedAscending
+            }
+            if a.createdAt != b.createdAt {
+                return a.createdAt < b.createdAt
+            }
+            return a.id < b.id
+        }
+    }
+
+    /// Builds a multi-episode offline playback plan anchored on `selectedTask` using all
+    /// completed sibling downloads in `allTasks` that belong to the same series.
+    public static func buildPlaybackPlan(
+        selectedTask: DownloadTask,
+        allTasks: [DownloadTask],
+        fileExists: (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
+    ) -> OfflineDownloadPlaybackPlan {
+        let targetKey = seriesIdentityKey(for: selectedTask)
+
+        func resolvedPlayableUrl(for task: DownloadTask, isSelected: Bool) -> String? {
+            let cleanFile = task.filePath.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !cleanFile.isEmpty {
+                let fsPath: String
+                if cleanFile.lowercased().hasPrefix("file://"), let u = URL(string: cleanFile) {
+                    fsPath = u.path
+                } else {
+                    fsPath = cleanFile
+                }
+                if fileExists(fsPath) {
+                    return cleanFile
+                }
+            }
+            let cleanSource = task.sourceUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if isSelected {
+                return cleanFile.isEmpty ? cleanSource : cleanFile
+            }
+            if !cleanFile.isEmpty && cleanSource.isEmpty {
+                return nil
+            }
+            return cleanSource.isEmpty ? nil : cleanSource
+        }
+
+        func isLocalFileUrl(_ raw: String) -> Bool {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasPrefix("/") || trimmed.lowercased().hasPrefix("file://")
+        }
+
+        var seenIds = Set<String>()
+        var siblingEntries: [(task: DownloadTask, url: String)] = []
+
+        for candidate in allTasks where seriesIdentityKey(for: candidate) == targetKey {
+            let isSelected = (candidate.id == selectedTask.id)
+            guard isSelected || candidate.status == .completed else { continue }
+            guard seenIds.insert(candidate.id).inserted else { continue }
+            if let url = resolvedPlayableUrl(for: candidate, isSelected: isSelected), !url.isEmpty {
+                siblingEntries.append((candidate, url))
+            }
+        }
+
+        if seenIds.insert(selectedTask.id).inserted {
+            let fallbackUrl = resolvedPlayableUrl(for: selectedTask, isSelected: true) ?? selectedTask.sourceUrl
+            siblingEntries.append((selectedTask, fallbackUrl))
+        }
+
+        func normalizedLineName(for task: DownloadTask) -> String {
+            let clean = task.lineName.trimmingCharacters(in: .whitespacesAndNewlines)
+            return clean.isEmpty ? "本地离线" : clean
+        }
+
+        func episodeSlotSignature(for task: DownloadTask) -> String {
+            let normName = task.episodeName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            return "\(task.episodeIndex)|\(normName)"
+        }
+
+        // Detect whether multiple distinct lines contain duplicate downloads of the exact same episode.
+        // When there are no duplicate episodes across lines, merge all completed episodes into a single
+        // continuous playlist so episodes cached from different lines still auto-advance back-to-back.
+        let distinctLineNames = Set(siblingEntries.map { normalizedLineName(for: $0.task) })
+        var hasDuplicateEpisodeAcrossLines = false
+        if distinctLineNames.count > 1 {
+            var seenSignatures = Set<String>()
+            for entry in siblingEntries {
+                let sig = episodeSlotSignature(for: entry.task)
+                if !seenSignatures.insert(sig).inserted {
+                    hasDuplicateEpisodeAcrossLines = true
+                    break
+                }
+            }
+        }
+
+        func makeEpisodes(from entries: [(task: DownloadTask, url: String)]) -> [CmsEpisode] {
+            entries.enumerated().map { idx, entry in
+                let epName = entry.task.episodeName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let finalName = epName.isEmpty ? "第\(idx + 1)集" : epName
+                let local = isLocalFileUrl(entry.url)
+                return CmsEpisode(
+                    name: finalName,
+                    url: entry.url,
+                    headers: local ? [:] : entry.task.headers
+                )
+            }
+        }
+
+        let lines: [CmsLine]
+        let initialLineIndex: Int
+        let initialEpisodeIndex: Int
+
+        if !hasDuplicateEpisodeAcrossLines {
+            let sortedTasks = sortTasksNaturally(siblingEntries.map(\.task))
+            let urlById = Dictionary(uniqueKeysWithValues: siblingEntries.map { ($0.task.id, $0.url) })
+            let orderedEntries: [(task: DownloadTask, url: String)] = sortedTasks.compactMap { t in
+                guard let u = urlById[t.id] else { return nil }
+                return (t, u)
+            }
+            let singleLineName: String = (distinctLineNames.count == 1)
+                ? (distinctLineNames.first ?? "本地离线")
+                : "本地离线"
+            let episodes = makeEpisodes(from: orderedEntries)
+            lines = [CmsLine(name: singleLineName, episodes: episodes)]
+            initialLineIndex = 0
+            initialEpisodeIndex = orderedEntries.firstIndex(where: { $0.task.id == selectedTask.id }) ?? 0
+        } else {
+            var buckets: [String: [(task: DownloadTask, url: String)]] = [:]
+            var lineOrder: [String] = []
+            for entry in siblingEntries {
+                let ln = normalizedLineName(for: entry.task)
+                if buckets[ln] == nil {
+                    lineOrder.append(ln)
+                    buckets[ln] = [entry]
+                } else {
+                    buckets[ln]?.append(entry)
+                }
+            }
+            let selectedLineName = normalizedLineName(for: selectedTask)
+            lineOrder.sort { a, b in
+                if a == selectedLineName { return true }
+                if b == selectedLineName { return false }
+                return a.localizedStandardCompare(b) == .orderedAscending
+            }
+
+            var builtLines: [CmsLine] = []
+            var resolvedLineIdx = 0
+            var resolvedEpIdx = 0
+            for (lIdx, ln) in lineOrder.enumerated() {
+                guard let bucket = buckets[ln], !bucket.isEmpty else { continue }
+                let urlById = Dictionary(uniqueKeysWithValues: bucket.map { ($0.task.id, $0.url) })
+                let sortedTasks = sortTasksNaturally(bucket.map(\.task))
+                let orderedEntries: [(task: DownloadTask, url: String)] = sortedTasks.compactMap { t in
+                    guard let u = urlById[t.id] else { return nil }
+                    return (t, u)
+                }
+                if let hitIdx = orderedEntries.firstIndex(where: { $0.task.id == selectedTask.id }) {
+                    resolvedLineIdx = lIdx
+                    resolvedEpIdx = hitIdx
+                }
+                builtLines.append(CmsLine(name: ln, episodes: makeEpisodes(from: orderedEntries)))
+            }
+            lines = builtLines
+            initialLineIndex = resolvedLineIdx
+            initialEpisodeIndex = resolvedEpIdx
+        }
+
+        let poster = selectedTask.isPrivate
+            ? ""
+            : (siblingEntries.first(where: { !$0.task.poster.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })?.task.poster ?? selectedTask.poster)
+        let video = CmsVideo(
+            id: selectedTask.videoId,
+            title: selectedTask.title.isEmpty ? "未命名影片" : selectedTask.title,
+            poster: poster,
+            lines: lines
+        )
+        return OfflineDownloadPlaybackPlan(
+            lines: lines,
+            initialLineIndex: initialLineIndex,
+            initialEpisodeIndex: initialEpisodeIndex,
+            video: video
+        )
+    }
+}

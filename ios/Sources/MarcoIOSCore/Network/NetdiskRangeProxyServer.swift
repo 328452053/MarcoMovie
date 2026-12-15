@@ -1443,13 +1443,37 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     private var retiredPreemptedWindows: Int = 0
     private var retiredChunkRequests: Int = 0
     private var retiredSingleConnectionDegradedCount: Int = 0
+    private var retiredUpstreamBytesRead: Int64 = 0
+    private var retiredUpstreamCancelled: Int = 0
     private var listener: LoopbackTcpListener?
     private(set) public var port: UInt16 = 0
+    private var listenerGeneration: UInt64 = 0
 
     private let memoryBudget: ProxyMemoryBudgetActor
-    private let streamingDelegate: StreamingUpstreamSessionDelegate
-    private let urlSession: URLSession
-    private let streamOpener: UpstreamStreamOpener
+    private let sessionConfigurationTemplate: URLSessionConfiguration
+    private let customProtocolInjected: Bool
+    private var streamingDelegate: StreamingUpstreamSessionDelegate
+    private var urlSession: URLSession
+    private var networkTransitionToken: UUID?
+
+    private static func makeDefaultSessionConfiguration() -> URLSessionConfiguration {
+        let c = URLSessionConfiguration.ephemeral
+        c.timeoutIntervalForRequest = 20
+        c.timeoutIntervalForResource = 180
+        c.httpMaximumConnectionsPerHost = 8
+        c.httpShouldSetCookies = false
+        c.httpCookieAcceptPolicy = .never
+        return c
+    }
+
+    private static func makeSessionPair(
+        from template: URLSessionConfiguration
+    ) -> (delegate: StreamingUpstreamSessionDelegate, session: URLSession) {
+        let cfg = (template.copy() as? URLSessionConfiguration) ?? Self.makeDefaultSessionConfiguration()
+        let delegate = StreamingUpstreamSessionDelegate()
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        return (delegate, session)
+    }
 
     public init(
         workers: Int = NetdiskRangeProxyServer.defaultWorkers,
@@ -1465,21 +1489,35 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         self.serverToken = Self.randomHex(byteCount: 16)
         self.memoryBudget = ProxyMemoryBudgetActor(limitBytes: self.memoryLimit)
 
-        let cfg = sessionConfiguration ?? {
-            let c = URLSessionConfiguration.ephemeral
-            c.timeoutIntervalForRequest = 20
-            c.timeoutIntervalForResource = 180
-            c.httpMaximumConnectionsPerHost = 8
-            c.httpShouldSetCookies = false
-            c.httpCookieAcceptPolicy = .never
-            return c
-        }()
-        let delegate = StreamingUpstreamSessionDelegate()
-        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
-        self.streamingDelegate = delegate
-        self.urlSession = session
-        self.streamOpener = { targetUrl, method, rangeHeader, policy, discardBodyImmediately in
-            try await Self.openStreamFollowingRedirects(
+        let cfgTemplate = (sessionConfiguration?.copy() as? URLSessionConfiguration) ?? Self.makeDefaultSessionConfiguration()
+        self.sessionConfigurationTemplate = cfgTemplate
+        let pair = Self.makeSessionPair(from: cfgTemplate)
+        self.streamingDelegate = pair.delegate
+        self.urlSession = pair.session
+        self.customProtocolInjected = ResilientHttpClient.hasCustomUrlProtocol(pair.session)
+        if !self.customProtocolInjected {
+            self.networkTransitionToken = NetworkPathTransitionCoordinator.shared.registerTransitionHandler { [weak self] _ in
+                self?.rotateUpstreamSession(cancelInFlight: true)
+            }
+        } else {
+            self.networkTransitionToken = nil
+        }
+    }
+
+    deinit {
+        if let token = networkTransitionToken {
+            NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
+        }
+        stop()
+    }
+
+    private func makeStreamOpener() -> UpstreamStreamOpener {
+        return { [weak self] targetUrl, method, rangeHeader, policy, discardBodyImmediately in
+            guard let self = self else {
+                throw CancellationError()
+            }
+            let (session, delegate) = self.withStateLock { (self.urlSession, self.streamingDelegate) }
+            return try await Self.openStreamFollowingRedirects(
                 session: session,
                 delegate: delegate,
                 initialUrl: targetUrl,
@@ -1491,18 +1529,101 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
     }
 
-    deinit {
-        stop()
-    }
-
     public var currentToken: String {
         withStateLock { serverToken }
     }
 
+    public var isListenerHealthy: Bool {
+        withStateLock {
+            guard let active = listener, port > 0 else { return false }
+            return active.isListeningHealthy()
+        }
+    }
+
+    public var currentListenerGeneration: UInt64 {
+        withStateLock { listenerGeneration }
+    }
+
+    /// Rotates the upstream `URLSession` pool to shed dead/half-open connections left over from
+    /// iOS background suspension or VPN/network path switches while preserving cumulative metrics.
+    public func rotateUpstreamSession(cancelInFlight: Bool = false) {
+        guard !customProtocolInjected else { return }
+        let oldSession = withStateLock { () -> URLSession in
+            let snap = streamingDelegate.metricsSnapshot()
+            retiredUpstreamBytesRead += snap.bytesRead
+            retiredUpstreamCancelled += snap.cancelled
+            let prev = urlSession
+            let next = Self.makeSessionPair(from: sessionConfigurationTemplate)
+            streamingDelegate = next.delegate
+            urlSession = next.session
+            return prev
+        }
+        if cancelInFlight {
+            oldSession.marcoCancelTasksAndGracefullyInvalidate()
+        } else {
+            oldSession.finishTasksAndInvalidate()
+        }
+    }
+
+    /// Probes loopback listener reachability after returning from iOS background suspension.
+    /// Automatically rebinds a fresh healthy listener and rotates the upstream `URLSession` pool
+    /// when XNU reclaimed the previous socket. Returns `true` if the listener was rebound to a new port.
+    @discardableResult
+    public func recoverAfterForegroundResume(
+        forceRebind: Bool = false,
+        rotateUpstream: Bool = true
+    ) async -> Bool {
+        let existing = withStateLock { listener }
+        guard let activeListener = existing else {
+            if rotateUpstream {
+                rotateUpstreamSession(cancelInFlight: false)
+            }
+            return false
+        }
+
+        let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
+        if reachable {
+            if rotateUpstream {
+                rotateUpstreamSession(cancelInFlight: false)
+            }
+            return false
+        }
+
+        let deadListener = withStateLock { () -> LoopbackTcpListener? in
+            guard self.listener === activeListener || forceRebind else { return nil }
+            let dead = self.listener
+            self.listener = nil
+            self.port = 0
+            return dead
+        }
+        deadListener?.cancel()
+        rotateUpstreamSession(cancelInFlight: true)
+        _ = try? await startIfNeeded()
+        return true
+    }
+
+    /// Cancels the active listener without clearing registered resources to simulate XNU
+    /// post-background socket reclamation in deterministic unit tests.
+    internal func simulateListenerDeathForTesting() {
+        let active = withStateLock { listener }
+        active?.cancel()
+    }
+
     public func startIfNeeded() async throws -> UInt16 {
-        if let existing = withStateLock({ () -> UInt16? in
-            (listener != nil && port > 0) ? port : nil
-        }) {
+        var deadListenerToCancel: LoopbackTcpListener?
+        let existingHealthy = withStateLock { () -> UInt16? in
+            if let current = listener, port > 0 {
+                if current.isListeningHealthy() {
+                    return port
+                }
+                deadListenerToCancel = current
+                listener = nil
+                port = 0
+            }
+            return nil
+        }
+        deadListenerToCancel?.cancel()
+        if let existing = existingHealthy {
             return existing
         }
 
@@ -1514,31 +1635,48 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
 
         var duplicateToCancel: LoopbackTcpListener?
+        var adopted = false
         let boundPort = withStateLock { () -> UInt16 in
-            if self.listener != nil && self.port > 0 {
+            if let current = self.listener, self.port > 0, current.isListeningHealthy() {
                 duplicateToCancel = startedListener
                 return self.port
             }
+            if let stale = self.listener {
+                duplicateToCancel = stale
+            }
             self.listener = startedListener
             self.port = startedListener.port
+            self.listenerGeneration &+= 1
+            adopted = true
             return startedListener.port
+        }
+        if adopted {
+            startedListener.setInvalidationHandler { [weak self, weak startedListener] in
+                guard let self = self, let dead = startedListener else { return }
+                self.withStateLock {
+                    if self.listener === dead {
+                        self.listener = nil
+                        self.port = 0
+                    }
+                }
+            }
         }
         duplicateToCancel?.cancel()
         return boundPort
     }
 
     public func stop() {
-        let (activeListener, oldResources) = withStateLock { () -> (LoopbackTcpListener?, [ResourceStreamCoordinator]) in
+        let (activeListener, oldResources, sessionToCancel) = withStateLock { () -> (LoopbackTcpListener?, [ResourceStreamCoordinator], URLSession) in
             let current = listener
             listener = nil
             port = 0
             let all = Array(resources.values)
             resources.removeAll()
             serverToken = Self.randomHex(byteCount: 16)
-            return (current, all)
+            return (current, all, urlSession)
         }
         activeListener?.cancel()
-        urlSession.invalidateAndCancel()
+        sessionToCancel.invalidateAndCancel()
         let budget = self.memoryBudget
         Task {
             for coord in oldResources { await coord.revokeAndPurgeAll() }
@@ -1547,7 +1685,15 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     }
 
     public func activeResourceCount() -> Int { withStateLock { resources.count } }
-    public func hasActiveResource(_ resourceId: String) -> Bool { withStateLock { resources[resourceId] != nil } }
+    public func hasActiveResource(_ resourceId: String) -> Bool {
+        withStateLock {
+            guard resources[resourceId] != nil else { return false }
+            if let active = listener {
+                return active.isListeningHealthy() && port > 0
+            }
+            return false
+        }
+    }
 
     public func effectiveWorkers(forResourceId resourceId: String) async -> Int? {
         guard let coord = withStateLock({ resources[resourceId] }) else { return nil }
@@ -1841,7 +1987,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             originalFileName: originalFileName,
             driveKey: driveKey,
             memoryBudget: memoryBudget,
-            streamOpener: streamOpener
+            streamOpener: makeStreamOpener()
         )
 
         let (tokenSnapshot, evictedCoord) = withStateLock { () -> (String, ResourceStreamCoordinator?) in
@@ -1883,12 +2029,15 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     }
 
     public func metrics() async -> NetdiskProxyMetrics {
-        let (coords, basePreempted, baseChunkReqs, baseDegraded) = withStateLock {
+        let (coords, basePreempted, baseChunkReqs, baseDegraded, baseBytesRead, baseCancelled, activeDelegate) = withStateLock {
             (
                 Array(resources.values),
                 retiredPreemptedWindows,
                 retiredChunkRequests,
-                retiredSingleConnectionDegradedCount
+                retiredSingleConnectionDegradedCount,
+                retiredUpstreamBytesRead,
+                retiredUpstreamCancelled,
+                streamingDelegate
             )
         }
         var totalPreempted = basePreempted
@@ -1907,14 +2056,14 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             }
         }
         let mem = await memoryBudget.snapshot()
-        let streamSnap = streamingDelegate.metricsSnapshot()
+        let streamSnap = activeDelegate.metricsSnapshot()
         return NetdiskProxyMetrics(
             currentBufferedBytes: mem.current,
             peakBufferedBytes: mem.peak,
             preemptedWindowCount: totalPreempted,
             upstreamChunkRequests: totalChunkReqs,
-            upstreamBytesRead: streamSnap.bytesRead,
-            cancelledUpstreamRequests: streamSnap.cancelled,
+            upstreamBytesRead: baseBytesRead + streamSnap.bytesRead,
+            cancelledUpstreamRequests: baseCancelled + streamSnap.cancelled,
             effectiveWorkers: minActiveWorkers ?? workers,
             singleConnectionDegradedCount: totalDegraded
         )

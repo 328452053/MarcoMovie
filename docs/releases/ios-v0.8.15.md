@@ -1,0 +1,34 @@
+# Marco Movie iOS / iPadOS 0.8.15（构建号 122）
+
+发布日期：2026-12-15。
+
+## 主要优化与修复
+
+- **修复播放中切后台返回卡顿及刷新/换源无法播放的问题**：
+  - 为 `LoopbackTcpListener` 补齐后台挂起后的内核监听句柄存活检测（`isListeningHealthy` / `verifyLoopbackReachable`）与失效回调，带动本地请求头代理（`LocalHeaderProxyServer`）、网盘 Range 代理（`NetdiskRangeProxyServer`）、SMB 流代理（`SmbMediaStreamProxy`）、Python 本地代理（`PythonLocalProxyServer`）、离线 HLS 租约（`OfflineHlsLease`）、CatPaw 运行时宿主（`CatpawSourceHost`）与流预热器（`PlaybackStreamPrewarmer`）在切回前台或刷新/换源时自动重建监听端口并轮换失效的上游 `URLSession`。
+  - 修复 `MMMpvNativeBridge` 与 `MarcoMpvMetalView` 进后台时的 OpenGL ES / Metal 渲染同步暂停（`glFinish()` + 排空渲染队列），避免 GPU 后台命令提交触发 iOS 挂起异常；完善 `AVAudioSession` 中断恢复、`resetEngineForRecovery()` 兜底重建与 `MarcoAvPlayerEngine` 前台音画恢复，并在 `SceneDelegate`、`AppStateStore`、`CinemaPlayerViewController` 与 `SplitMiniPlayerViewController` 协同执行切回前台后的播放链路恢复。
+- **修复 MDBList 烂番茄 API Key 验证失败**：
+  - 全面迁移至 MDBList 官方 API v2 路径（`/tmdb/{movie|show}/{id}`、`/imdb/{movie|show}/{id}`、`/search/{movie|show|any}?query=...&year=...` 适配嵌套 `ids.imdbid`/`tmdbid`，以及 `/user?apikey=...` 配额连通性兜底），彻底解决旧根路径返回 HTML 文档导致测试失败与评分缺失的问题。
+  - 在 `IOSStorageManager` 与测试入口增加 `normalizeMdblistApiKey`，自动清洗首尾空白、引号与误粘贴的 `apikey=` 前缀，并返回清晰中文诊断提示。
+- **优化本地已缓存视频播放，支持自动下一集连播**：
+  - 新增 `OfflineDownloadPlaylistBuilder` 自动归组同一剧集已完成缓存的分集并按自然剧集序排序，`LibraryViewController` 点击任意本地缓存分集即可带入完整离线播放列表，支持自动连播下一集与手动切集。
+  - 在 `CmsClient.resolvePlayableStream` 入口增加本地文件零网络直通快路径，彻底避免离线切集触发网络/爬虫解析；修复 `MarcoMpvMetalView` 在 `keep-open=yes` 模式下播完末尾触发 `eof-reached` 时未回调 `mpvMetalViewDidComplete` 的问题，使 AVPlayer 与 libmpv 双内核均能稳定自动下一集。
+
+## 下载
+
+- iOS 15.0 及以上（含 iPhone Duo / iPad）选择 `MarcoMovie-0.8.15-ios-iphone-ipad-unsigned.ipa`。
+- iOS 14 选择 `MarcoMovie-0.8.15-ios14-unsigned.ipa`。
+
+## 验证范围
+
+- CI 构建提交：`待回填`
+- CI 全量验证记录：待 `ios-verify.yml` 5/5 全部通过后回填
+
+## 安装包 SHA-256
+
+| 文件 | 大小 / 说明 | SHA-256 |
+|---|---|---|
+| `MarcoMovie-0.8.15-ios-iphone-ipad-unsigned.ipa` | iOS 15.0+ 主包（推荐） | `待 CI 产物回填` |
+| `MarcoMovie-0.8.15-ios-unsigned.ipa` | iOS 15.0+ 主包（同字节兼容文件名） | `待 CI 产物回填` |
+| `MarcoMovie-0.8.15-ios14-unsigned.ipa` | iOS 14.0+ 兼容包 | `待 CI 产物回填` |
+| `MarcoMovie-ios-v0.8.15-source.zip` | 见 Release 页 | 对应主线提交完整源码包（精确字节与 SHA-256 见对应 GitHub Release 发布页） |

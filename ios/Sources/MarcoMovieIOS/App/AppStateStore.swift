@@ -15,6 +15,7 @@ public extension Notification.Name {
     static let marcoThemeDidChange = Notification.Name("com.pilipala.marcoMovie.themeDidChange")
     static let marcoDownloadsDidChange = Notification.Name("com.pilipala.marcoMovie.downloadsDidChange")
     static let marcoDockVisibilityDidChange = Notification.Name("com.pilipala.marcoMovie.dockVisibilityDidChange")
+    static let marcoAppDidRecoverFromBackground = Notification.Name("com.pilipala.marcoMovie.appDidRecoverFromBackground")
 }
 
 // MARK: - Shared Mounted Media Library Model (Home / Mine / Settings)
@@ -290,17 +291,107 @@ public final class AppStateStore {
         scheduleAutoSyncIfEnabled(delaySeconds: 1.5)
     }
 
+    private var lastBackgroundEnteredAt: Date?
+    private var foregroundRecoveryTask: Task<Void, Never>?
+
+    public func handleSceneWillEnterForeground() {
+        performForegroundRecoveryIfNeeded(fromBecomeActive: false)
+    }
+
     public func handleSceneDidBecomeActive() {
+        performForegroundRecoveryIfNeeded(fromBecomeActive: true)
+    }
+
+    private func performForegroundRecoveryIfNeeded(fromBecomeActive: Bool) {
         let storageRef = storage
+        let headerProxyRef = headerProxy
+        let rangeProxyRef = rangeProxy
+        let cmsClientRef = cmsClient
+
+        if let enteredAt = lastBackgroundEnteredAt {
+            lastBackgroundEnteredAt = nil
+            let bgDuration = max(0, Date().timeIntervalSince(enteredAt))
+            foregroundRecoveryTask?.cancel()
+            foregroundRecoveryTask = Task.detached(priority: .userInitiated) {
+                let shouldRotateUpstream = bgDuration >= 5.0
+                async let headerReboundTask = headerProxyRef.recoverAfterForegroundResume(
+                    rotateUpstream: shouldRotateUpstream
+                )
+                async let rangeReboundTask = rangeProxyRef.recoverAfterForegroundResume(
+                    rotateUpstream: shouldRotateUpstream
+                )
+                async let smbReboundTask = SmbMediaStreamProxy.shared.recoverAfterForegroundResume()
+                async let catpawReboundTask = CatpawSourceHost.shared.onAppResumed()
+                async let pythonReboundTask = PythonSourceHost.shared.onAppResumed()
+
+                let headerRebound = await headerReboundTask
+                let rangeRebound = await rangeReboundTask
+                let smbRebound = await smbReboundTask
+                let catpawRebound = await catpawReboundTask
+                let pythonRebound = await pythonReboundTask
+                let anyProxyRebound = headerRebound || rangeRebound || smbRebound || catpawRebound || pythonRebound
+
+                if bgDuration >= 8.0 || anyProxyRebound {
+                    cmsClientRef.resetNetworkConnectionsAndPools(drainScriptHosts: false)
+                    PlaybackStreamPrewarmer.shared.invalidateAll()
+                }
+                if MarcoBuildCapabilities.hasCatpaw {
+                    _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
+                }
+
+                await MainActor.run {
+                    NotificationCenter.default.post(
+                        name: .marcoAppDidRecoverFromBackground,
+                        object: AppStateStore.shared,
+                        userInfo: [
+                            "backgroundDuration": bgDuration,
+                            "headerProxyRebound": headerRebound,
+                            "rangeProxyRebound": rangeRebound,
+                            "smbProxyRebound": smbRebound,
+                            "catpawRebound": catpawRebound,
+                            "pythonRebound": pythonRebound,
+                            "anyProxyRebound": anyProxyRebound,
+                        ]
+                    )
+                }
+            }
+            return
+        }
+
+        guard fromBecomeActive else { return }
         Task.detached(priority: .utility) {
-            await CatpawSourceHost.shared.onAppResumed()
+            _ = await CatpawSourceHost.shared.onAppResumed()
             if MarcoBuildCapabilities.hasCatpaw {
                 _ = await CatpawSourceHost.shared.syncNetdiskConfig(from: storageRef)
             }
         }
     }
 
+    /// Verifies every loopback streaming proxy is healthy (and rebinds any XNU-reclaimed socket)
+    /// before retrying playback or switching lines/sources after an error or background stall.
+    public func ensurePlaybackProxiesHealthyForReload(rotatePools: Bool = false) async {
+        let headerProxyRef = headerProxy
+        let rangeProxyRef = rangeProxy
+        let cmsClientRef = cmsClient
+        async let headerReboundTask = headerProxyRef.recoverAfterForegroundResume(rotateUpstream: rotatePools)
+        async let rangeReboundTask = rangeProxyRef.recoverAfterForegroundResume(rotateUpstream: rotatePools)
+        async let smbReboundTask = SmbMediaStreamProxy.shared.recoverAfterForegroundResume()
+        async let catpawReboundTask = CatpawSourceHost.shared.onAppResumed()
+        async let pythonReboundTask = PythonSourceHost.shared.onAppResumed()
+
+        let anyRebound = await headerReboundTask
+            || rangeReboundTask
+            || smbReboundTask
+            || catpawReboundTask
+            || pythonReboundTask
+        if rotatePools || anyRebound {
+            cmsClientRef.resetNetworkConnectionsAndPools(drainScriptHosts: false)
+            PlaybackStreamPrewarmer.shared.invalidateAll()
+        }
+    }
+
     public func handleSceneDidEnterBackground() {
+        lastBackgroundEnteredAt = Date()
         // Keep privacy hygiene strict when moving to background while Privacy Space is locked.
         if !isPrivacySpaceUnlocked {
             PosterImageLoader.shared.purgePrivateMemoryCache()

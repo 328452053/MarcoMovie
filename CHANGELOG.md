@@ -1,3 +1,9 @@
+## 2026-12-15 iOS / iPadOS 0.8.15
+
+- 修复播放中切后台返回后画面卡顿、刷新/换源无法恢复播放的问题：为 `LoopbackTcpListener` 与 6 大本地代理/宿主服务器（请求头代理、网盘 Range 代理、SMB 流代理、Python 本地代理、离线 HLS 租约、CatPaw 运行时及预热器）新增后台挂起后的 Socket 存活探活与自动重建绑定，并轮换失效的上游 `URLSession`；补齐 libmpv 后台同步暂停 OpenGL ES / 排空 Metal 渲染队列、前台自动恢复音频会话与解码管线，以及全屏与分屏小窗播放器的前后台联动自愈。[iOS / iPadOS 更新说明](docs/releases/ios-v0.8.15.md)
+- 修复 MDBList（烂番茄评分）API Key 验证失败：全面迁移至 MDBList API v2 官方端点（`/tmdb/{movie|show}/{id}`、`/imdb/{movie|show}/{id}`、`/search/{movie|show|any}` 嵌套 `ids` 与 `/user` 连通性检测兜底），修复旧根路径返回 HTML 文档导致验证误判，并在保存与测试时自动清洗首尾空白及 `apikey=` 粘贴前缀。
+- 优化本地缓存视频播放体验，支持自动连播下一集：新增 `OfflineDownloadPlaylistBuilder` 自动按剧集自然序组装同剧集已缓存分集播放列表，播放时支持直接切集与自动下一集；在 `CmsClient.resolvePlayableStream` 顶部增加本地文件零网络直通快路径，并修复 MPV 在 `keep-open=yes` 下播放至末尾（`eof-reached`）未触发自动下一集的问题。
+
 ## 2026-12-15 Windows x64 0.7.7
 
 - 面向 Windows 桌面端全新重构影院级交互与沉浸视觉：引入「悬浮玻璃孤岛竖条」侧边导航、`y = 0` 一体化沉浸顶栏、底部渐隐衔接的全画幅首页/详情页 Hero 舞台与自适应窗口尺寸的设置页导航；修复非艺术字标题底框残影与宽屏兜底海报显示。[Windows 更新说明](docs/releases/windows-v0.7.7.md)
