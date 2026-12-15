@@ -823,6 +823,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private var listener: LoopbackTcpListener?
     private(set) public var port: UInt16 = 0
     private var listenerGeneration: UInt64 = 0
+    private var hasActiveLifecycle = false
     private var strictStreamingDelegate: LocalHeaderStreamingDelegate?
     private var strictUrlSession: URLSession?
     private var insecureStreamingDelegate: LocalHeaderStreamingDelegate?
@@ -940,16 +941,16 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         forceRebind: Bool = false,
         rotateUpstream: Bool = true
     ) async -> Bool {
-        let existing = withLock { listener }
-        guard let activeListener = existing else {
-            if rotateUpstream {
-                rotateUpstreamSessions(cancelActiveRequests: false)
+        let (existing, shouldKeepAlive) = withLock { (listener, hasActiveLifecycle || !sessions.isEmpty) }
+        if let activeListener = existing {
+            let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
+            if reachable {
+                if rotateUpstream {
+                    rotateUpstreamSessions(cancelActiveRequests: false)
+                }
+                return false
             }
-            return false
-        }
-
-        let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
-        if reachable {
+        } else if !shouldKeepAlive {
             if rotateUpstream {
                 rotateUpstreamSessions(cancelActiveRequests: false)
             }
@@ -958,8 +959,12 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
 
         let (deadListener, handlesToCancel) = withLock { () -> (LoopbackTcpListener?, [ActiveRequestHandle]) in
             let dead: LoopbackTcpListener?
-            if self.listener === activeListener || forceRebind {
+            if let activeListener = existing, (self.listener === activeListener || forceRebind) {
                 dead = self.listener
+                self.listener = nil
+                self.port = 0
+            } else if existing == nil, forceRebind, let active = self.listener {
+                dead = active
                 self.listener = nil
                 self.port = 0
             } else {
@@ -975,7 +980,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         for h in handlesToCancel { h.cancel() }
         rotateUpstreamSessions(cancelActiveRequests: true)
         _ = try? await startIfNeeded()
-        return true
+        return isListenerHealthy
     }
 
     /// Cancels the active listener without clearing registered sessions to simulate XNU
@@ -1023,6 +1028,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             self.listener = startedListener
             self.port = startedListener.port
             self.listenerGeneration &+= 1
+            self.hasActiveLifecycle = true
             adopted = true
             return startedListener.port
         }
@@ -1046,6 +1052,7 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             let existing = listener
             listener = nil
             port = 0
+            hasActiveLifecycle = false
             sessions.removeAll()
             prewarmCache.removeAll()
             prewarmAccessOrder.removeAll()

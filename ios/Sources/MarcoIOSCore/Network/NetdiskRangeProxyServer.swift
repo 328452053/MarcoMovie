@@ -1448,6 +1448,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
     private var listener: LoopbackTcpListener?
     private(set) public var port: UInt16 = 0
     private var listenerGeneration: UInt64 = 0
+    private var hasActiveLifecycle = false
 
     private let memoryBudget: ProxyMemoryBudgetActor
     private let sessionConfigurationTemplate: URLSessionConfiguration
@@ -1573,16 +1574,16 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         forceRebind: Bool = false,
         rotateUpstream: Bool = true
     ) async -> Bool {
-        let existing = withStateLock { listener }
-        guard let activeListener = existing else {
-            if rotateUpstream {
-                rotateUpstreamSession(cancelInFlight: false)
+        let (existing, shouldKeepAlive) = withStateLock { (listener, hasActiveLifecycle || !resources.isEmpty) }
+        if let activeListener = existing {
+            let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
+            if reachable {
+                if rotateUpstream {
+                    rotateUpstreamSession(cancelInFlight: false)
+                }
+                return false
             }
-            return false
-        }
-
-        let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
-        if reachable {
+        } else if !shouldKeepAlive {
             if rotateUpstream {
                 rotateUpstreamSession(cancelInFlight: false)
             }
@@ -1590,16 +1591,23 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
         }
 
         let deadListener = withStateLock { () -> LoopbackTcpListener? in
-            guard self.listener === activeListener || forceRebind else { return nil }
-            let dead = self.listener
-            self.listener = nil
-            self.port = 0
-            return dead
+            if let activeListener = existing, (self.listener === activeListener || forceRebind) {
+                let dead = self.listener
+                self.listener = nil
+                self.port = 0
+                return dead
+            }
+            if existing == nil, forceRebind, let active = self.listener {
+                self.listener = nil
+                self.port = 0
+                return active
+            }
+            return nil
         }
         deadListener?.cancel()
         rotateUpstreamSession(cancelInFlight: true)
         _ = try? await startIfNeeded()
-        return true
+        return isListenerHealthy
     }
 
     /// Cancels the active listener without clearing registered resources to simulate XNU
@@ -1647,6 +1655,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             self.listener = startedListener
             self.port = startedListener.port
             self.listenerGeneration &+= 1
+            self.hasActiveLifecycle = true
             adopted = true
             return startedListener.port
         }
@@ -1670,6 +1679,7 @@ public final class NetdiskRangeProxyServer: @unchecked Sendable {
             let current = listener
             listener = nil
             port = 0
+            hasActiveLifecycle = false
             let all = Array(resources.values)
             resources.removeAll()
             serverToken = Self.randomHex(byteCount: 16)

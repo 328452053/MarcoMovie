@@ -1525,6 +1525,11 @@ public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
     private let redirectToAppScheme: String
     private let onCallback: @Sendable (URL) -> Void
     private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.oauth-loopback", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(
+        label: "com.pilipala.marcoMovie.ios.oauth-loopback.client",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
     private let lock = NSLock()
     private let callbackOnce = MarcoOnceFlag()
     private var sources: [DispatchSourceRead] = []
@@ -1688,7 +1693,13 @@ public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
                 if clientFd < 0 {
                     break
                 }
-                self.handleClient(fd: clientFd)
+                self.clientQueue.async { [weak self] in
+                    guard let self = self else {
+                        _ = Darwin.close(clientFd)
+                        return
+                    }
+                    self.handleClient(fd: clientFd)
+                }
             }
         }
         source.setCancelHandler {
@@ -1700,16 +1711,39 @@ public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
     private func handleClient(fd: Int32) {
         var one: Int32 = 1
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-        var tv = timeval(tv_sec: 1, tv_usec: 0)
+        // Darwin `accept()` inherits `O_NONBLOCK` from the listening socket; switch the accepted
+        // client descriptor back to blocking mode with bounded timeouts so `recv` waits for the
+        // HTTP request bytes instead of failing immediately with EAGAIN.
+        let cFlags = Darwin.fcntl(fd, F_GETFL, 0)
+        if cFlags >= 0 && (cFlags & O_NONBLOCK) != 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, cFlags & ~O_NONBLOCK)
+        }
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
         _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        var buf = [UInt8](repeating: 0, count: 8192)
-        let n = Darwin.recv(fd, &buf, buf.count, 0)
-        guard n > 0 else {
+        var requestBytes = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let headerEndCrlf = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        let headerEndLf = Data([0x0A, 0x0A])
+        while requestBytes.count < 16_384 {
+            let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if n > 0 {
+                requestBytes.append(contentsOf: chunk.prefix(n))
+                if requestBytes.range(of: headerEndCrlf) != nil || requestBytes.range(of: headerEndLf) != nil {
+                    break
+                }
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        guard !requestBytes.isEmpty else {
             _ = Darwin.close(fd)
             return
         }
-        let reqStr = String(decoding: buf.prefix(n), as: UTF8.self)
+        let reqStr = String(decoding: requestBytes, as: UTF8.self)
         let firstLine = reqStr.split(separator: "\r\n", maxSplits: 1, omittingEmptySubsequences: false).first
             ?? reqStr.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
             ?? ""
@@ -1717,8 +1751,9 @@ public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
         let target = tokens.count >= 2 ? String(tokens[1]) : "/"
 
         if target.hasPrefix("/favicon.ico") {
-            let noContent = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+            let noContent = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             sendAll(fd: fd, data: Data(noContent.utf8))
+            _ = Darwin.shutdown(fd, SHUT_WR)
             _ = Darwin.close(fd)
             return
         }
@@ -1752,6 +1787,10 @@ public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
         payload.append(bodyData)
         sendAll(fd: fd, data: payload)
         _ = Darwin.shutdown(fd, SHUT_WR)
+        var drainTv = timeval(tv_sec: 0, tv_usec: 100_000)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &drainTv, socklen_t(MemoryLayout<timeval>.size))
+        var drainBuf = [UInt8](repeating: 0, count: 256)
+        _ = Darwin.recv(fd, &drainBuf, drainBuf.count, 0)
         _ = Darwin.close(fd)
 
         if let cbUrl = comps?.url,
@@ -1769,7 +1808,11 @@ public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
             let total = data.count
             while sent < total {
                 let rc = Darwin.send(fd, base.advanced(by: sent), total - sent, 0)
-                if rc <= 0 { break }
+                if rc < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if rc == 0 { break }
                 sent += rc
             }
         }

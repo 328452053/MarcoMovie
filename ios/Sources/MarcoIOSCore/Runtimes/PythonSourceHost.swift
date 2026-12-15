@@ -363,6 +363,7 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
     private let lock = NSLock()
     private var listener: LoopbackTcpListener?
     private var port: UInt16 = 0
+    private var hasActiveLifecycle = false
     private var handlersByToken: [String: ProxyRequestHandler] = [:]
     private var privateTokens: Set<String> = []
     private var storageByToken: [String: IOSStorageManager] = [:]
@@ -426,6 +427,7 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         let active = listener
         listener = nil
         port = 0
+        hasActiveLifecycle = false
         handlersByToken.removeAll()
         privateTokens.removeAll()
         storageByToken.removeAll()
@@ -563,15 +565,23 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
     public func recoverAfterForegroundResume(forceRebind: Bool = false) async -> Bool {
         lock.lock()
         let existing = listener
+        let shouldKeepAlive = hasActiveLifecycle || !handlersByToken.isEmpty
         lock.unlock()
-        guard let active = existing else { return false }
-        if !forceRebind && active.verifyLoopbackReachable() {
+        if let active = existing {
+            if !forceRebind && active.verifyLoopbackReachable() {
+                return false
+            }
+        } else if !shouldKeepAlive {
             return false
         }
         lock.lock()
         let dead: LoopbackTcpListener?
-        if listener === active || forceRebind {
+        if let active = existing, (listener === active || forceRebind) {
             dead = listener
+            listener = nil
+            port = 0
+        } else if existing == nil, forceRebind, let active = listener {
+            dead = active
             listener = nil
             port = 0
         } else {
@@ -580,7 +590,7 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         lock.unlock()
         dead?.cancel()
         _ = try? await startIfNeeded()
-        return true
+        return isListenerHealthy
     }
 
     private func startIfNeeded() async throws -> UInt16 {
@@ -624,6 +634,7 @@ public final class PythonLocalProxyServer: @unchecked Sendable {
         }
         self.listener = startedListener
         self.port = boundPort
+        self.hasActiveLifecycle = true
         adopted = true
         lock.unlock()
         if adopted {
