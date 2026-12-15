@@ -670,6 +670,14 @@ public final class MarcoAvPlayerEngine: NSObject,
             // Fast-start initial buffer (2.0s); promoted to steadyStateForwardBufferDuration on first frame.
             item.preferredForwardBufferDuration = 2.0
             item.canUseNetworkResourcesForLiveStreamingWhilePaused = !isLive
+            if let borderlessRule = AVTextStyleRule(textMarkupAttributes: [
+                kCMTextMarkupAttribute_BackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
+                kCMTextMarkupAttribute_CharacterBackgroundColorARGB as String: [0.0, 0.0, 0.0, 0.0],
+                kCMTextMarkupAttribute_ForegroundColorARGB as String: [1.0, 1.0, 1.0, 1.0],
+                kCMTextMarkupAttribute_CharacterEdgeStyle as String: kCMTextMarkupCharacterEdgeStyle_DropShadow,
+            ]) {
+                item.textStyleRules = [borderlessRule]
+            }
 
             self.selectedLegibleStaticFormat = .unknown
             self.legibleTrackConfirmedText = false

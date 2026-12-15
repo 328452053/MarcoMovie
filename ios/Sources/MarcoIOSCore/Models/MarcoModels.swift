@@ -4459,6 +4459,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var playerClearLogoScale: Double
     public var playerClearLogoOffsetX: Double
     public var playerClearLogoOffsetY: Double
+    public var subtitleFontSize: Double
+    public var subtitleBottomOffsetPt: Double
 
     /// Aggregated visibility configuration for Home immersive Hero brand emblems & metadata tags.
     public var heroMetadataDisplayOptions: HeroMetadataDisplayOptions {
@@ -4476,6 +4478,11 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public static let playerClearLogoMinScale: Double = 0.5
     public static let playerClearLogoMaxScale: Double = 1.8
     public static let playerClearLogoMaxOffsetPt: Double = 140.0
+    public static let subtitleDefaultFontSize: Double = 20.0
+    public static let subtitleMinFontSize: Double = 12.0
+    public static let subtitleMaxFontSize: Double = 38.0
+    public static let subtitleMinBottomOffsetPt: Double = -60.0
+    public static let subtitleMaxBottomOffsetPt: Double = 220.0
 
     public static func clampPlayerClearLogoScale(_ raw: Double) -> Double {
         guard raw.isFinite else { return 1.0 }
@@ -4485,6 +4492,16 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public static func clampPlayerClearLogoOffset(_ raw: Double) -> Double {
         guard raw.isFinite else { return 0.0 }
         return min(max(raw, -playerClearLogoMaxOffsetPt), playerClearLogoMaxOffsetPt)
+    }
+
+    public static func clampSubtitleFontSize(_ raw: Double) -> Double {
+        guard raw.isFinite else { return subtitleDefaultFontSize }
+        return min(max(raw, subtitleMinFontSize), subtitleMaxFontSize)
+    }
+
+    public static func clampSubtitleBottomOffset(_ raw: Double) -> Double {
+        guard raw.isFinite else { return 0.0 }
+        return min(max(raw, subtitleMinBottomOffsetPt), subtitleMaxBottomOffsetPt)
     }
 
     public static let supportedDuoPosturePreviewModes: [String] = [
@@ -4535,6 +4552,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
         case playerClearLogoPosition, playerClearLogoVisibilityMode
         case playerClearLogoScale, playerClearLogoOffsetX, playerClearLogoOffsetY
+        case subtitleFontSize, subtitleBottomOffsetPt
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -4693,7 +4711,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         playerClearLogoVisibilityMode: PlayerClearLogoVisibilityMode = .fadeWithHud,
         playerClearLogoScale: Double = 1.0,
         playerClearLogoOffsetX: Double = 0.0,
-        playerClearLogoOffsetY: Double = 0.0
+        playerClearLogoOffsetY: Double = 0.0,
+        subtitleFontSize: Double = PlaybackPreferences.subtitleDefaultFontSize,
+        subtitleBottomOffsetPt: Double = 0.0
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -4767,6 +4787,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.playerClearLogoScale = Self.clampPlayerClearLogoScale(playerClearLogoScale)
         self.playerClearLogoOffsetX = Self.clampPlayerClearLogoOffset(playerClearLogoOffsetX)
         self.playerClearLogoOffsetY = Self.clampPlayerClearLogoOffset(playerClearLogoOffsetY)
+        self.subtitleFontSize = Self.clampSubtitleFontSize(subtitleFontSize)
+        self.subtitleBottomOffsetPt = Self.clampSubtitleBottomOffset(subtitleBottomOffsetPt)
     }
 
     public init(from decoder: Decoder) throws {
@@ -4788,6 +4810,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedClearLogoScale = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoScale)) ?? 1.0
         let decodedClearLogoOffsetX = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoOffsetX)) ?? 0.0
         let decodedClearLogoOffsetY = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoOffsetY)) ?? 0.0
+        let decodedSubtitleFontSize = (try? c.decodeIfPresent(Double.self, forKey: .subtitleFontSize)) ?? Self.subtitleDefaultFontSize
+        let decodedSubtitleBottomOffset = (try? c.decodeIfPresent(Double.self, forKey: .subtitleBottomOffsetPt)) ?? 0.0
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -4847,7 +4871,9 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             playerClearLogoVisibilityMode: decodedClearLogoVis,
             playerClearLogoScale: decodedClearLogoScale,
             playerClearLogoOffsetX: decodedClearLogoOffsetX,
-            playerClearLogoOffsetY: decodedClearLogoOffsetY
+            playerClearLogoOffsetY: decodedClearLogoOffsetY,
+            subtitleFontSize: decodedSubtitleFontSize,
+            subtitleBottomOffsetPt: decodedSubtitleBottomOffset
         )
     }
 }

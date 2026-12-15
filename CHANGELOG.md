@@ -4,6 +4,7 @@
 - 修复 MDBList（烂番茄评分）API Key 验证失败：全面迁移至 MDBList API v2 官方端点（`/tmdb/{movie|show}/{id}`、`/imdb/{movie|show}/{id}`、`/search/{movie|show|any}` 嵌套 `ids` 与 `/user` 连通性检测兜底），修复旧根路径返回 HTML 文档导致验证误判，并在保存与测试时自动清洗首尾空白及 `apikey=` 粘贴前缀。
 - 优化本地缓存视频播放体验，支持自动连播下一集：新增 `OfflineDownloadPlaylistBuilder` 自动按剧集自然序组装同剧集已缓存分集播放列表，播放时支持直接切集与自动下一集；在 `CmsClient.resolvePlayableStream` 顶部增加本地文件零网络直通快路径，并修复 MPV 在 `keep-open=yes` 下播放至末尾（`eof-reached`）未触发自动下一集的问题。
 - 修复 AI 实验室 ChatGPT / Codex 订阅 OAuth 无法登录（打开授权页显示原始错误代码 JSON）的问题：将内置 Codex 客户端回调对齐官方白名单 `http://localhost:1455/auth/callback` 并补齐 `codex_cli_simplified_flow` / `originator` / `id_token_add_organizations` 参数，内置 `AiOAuthLoopbackCallbackServer` 自动将本地 `localhost:1455` 回调 302 桥接回 `marcomovie://oauth/callback` 实现一键返回，同时接入 ChatGPT Codex 后端 `/backend-api/codex/models` 与 `/responses` SSE 协议及手动粘贴回调 URL / `auth.json` 兜底。
+- 优化字幕显示样式与自定义调节：彻底移除字幕半透明黑底背景框（含 AVPlayer 透明 `AVTextStyleRule`），改为高对比度纯文字白字黑边投影渲染；在播放页「字幕/弹幕」菜单新增顶部悬浮「字幕大小与位置…」实时微调面板（不遮挡底部字幕，无当前台词时自动展示实时预览），并在「设置 → 播放设置」同步提供「字幕大小与位置（纯文字无背景框）」可视化预览与持久化调节（字号 `12–38 pt`、垂直位置 `-60 ~ +220 pt`）。
 
 ## 2026-12-15 Windows x64 0.7.7
 

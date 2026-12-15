@@ -17,6 +17,10 @@
   - 将 Codex OAuth 回调地址修正为 OpenAI 官方白名单 `http://localhost:1455/auth/callback` 并补齐 `codex_cli_simplified_flow=true`、`originator=codex_cli_rs`、`id_token_add_organizations=true` 参数，彻底解决此前使用 `marcomovie://` 回调导致 `auth.openai.com` 返回原始 JSON 错误代码无法登录的问题。
   - 新增本地回环桥接服务 `AiOAuthLoopbackCallbackServer`（监听 `127.0.0.1:1455` 与 `[::1]:1455`），授权完成后自动捕获回调并 302 跳转 `marcomovie://oauth/callback` 一键关闭认证页返回应用；同时支持手动粘贴 `localhost:1455` 回调链接或 Codex CLI `auth.json`。
   - 完整适配 ChatGPT Codex 订阅后端（`/backend-api/codex`：自动解析 JWT `chatgpt_account_id` / 套餐邮箱、支持 `/models?client_version=...` 模型拉取与 `/responses` SSE 流式响应解析，并自动迁移旧版遗留的 `api.openai.com` 配置）。
+- **优化字幕样式为无背景框纯文字，支持自由调整字体大小与垂直位置**：
+  - 彻底移除播放页字幕半透明黑色背景框，采用纯文字白色填充搭配黑色描边与柔光投影（同时为 AVPlayer 注入全透明背景 `AVTextStyleRule`），画面观感更通透且在亮暗场景均清晰易读。
+  - 在播放页「字幕/弹幕」菜单新增「字幕大小与位置…」入口，呼出顶部悬浮玻璃调节面板（不遮挡下方字幕区域；当前无台词时自动展示示例字幕实时预览），支持滑块与步进微调字号（`12–38 pt`）与垂直位置（`-60 ~ +220 pt`）并一键恢复默认。
+  - 在「设置 → 播放设置」同步新增「字幕大小与位置（纯文字无背景框）」16:9 可视化预览设置页，调整结果实时持久化并同步至横屏、竖屏与折叠屏播放器。
 
 ## 下载
 

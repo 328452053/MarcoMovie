@@ -5315,8 +5315,45 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "AiOAuthLoopbackCallbackServer(",
             "provider.defaultCallbackUrl",
             "completeManualCodexInput(",
+            "SubtitleAppearanceSettingsViewController",
+            "marco.settings.playback.subtitle_appearance",
         ):
             self.assertIn(token, settings_detail_src, f"SettingsDetailViewControllers.swift missing {token}")
+
+        # 5. Borderless pure-text subtitles (zero backdrop box) with adjustable font size & vertical position.
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public var subtitleFontSize: Double",
+            "public var subtitleBottomOffsetPt: Double",
+            "public static func clampSubtitleFontSize(",
+            "public static func clampSubtitleBottomOffset(",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        self.assertIn("subtitleBackdropView.backgroundColor = .clear", player_vc_src)
+        self.assertNotIn(
+            "subtitleBackdropView.backgroundColor = UIColor.black.withAlphaComponent(",
+            player_vc_src,
+            "CinemaPlayerViewController must render pure-text borderless subtitles without a dark backdrop box",
+        )
+        for token in (
+            "private func makeStyledSubtitleAttributedText(",
+            "private func buildSubtitleAdjustPanel()",
+            "private func presentSubtitleAdjustPanel()",
+            "private func effectiveSubtitleBottomConstant(",
+            "marco.player.subtitle_adjust_panel",
+            '"字幕大小与位置…"',
+        ):
+            self.assertIn(token, player_vc_src, f"CinemaPlayerViewController.swift missing {token}")
+
+        av_engine_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "MarcoAvPlayerEngine.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("AVTextStyleRule(", av_engine_src)
+        self.assertIn("kCMTextMarkupAttribute_BackgroundColorARGB", av_engine_src)
+        self.assertIn("testPlaybackPreferencesSubtitleAppearanceClampingAndCodableDefaults", new_test_src)
 
 
 if __name__ == "__main__":

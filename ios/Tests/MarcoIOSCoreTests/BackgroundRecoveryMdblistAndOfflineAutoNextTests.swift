@@ -632,4 +632,31 @@ final class BackgroundRecoveryMdblistAndOfflineAutoNextTests: XCTestCase {
         XCTAssertEqual(parsed.promptTokens, 11)
         XCTAssertEqual(parsed.completionTokens, 3)
     }
+
+    // MARK: - Bug 5: Borderless Pure-Text Subtitles Size & Vertical Position Preferences
+
+    func testPlaybackPreferencesSubtitleAppearanceClampingAndCodableDefaults() throws {
+        // Legacy JSON without subtitle appearance keys must decode to safe defaults (20 pt, 0 pt offset).
+        let legacyJson = Data(#"{"autoNext":true,"playSpeed":1.0}"#.utf8)
+        let decodedLegacy = try JSONDecoder().decode(PlaybackPreferences.self, from: legacyJson)
+        XCTAssertEqual(decodedLegacy.subtitleFontSize, PlaybackPreferences.subtitleDefaultFontSize, accuracy: 0.01)
+        XCTAssertEqual(decodedLegacy.subtitleBottomOffsetPt, 0.0, accuracy: 0.01)
+
+        // Clamping guards extreme/non-finite inputs cleanly.
+        XCTAssertEqual(PlaybackPreferences.clampSubtitleFontSize(4.0), PlaybackPreferences.subtitleMinFontSize, accuracy: 0.01)
+        XCTAssertEqual(PlaybackPreferences.clampSubtitleFontSize(99.0), PlaybackPreferences.subtitleMaxFontSize, accuracy: 0.01)
+        XCTAssertEqual(PlaybackPreferences.clampSubtitleFontSize(.nan), PlaybackPreferences.subtitleDefaultFontSize, accuracy: 0.01)
+        XCTAssertEqual(PlaybackPreferences.clampSubtitleBottomOffset(-500.0), PlaybackPreferences.subtitleMinBottomOffsetPt, accuracy: 0.01)
+        XCTAssertEqual(PlaybackPreferences.clampSubtitleBottomOffset(999.0), PlaybackPreferences.subtitleMaxBottomOffsetPt, accuracy: 0.01)
+        XCTAssertEqual(PlaybackPreferences.clampSubtitleBottomOffset(.infinity), 0.0, accuracy: 0.01)
+
+        // Round-trip encoding preserves customized font size & vertical offset.
+        var custom = PlaybackPreferences()
+        custom.subtitleFontSize = 26.0
+        custom.subtitleBottomOffsetPt = 48.0
+        let encoded = try JSONEncoder().encode(custom)
+        let roundTripped = try JSONDecoder().decode(PlaybackPreferences.self, from: encoded)
+        XCTAssertEqual(roundTripped.subtitleFontSize, 26.0, accuracy: 0.01)
+        XCTAssertEqual(roundTripped.subtitleBottomOffsetPt, 48.0, accuracy: 0.01)
+    }
 }

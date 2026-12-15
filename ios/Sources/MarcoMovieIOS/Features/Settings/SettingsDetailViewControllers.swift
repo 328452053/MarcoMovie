@@ -1098,7 +1098,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 0: return 2
         case 1: return 3
         case 2: return 6
-        case 3: return 9
+        case 3: return 10
         case 4: return 3
         default: return 0
         }
@@ -1216,7 +1216,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_position"
                 return cell
-            default:
+            case 8:
                 let pct = Int((PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale) * 100.0).rounded())
                 let ox = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX).rounded())
                 let oy = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY).rounded())
@@ -1227,6 +1227,17 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_tuning"
+                return cell
+            default:
+                let fontSize = Int(PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize).rounded())
+                let offsetY = Int(PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt).rounded())
+                let posSummary = offsetY == 0 ? "默认位置" : (offsetY > 0 ? "上移 \(offsetY) pt" : "下移 \(-offsetY) pt")
+                let cell = makeValueCell(
+                    title: "字幕大小与位置（纯文字无背景框）",
+                    detail: "\(fontSize) pt · \(posSummary)",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.playback.subtitle_appearance"
                 return cell
             }
 
@@ -1435,6 +1446,18 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
 
         case (3, 8):
             let vc = PlayerClearLogoTuningViewController(store: store) { [weak self] in
+                self?.tableView.reloadRows(at: [indexPath], with: .none)
+            }
+            let nav = UINavigationController(rootViewController: vc)
+            nav.modalPresentationStyle = .pageSheet
+            if #available(iOS 15.0, *), let sheet = nav.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+            }
+            present(nav, animated: true)
+
+        case (3, 9):
+            let vc = SubtitleAppearanceSettingsViewController(store: store) { [weak self] in
                 self?.tableView.reloadRows(at: [indexPath], with: .none)
             }
             let nav = UINavigationController(rootViewController: vc)
@@ -1693,6 +1716,249 @@ private final class PlayerClearLogoTuningViewController: UIViewController {
         scaleSlider.value = 1.0
         offsetXSlider.value = 0.0
         offsetYSlider.value = 0.0
+        handleSliderChanged()
+    }
+
+    @objc private func handleDone() {
+        dismiss(animated: true)
+    }
+}
+
+/// Interactive borderless pure-text subtitle size & vertical position sheet in Playback Settings.
+private final class SubtitleAppearanceSettingsViewController: UIViewController {
+    private let store: AppStateStore
+    private let onChanged: () -> Void
+
+    private let previewStageView = UIView()
+    private let previewSubtitleLabel = UILabel()
+    private var previewSubtitleBottomConstraint: NSLayoutConstraint?
+    private let fontSizeSlider = UISlider()
+    private let fontSizeValueLabel = UILabel()
+    private let positionSlider = UISlider()
+    private let positionValueLabel = UILabel()
+
+    init(store: AppStateStore, onChanged: @escaping () -> Void) {
+        self.store = store
+        self.onChanged = onChanged
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "字幕大小与位置"
+        view.backgroundColor = .systemGroupedBackground
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "恢复默认",
+            style: .plain,
+            target: self,
+            action: #selector(handleReset)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(handleDone)
+        )
+
+        previewStageView.translatesAutoresizingMaskIntoConstraints = false
+        previewStageView.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
+        previewStageView.layer.cornerRadius = 16
+        previewStageView.layer.cornerCurve = .continuous
+        previewStageView.layer.borderWidth = 0.8
+        previewStageView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        previewStageView.clipsToBounds = true
+
+        previewSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        previewSubtitleLabel.backgroundColor = .clear
+        previewSubtitleLabel.numberOfLines = 3
+        previewSubtitleLabel.textAlignment = .center
+        previewSubtitleLabel.accessibilityIdentifier = "marco.settings.subtitle.preview_label"
+        previewStageView.addSubview(previewSubtitleLabel)
+
+        let bottomConstraint = previewSubtitleLabel.bottomAnchor.constraint(
+            equalTo: previewStageView.bottomAnchor,
+            constant: -16
+        )
+        previewSubtitleBottomConstraint = bottomConstraint
+        NSLayoutConstraint.activate([
+            previewSubtitleLabel.centerXAnchor.constraint(equalTo: previewStageView.centerXAnchor),
+            previewSubtitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: previewStageView.leadingAnchor, constant: 12),
+            previewSubtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: previewStageView.trailingAnchor, constant: -12),
+            bottomConstraint,
+        ])
+
+        let sizeRow = makeSliderCard(
+            title: "字体大小",
+            slider: fontSizeSlider,
+            valueLabel: fontSizeValueLabel,
+            minVal: Float(PlaybackPreferences.subtitleMinFontSize),
+            maxVal: Float(PlaybackPreferences.subtitleMaxFontSize),
+            accessibilityId: "marco.settings.subtitle.font_size_slider",
+            action: #selector(handleSliderChanged)
+        )
+        let positionRow = makeSliderCard(
+            title: "垂直位置",
+            slider: positionSlider,
+            valueLabel: positionValueLabel,
+            minVal: Float(PlaybackPreferences.subtitleMinBottomOffsetPt),
+            maxVal: Float(PlaybackPreferences.subtitleMaxBottomOffsetPt),
+            accessibilityId: "marco.settings.subtitle.position_slider",
+            action: #selector(handleSliderChanged)
+        )
+
+        let hintLabel = UILabel()
+        hintLabel.text = "字幕采用纯文字黑边投影渲染，不显示背景框；字体大小与垂直位置调整实时同步至播放器，也可在播放页「字幕/弹幕」菜单内随时微调。"
+        hintLabel.font = .preferredFont(forTextStyle: .footnote)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [previewStageView, sizeRow, positionRow, hintLabel])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 14
+        view.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            previewStageView.heightAnchor.constraint(equalTo: previewStageView.widthAnchor, multiplier: 9.0 / 16.0),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -18),
+        ])
+
+        syncFromPreferences()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updatePreviewAppearance()
+    }
+
+    private func makeSliderCard(
+        title: String,
+        slider: UISlider,
+        valueLabel: UILabel,
+        minVal: Float,
+        maxVal: Float,
+        accessibilityId: String,
+        action: Selector
+    ) -> UIView {
+        let card = UIView()
+        card.backgroundColor = .secondarySystemGroupedBackground
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = .label
+
+        valueLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold)
+        valueLabel.textColor = .secondaryLabel
+        valueLabel.textAlignment = .right
+
+        let topRow = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+
+        slider.minimumValue = minVal
+        slider.maximumValue = maxVal
+        slider.accessibilityIdentifier = accessibilityId
+        slider.addTarget(self, action: action, for: .valueChanged)
+
+        let vStack = UIStackView(arrangedSubviews: [topRow, slider])
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 8
+        card.addSubview(vStack)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            vStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            vStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            vStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+        ])
+        return card
+    }
+
+    private func syncFromPreferences() {
+        let prefs = store.storage.preferences()
+        fontSizeSlider.value = Float(PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize))
+        positionSlider.value = Float(PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt))
+        updateValueLabels()
+        updatePreviewAppearance()
+    }
+
+    private func updateValueLabels() {
+        let sizePt = Int(Double(fontSizeSlider.value).rounded())
+        let offsetY = Int(Double(positionSlider.value).rounded())
+        fontSizeValueLabel.text = "\(sizePt) pt"
+        if offsetY == 0 {
+            positionValueLabel.text = "默认位置"
+        } else if offsetY > 0 {
+            positionValueLabel.text = "上移 +\(offsetY) pt"
+        } else {
+            positionValueLabel.text = "下移 \(offsetY) pt"
+        }
+    }
+
+    private func updatePreviewAppearance() {
+        let stageH = max(120.0, Double(previewStageView.bounds.height))
+        let scale = min(1.0, max(0.50, stageH / 360.0))
+        let rawFontPt = PlaybackPreferences.clampSubtitleFontSize(Double(fontSizeSlider.value))
+        let previewFontPt = max(10.0, rawFontPt * scale)
+        let offsetY = PlaybackPreferences.clampSubtitleBottomOffset(Double(positionSlider.value))
+
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.90)
+        shadow.shadowBlurRadius = 3.5
+        shadow.shadowOffset = CGSize(width: 0, height: 1.5)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = max(2.0, CGFloat(previewFontPt) * 0.14)
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: CGFloat(previewFontPt), weight: .semibold),
+            .foregroundColor: UIColor.white,
+            .strokeColor: UIColor.black.withAlphaComponent(0.92),
+            .strokeWidth: -3.2,
+            .shadow: shadow,
+            .paragraphStyle: paragraph,
+        ]
+        previewSubtitleLabel.attributedText = NSAttributedString(
+            string: "纯净无框字幕预览\nPure Text Borderless Subtitle",
+            attributes: attributes
+        )
+
+        let baseBottom = 18.0 * scale
+        let rawBottom = baseBottom + offsetY * scale
+        let clampedBottom = min(max(rawBottom, 4.0), max(24.0, stageH - 46.0))
+        previewSubtitleBottomConstraint?.constant = -CGFloat(clampedBottom)
+    }
+
+    @objc private func handleSliderChanged() {
+        let nextSize = PlaybackPreferences.clampSubtitleFontSize(Double(fontSizeSlider.value).rounded())
+        let nextOffset = PlaybackPreferences.clampSubtitleBottomOffset(Double(positionSlider.value).rounded())
+        updateValueLabels()
+        store.storage.updatePreferences { prefs in
+            prefs.subtitleFontSize = nextSize
+            prefs.subtitleBottomOffsetPt = nextOffset
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        updatePreviewAppearance()
+        onChanged()
+    }
+
+    @objc private func handleReset() {
+        MarcoHaptics.selection()
+        fontSizeSlider.value = Float(PlaybackPreferences.subtitleDefaultFontSize)
+        positionSlider.value = 0.0
         handleSliderChanged()
     }
 
