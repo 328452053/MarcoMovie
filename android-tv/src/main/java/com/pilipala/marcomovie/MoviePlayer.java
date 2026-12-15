@@ -253,7 +253,8 @@ public class MoviePlayer {
     private long lastRateTimeMs;
     private volatile long lastMeasuredBytesPerSec = -1L;
     private volatile boolean readySent;
-    private boolean unsupportedVideo, hdrVideo, unsupportedDvProfile5;
+    private boolean unsupportedVideo, hdrVideo, unsupportedDvProfile5, dolbyVisionTrackDetected;
+    private volatile androidx.media3.common.Format selectedSourceVideoFormat;
     private volatile boolean released;
     private int preparation;
     private volatile RequestScope probeScope;
@@ -373,6 +374,8 @@ public class MoviePlayer {
     private boolean ambiguousMediaName;
     private boolean hlsFallbackAttempted;
     private final boolean ijkMode;
+    private final boolean dv5GlToneMap;
+    private Dv5GlSurfaceBridge dv5GlBridge;
 
     public interface OnVideoOutputListener {
         void onFileOpened(MoviePlayer player);
@@ -555,31 +558,40 @@ public class MoviePlayer {
     }
 
     public static MoviePlayer createIjk(Context context) {
-        return new MoviePlayer(context, true, -1, true);
+        return new MoviePlayer(context, true, -1, true, false);
+    }
+
+    public static MoviePlayer createDv5Gl(Context context) {
+        return new MoviePlayer(context, true, -1, false, true);
     }
 
     public MoviePlayer(Context context) {
-        this(context, true, -1, false);
+        this(context, true, -1, false, false);
     }
 
     public MoviePlayer(Context context, int decoderMode) {
-        this(context, true, decoderMode, false);
+        this(context, true, decoderMode, false, false);
     }
 
     public MoviePlayer(Context context, int decoderMode, boolean forceIjk) {
-        this(context, true, decoderMode, forceIjk);
+        this(context, true, decoderMode, forceIjk, false);
     }
 
     protected MoviePlayer(Context context, boolean initializeExo) {
-        this(context, initializeExo, -1, false);
+        this(context, initializeExo, -1, false, false);
     }
 
     private MoviePlayer(
-            Context context, boolean initializeExo, int requestedDecoder, boolean forceIjk) {
+            Context context,
+            boolean initializeExo,
+            int requestedDecoder,
+            boolean forceIjk,
+            boolean dv5GlToneMap) {
         this.context = context.getApplicationContext();
         televisionSubtitles =
                 context instanceof MainActivity && ((MainActivity) context).isTvDevice();
         this.ijkMode = forceIjk;
+        this.dv5GlToneMap = dv5GlToneMap;
         if (!initializeExo) return;
         onMain(
                 () -> {
@@ -595,7 +607,8 @@ public class MoviePlayer {
                                     initialPrefs.getInt(Prefs.AUDIO_EFFECT, 0),
                                     initialPrefs.getInt(Prefs.LOUDNESS_BOOST, 0));
                     DefaultRenderersFactory renderers =
-                            new DecoderRenderersFactory(this.context, decoderMode, audioEffects);
+                            new DecoderRenderersFactory(
+                                    this.context, decoderMode, audioEffects, this.dv5GlToneMap);
                     renderers.setMediaCodecSelector(
                             (mime, secure, tunneling) -> {
                                 java.util.List<androidx.media3.exoplayer.mediacodec.MediaCodecInfo>
@@ -694,7 +707,9 @@ public class MoviePlayer {
                     }
                     if (sp.getBoolean(Prefs.PREFER_AAC, false))
                         trackParams.setPreferredAudioMimeTypes(MimeTypes.AUDIO_AAC);
-                    if (!this.ijkMode && sp.getBoolean(Prefs.TUNNELED_PLAYBACK, false))
+                    if (!this.ijkMode
+                            && !this.dv5GlToneMap
+                            && sp.getBoolean(Prefs.TUNNELED_PLAYBACK, false))
                         trackParams.setTunnelingEnabled(true);
                     exo.setTrackSelectionParameters(trackParams.build());
                     exo.addAnalyticsListener(
@@ -751,7 +766,11 @@ public class MoviePlayer {
                                 public void onRenderedFirstFrame(
                                         EventTime time, Object output, long renderTimeMs) {
                                     if (released) return;
-                                    Surface expected = currentSurface;
+                                    Surface displayTarget = currentSurface;
+                                    Surface expected =
+                                            dv5GlBridge != null
+                                                    ? dv5GlBridge.getDecoderSurface()
+                                                    : displayTarget;
                                     if (!matchesRenderedOutput(output, expected)) return;
                                     long elapsed =
                                             prepareStarted > 0L
@@ -764,7 +783,7 @@ public class MoviePlayer {
                                         firstFrameMs = elapsed;
                                     }
                                     firstFrameRenderedOnCurrentSurface = true;
-                                    notifyFirstFrameRendered(expected, firstFrameMs);
+                                    notifyFirstFrameRendered(displayTarget, firstFrameMs);
                                 }
                             });
                     exo.addListener(
@@ -829,7 +848,9 @@ public class MoviePlayer {
                                             supported = false,
                                             hasText = false,
                                             hasAudio = false;
-                                    boolean detectedHdr = false, detectedDvP5 = false;
+                                    boolean detectedHdr = false,
+                                            detectedDvP5 = false,
+                                            detectedDvAny = false;
                                     for (androidx.media3.common.Tracks.Group group :
                                             tracks.getGroups())
                                         if (group.getType() == C.TRACK_TYPE_TEXT
@@ -845,9 +866,19 @@ public class MoviePlayer {
                                             for (int i = 0; i < group.length; i++) {
                                                 androidx.media3.common.Format f =
                                                         group.getTrackFormat(i);
-                                                if (DecoderRenderersFactory.isDolbyVisionProfile5(
-                                                        f)) {
+                                                int dvProf =
+                                                        DecoderRenderersFactory
+                                                                .extractDolbyVisionProfile(f);
+                                                if (dvProf == 5) {
                                                     detectedDvP5 = true;
+                                                }
+                                                if (dvProf >= 0
+                                                        || MimeTypes.VIDEO_DOLBY_VISION.equals(
+                                                                f.sampleMimeType)) {
+                                                    detectedDvAny = true;
+                                                }
+                                                if (group.isTrackSelected(i)) {
+                                                    selectedSourceVideoFormat = f;
                                                 }
                                                 if (group.isTrackSelected(i)
                                                         && (androidx.media3.common.ColorInfo
@@ -857,8 +888,39 @@ public class MoviePlayer {
                                                                                 f.sampleMimeType))) {
                                                     detectedHdr = true;
                                                 }
+                                                String colorInfoStr =
+                                                        f.colorInfo == null
+                                                                ? "none"
+                                                                : (f.colorInfo.colorSpace
+                                                                        + "/"
+                                                                        + f.colorInfo.colorRange
+                                                                        + "/"
+                                                                        + f.colorInfo.colorTransfer);
+                                                AppLog.i(
+                                                        "MoviePlayer",
+                                                        "videoTrack mime="
+                                                                + f.sampleMimeType
+                                                                + " codecs="
+                                                                + f.codecs
+                                                                + " size="
+                                                                + f.width
+                                                                + "x"
+                                                                + f.height
+                                                                + " fps="
+                                                                + f.frameRate
+                                                                + " dvProf="
+                                                                + dvProf
+                                                                + " color="
+                                                                + colorInfoStr
+                                                                + " supported="
+                                                                + group.isTrackSupported(i)
+                                                                + " selected="
+                                                                + group.isTrackSelected(i));
                                             }
                                         }
+                                    if (detectedDvAny) dolbyVisionTrackDetected = true;
+                                    if (detectedDvP5 && !dv5GlToneMap) unsupportedDvProfile5 = true;
+                                    if (dv5GlToneMap) detectedHdr = false;
                                     if (!tracks.getGroups().isEmpty()) {
                                         hasVideoTrack = Boolean.valueOf(video);
                                         notifyVideoTrackPresence(video);
@@ -1000,6 +1062,21 @@ public class MoviePlayer {
                                                             .responseCode;
                                             break;
                                         }
+                                    AppLog.w(
+                                            "MoviePlayer",
+                                            "onPlayerError code="
+                                                    + error.errorCode
+                                                    + " name="
+                                                    + lastError
+                                                    + " track="
+                                                    + lastErrorTrack
+                                                    + " vdec="
+                                                    + videoDecoder
+                                                    + " dvP5="
+                                                    + unsupportedDvProfile5
+                                                    + " dvAny="
+                                                    + dolbyVisionTrackDetected,
+                                            null);
                                     if (errorListener != null)
                                         errorListener.onError(MoviePlayer.this, error.errorCode, 0);
                                 }
@@ -1075,6 +1152,10 @@ public class MoviePlayer {
                 });
     }
 
+    public boolean isDv5GlToneMapActive() {
+        return dv5GlToneMap;
+    }
+
     public void setSurface(Surface surface) {
         onMain(
                 () -> {
@@ -1082,9 +1163,43 @@ public class MoviePlayer {
                         if (surface == null) {
                             currentSurface = null;
                             firstFrameRenderedOnCurrentSurface = false;
+                            releaseDv5GlBridge();
                             return null;
                         }
                         check();
+                    }
+                    if (dv5GlToneMap) {
+                        if (surface == null || !surface.isValid()) {
+                            currentSurface = null;
+                            firstFrameRenderedOnCurrentSurface = false;
+                            exo.setVideoSurface(null);
+                            releaseDv5GlBridge();
+                            return null;
+                        }
+                        if (surface == currentSurface && dv5GlBridge != null) {
+                            return null;
+                        }
+                        currentSurface = surface;
+                        firstFrameRenderedOnCurrentSurface = false;
+                        exo.setVideoSurface(null);
+                        releaseDv5GlBridge();
+                        Dv5GlSurfaceBridge bridge = Dv5GlSurfaceBridge.create(surface);
+                        if (bridge != null && bridge.getDecoderSurface() != null) {
+                            dv5GlBridge = bridge;
+                            exo.setVideoSurface(bridge.getDecoderSurface());
+                        } else {
+                            AppLog.w(
+                                    "MoviePlayer",
+                                    "Dv5GlSurfaceBridge unavailable; reporting fallback error");
+                            lastError = "DV5_GL_BRIDGE_INIT_FAILED";
+                            if (errorListener != null) {
+                                errorListener.onError(
+                                        MoviePlayer.this,
+                                        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                                        0);
+                            }
+                        }
+                        return null;
                     }
                     if (surface != currentSurface) {
                         currentSurface = surface;
@@ -1095,7 +1210,20 @@ public class MoviePlayer {
                 });
     }
 
-    public void setSurfaceSize(int width, int height) {}
+    private void releaseDv5GlBridge() {
+        Dv5GlSurfaceBridge old = dv5GlBridge;
+        dv5GlBridge = null;
+        if (old != null) {
+            old.release();
+        }
+    }
+
+    public void setSurfaceSize(int width, int height) {
+        Dv5GlSurfaceBridge bridge = dv5GlBridge;
+        if (bridge != null) {
+            bridge.setViewportSize(width, height);
+        }
+    }
 
     public void setOnPreparedListener(OnPreparedListener listener) {
         onMain(
@@ -1167,6 +1295,7 @@ public class MoviePlayer {
         return onMain(
                 () -> {
                     if (released) return false;
+                    if (dv5GlToneMap) return false;
                     if (hdrVideo) return true;
                     androidx.media3.common.Format vf = exo.getVideoFormat();
                     return vf != null
@@ -1178,6 +1307,11 @@ public class MoviePlayer {
     public boolean isUnsupportedDolbyVisionProfile5() {
         if (exo == null) return false;
         return onMain(() -> unsupportedDvProfile5);
+    }
+
+    public boolean isDolbyVisionTrackDetected() {
+        if (exo == null) return false;
+        return onMain(() -> dolbyVisionTrackDetected);
     }
 
     public String activeVideoMimeType() {
@@ -1600,12 +1734,20 @@ public class MoviePlayer {
             mediaSourceFactory =
                     new DefaultMediaSourceFactory(data, containers)
                             .setLoadErrorHandlingPolicy(loadErrors);
+            boolean progressiveVodHttp =
+                    !ijkMode
+                            && !liveStream
+                            && ("http".equalsIgnoreCase(address.getScheme())
+                                    || "https".equalsIgnoreCase(address.getScheme()))
+                            && Util.inferContentTypeForUriAndMimeType(address, resolvedMime)
+                                    == C.CONTENT_TYPE_OTHER;
             directMovieFactory =
-                    startupRate != null && loadControl.canReadLargeChunks()
+                    (startupRate != null || progressiveVodHttp) && loadControl.canReadLargeChunks()
                             ? new androidx.media3.exoplayer.source.ProgressiveMediaSource.Factory(
                                             data, containers)
                                     .setLoadErrorHandlingPolicy(loadErrors)
-                                    .setContinueLoadingCheckIntervalBytes(4 * 1024 * 1024)
+                                    .setContinueLoadingCheckIntervalBytes(
+                                            startupRate != null ? 4 * 1024 * 1024 : 2 * 1024 * 1024)
                             : null;
             subtitleDataSourceFactory = data;
             boolean forceHighest =
@@ -2004,6 +2146,10 @@ public class MoviePlayer {
                     java.util.List<String> out = new java.util.ArrayList<>(4);
                     if (released || exo == null) return out;
                     androidx.media3.common.Format vf = exo.getVideoFormat();
+                    androidx.media3.common.Format srcVf = selectedSourceVideoFormat;
+                    if (dv5GlToneMap && srcVf != null) {
+                        vf = srcVf;
+                    }
                     androidx.media3.common.Format af = exo.getAudioFormat();
                     int w = vf != null && vf.width > 0 ? vf.width : exo.getVideoSize().width;
                     int h = vf != null && vf.height > 0 ? vf.height : exo.getVideoSize().height;
@@ -2552,6 +2698,7 @@ public class MoviePlayer {
                         RequestScope current = probeScope;
                         if (current != null) current.cancel();
                         if (exo != null) exo.release();
+                        releaseDv5GlBridge();
                     }
                     return null;
                 });

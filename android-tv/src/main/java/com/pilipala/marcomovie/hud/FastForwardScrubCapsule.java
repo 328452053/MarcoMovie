@@ -2,7 +2,6 @@ package com.pilipala.marcomovie.hud;
 
 import android.content.Context;
 import android.graphics.Typeface;
-import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -12,13 +11,16 @@ import android.widget.TextView;
 import java.util.Locale;
 
 /**
- * High-contrast, zero-blur Android TV seek preview capsule consuming {@code SeekGesture} state
+ * Frameless, compact Android TV seek preview cue consuming {@code SeekGesture} state
  * (player-hud-spec.md §3.2).
  *
- * <p>Preserves {@code SeekGesture} and {@code InteractionProbe} assertions while presenting large,
- * 10-foot legible target timestamp, signed offset, and acceleration rate.
+ * <p>Preserves {@code SeekGesture} and {@code InteractionProbe} assertions while presenting clean,
+ * unobtrusive shadow-backed floating text without a surrounding card box or border.
  */
 public final class FastForwardScrubCapsule extends LinearLayout {
+    public static final float CUE_TEXT_SIZE_SP = 15f;
+    public static final float DETAIL_TEXT_SIZE_SP = 11.5f;
+
     private final TextView timeLine;
     private final TextView detailLine;
     private boolean reducedTransparency;
@@ -33,30 +35,32 @@ public final class FastForwardScrubCapsule extends LinearLayout {
         setFocusable(false);
         setClickable(false);
         setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-        setPadding(dp(22), dp(12), dp(22), dp(12));
+        setPadding(dp(8), dp(4), dp(8), dp(4));
         applySurface();
 
         timeLine = new TextView(context);
-        timeLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f);
+        timeLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, CUE_TEXT_SIZE_SP);
         timeLine.setTextColor(0xfff5f5f7);
         timeLine.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
         timeLine.setFontFeatureSettings("tnum");
         timeLine.setSingleLine(true);
         timeLine.setIncludeFontPadding(false);
+        timeLine.setShadowLayer(dp(4), 0f, dp(1.5f), 0xd9000000);
         addView(timeLine, new LayoutParams(-2, -2));
 
         detailLine = new TextView(context);
-        detailLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        detailLine.setTextSize(TypedValue.COMPLEX_UNIT_SP, DETAIL_TEXT_SIZE_SP);
         detailLine.setTextColor(0xff70d7ff);
         detailLine.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
         detailLine.setSingleLine(true);
         detailLine.setIncludeFontPadding(false);
+        detailLine.setShadowLayer(dp(3), 0f, dp(1f), 0xd9000000);
         LayoutParams dLp = new LayoutParams(-2, -2);
-        dLp.topMargin = dp(4);
+        dLp.topMargin = dp(2);
         addView(detailLine, dLp);
 
         if (Build.VERSION.SDK_INT >= 21) {
-            setElevation(dp(12));
+            setElevation(0f);
         }
         setVisibility(View.GONE);
     }
@@ -67,11 +71,11 @@ public final class FastForwardScrubCapsule extends LinearLayout {
     }
 
     private void applySurface() {
-        GradientDrawable bg = new GradientDrawable();
-        bg.setCornerRadius(dp(16));
-        bg.setColor(reducedTransparency ? 0xf516161a : 0xd916161a);
-        bg.setStroke(Math.max(1, dp(1.5f)), reducedTransparency ? 0x73ffffff : 0x38ffffff);
-        setBackground(bg);
+        setBackground(null);
+    }
+
+    public boolean isFrameless() {
+        return getBackground() == null;
     }
 
     public void setReducedTransparency(boolean reducedTransparency) {

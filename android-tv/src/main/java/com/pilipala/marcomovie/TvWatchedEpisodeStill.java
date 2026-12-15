@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 
 /** A bounded in-memory album of frames the user actually watched in this subscription. */
 final class TvWatchedEpisodeStill {
+    private static final Object LOCK = new Object();
     private static WeakReference<Cms.Config> scope = new WeakReference<>(null);
     private static WeakReference<VideoOutput> scheduled = new WeakReference<>(null);
     private static final LinkedHashMap<String, Bitmap> images = new LinkedHashMap<>(16, .75f, true);
@@ -74,9 +75,12 @@ final class TvWatchedEpisodeStill {
 
     static Bitmap get(
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Line line, Cms.Episode ep) {
-        if (images.isEmpty() || !enabled(a) || scope.get() != a.config) return null;
-        Bitmap bitmap = images.get(key(site, video, line, ep));
-        return bitmap == null || bitmap.isRecycled() ? null : bitmap;
+        if (!enabled(a)) return null;
+        synchronized (LOCK) {
+            if (images.isEmpty() || scope.get() != a.config) return null;
+            Bitmap bitmap = images.get(key(site, video, line, ep));
+            return bitmap == null || bitmap.isRecycled() ? null : bitmap;
+        }
     }
 
     static boolean restricted(JSONObject item) {
@@ -105,8 +109,11 @@ final class TvWatchedEpisodeStill {
             int session) {
         Cms.Episode ep = a.activeEpisode;
         Cms.Line line = a.activeLine;
-        if (scheduled.get() == surface || !enabled(a)) return;
-        scheduled = new WeakReference<>(surface);
+        if (!enabled(a)) return;
+        synchronized (LOCK) {
+            if (scheduled.get() == surface) return;
+            scheduled = new WeakReference<>(surface);
+        }
         if (!TvEpisodeMetadata.externalAllowed(false, false, true, site)
                 || "live".equals(site.key)
                 || resolved == null
@@ -118,21 +125,28 @@ final class TvWatchedEpisodeStill {
             debug("skipped=identity");
             return;
         }
-        Cms.Config owner = a.config;
-        if (scope.get() != owner) {
-            images.clear();
-            scope = new WeakReference<>(owner);
+        final Cms.Config owner = a.config;
+        final String key = key(site, video, line, ep);
+        if (key.isEmpty()) return;
+        synchronized (LOCK) {
+            if (scope.get() != owner) {
+                images.clear();
+                scope = new WeakReference<>(owner);
+            }
+            if (images.containsKey(key)) return;
         }
-        String key = key(site, video, line, ep);
-        if (key.isEmpty() || images.containsKey(key)) return;
         Runnable capture =
                 new Runnable() {
                     int attempts;
 
                     boolean current() {
+                        boolean sameScope;
+                        synchronized (LOCK) {
+                            sameScope = scope.get() == owner;
+                        }
                         return enabled(a)
                                 && a.config == owner
-                                && scope.get() == owner
+                                && sameScope
                                 && a.player == player
                                 && a.playbackSessionId == session
                                 && a.activeEpisode == ep
@@ -158,11 +172,15 @@ final class TvWatchedEpisodeStill {
                                             && current()
                                             && player.canRememberVisibleFrame()
                                             && containsPicture(image)) {
-                                        images.put(key, image);
-                                        if (images.size() > 12)
-                                            images.remove(images.keySet().iterator().next());
-                                        debug("stored=watched");
-                                        return;
+                                        synchronized (LOCK) {
+                                            if (scope.get() == owner) {
+                                                images.put(key, image);
+                                                if (images.size() > 12)
+                                                    images.remove(images.keySet().iterator().next());
+                                                debug("stored=watched");
+                                                return;
+                                            }
+                                        }
                                     }
                                     if (image != null) image.recycle();
                                     if (attempts == 1 && current()) surface.postDelayed(this, 2400);

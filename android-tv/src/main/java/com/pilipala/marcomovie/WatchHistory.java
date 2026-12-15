@@ -852,35 +852,107 @@ final class WatchHistory {
         return a.toString();
     }
 
+    private static boolean isHexChar(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    }
+
+    private static boolean isHexRange(String s, int start, int endExclusive) {
+        if (s == null || start < 0 || endExclusive > s.length() || start >= endExclusive) {
+            return false;
+        }
+        for (int i = start; i < endExclusive; i++) {
+            if (!isHexChar(s.charAt(i))) return false;
+        }
+        return true;
+    }
+
     static String normalizeBaseSiteKey(String storedKey) {
         if (storedKey == null) return "";
         String k = storedKey.trim();
         if (k.isEmpty()) return "";
-        if (k.matches("(?i)^depot\\d+::.+")) {
-            k = k.substring(k.indexOf("::") + 2);
-        }
-        int sep = k.lastIndexOf("::");
-        if (sep > 0 && sep + 10 == k.length()) {
-            String suffix = k.substring(sep + 2);
-            if (suffix.matches("[0-9a-fA-F]{8}")) {
-                k = k.substring(0, sep);
+        if (k.length() > 8 && k.regionMatches(true, 0, "depot", 0, 5)) {
+            int pos = 5;
+            while (pos < k.length() && k.charAt(pos) >= '0' && k.charAt(pos) <= '9') {
+                pos++;
+            }
+            if (pos > 5
+                    && pos + 2 < k.length()
+                    && k.charAt(pos) == ':'
+                    && k.charAt(pos + 1) == ':') {
+                k = k.substring(pos + 2);
             }
         }
+        int sep = k.lastIndexOf("::");
+        if (sep > 0 && sep + 10 == k.length() && isHexRange(k, sep + 2, k.length())) {
+            k = k.substring(0, sep);
+        }
         int legacySep = k.lastIndexOf("__");
-        if (legacySep > 0 && legacySep + 2 < k.length()) {
-            String tail = k.substring(legacySep + 2);
-            if (tail.matches("[0-9a-fA-F]{6,16}")) {
+        if (legacySep > 0) {
+            int tailLen = k.length() - (legacySep + 2);
+            if (tailLen >= 6 && tailLen <= 16 && isHexRange(k, legacySep + 2, k.length())) {
                 k = k.substring(0, legacySep);
             }
         }
-        if (k.matches("(?i)^(?:src|sub|ms)_[0-9a-f]{6,16}_.+")) {
-            int first = k.indexOf('_');
+        int first = k.indexOf('_');
+        if ((first == 3
+                        && (k.regionMatches(true, 0, "src", 0, 3)
+                                || k.regionMatches(true, 0, "sub", 0, 3)))
+                || (first == 2 && k.regionMatches(true, 0, "ms", 0, 2))) {
             int second = k.indexOf('_', first + 1);
-            if (second > first && second + 1 < k.length()) {
+            int idLen = second - (first + 1);
+            if (idLen >= 6
+                    && idLen <= 16
+                    && second + 1 < k.length()
+                    && isHexRange(k, first + 1, second)) {
                 k = k.substring(second + 1);
             }
         }
         return k.trim();
+    }
+
+    private static final class SiteDisplayIndex {
+        private static final Cms.Site AMBIGUOUS = new Cms.Site();
+        private final Map<String, Cms.Site> byExactKey;
+        private final Map<String, Cms.Site> byNormalizedKey;
+
+        SiteDisplayIndex(List<Cms.Site> availableSites) {
+            int size = availableSites == null ? 0 : availableSites.size();
+            byExactKey = new HashMap<>(Math.max(4, size * 2));
+            byNormalizedKey = new HashMap<>(Math.max(4, size * 2));
+            if (availableSites == null) return;
+            for (Cms.Site s : availableSites) {
+                if (s == null || s.key == null) continue;
+                if (!byExactKey.containsKey(s.key)) {
+                    byExactKey.put(s.key, s);
+                }
+                indexNormalized(normalizeBaseSiteKey(s.key), s);
+                if (s.originalKey != null) {
+                    indexNormalized(normalizeBaseSiteKey(s.originalKey), s);
+                }
+            }
+        }
+
+        private void indexNormalized(String norm, Cms.Site s) {
+            if (norm == null || norm.isEmpty()) return;
+            Cms.Site existing = byNormalizedKey.get(norm);
+            if (existing == null) {
+                byNormalizedKey.put(norm, s);
+            } else if (existing != s) {
+                byNormalizedKey.put(norm, AMBIGUOUS);
+            }
+        }
+
+        Cms.Site resolve(String storedSiteKey) {
+            if (storedSiteKey == null || byExactKey.isEmpty()) return null;
+            String key = storedSiteKey.trim();
+            if (key.isEmpty()) return null;
+            Cms.Site exact = byExactKey.get(key);
+            if (exact != null) return exact;
+            String norm = normalizeBaseSiteKey(key);
+            if (norm.isEmpty()) return null;
+            Cms.Site candidate = byNormalizedKey.get(norm);
+            return candidate == AMBIGUOUS ? null : candidate;
+        }
     }
 
     private static boolean isGenericVodId(String id) {
@@ -938,17 +1010,30 @@ final class WatchHistory {
      * (#266, #274, #296).
      */
     static String crossDeviceDisplayGroupKey(Entry entry, List<Cms.Site> availableSites) {
+        return crossDeviceDisplayGroupKey(
+                entry,
+                resolveCanonicalSiteForDisplay(
+                        availableSites, entry == null ? null : entry.site));
+    }
+
+    private static String crossDeviceDisplayGroupKey(Entry entry, SiteDisplayIndex siteIndex) {
+        Cms.Site matched =
+                siteIndex == null || entry == null ? null : siteIndex.resolve(entry.site);
+        return crossDeviceDisplayGroupKey(entry, matched);
+    }
+
+    private static String crossDeviceDisplayGroupKey(Entry entry, Cms.Site matched) {
         if (entry == null) return "";
         String rawSite = entry.site == null ? "" : entry.site.trim();
         String rawId = entry.id == null ? "" : entry.id.trim();
         String canonicalSite = "";
-        Cms.Site matched = resolveCanonicalSiteForDisplay(availableSites, rawSite);
         if (matched != null && matched.key != null && !matched.key.trim().isEmpty()) {
             canonicalSite = "resolved:" + matched.key.trim().toLowerCase(Locale.ROOT);
         }
         if (canonicalSite.isEmpty()) {
             String baseSite = normalizeBaseSiteKey(rawSite);
-            canonicalSite = "base:" + (baseSite.isEmpty() ? rawSite : baseSite).toLowerCase(Locale.ROOT);
+            canonicalSite =
+                    "base:" + (baseSite.isEmpty() ? rawSite : baseSite).toLowerCase(Locale.ROOT);
         }
         if (!isGenericVodId(rawId)) {
             return canonicalSite + "\u0000id:" + rawId;
@@ -980,10 +1065,11 @@ final class WatchHistory {
         if (entries == null || entries.size() <= 1) {
             return entries == null ? Collections.<Entry>emptyList() : new ArrayList<>(entries);
         }
+        SiteDisplayIndex siteIndex = new SiteDisplayIndex(availableSites);
         Map<String, Entry> grouped = new LinkedHashMap<>();
         for (Entry raw : entries) {
             if (raw == null) continue;
-            String groupKey = crossDeviceDisplayGroupKey(raw, availableSites);
+            String groupKey = crossDeviceDisplayGroupKey(raw, siteIndex);
             Entry cur = grouped.get(groupKey);
             if (cur == null) {
                 grouped.put(groupKey, cloneEntry(raw));
@@ -1026,10 +1112,11 @@ final class WatchHistory {
         String targetKey = target.key();
         if (targetKey != null && !targetKey.isEmpty()) keys.add(targetKey);
         if (allEntries == null || allEntries.isEmpty()) return new ArrayList<>(keys);
-        String group = crossDeviceDisplayGroupKey(target, availableSites);
+        SiteDisplayIndex siteIndex = new SiteDisplayIndex(availableSites);
+        String group = crossDeviceDisplayGroupKey(target, siteIndex);
         for (Entry e : allEntries) {
             if (e == null) continue;
-            if (group.equals(crossDeviceDisplayGroupKey(e, availableSites))) {
+            if (group.equals(crossDeviceDisplayGroupKey(e, siteIndex))) {
                 String k = e.key();
                 if (k != null && !k.isEmpty()) keys.add(k);
             }

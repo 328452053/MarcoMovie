@@ -32,7 +32,8 @@ final class TvCuratedHome {
     static final String TAG_DRAMA = "剧集";
     static final String TAG_ANIME = "动漫";
     static final String TAG_VARIETY = "综艺";
-    private static final String CACHE_FILE = "tv_curated_home_v2.json";
+    private static final String CACHE_FILE = "tv_curated_home_v3.json";
+    private static final String LEGACY_CACHE_FILE_V2 = "tv_curated_home_v2.json";
     private static final String LEGACY_CACHE_FILE = "tv_curated_home_v1.json";
     private static final long CACHE_TTL_MS = 2L * 60L * 60L * 1000L;
     static final long STALE_CACHE_MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L;
@@ -238,6 +239,21 @@ final class TvCuratedHome {
                 // posters instead of poster-less offline seeds while fresh rankings load.
                 Catalog disk = readDiskCache(new File(a.getCacheDir(), CACHE_FILE), now, true);
                 if (disk == null) {
+                    Catalog v2 =
+                            readDiskCache(
+                                    new File(a.getCacheDir(), LEGACY_CACHE_FILE_V2), now, true);
+                    if (v2 != null) {
+                        disk =
+                                buildCatalog(
+                                        v2.hotDramas,
+                                        v2.hotMovies,
+                                        v2.hotAnime.isEmpty() ? seedAnime() : v2.hotAnime,
+                                        v2.hotVariety.isEmpty() ? seedVariety() : v2.hotVariety,
+                                        true,
+                                        true);
+                    }
+                }
+                if (disk == null) {
                     Catalog legacy =
                             readDiskCache(new File(a.getCacheDir(), LEGACY_CACHE_FILE), now, true);
                     if (legacy != null) {
@@ -288,8 +304,9 @@ final class TvCuratedHome {
                         // Fetch global multi-category Douban charts + Bilibili anime rank in
                         // parallel over shared HTTP/2 connection pool (zero self-starvation).
                         final String[][] doubanSpecs = {
-                            // Global & regional hot TV dramas (unrestricted region)
+                            // Global & domestic hot TV dramas (including domestic family/comedy/romance)
                             {"tv_hot", "https://m.douban.com/tv/"},
+                            {"tv_domestic", "https://m.douban.com/tv/"},
                             {"tv_global_best_weekly", "https://m.douban.com/tv/"},
                             {"tv_american", "https://m.douban.com/tv/"},
                             {"tv_korean", "https://m.douban.com/tv/"},
@@ -315,7 +332,7 @@ final class TvCuratedHome {
                                                 String url =
                                                         "https://m.douban.com/rexxar/api/v2/subject_collection/"
                                                                 + doubanSpecs[idx][0]
-                                                                + "/items?start=0&count=24";
+                                                                + "/items?start=0&count=30";
                                                 bodies[idx] = httpGet(url, doubanSpecs[idx][1]);
                                             }));
                         }
@@ -347,34 +364,39 @@ final class TvCuratedHome {
                             }
                         }
                         List<Cms.Video> dramas =
-                                interleaveVideoLists(
+                                interleavePreservingGreenQuota(
                                         Arrays.asList(
                                                 parseCollectionVideos(bodies[0], TAG_DRAMA),
                                                 parseCollectionVideos(bodies[1], TAG_DRAMA),
                                                 parseCollectionVideos(bodies[2], TAG_DRAMA),
                                                 parseCollectionVideos(bodies[3], TAG_DRAMA),
-                                                parseCollectionVideos(bodies[4], TAG_DRAMA)),
-                                        18);
+                                                parseCollectionVideos(bodies[4], TAG_DRAMA),
+                                                parseCollectionVideos(bodies[5], TAG_DRAMA)),
+                                        24,
+                                        10);
                         List<Cms.Video> movies =
-                                interleaveVideoLists(
+                                interleavePreservingGreenQuota(
                                         Arrays.asList(
-                                                parseCollectionVideos(bodies[5], TAG_MOVIE),
                                                 parseCollectionVideos(bodies[6], TAG_MOVIE),
-                                                parseCollectionVideos(bodies[7], TAG_MOVIE)),
-                                        18);
+                                                parseCollectionVideos(bodies[7], TAG_MOVIE),
+                                                parseCollectionVideos(bodies[8], TAG_MOVIE)),
+                                        24,
+                                        8);
                         List<Cms.Video> anime =
-                                interleaveVideoLists(
+                                interleavePreservingGreenQuota(
                                         Arrays.asList(
-                                                parseCollectionVideos(bodies[8], TAG_ANIME),
+                                                parseCollectionVideos(bodies[9], TAG_ANIME),
                                                 parseBilibiliPgcRankJson(bodies[biliBangumiIdx]),
                                                 parseBilibiliPgcRankJson(bodies[biliGuochuangIdx])),
-                                        18);
+                                        20,
+                                        6);
                         List<Cms.Video> variety =
-                                interleaveVideoLists(
+                                interleavePreservingGreenQuota(
                                         Arrays.asList(
-                                                parseCollectionVideos(bodies[9], TAG_VARIETY),
-                                                parseCollectionVideos(bodies[10], TAG_VARIETY)),
-                                        18);
+                                                parseCollectionVideos(bodies[10], TAG_VARIETY),
+                                                parseCollectionVideos(bodies[11], TAG_VARIETY)),
+                                        20,
+                                        8);
 
                         if (!dramas.isEmpty()
                                 || !movies.isEmpty()
@@ -436,6 +458,41 @@ final class TvCuratedHome {
             }
         }
         return out;
+    }
+
+    /**
+     * Interleaves trending sources up to {@code limit} while scanning deeper through remaining
+     * fetched candidates whenever fewer than {@code minGreenEligible} Green-Mode-eligible titles
+     * landed in the initial slice — ensuring Green Mode always receives rich live Douban titles
+     * without altering normal trending order.
+     */
+    static List<Cms.Video> interleavePreservingGreenQuota(
+            List<List<Cms.Video>> sources, int limit, int minGreenEligible) {
+        List<Cms.Video> all = interleaveVideoLists(sources, Integer.MAX_VALUE);
+        if (all.size() <= limit || limit <= 0) return all;
+        List<Cms.Video> out = new ArrayList<>(limit + Math.max(0, minGreenEligible));
+        int greenCount = 0;
+        for (int i = 0; i < limit; i++) {
+            Cms.Video v = all.get(i);
+            out.add(v);
+            if (isGreenEligible(v)) greenCount++;
+        }
+        if (greenCount < minGreenEligible) {
+            for (int i = limit; i < all.size() && greenCount < minGreenEligible; i++) {
+                Cms.Video v = all.get(i);
+                if (isGreenEligible(v)) {
+                    out.add(v);
+                    greenCount++;
+                }
+            }
+        }
+        return out;
+    }
+
+    static boolean isGreenEligible(Cms.Video v) {
+        return v != null
+                && TvHomeRecommendationPolicy.assess(v.title, v.genre, v.description)
+                        == TvHomeRecommendationPolicy.Assessment.ELIGIBLE;
     }
 
     static List<Cms.Video> parseBilibiliPgcRankJson(String json) {
@@ -654,6 +711,26 @@ final class TvCuratedHome {
                 }
                 String desc = item.optString("description", "").trim();
                 if (desc.isEmpty()) {
+                    Object commentObj = item.opt("comment");
+                    if (commentObj instanceof String) {
+                        String c = ((String) commentObj).trim();
+                        if (!c.isEmpty() && !looksLikeMetadataSubtitle(c)) {
+                            desc = c;
+                        }
+                    } else if (commentObj instanceof JSONObject) {
+                        String c = ((JSONObject) commentObj).optString("comment", "").trim();
+                        if (!c.isEmpty() && !looksLikeMetadataSubtitle(c)) {
+                            desc = c;
+                        }
+                    }
+                }
+                if (desc.isEmpty()) {
+                    String rec = item.optString("recommend_comment", "").trim();
+                    if (!rec.isEmpty() && !looksLikeMetadataSubtitle(rec)) {
+                        desc = rec;
+                    }
+                }
+                if (desc.isEmpty()) {
                     String info = item.optString("info", "").trim();
                     if (!info.isEmpty() && !looksLikeMetadataSubtitle(info)) {
                         desc = info;
@@ -661,6 +738,10 @@ final class TvCuratedHome {
                 }
                 if (looksLikeMetadataSubtitle(desc)) {
                     desc = "";
+                }
+                // Collapse multiline editorial synopses cleanly for single-paragraph TV display.
+                if (!desc.isEmpty()) {
+                    desc = desc.replaceAll("[\\r\\n]+", " ").replaceAll("\\s{2,}", " ").trim();
                 }
                 v.description = desc;
 
@@ -928,6 +1009,7 @@ final class TvCuratedHome {
 
     private static Cms.Video makeSeed(
             String id,
+            String doubanId,
             String title,
             String year,
             String area,
@@ -937,6 +1019,7 @@ final class TvCuratedHome {
             String tag) {
         Cms.Video v = new Cms.Video();
         v.id = id;
+        v.doubanId = doubanId == null ? "" : doubanId;
         v.title = title;
         v.year = year;
         v.area = area;
@@ -952,6 +1035,18 @@ final class TvCuratedHome {
         v.description = desc;
         v.tag = tag;
         return v;
+    }
+
+    private static Cms.Video makeSeed(
+            String id,
+            String title,
+            String year,
+            String area,
+            String genre,
+            String score,
+            String desc,
+            String tag) {
+        return makeSeed(id, "", title, year, area, genre, score, desc, tag);
     }
 
     private static Cms.Video makeSeed(
@@ -1184,6 +1279,338 @@ final class TvCuratedHome {
                         "四位活力成员奔赴异国追捕月球玉兔，全员爆笑整活停不下来。",
                         TAG_VARIETY));
         return list;
+    }
+
+    /**
+     * Curated family-friendly Green Mode fallback dramas (100% verified Assessment.ELIGIBLE with
+     * real Douban IDs for automatic HD artwork resolution) ensuring Hot Dramas & Hero always retain
+     * at least 6 qualified titles even offline or during sparse upstream rankings.
+     */
+    static List<Cms.Video> greenSeedDramas() {
+        List<Cms.Video> list = new ArrayList<>();
+        list.add(
+                makeSeed(
+                        "curated:green:t1",
+                        "36081094",
+                        "山花烂漫时",
+                        "2024",
+                        "中国大陆",
+                        "剧情 / 传记 / 励志",
+                        "9.6",
+                        "根据张桂梅校长真实事迹改编，讲述大山深处创办免费女子高中点亮女孩梦想的温暖故事。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t2",
+                        "36185502",
+                        "我的阿勒泰",
+                        "2024",
+                        "中国大陆",
+                        "剧情 / 治愈 / 生活",
+                        "8.9",
+                        "生长在阿勒泰的汉族少女与牧民少年在辽阔草原与四季流转间寻找自我、收获温暖治愈。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t3",
+                        "35725869",
+                        "去有风的地方",
+                        "2023",
+                        "中国大陆",
+                        "剧情 / 爱情 / 治愈",
+                        "8.7",
+                        "都市女孩许红豆辞职来到云南大理云苗村短住，在慢生活与质朴乡邻陪伴下重新出发。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t4",
+                        "34874432",
+                        "繁花",
+                        "2023",
+                        "中国大陆",
+                        "剧情 / 爱情",
+                        "8.7",
+                        "九十年代初上海黄河路商海沉浮，阿宝在时代浪潮与邻里烟火中历经风华与起伏。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t5",
+                        "19965220",
+                        "父母爱情",
+                        "2014",
+                        "中国大陆",
+                        "剧情 / 家庭 / 爱情",
+                        "9.4",
+                        "海岛军官江德福与资本家大小姐安杰相濡以沫五十载，在柴米油盐里谱写平凡温情。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t6",
+                        "26302614",
+                        "请回答1988",
+                        "2015",
+                        "韩国",
+                        "剧情 / 喜剧 / 家庭",
+                        "9.7",
+                        "首尔双门洞五户普通家庭的邻里日常，记录青春成长、亲情守望与最珍贵的岁月温情。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t7",
+                        "35207856",
+                        "人世间",
+                        "2022",
+                        "中国大陆",
+                        "剧情 / 家庭 / 生活",
+                        "8.4",
+                        "北方城市光字片周家三兄妹跨越半个世纪的生活变迁，展现普通中国人坚韧向善的力量。",
+                        TAG_DRAMA));
+        list.add(
+                makeSeed(
+                        "curated:green:t8",
+                        "36208094",
+                        "小巷人家",
+                        "2024",
+                        "中国大陆",
+                        "剧情 / 家庭 / 生活",
+                        "8.4",
+                        "苏州棉纺厂家属区一条小巷里庄家与林家两代人守望相助，共同走过温暖时代变迁。",
+                        TAG_DRAMA));
+        return list;
+    }
+
+    static List<Cms.Video> greenSeedMovies() {
+        List<Cms.Video> list = new ArrayList<>();
+        list.add(
+                makeSeed(
+                        "curated:green:m1",
+                        "20495023",
+                        "寻梦环游记",
+                        "2017",
+                        "美国",
+                        "喜剧 / 音乐 / 家庭",
+                        "9.1",
+                        "热爱音乐的小男孩米格踏上色彩斑斓的奇幻旅程，在歌声中体会记忆与家人的真正意义。",
+                        TAG_MOVIE));
+        list.add(
+                makeSeed(
+                        "curated:green:m2",
+                        "25662329",
+                        "疯狂动物城",
+                        "2016",
+                        "美国",
+                        "喜剧 / 家庭 / 益智",
+                        "9.2",
+                        "乐观坚定的兔子朱迪与机智狐狸尼克携手合作，在充满想象力的动物都市实现梦想。",
+                        TAG_MOVIE));
+        list.add(
+                makeSeed(
+                        "curated:green:m3",
+                        "1291549",
+                        "放牛班的春天",
+                        "2004",
+                        "法国",
+                        "剧情 / 音乐 / 励志",
+                        "9.3",
+                        "温和的音乐教师马修用合唱团歌声点亮寄宿学校孩子们的心灵，谱写温暖动人的春天。",
+                        TAG_MOVIE));
+        list.add(
+                makeSeed(
+                        "curated:green:m4",
+                        "25958717",
+                        "海蒂和爷爷",
+                        "2015",
+                        "德国 / 瑞士",
+                        "剧情 / 家庭 / 治愈",
+                        "9.3",
+                        "天真烂漫的小女孩海蒂在阿尔卑斯山与爷爷相依为伴，用纯真善意温暖身边的每一个人。",
+                        TAG_MOVIE));
+        list.add(
+                makeSeed(
+                        "curated:green:m5",
+                        "24733428",
+                        "心灵奇旅",
+                        "2020",
+                        "美国",
+                        "音乐 / 喜剧 / 治愈",
+                        "8.7",
+                        "爵士乐老师乔伊在奇妙旅程中重新发现生活里的微光、清风与每一刻平凡之美。",
+                        TAG_MOVIE));
+        list.add(
+                makeSeed(
+                        "curated:green:m6",
+                        "27060077",
+                        "绿皮书",
+                        "2018",
+                        "美国",
+                        "剧情 / 喜剧 / 音乐",
+                        "8.9",
+                        "性格迥异的钢琴家与司机结伴踏上巡演旅途，在音乐与交流中建立跨越偏见的真挚友谊。",
+                        TAG_MOVIE));
+        return list;
+    }
+
+    static List<Cms.Video> greenSeedVariety() {
+        List<Cms.Video> list = new ArrayList<>();
+        list.add(
+                makeSeed(
+                        "curated:green:v1",
+                        "36317408",
+                        "现在就出发",
+                        "2024",
+                        "中国大陆",
+                        "真人秀 / 喜剧 / 旅行",
+                        "8.2",
+                        "老友集结出发自然秘境，在轻松搞笑的互动与游戏挑战中享受治愈旅途。",
+                        TAG_VARIETY));
+        list.add(
+                makeSeed(
+                        "curated:green:v2",
+                        "35914266",
+                        "地球娱乐室",
+                        "2023",
+                        "韩国",
+                        "真人秀 / 喜剧",
+                        "9.3",
+                        "四位活力成员奔赴异国开启爆笑任务与美食探索，轻松欢快的陪伴式综艺体验。",
+                        TAG_VARIETY));
+        list.add(
+                makeSeed(
+                        "curated:green:v3",
+                        "36186839",
+                        "种地吧",
+                        "2023",
+                        "中国大陆",
+                        "真人秀 / 生活 / 励志",
+                        "9.0",
+                        "十位年轻人扎根田野踏实耕耘，在四季农作与丰收喜悦里见证成长与友谊。",
+                        TAG_VARIETY));
+        list.add(
+                makeSeed(
+                        "curated:green:v4",
+                        "36517132",
+                        "花儿与少年·丝路季",
+                        "2023",
+                        "中国大陆",
+                        "真人秀 / 旅行 / 文化",
+                        "9.1",
+                        "游学团沿着丝绸之路走访各国风土人情，在轻松欢笑中感受多元文化与友谊。",
+                        TAG_VARIETY));
+        list.add(
+                makeSeed(
+                        "curated:green:v5",
+                        "26925317",
+                        "向往的生活",
+                        "2023",
+                        "中国大陆",
+                        "真人秀 / 生活 / 美食",
+                        "8.0",
+                        "远离都市喧嚣的蘑菇屋小院，三五好友一起生火做饭、畅谈生活，享受慢节奏时光。",
+                        TAG_VARIETY));
+        list.add(
+                makeSeed(
+                        "curated:green:v6",
+                        "35392498",
+                        "声生不息",
+                        "2024",
+                        "中国大陆",
+                        "音乐 / 真人秀 / 综艺",
+                        "8.6",
+                        "实力歌手同台演绎华语经典金曲，用动人旋律重温跨越年代的音乐共鸣。",
+                        TAG_VARIETY));
+        return list;
+    }
+
+    static List<Cms.Video> greenSeedAnime() {
+        List<Cms.Video> list = new ArrayList<>();
+        list.add(
+                makeSeed(
+                        "curated:green:a1",
+                        "3073268",
+                        "夏目友人帐",
+                        "2024",
+                        "日本",
+                        "治愈 / 生活 / 校园",
+                        "9.5",
+                        "温柔少年夏目与猫咪老师一同归还友人帐上的名字，记录一段段细腻治愈的温暖邂逅。",
+                        TAG_ANIME));
+        list.add(
+                makeSeed(
+                        "curated:green:a2",
+                        "35377026",
+                        "孤独摇滚！",
+                        "2022",
+                        "日本",
+                        "喜剧 / 音乐 / 青春",
+                        "9.0",
+                        "内向的吉他少女后藤一里加入结束乐队，在欢笑与排练中收获伙伴与舞台自信。",
+                        TAG_ANIME));
+        list.add(
+                makeSeed(
+                        "curated:green:a3",
+                        "3592853",
+                        "轻音少女",
+                        "2009",
+                        "日本",
+                        "喜剧 / 音乐 / 校园",
+                        "9.1",
+                        "高中轻音部几位女孩喝茶练琴、准备学园祭演出，洋溢着轻松明快的青春日常气息。",
+                        TAG_ANIME));
+        list.add(
+                makeSeed(
+                        "curated:green:a4",
+                        "1863941",
+                        "哆啦A梦",
+                        "2024",
+                        "日本",
+                        "家庭 / 儿童 / 喜剧",
+                        "9.5",
+                        "来自未来的机器猫用神奇道具陪伴大雄成长，带来充满童趣与友情温暖的日常故事。",
+                        TAG_ANIME));
+        list.add(
+                makeSeed(
+                        "curated:green:a5",
+                        "1465037",
+                        "蜡笔小新",
+                        "2024",
+                        "日本",
+                        "家庭 / 喜剧 / 生活",
+                        "9.5",
+                        "春日部野原一家啼笑皆非的温馨生活日常，在古灵精怪的欢笑中感受家人羁绊。",
+                        TAG_ANIME));
+        list.add(
+                makeSeed(
+                        "curated:green:a6",
+                        "35633650",
+                        "间谍过家家",
+                        "2022",
+                        "日本",
+                        "喜剧 / 家庭 / 生活",
+                        "8.9",
+                        "临时组建的佛杰一家在校园日常与家庭互动中闹出无数笑料，逐渐收获真挚亲情。",
+                        TAG_ANIME));
+        return list;
+    }
+
+    static List<Cms.Video> greenSeedForCategory(int category) {
+        switch (category) {
+            case TvHomeRecommendationPolicy.MOVIE:
+                return greenSeedMovies();
+            case TvHomeRecommendationPolicy.DRAMA:
+                return greenSeedDramas();
+            case TvHomeRecommendationPolicy.VARIETY:
+                return greenSeedVariety();
+            case TvHomeRecommendationPolicy.ANIME:
+                return greenSeedAnime();
+            default:
+                return interleaveVideoLists(
+                        Arrays.asList(
+                                greenSeedDramas(),
+                                greenSeedMovies(),
+                                greenSeedVariety(),
+                                greenSeedAnime()),
+                        16);
+        }
     }
 
     static Catalog readDiskCache(File file, long now, boolean allowStale) {

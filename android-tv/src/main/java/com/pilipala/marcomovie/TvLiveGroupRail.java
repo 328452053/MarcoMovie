@@ -43,6 +43,7 @@ final class TvLiveGroupRail extends FrameLayout {
         this.settleMs = settleMs;
         this.listener = listener;
         setBackground(TvLiveStyle.rounded(a, TvLiveStyle.RAIL, TvLiveStyle.ROW_RADIUS));
+        setClipToOutline(true);
         setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
         list = new RecyclerView(a);
         list.setItemAnimator(null);

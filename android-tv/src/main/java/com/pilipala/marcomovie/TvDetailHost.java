@@ -1158,7 +1158,18 @@ final class TvDetailHost {
                 };
 
         Cms.Video cached = cand.effectiveVideo();
-        if (Cms.hasReadyLines(cached)) {
+        boolean suspiciousPartialNetdisk =
+                manualSelection
+                        && cand.site != null
+                        && cand.site.isNetdiskSite()
+                        && cached != null
+                        && cached.lines != null
+                        && cached.lines.size() <= 1
+                        && cand.episodeCount() <= 1
+                        && cand.listing != null
+                        && cand.listing.id != null
+                        && !cand.listing.id.trim().isEmpty();
+        if (Cms.hasReadyLines(cached) && !suspiciousPartialNetdisk) {
             try {
                 applyTarget.accept(cached);
             } catch (Throwable err) {
@@ -1442,6 +1453,7 @@ final class TvDetailHost {
                                     tryAutoBindNextRef[0].run();
                                 } else if (!Cms.hasReadyLines(
                                                 candObj.effectiveVideo())
+                                        && (candObj.site == null || !candObj.site.isNetdiskSite())
                                         && session.detailPrefetchedCount
                                                 < INLINE_DETAIL_PREFETCH_CAP) {
                                     session.detailPrefetchedCount++;
@@ -2639,6 +2651,7 @@ final class TvDetailHost {
         for (Cms.Site site : SourcePreferences.prioritized(a, a.config.sites)) {
             if (site == null || !site.searchable || !a.available(site)) continue;
             if (SourceController.isConfigOrNetdiskSite(site)) continue;
+            if (AccountPanel.isLikelyConfigCenterSite(site)) continue;
             sources.add(site);
         }
         final String selected = a.prefs.getString(Prefs.SELECTED_SITE, "");
@@ -2650,6 +2663,12 @@ final class TvDetailHost {
                                         || Objects.equals(x.key, selected)),
                                 !(SourcePreferences.isPreferred(a, y)
                                         || Objects.equals(y.key, selected))));
+        sources = GlobalSearchScreen.deduplicateSearchSites(a.config, sources);
+        if (a.isTvDevice() && a.tvSourceCheck != null) {
+            sources =
+                    a.tvSourceCheck.included(
+                            a.config, sources, TvSourceCheck.skipped(a.prefs));
+        }
         return sources;
     }
 
@@ -2675,12 +2694,14 @@ final class TvDetailHost {
     static List<Cms.Video> searchCardMatches(
             MainActivity a, TvSearchContext context, Cms.Site site, Cms.Video target, String query)
             throws Exception {
+        String cleaned = TvTitleNormalizer.normalizeTitleForBackdrop(query);
+        String primaryQuery = (cleaned != null && !cleaned.isEmpty()) ? cleaned : query;
         List<Cms.Video> matches = rankedSiteMatches(
-                site, target, TvNativeCheckClient.fetchPage(a, context, site, query, 1).videos);
+                site, target, TvNativeCheckClient.fetchPage(a, context, site, primaryQuery, 1).videos);
         if (!matches.isEmpty()) return matches;
         String fallback = HistoryResumeMatcher.cleanSearchTitle(query);
-        if (fallback.equals(query)) fallback = TvSeriesScraper.cleanWorkTitle(query);
-        if (!fallback.isEmpty() && !fallback.equals(query)) {
+        if (fallback.equals(primaryQuery)) fallback = TvSeriesScraper.cleanWorkTitle(query);
+        if (!fallback.isEmpty() && !fallback.equals(primaryQuery)) {
             return rankedSiteMatches(
                     site, target, TvNativeCheckClient.fetchPage(a, context, site, fallback, 1).videos);
         }

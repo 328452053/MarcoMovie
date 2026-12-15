@@ -56,7 +56,7 @@ final class TvLiveChannelRowView extends FrameLayout {
         numberBox.addView(number, new LayoutParams(-1, -1));
         play = new TvLiveGlyphs(a, TvLiveGlyphs.Icon.PLAY, TvLiveStyle.PLAYING);
         numberBox.addView(play, new LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
-        content.addView(numberBox, new LinearLayout.LayoutParams(a.dp(compact ? 36 : 44), -1));
+        content.addView(numberBox, new LinearLayout.LayoutParams(a.dp(compact ? 34 : 38), -1));
 
         FrameLayout logoBox = new FrameLayout(a);
         // Keep transparent network artwork legible on the white focus surface.
@@ -72,8 +72,8 @@ final class TvLiveChannelRowView extends FrameLayout {
         logo.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
         logoBox.addView(logo, new LayoutParams(-1, -1));
         LinearLayout.LayoutParams logoParams =
-                new LinearLayout.LayoutParams(a.dp(compact ? 40 : 44), a.dp(compact ? 30 : 32));
-        logoParams.rightMargin = a.dp(compact ? 8 : 12);
+                new LinearLayout.LayoutParams(a.dp(compact ? 38 : 42), a.dp(compact ? 28 : 30));
+        logoParams.rightMargin = a.dp(compact ? 8 : 10);
         content.addView(logoBox, logoParams);
 
         LinearLayout copy = a.vertical();
@@ -105,8 +105,8 @@ final class TvLiveChannelRowView extends FrameLayout {
         programme.addView(program, new LinearLayout.LayoutParams(0, -2, 1f));
         progress = new TvLiveProgressView(a);
         LinearLayout.LayoutParams progressParams =
-                new LinearLayout.LayoutParams(a.dp(compact ? 36 : 64), a.dp(2));
-        progressParams.leftMargin = a.dp(TvLiveStyle.GRID);
+                new LinearLayout.LayoutParams(a.dp(compact ? 34 : 44), a.dp(2));
+        progressParams.leftMargin = a.dp(6);
         programme.addView(progress, progressParams);
 
         orderBorder = TvLiveStyle.rounded(a, TvLiveStyle.ROW, TvLiveStyle.ROW_RADIUS);

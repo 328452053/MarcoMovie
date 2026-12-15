@@ -111,6 +111,11 @@ final class NetdiskQrBubble {
         boolean closing;
         Runnable pollTask;
         RemoteInputServer lanInputServer;
+        boolean nativeUcTvMode;
+        volatile boolean nativeUcTvInFlight;
+        TvUcTvOpenApi.QrSession nativeUcTvSession;
+        Runnable nativeUcTvPollTask;
+        Runnable nativeRefreshAction;
 
         ActiveSession(
                 MainActivity a,
@@ -461,6 +466,202 @@ final class NetdiskQrBubble {
     }
 
     /**
+     * Opens our tight anchored QR bubble using the native UC TV OpenAPI OAuth QR flow ({@link
+     * TvUcTvOpenApi}) so users can scan the 2nd UC QR code ("双端加速 / TV 原画 Token") directly
+     * regardless of which subscription Config Center is currently active.
+     */
+    static boolean showNativeUcTvQrBubble(
+            final MainActivity a, final View anchor, final Runnable onLoginSuccess) {
+        if (a == null || anchor == null || !anchor.isAttachedToWindow() || a.isFinishing()) {
+            return false;
+        }
+        dismissActive(false);
+        java.util.Set<String> baseline = new java.util.HashSet<>();
+        final ActiveSession session =
+                new ActiveSession(a, anchor, "uc_tv", "UC TV 原画", baseline, onLoginSuccess);
+        session.nativeUcTvMode = true;
+        active = session;
+        showBubbleWindow(a, anchor, session, "正在获取 UC TV 原画二维码…");
+        session.capturedAtMs = SystemClock.uptimeMillis();
+        final Runnable fetchQr =
+                () -> startNativeUcTvQrFetch(a, session);
+        session.nativeRefreshAction = fetchQr;
+        fetchQr.run();
+        return true;
+    }
+
+    private static void startNativeUcTvQrFetch(final MainActivity a, final ActiveSession session) {
+        if (a == null || session == null || active != session || session.closing || session.completed) {
+            return;
+        }
+        if (session.nativeUcTvPollTask != null) {
+            mainHandler().removeCallbacks(session.nativeUcTvPollTask);
+            session.nativeUcTvPollTask = null;
+        }
+        session.nativeUcTvSession = null;
+        session.nativeUcTvInFlight = true;
+        if (session.statusView != null) {
+            session.statusView.setText("正在获取 UC TV 原画二维码…");
+            session.statusView.setTextColor(MainActivity.WHITE);
+        }
+        a.worker.execute(
+                () -> {
+                    String existingDeviceId = "";
+                    try {
+                        String existing = NetdiskCookieSync.readVaultMap(a).get("uc_tv");
+                        TvUcTvOpenApi.TokenBundle parsed = TvUcTvOpenApi.parseTokenBundle(existing);
+                        if (parsed != null && !parsed.deviceId.isEmpty()) {
+                            existingDeviceId = parsed.deviceId;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    TvUcTvOpenApi.QrSession qr = null;
+                    Bitmap qrBmp = null;
+                    String errMsg = "";
+                    try {
+                        qr = TvUcTvOpenApi.startQrSession(existingDeviceId);
+                        byte[] pngBytes =
+                                android.util.Base64.decode(qr.qrPngBase64, android.util.Base64.DEFAULT);
+                        qrBmp =
+                                android.graphics.BitmapFactory.decodeByteArray(
+                                        pngBytes, 0, pngBytes.length);
+                        if (qrBmp == null) {
+                            errMsg = "UC TV 二维码解码失败";
+                        }
+                    } catch (Throwable err) {
+                        errMsg = a.message(err);
+                    }
+                    final TvUcTvOpenApi.QrSession finalQr = qr;
+                    final Bitmap finalBmp = qrBmp;
+                    final String finalErr = errMsg;
+                    a.ui.post(
+                            () -> {
+                                session.nativeUcTvInFlight = false;
+                                if (a.isFinishing()
+                                        || active != session
+                                        || session.closing
+                                        || session.completed) {
+                                    return;
+                                }
+                                if (finalQr == null || finalBmp == null) {
+                                    if (session.statusView != null) {
+                                        session.statusView.setText("获取失败 · 按确定键重试");
+                                    }
+                                    if (finalErr != null && !finalErr.isEmpty()) {
+                                        a.toast("UC TV 二维码获取失败：" + finalErr);
+                                    }
+                                    return;
+                                }
+                                session.nativeUcTvSession = finalQr;
+                                if (session.qrView != null) {
+                                    session.qrView.setImageBitmap(finalBmp);
+                                }
+                                if (session.statusView != null) {
+                                    session.statusView.setText("UC 浏览器扫码 · TV原画加速");
+                                }
+                                scheduleNativeUcTvPoll(a, session);
+                            });
+                });
+    }
+
+    private static void scheduleNativeUcTvPoll(final MainActivity a, final ActiveSession session) {
+        if (session.nativeUcTvPollTask != null) {
+            mainHandler().removeCallbacks(session.nativeUcTvPollTask);
+        }
+        session.nativeUcTvPollTask =
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        if (a.isFinishing()
+                                || active != session
+                                || session.closing
+                                || session.completed
+                                || session.nativeUcTvSession == null) {
+                            return;
+                        }
+                        if (session.nativeUcTvInFlight) {
+                            mainHandler().postDelayed(this, 1000L);
+                            return;
+                        }
+                        final TvUcTvOpenApi.QrSession qrSnap = session.nativeUcTvSession;
+                        session.nativeUcTvInFlight = true;
+                        a.worker.execute(
+                                () -> {
+                                    TvUcTvOpenApi.PollResult res;
+                                    try {
+                                        res = TvUcTvOpenApi.pollQrSession(qrSnap);
+                                    } catch (Throwable err) {
+                                        res =
+                                                new TvUcTvOpenApi.PollResult(
+                                                        TvUcTvOpenApi.PollState.WAITING,
+                                                        "等待 UC App 扫码确认…",
+                                                        "");
+                                    }
+                                    final TvUcTvOpenApi.PollResult finalRes = res;
+                                    a.ui.post(
+                                            () -> {
+                                                session.nativeUcTvInFlight = false;
+                                                if (a.isFinishing()
+                                                        || active != session
+                                                        || session.closing
+                                                        || session.completed) {
+                                                    return;
+                                                }
+                                                if (finalRes.state
+                                                        == TvUcTvOpenApi.PollState.CONFIRMED) {
+                                                    boolean saved =
+                                                            NetdiskCookieSync
+                                                                    .saveDirectDriveCredential(
+                                                                            a,
+                                                                            "uc_tv",
+                                                                            finalRes.credentialJson);
+                                                    if (!saved) {
+                                                        if (session.statusView != null) {
+                                                            session.statusView.setText(
+                                                                    "令牌保存失败 · 按确定键重试");
+                                                        }
+                                                        return;
+                                                    }
+                                                    boolean hasWebCookie =
+                                                            AccountPanel.isDriveLoggedIn(a, "uc");
+                                                    completeWithSuccess(
+                                                            session,
+                                                            false,
+                                                            hasWebCookie
+                                                                    ? "UC TV 原画令牌已保存（双端加速已就绪），可点击「同步到全部源」"
+                                                                    : "UC TV 原画令牌已保存，建议再扫「UC网盘 · 扫码①」启用双端加速");
+                                                    return;
+                                                }
+                                                if (finalRes.state
+                                                        == TvUcTvOpenApi.PollState.EXPIRED) {
+                                                    if (session.statusView != null) {
+                                                        session.statusView.setText(
+                                                                "二维码已过期 · 按确定键刷新");
+                                                    }
+                                                    return;
+                                                }
+                                                if (finalRes.state
+                                                        == TvUcTvOpenApi.PollState.ERROR) {
+                                                    if (session.statusView != null) {
+                                                        session.statusView.setText(
+                                                                "授权异常 · 按确定键刷新");
+                                                    }
+                                                    return;
+                                                }
+                                                if (session.statusView != null
+                                                        && !finalRes.message.isEmpty()) {
+                                                    session.statusView.setText(finalRes.message);
+                                                }
+                                                mainHandler().postDelayed(
+                                                        session.nativeUcTvPollTask, 2000L);
+                                            });
+                                });
+                    }
+                };
+        mainHandler().postDelayed(session.nativeUcTvPollTask, 2000L);
+    }
+
+    /**
      * Opens the exact same tight 1:1 square QR bubble bound to a short-lived local {@link
      * RemoteInputServer} so phones on the same Wi-Fi can paste & push Cookie / Refresh Token for
      * cloud drives whose upstream spider lacks native QR polling (e.g. when active config center is
@@ -506,10 +707,14 @@ final class NetdiskQrBubble {
         }
         try {
             String ip = PhoneConfigDialog.lanAddress();
+            String fieldHint =
+                    "uc_tv".equalsIgnoreCase(session.driveKey)
+                            ? "粘贴 UC TV Token（JSON 或 refresh_token）。提交后仅保存，可在网盘账号页手动同步。"
+                            : "粘贴 " + session.driveLabel + " Cookie 或 Token。提交后仅保存，可在网盘账号页手动同步。";
             RemoteInputServer.FieldSpec spec =
                     new RemoteInputServer.FieldSpec(
                             session.driveLabel + " 凭据配置",
-                            "粘贴 " + session.driveLabel + " Cookie 或 Token。提交后仅保存，可在网盘账号页手动同步。",
+                            fieldHint,
                             "",
                             true,
                             false,
@@ -660,6 +865,10 @@ final class NetdiskQrBubble {
             mainHandler().removeCallbacks(session.pollTask);
             session.pollTask = null;
         }
+        if (session.nativeUcTvPollTask != null) {
+            mainHandler().removeCallbacks(session.nativeUcTvPollTask);
+            session.nativeUcTvPollTask = null;
+        }
         if (session.lanInputServer != null) {
             try {
                 session.lanInputServer.close();
@@ -712,11 +921,20 @@ final class NetdiskQrBubble {
     }
 
     private static void completeWithSuccess(final ActiveSession session, boolean directEntry) {
+        completeWithSuccess(session, directEntry, null);
+    }
+
+    private static void completeWithSuccess(
+            final ActiveSession session, boolean directEntry, String customToast) {
         if (session == null || session.completed || session.closing) return;
         session.completed = true;
         if (session.pollTask != null) {
             mainHandler().removeCallbacks(session.pollTask);
             session.pollTask = null;
+        }
+        if (session.nativeUcTvPollTask != null) {
+            mainHandler().removeCallbacks(session.nativeUcTvPollTask);
+            session.nativeUcTvPollTask = null;
         }
         if (session.lanInputServer != null) {
             try {
@@ -734,10 +952,13 @@ final class NetdiskQrBubble {
             if (session.onLoginSuccess != null) {
                 session.onLoginSuccess.run();
             }
-            a.toast(
-                    directEntry
-                            ? session.driveLabel + " 凭据已保存，可手动同步到全部源"
-                            : session.driveLabel + " 扫码成功");
+            String toastMsg =
+                    customToast != null && !customToast.isEmpty()
+                            ? customToast
+                            : (directEntry
+                                    ? session.driveLabel + " 凭据已保存，可手动同步到全部源"
+                                    : session.driveLabel + " 扫码成功");
+            a.toast(toastMsg);
         }
         mainHandler()
                 .postDelayed(
@@ -1017,6 +1238,10 @@ final class NetdiskQrBubble {
                     if (keyCode == KeyEvent.KEYCODE_DPAD_CENTER
                             || keyCode == KeyEvent.KEYCODE_ENTER
                             || keyCode == KeyEvent.KEYCODE_MENU) {
+                        if (session.nativeRefreshAction != null) {
+                            session.nativeRefreshAction.run();
+                            return true;
+                        }
                         Button src =
                                 session.sourceRefreshRef != null
                                         ? session.sourceRefreshRef.get()

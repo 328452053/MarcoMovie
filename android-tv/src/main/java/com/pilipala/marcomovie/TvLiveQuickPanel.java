@@ -92,6 +92,28 @@ final class TvLiveQuickPanel {
                 TvLiveStyle.TEXT, "live-quick-aspect", () -> modal.finish(() -> owner.aspect(reopen("live-quick-aspect"))));
         action("解码", prefLabel(Prefs.DECODER_MODE, decoders), TvLiveGlyphs.Icon.CHEVRON_RIGHT,
                 TvLiveStyle.TEXT, "live-quick-decoder", () -> modal.finish(() -> owner.decoder(reopen("live-quick-decoder"))));
+        boolean showTopClock =
+                a.prefs == null || a.prefs.getBoolean(Prefs.TV_LIVE_TOP_RIGHT_CLOCK, true);
+        action(
+                "右上角时钟",
+                showTopClock ? "已开启" : "已关闭",
+                TvLiveGlyphs.Icon.HISTORY,
+                TvLiveStyle.TEXT,
+                "live-quick-clock",
+                () -> {
+                    if (!current()) return;
+                    boolean next =
+                            !(a.prefs == null
+                                    || a.prefs.getBoolean(Prefs.TV_LIVE_TOP_RIGHT_CLOCK, true));
+                    if (a.prefs != null) {
+                        a.prefs.edit().putBoolean(Prefs.TV_LIVE_TOP_RIGHT_CLOCK, next).apply();
+                    }
+                    if (a.liveOsd != null) {
+                        a.liveOsd.syncPersistentClock();
+                        a.liveOsd.status(next ? "已开启右上角时钟" : "已关闭右上角时钟");
+                    }
+                    modal.finish(reopen("live-quick-clock"));
+                });
         boolean favorite = LivePreferences.loadFavorites(a).contains(LiveSession.channelFavoriteKey(channel));
         action(favorite ? "取消收藏" : "收藏此频道", "",
                 favorite ? TvLiveGlyphs.Icon.STAR : TvLiveGlyphs.Icon.STAR_OUTLINE,

@@ -381,10 +381,17 @@ final class CrashReportStore {
         }
     }
 
-    enum ExitPhase { STARTUP, PLAYER_OPENING, PLAYER_PREPARED, PLAYER_RELEASE }
+    enum ExitPhase { STARTUP, PLAYER_OPENING, PLAYER_PREPARED, PLAYER_RELEASE, HOME_READY }
 
     private static final java.util.concurrent.atomic.AtomicInteger exitStateSerial =
             new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.ExecutorService EXIT_STATE_POOL =
+            java.util.concurrent.Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "crash-exit-state");
+                        t.setDaemon(true);
+                        return t;
+                    });
 
     static void notePlayerState(MainActivity activity, ExitPhase phase) {
         noteExitState(activity, phase, activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0),
@@ -395,7 +402,7 @@ final class CrashReportStore {
         if (Build.VERSION.SDK_INT < 30) return;
         final byte[] state = activity.privateMode ? null : encodeExitState(phase, engine, decoder);
         final int serial = exitStateSerial.incrementAndGet();
-        activity.worker.execute(() -> {
+        EXIT_STATE_POOL.execute(() -> {
             if (serial == exitStateSerial.get()) Api30ExitReasonHelper.updateState(activity, state, serial);
         });
     }
@@ -422,7 +429,7 @@ final class CrashReportStore {
     /** Only Java frame names from the main thread enter a user-reviewable ANR report. */
     static String mainThreadFrames(java.io.InputStream trace) throws java.io.IOException {
         if (trace == null) return "";
-        byte[] buffer = new byte[96 * 1024];
+        byte[] buffer = new byte[256 * 1024];
         int total = 0, n;
         while (total < buffer.length && (n = trace.read(buffer, total, buffer.length - total)) > 0)
             total += n;
@@ -748,26 +755,64 @@ final class CrashReportStore {
         return sb.toString();
     }
 
+    static final int MAX_QR_URL_ENCODED_CHARS = 1800;
+
     /**
      * Builds a pre-filled GitHub New Issue URL within browser URL length limits so users on mobile
      * can file a GitHub Issue with one tap when the automatic relay is unreachable.
      */
     static String buildGithubNewIssueUrl(List<CrashReport> reports) {
+        return buildGithubNewIssueUrl(reports, MAX_GITHUB_URL_BODY_CHARS, Integer.MAX_VALUE);
+    }
+
+    /**
+     * Builds a QR-safe GitHub New Issue URL whose percent-encoded length stays comfortably within
+     * QR Version 40 capacity even when the report contains mostly multibyte CJK characters.
+     */
+    static String buildQrSafeGithubIssueUrl(List<CrashReport> reports) {
+        return buildGithubNewIssueUrl(reports, 600, MAX_QR_URL_ENCODED_CHARS);
+    }
+
+    private static String buildGithubNewIssueUrl(
+            List<CrashReport> reports, int maxBodyChars, int maxEncodedUrlChars) {
         String title = formatIssueTitle(reports);
         String body = formatIssueMarkdown(reports);
-        if (body.length() > MAX_GITHUB_URL_BODY_CHARS) {
-            body =
-                    body.substring(0, MAX_GITHUB_URL_BODY_CHARS)
-                            + "\n\n...(完整日志已截断，请点击页面「一键复制完整日志」粘贴补充)";
+        String truncatedSuffix = "\n\n...(完整日志已截断，请点击页面「一键复制完整日志」粘贴补充)";
+        if (body.length() > maxBodyChars) {
+            body = body.substring(0, maxBodyChars) + truncatedSuffix;
         }
         try {
-            return GITHUB_ISSUES_NEW_URL
-                    + "?labels="
-                    + URLEncoder.encode("bug,crash-report", "UTF-8")
-                    + "&title="
-                    + URLEncoder.encode(title, "UTF-8")
-                    + "&body="
-                    + URLEncoder.encode(body, "UTF-8");
+            String prefix =
+                    GITHUB_ISSUES_NEW_URL
+                            + "?labels="
+                            + URLEncoder.encode("bug,crash-report", "UTF-8")
+                            + "&title="
+                            + URLEncoder.encode(title, "UTF-8")
+                            + "&body=";
+            String encodedBody = URLEncoder.encode(body, "UTF-8");
+            if (prefix.length() + encodedBody.length() <= maxEncodedUrlChars) {
+                return prefix + encodedBody;
+            }
+            int bodyBudget = maxEncodedUrlChars - prefix.length();
+            if (bodyBudget < 120) {
+                return GITHUB_ISSUES_NEW_URL;
+            }
+            int lo = 0;
+            int hi = body.length();
+            String best = "";
+            while (lo <= hi) {
+                int mid = (lo + hi) >>> 1;
+                String candidate =
+                        (mid < body.length() ? body.substring(0, mid) + "\n...(已精简)" : body);
+                String enc = URLEncoder.encode(candidate, "UTF-8");
+                if (enc.length() <= bodyBudget) {
+                    best = enc;
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            return best.isEmpty() ? GITHUB_ISSUES_NEW_URL : (prefix + best);
         } catch (Exception e) {
             return GITHUB_ISSUES_NEW_URL;
         }

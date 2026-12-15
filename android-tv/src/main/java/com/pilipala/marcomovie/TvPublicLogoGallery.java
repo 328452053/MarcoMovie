@@ -45,8 +45,8 @@ final class TvPublicLogoGallery {
 
     private static Candidate findCandidate(
             String rawTitle, String rawYear, boolean tv, OkHttpClient client) {
-        String title = ImmersivePoster.normalizeTitleForBackdrop(rawTitle);
-        String year = ImmersivePoster.extractYearFallback(rawYear, rawTitle);
+        String title = TvTitleNormalizer.normalizeTitleForBackdrop(rawTitle);
+        String year = TvTitleNormalizer.extractYearFallback(rawYear, rawTitle);
         String target = titleKey(title);
         if (target.isEmpty() || target.length() > 200) return Candidate.EMPTY;
         String type = tv ? "tv" : "movie";

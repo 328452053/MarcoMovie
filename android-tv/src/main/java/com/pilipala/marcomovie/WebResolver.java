@@ -176,7 +176,18 @@ public final class WebResolver {
                         String trimmed = piece.trim();
                         if (!trimmed.isEmpty()) cm.setCookie(address, trimmed);
                     }
-                    if (Build.VERSION.SDK_INT >= 21) cm.flush();
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        final CookieManager cmRef = cm;
+                        new Thread(
+                                        () -> {
+                                            try {
+                                                cmRef.flush();
+                                            } catch (Throwable ignored) {
+                                            }
+                                        },
+                                        "web-cookie-flush")
+                                .start();
+                    }
                 }
             } catch (Throwable ignored) {
             }

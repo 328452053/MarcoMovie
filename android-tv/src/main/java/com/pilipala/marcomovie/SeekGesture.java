@@ -5,8 +5,8 @@ package com.pilipala.marcomovie;
  * controls.
  */
 final class SeekGesture {
-    static final int TAP_MS = 15000, HOLD_DELAY_MS = 500;
-    static final int BASE_SPEED = 30, ACCELERATION = 30, MAX_SPEED = 240;
+    static final int TAP_MS = 15000, HOLD_DELAY_MS = 300;
+    static final int BASE_SPEED = 60, ACCELERATION = 90, MAX_SPEED = 420;
     static final int RAMP_MS = (MAX_SPEED - BASE_SPEED) * 1000 / ACCELERATION;
     static final int MODE_NONE = 0, MODE_SEEK = 1, MODE_BRIGHTNESS = 2, MODE_VOLUME = 3;
     boolean active;
@@ -94,7 +94,9 @@ final class SeekGesture {
 
     /** Only a moving remote cursor may briefly use a nearby, individually timestamped sample. */
     boolean nearFrame(int sampleMs, long now) {
-        return accelerated(now) && Math.abs((long) target - sampleMs) <= TAP_MS;
+        if (!accelerated(now)) return false;
+        long toleranceMs = Math.max(TAP_MS, (long) speed(now) * 80L);
+        return Math.abs((long) target - sampleMs) <= toleranceMs;
     }
 
     boolean accelerated(long now) {

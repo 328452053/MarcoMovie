@@ -687,7 +687,21 @@ final class TvDetailAllSourceSearchDialog {
 
         private void startSearchWithSites(List<Cms.Site> targetSites, final int serial) {
             searchSites.clear();
-            searchSites.addAll(targetSites);
+            List<Cms.Site> deduped =
+                    GlobalSearchScreen.deduplicateSearchSites(a.config, targetSites);
+            String preferredSite = a.prefs.getString(Prefs.SELECTED_SITE, "");
+            if (a.isTvDevice() && a.tvSourceCheck != null && !deduped.isEmpty()) {
+                a.tvSourceCheck.loadPersistedTimings(a.prefs, a.config, a.privateMode);
+                deduped =
+                        a.tvSourceCheck.prioritizeSearch(
+                                a.config,
+                                a.privateMode,
+                                a.engineEpoch,
+                                GlobalSearchScreen.tierColdSearchSites(a, deduped),
+                                preferredSite,
+                                android.os.SystemClock.elapsedRealtime());
+            }
+            searchSites.addAll(deduped);
             sourceCount = searchSites.size();
             renderSearch();
 
@@ -702,23 +716,36 @@ final class TvDetailAllSourceSearchDialog {
             }
 
             int threads =
-                    GlobalSearchScreen.computeEffectiveSearchThreads(
-                            a.prefs.getInt(Prefs.SEARCH_THREADS, 8), true, false);
+                    GlobalSearchScreen.computeRuntimeSearchThreads(
+                            a, a.prefs.getInt(Prefs.SEARCH_THREADS, 8), true, true);
             SearchCoordinator.configureMaxPoolThreads(16);
             SearchCoordinator.configureThreads(threads);
             long rawTimeoutMs =
                     Prefs.clampSearchTimeoutSeconds(a.prefs.getInt(Prefs.SEARCH_TIMEOUT, 20))
                             * 1000L;
             long perSourceMs =
-                    sourceCount >= 60
-                            ? Math.min(7500L, rawTimeoutMs)
-                            : Math.min(9500L, rawTimeoutMs);
+                    sourceCount >= 200
+                            ? Math.min(3500L, rawTimeoutMs)
+                            : sourceCount >= 40
+                                    ? Math.min(4500L, rawTimeoutMs)
+                                    : Math.min(6000L, rawTimeoutMs);
             long sessionMs =
                     SearchCoordinator.computeSessionTimeoutMs(sourceCount, perSourceMs, threads);
+            final java.util.concurrent.ConcurrentHashMap<String, Long> latency =
+                    new java.util.concurrent.ConcurrentHashMap<>();
 
             coordinator =
                     new SearchCoordinator(
-                            (site, keyword) -> searchSingleSite(site, keyword),
+                            (site, keyword) -> {
+                                long started = android.os.SystemClock.elapsedRealtime();
+                                try {
+                                    return searchSingleSite(site, keyword);
+                                } finally {
+                                    latency.put(
+                                            site.key,
+                                            1L + android.os.SystemClock.elapsedRealtime() - started);
+                                }
+                            },
                             (site, videos, outcome) ->
                                     a.ui.post(
                                             () -> {
@@ -737,6 +764,20 @@ final class TvDetailAllSourceSearchDialog {
                                                                         && retained.isEmpty()
                                                                 ? SearchCoordinator.Outcome.EMPTY
                                                                 : outcome;
+                                                Long observedMs = latency.remove(site.key);
+                                                if (a.isTvDevice() && a.tvSourceCheck != null) {
+                                                    a.tvSourceCheck.recordSearchTiming(
+                                                            site,
+                                                            eff,
+                                                            observedMs == null ? 0L : observedMs,
+                                                            android.os.SystemClock
+                                                                    .elapsedRealtime());
+                                                    if ((finished + 1) % 15 == 0
+                                                            || finished + 1 >= sourceCount) {
+                                                        a.tvSourceCheck.savePersistedTimings(
+                                                                a.prefs, a.config, a.privateMode);
+                                                    }
+                                                }
                                                 results.put(
                                                         site.key,
                                                         new GlobalSearchScreen.SourceResult(
@@ -758,10 +799,14 @@ final class TvDetailAllSourceSearchDialog {
             if (Thread.currentThread().isInterrupted() || !alive()) return Collections.emptyList();
             Cms.Listing listing = TvNativeCheckClient.fetchPage(a, searchContext, site, keyword, 1);
             if (listing == null || listing.videos == null) return Collections.emptyList();
+            SearchVariants.VideoMatch matcher = TvSearchMatcher.queryRelevantMatcher(keyword);
             List<Cms.Video> videos = new ArrayList<>();
             Set<String> seen = new HashSet<>();
             for (Cms.Video video : listing.videos) {
-                if (TvSearchMatcher.isSourceVideo(video) && seen.add(video.id)) videos.add(video);
+                if (matcher.test(video) && seen.add(video.id)) videos.add(video);
+            }
+            if (videos.size() > 1 && matcher instanceof SearchVariants.VideoRanker) {
+                ((SearchVariants.VideoRanker) matcher).rank(videos, site != null ? site.name : "");
             }
             return videos;
         }
@@ -774,7 +819,7 @@ final class TvDetailAllSourceSearchDialog {
                         if (!alive() || serial != searchSerial) return;
                         renderSearch();
                     };
-            a.ui.postDelayed(pendingRender, 100L);
+            a.ui.postDelayed(pendingRender, 160L);
         }
 
         private void renderSearch() {

@@ -543,6 +543,8 @@ final class TvMultiSourceStore {
     void invalidateCache() {
         synchronized (LOCK) {
             cachedState = null;
+            siteLookupIndex = null;
+            siteLookupIndexRevision = -1L;
         }
     }
 
@@ -2767,34 +2769,112 @@ final class TvMultiSourceStore {
      * ({@code depotN::raw}), or mobile multi-source namespace prefixes ({@code src_<id>_raw}).
      */
     static String normalizeCrossDeviceRawKey(String storedKey) {
-        if (storedKey == null) return "";
-        String k = storedKey.trim();
-        if (k.isEmpty()) return "";
-        if (k.matches("(?i)^depot\\d+::.+")) {
-            k = k.substring(k.indexOf("::") + 2);
-        }
-        k = extractRawKeyFromStable(k);
-        int legacySep = k.lastIndexOf("__");
-        if (legacySep > 0 && legacySep + 2 < k.length()) {
-            String tail = k.substring(legacySep + 2);
-            if (tail.matches("[0-9a-fA-F]{6,16}")) {
-                k = k.substring(0, legacySep);
-            }
-        }
-        if (k.matches("(?i)^(?:src|sub|ms)_[0-9a-f]{6,16}_.+")) {
-            int first = k.indexOf('_');
-            int second = k.indexOf('_', first + 1);
-            if (second > first && second + 1 < k.length()) {
-                k = k.substring(second + 1);
-            }
-        }
-        return k.trim();
+        return WatchHistory.normalizeBaseSiteKey(storedKey);
     }
 
     /**
      * Resolves a site key stored in WatchHistory or Favorites without ever cross-contaminating
      * colliding subscriptions or guessing on ambiguous legacy keys.
      */
+    private volatile long siteLookupIndexRevision = -1L;
+    private volatile Map<String, List<SiteResolution.Candidate>> siteLookupIndex;
+    private static final java.util.concurrent.ExecutorService SITE_INDEX_POOL =
+            java.util.concurrent.Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "tv-site-index");
+                        t.setDaemon(true);
+                        return t;
+                    });
+
+    private static boolean isOnAndroidMainThread() {
+        try {
+            android.os.Looper main = android.os.Looper.getMainLooper();
+            return main != null && android.os.Looper.myLooper() == main;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private Map<String, List<SiteResolution.Candidate>> buildOrGetSiteLookupIndex(
+            State st, ConfigLibrary library) {
+        if (st == null || library == null) return null;
+        long rev = st.revision;
+        Map<String, List<SiteResolution.Candidate>> cached = siteLookupIndex;
+        if (cached != null && siteLookupIndexRevision == rev) {
+            return cached;
+        }
+        if (isOnAndroidMainThread()) {
+            // Never read & parse every multi-MB subscription JSON synchronously on the main
+            // thread (causes ANR during Home hover / history resume / Detail open). Warm async.
+            final State snapshotState = st.copy();
+            SITE_INDEX_POOL.execute(() -> buildSiteLookupIndexSync(snapshotState, library));
+            return null;
+        }
+        return buildSiteLookupIndexSync(st, library);
+    }
+
+    private Map<String, List<SiteResolution.Candidate>> buildSiteLookupIndexSync(
+            State st, ConfigLibrary library) {
+        if (st == null || library == null) return null;
+        long rev = st.revision;
+        Map<String, List<SiteResolution.Candidate>> existing = siteLookupIndex;
+        if (existing != null && siteLookupIndexRevision == rev) {
+            return existing;
+        }
+        Map<String, List<SiteResolution.Candidate>> built = new HashMap<>();
+        try {
+            List<ConfigLibrary.Entry> entries = library.entries();
+            for (SubscriptionRecord rec : st.subscriptions) {
+                ConfigLibrary.Entry e = findLibraryEntry(entries, rec);
+                if (e == null) continue;
+                try {
+                    Cms.Config parsed = Cms.parseConfig(library.raw(e), rec.origin);
+                    for (Cms.Site s : parsed.sites) {
+                        if (s == null || s.key == null || s.key.isEmpty()) continue;
+                        if ("live-only-placeholder".equals(s.key)
+                                || "csp_LivePlaceholder".equals(s.api)) {
+                            continue;
+                        }
+                        String normalizedRaw = stripOwnStableSuffix(rec.id, s.key);
+                        SiteResolution.Candidate cand =
+                                new SiteResolution.Candidate(
+                                        rec.copy(),
+                                        normalizedRaw,
+                                        stableSiteKey(rec.id, normalizedRaw),
+                                        s.name,
+                                        rec.disabledSiteKeys.contains(normalizedRaw));
+                        String[] indexKeys = {
+                            normalizedRaw,
+                            s.key,
+                            normalizeCrossDeviceRawKey(s.key)
+                        };
+                        for (String ik : indexKeys) {
+                            if (ik == null || ik.isEmpty()) continue;
+                            List<SiteResolution.Candidate> list = built.get(ik);
+                            if (list == null) {
+                                list = new ArrayList<>(2);
+                                built.put(ik, list);
+                            }
+                            boolean dup = false;
+                            for (SiteResolution.Candidate prev : list) {
+                                if (prev.stableSiteKey.equals(cand.stableSiteKey)) {
+                                    dup = true;
+                                    break;
+                                }
+                            }
+                            if (!dup) list.add(cand);
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        siteLookupIndex = built;
+        siteLookupIndexRevision = rev;
+        return built;
+    }
+
     SiteResolution resolveStoredSiteKey(
             String storedSiteKey, Cms.Config activeConfig, ConfigLibrary library) {
         String key = storedSiteKey == null ? "" : storedSiteKey.trim();
@@ -2869,44 +2949,30 @@ final class TvMultiSourceStore {
             return resolveStoredSiteKey(alias.stableSiteKey, activeConfig, library);
         }
 
-        // 4. Unscoped legacy key or foreign-device scoped key: scan all subscriptions; resolve if
-        // unique, or return STATUS_AMBIGUOUS when multiple local subscriptions own the same raw key.
+        // 4. Unscoped legacy key or foreign-device scoped key: look up cached in-memory index
+        // (never blocking the Android main thread on multi-MB subscription JSON disk parses).
         String lookupRawKey = normalizeCrossDeviceRawKey(key);
         if (lookupRawKey.isEmpty()) lookupRawKey = key;
         List<SiteResolution.Candidate> matches = new ArrayList<>();
         if (library != null) {
-            try {
-                List<ConfigLibrary.Entry> entries = library.entries();
-                for (SubscriptionRecord rec : st.subscriptions) {
-                    ConfigLibrary.Entry e = findLibraryEntry(entries, rec);
-                    if (e == null) continue;
-                    try {
-                        Cms.Config parsed = Cms.parseConfig(library.raw(e), rec.origin);
-                        for (Cms.Site s : parsed.sites) {
-                            if (s == null || s.key == null || s.key.isEmpty()) continue;
-                            if ("live-only-placeholder".equals(s.key)
-                                    || "csp_LivePlaceholder".equals(s.api)) {
-                                continue;
-                            }
-                            String normalizedRaw = stripOwnStableSuffix(rec.id, s.key);
-                            if (key.equals(normalizedRaw)
-                                    || key.equals(s.key)
-                                    || lookupRawKey.equals(normalizedRaw)
-                                    || lookupRawKey.equals(normalizeCrossDeviceRawKey(s.key))) {
-                                matches.add(
-                                        new SiteResolution.Candidate(
-                                                rec.copy(),
-                                                normalizedRaw,
-                                                stableSiteKey(rec.id, normalizedRaw),
-                                                s.name,
-                                                rec.disabledSiteKeys.contains(normalizedRaw)));
-                                break;
-                            }
-                        }
-                    } catch (Throwable ignored) {
+            Map<String, List<SiteResolution.Candidate>> index =
+                    buildOrGetSiteLookupIndex(st, library);
+            if (index != null) {
+                Set<String> seenStable = new LinkedHashSet<>();
+                List<SiteResolution.Candidate> direct = index.get(key);
+                if (direct != null) {
+                    for (SiteResolution.Candidate c : direct) {
+                        if (seenStable.add(c.stableSiteKey)) matches.add(c);
                     }
                 }
-            } catch (Throwable ignored) {
+                if (!lookupRawKey.equals(key)) {
+                    List<SiteResolution.Candidate> cross = index.get(lookupRawKey);
+                    if (cross != null) {
+                        for (SiteResolution.Candidate c : cross) {
+                            if (seenStable.add(c.stableSiteKey)) matches.add(c);
+                        }
+                    }
+                }
             }
         }
         if (matches.size() == 1) {

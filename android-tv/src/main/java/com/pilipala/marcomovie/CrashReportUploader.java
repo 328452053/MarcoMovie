@@ -88,8 +88,8 @@ final class CrashReportUploader {
             return UploadResult.failure("连接超时");
         } catch (IOException e) {
             return UploadResult.failure("网络连接失败");
-        } catch (Exception e) {
-            return UploadResult.failure("上报异常：" + e.getClass().getSimpleName());
+        } catch (Throwable t) {
+            return UploadResult.failure("上报异常：" + t.getClass().getSimpleName());
         }
     }
 
@@ -151,6 +151,10 @@ final class CrashReportUploader {
     private static Response httpPostJson(String endpointUrl, byte[] jsonBody) throws IOException {
         HttpURLConnection conn = null;
         try {
+            try {
+                Cms.ensureApi23RootTrust();
+            } catch (Throwable ignored) {
+            }
             conn = (HttpURLConnection) new URL(endpointUrl).openConnection();
             conn.setRequestMethod("POST");
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);

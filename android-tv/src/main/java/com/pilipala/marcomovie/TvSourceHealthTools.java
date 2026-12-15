@@ -19,13 +19,21 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -41,8 +49,13 @@ final class TvSourceHealthTools {
     static final String STATUS_FAIL = "fail";
     static final String STATUS_UNSUPPORTED = "unsupported";
 
-    static final long SITE_VERIFY_TIMEOUT_MS = 5000L;
-    private static final int VERIFY_CONCURRENCY = 4;
+    static final long DIRECT_VERIFY_TIMEOUT_MS = 6000L;
+    static final long PLUGIN_VERIFY_TIMEOUT_MS = 10000L;
+    static final long SITE_VERIFY_TIMEOUT_MS = PLUGIN_VERIFY_TIMEOUT_MS;
+    private static final int VERIFY_CONCURRENCY = 6;
+    private static final int PLUGIN_VERIFY_CONCURRENCY = 4;
+    private static final int MAX_PLUGIN_PROBE_THREADS = 24;
+    private static final int MAX_WEDGED_PLUGIN_THREADS = 12;
 
     static final class VerifyItem {
         final String key;
@@ -209,25 +222,137 @@ final class TvSourceHealthTools {
     private static volatile long verifyFinishedAt = 0L;
     private static final List<VerifyItem> VERIFY_ITEMS = new ArrayList<>();
     private static final Map<String, VerifyItem> LAST_BY_KEY = new ConcurrentHashMap<>();
+    private static final Set<RequestScope> ACTIVE_SCOPES =
+            Collections.newSetFromMap(new ConcurrentHashMap<RequestScope, Boolean>());
+    private static final AtomicInteger WEDGED_PLUGIN_THREADS = new AtomicInteger(0);
+
+    private static ThreadFactory daemonFactory(final String prefix) {
+        final AtomicInteger seq = new AtomicInteger(1);
+        return r -> {
+            Thread t = new Thread(r, prefix + "-" + seq.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        };
+    }
 
     private static ExecutorService newDaemonPool(int threads, final String prefix) {
-        return Executors.newFixedThreadPool(
-                Math.max(1, threads),
-                r -> {
-                    Thread t = new Thread(r, prefix);
-                    t.setDaemon(true);
-                    return t;
-                });
+        return Executors.newFixedThreadPool(Math.max(1, threads), daemonFactory(prefix));
     }
 
     private static final ExecutorService VERIFY_COORDINATOR =
             newDaemonPool(1, "tv-source-verify-coord");
     private static final ExecutorService VERIFY_WORKERS =
             newDaemonPool(VERIFY_CONCURRENCY, "tv-source-verify-worker");
-    private static final ExecutorService VERIFY_PROBES =
-            newDaemonPool(VERIFY_CONCURRENCY * 2, "tv-source-verify-probe");
+    // Host-managed HTTP / T4 / Alist / Emby sites are cancelled deterministically via RequestScope.
+    private static final ExecutorService HTTP_PROBES =
+            newDaemonPool(VERIFY_CONCURRENCY, "tv-source-verify-http");
+    // Third-party CSP / JS / Python plugins may ignore Thread.interrupt() or wedge indefinitely.
+    // Keep them isolated in a dynamic pool so a handful of wedged plugins never starve healthy sites.
+    private static final ThreadPoolExecutor PLUGIN_PROBES =
+            new ThreadPoolExecutor(
+                    0,
+                    MAX_PLUGIN_PROBE_THREADS,
+                    30L,
+                    TimeUnit.SECONDS,
+                    new SynchronousQueue<Runnable>(),
+                    daemonFactory("tv-source-verify-plugin"));
 
     private TvSourceHealthTools() {}
+
+    static boolean isDirectHttpSite(Cms.Site site) {
+        if (site == null) return false;
+        String api = site.api == null ? "" : site.api;
+        return site.supported()
+                || HttpT4Engine.eligible(site)
+                || api.startsWith(AlistEngine.PREFIX)
+                || api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX);
+    }
+
+    static long timeoutForSiteMs(Cms.Site site) {
+        return isDirectHttpSite(site) ? DIRECT_VERIFY_TIMEOUT_MS : PLUGIN_VERIFY_TIMEOUT_MS;
+    }
+
+    static boolean isUtilityOrPushSite(Cms.Site site) {
+        if (site == null) return false;
+        if (SourceController.isDedicatedConfigSite(site)) return true;
+        String api = site.api == null ? "" : site.api.toLowerCase(Locale.ROOT);
+        String key = site.key == null ? "" : site.key.toLowerCase(Locale.ROOT);
+        return api.equals("csp_push")
+                || api.equals("csp_pushagent")
+                || api.equals("push_agent")
+                || api.contains("pushagent")
+                || key.equals("push_agent");
+    }
+
+    static String jarBucketKey(Cms.Config cfg, Cms.Site site) {
+        if (site == null) return "";
+        if (isDirectHttpSite(site)) return "__direct__";
+        String jar = site.primaryJar(cfg);
+        if (jar != null && !jar.isEmpty()) return "jar:" + jar;
+        String api = site.api == null ? "" : site.api;
+        if (api.startsWith("http://") || api.startsWith("https://")) return "script:" + api;
+        return "type:" + site.type + ":" + api;
+    }
+
+    /**
+     * Orders verification jobs so fast, cancellable direct HTTP sites verify first and plugin sites
+     * are round-robin interleaved across distinct JARs, eliminating cold-start JAR lock pileups.
+     */
+    static List<Integer> orderIndicesForVerify(Cms.Config cfg, List<Cms.Site> sites) {
+        List<Integer> order = new ArrayList<>();
+        if (sites == null || sites.isEmpty()) return order;
+        List<Integer> direct = new ArrayList<>();
+        Map<String, List<Integer>> pluginBuckets = new LinkedHashMap<>();
+        int itemIdx = 0;
+        for (Cms.Site site : sites) {
+            if (site == null) continue;
+            int idx = itemIdx++;
+            if (isDirectHttpSite(site)) {
+                direct.add(idx);
+            } else {
+                String bucket = jarBucketKey(cfg, site);
+                List<Integer> list = pluginBuckets.get(bucket);
+                if (list == null) {
+                    list = new ArrayList<>();
+                    pluginBuckets.put(bucket, list);
+                }
+                list.add(idx);
+            }
+        }
+        order.addAll(direct);
+        if (!pluginBuckets.isEmpty()) {
+            List<List<Integer>> queues = new ArrayList<>(pluginBuckets.values());
+            int[] cursor = new int[queues.size()];
+            int remaining = 0;
+            for (List<Integer> q : queues) remaining += q.size();
+            while (remaining > 0) {
+                for (int i = 0; i < queues.size(); i++) {
+                    List<Integer> q = queues.get(i);
+                    if (cursor[i] < q.size()) {
+                        order.add(q.get(cursor[i]++));
+                        remaining--;
+                    }
+                }
+            }
+        }
+        return order;
+    }
+
+    static String formatStackSummary(StackTraceElement[] frames) {
+        if (frames == null || frames.length == 0) return "no-stack";
+        StringBuilder sb = new StringBuilder();
+        int count = Math.min(5, frames.length);
+        for (int i = 0; i < count; i++) {
+            StackTraceElement f = frames[i];
+            if (i > 0) sb.append(" <- ");
+            sb.append(f.getClassName())
+                    .append('.')
+                    .append(f.getMethodName())
+                    .append(':')
+                    .append(f.getLineNumber());
+        }
+        return sb.toString();
+    }
 
     static String formatBytes(long bytes) {
         if (bytes < 1024L) return bytes + " B";
@@ -278,6 +403,12 @@ final class TvSourceHealthTools {
             verifyFinishedAt = System.currentTimeMillis();
             activeRunId = RUN_SEQ.incrementAndGet();
         }
+        for (RequestScope scope : ACTIVE_SCOPES) {
+            try {
+                scope.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     static VerifySnapshot startVerify(final MainActivity a, final Runnable onProgress) {
@@ -285,13 +416,14 @@ final class TvSourceHealthTools {
             return snapshot();
         }
         final Cms.Config cfg = a.config;
-        final List<Cms.Site> siteSnapshot = new ArrayList<>(cfg.sites);
-        final int runId = RUN_SEQ.incrementAndGet();
-        final List<VerifyItem> freshItems = new ArrayList<>(siteSnapshot.size());
-        for (Cms.Site s : siteSnapshot) {
+        final List<Cms.Site> validSites = new ArrayList<>();
+        final List<VerifyItem> freshItems = new ArrayList<>();
+        for (Cms.Site s : cfg.sites) {
             if (s == null) continue;
+            validSites.add(s);
             freshItems.add(new VerifyItem(s.key, s.siteId(), s.name, SourcePicker.siteGroup(s)));
         }
+        final int runId = RUN_SEQ.incrementAndGet();
         synchronized (LOCK) {
             activeRunId = runId;
             verifyRunning = !freshItems.isEmpty();
@@ -302,41 +434,63 @@ final class TvSourceHealthTools {
             VERIFY_ITEMS.addAll(freshItems);
             LAST_BY_KEY.clear();
         }
+        for (RequestScope scope : ACTIVE_SCOPES) {
+            try {
+                scope.cancel();
+            } catch (Throwable ignored) {
+            }
+        }
         if (freshItems.isEmpty()) {
             if (onProgress != null) onProgress.run();
             return snapshot();
         }
 
         final TvSearchContext ctx = new TvSearchContext(cfg, a.privateMode, a.engineEpoch);
+        final List<Integer> dispatchOrder = orderIndicesForVerify(cfg, validSites);
+        final Semaphore pluginGate = new Semaphore(PLUGIN_VERIFY_CONCURRENCY);
         VERIFY_COORDINATOR.execute(
                 () -> {
-                    List<Future<?>> jobs = new ArrayList<>(siteSnapshot.size());
-                    int idx = 0;
-                    for (Cms.Site site : siteSnapshot) {
-                        if (site == null) continue;
-                        final VerifyItem item = freshItems.get(idx++);
-                        final Cms.Site targetSite = site;
+                    final CountDownLatch doneLatch = new CountDownLatch(dispatchOrder.size());
+                    final List<Future<?>> jobs = new ArrayList<>(dispatchOrder.size());
+                    for (int orderedIdx : dispatchOrder) {
+                        final VerifyItem item = freshItems.get(orderedIdx);
+                        final Cms.Site targetSite = validSites.get(orderedIdx);
                         jobs.add(
                                 VERIFY_WORKERS.submit(
                                         () -> {
-                                            if (activeRunId != runId) return;
-                                            probeSingleSite(a, cfg, ctx, targetSite, item, runId);
-                                            if (activeRunId == runId) {
-                                                LAST_BY_KEY.put(item.key, item.copy());
-                                                if (onProgress != null) {
-                                                    try {
-                                                        onProgress.run();
-                                                    } catch (Throwable ignored) {
+                                            try {
+                                                if (activeRunId != runId) return;
+                                                probeSingleSite(
+                                                        a,
+                                                        cfg,
+                                                        ctx,
+                                                        targetSite,
+                                                        item,
+                                                        runId,
+                                                        pluginGate);
+                                                if (activeRunId == runId) {
+                                                    LAST_BY_KEY.put(item.key, item.copy());
+                                                    if (onProgress != null) {
+                                                        try {
+                                                            onProgress.run();
+                                                        } catch (Throwable ignored) {
+                                                        }
                                                     }
                                                 }
+                                            } finally {
+                                                doneLatch.countDown();
                                             }
                                         }));
                     }
-                    for (Future<?> f : jobs) {
-                        try {
-                            f.get(SITE_VERIFY_TIMEOUT_MS + 2500L, TimeUnit.MILLISECONDS);
-                        } catch (Throwable ignored) {
-                            f.cancel(true);
+                    try {
+                        while (activeRunId == runId) {
+                            if (doneLatch.await(250L, TimeUnit.MILLISECONDS)) break;
+                        }
+                    } catch (InterruptedException ignored) {
+                        Thread.currentThread().interrupt();
+                    } finally {
+                        if (activeRunId != runId) {
+                            for (Future<?> f : jobs) f.cancel(true);
                         }
                     }
                     synchronized (LOCK) {
@@ -361,7 +515,8 @@ final class TvSourceHealthTools {
             final TvSearchContext ctx,
             final Cms.Site site,
             final VerifyItem item,
-            final int runId) {
+            final int runId,
+            final Semaphore pluginGate) {
         if (activeRunId != runId) return;
         if (!SourceController.available(a, cfg, site)) {
             item.status = STATUS_UNSUPPORTED;
@@ -369,51 +524,131 @@ final class TvSourceHealthTools {
             item.detail = SourceController.siteSupportSummary(a, cfg, site);
             return;
         }
-        final long startNs = System.nanoTime();
-        Future<String[]> probe =
-                VERIFY_PROBES.submit(
-                        () -> {
-                            SourceEngine eng = SourceController.engine(a, site, ctx);
-                            String raw = eng.home();
-                            if (raw == null || raw.trim().isEmpty()) {
-                                return new String[] {STATUS_EMPTY, "返回为空"};
-                            }
-                            int catCount = 0;
-                            int vodCount = 0;
-                            try {
-                                List<Cms.Category> cats = Cms.categories(raw);
-                                catCount = cats == null ? 0 : cats.size();
-                            } catch (Throwable ignored) {
-                            }
-                            try {
-                                Cms.Listing list = Cms.listing(raw);
-                                vodCount =
-                                        (list == null || list.videos == null)
-                                                ? 0
-                                                : list.videos.size();
-                            } catch (Throwable ignored) {
-                            }
-                            if (catCount > 0 || vodCount > 0) {
-                                return new String[] {
-                                    STATUS_OK, "分类 " + catCount + " · 影片 " + vodCount
-                                };
-                            }
-                            return new String[] {STATUS_EMPTY, "无分类与片单"};
-                        });
+        final boolean directHttp = isDirectHttpSite(site);
+        final long timeoutMs = timeoutForSiteMs(site);
+        boolean acquiredPlugin = false;
+        if (!directHttp) {
+            if (WEDGED_PLUGIN_THREADS.get() >= MAX_WEDGED_PLUGIN_THREADS) {
+                item.status = STATUS_FAIL;
+                item.latencyMs = 0L;
+                item.detail = "扩展线程繁忙（存在未释放插件，建议稍后复测）";
+                return;
+            }
+            try {
+                while (activeRunId == runId) {
+                    if (pluginGate.tryAcquire(250L, TimeUnit.MILLISECONDS)) {
+                        acquiredPlugin = true;
+                        break;
+                    }
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return;
+            }
+            if (!acquiredPlugin || activeRunId != runId) {
+                if (acquiredPlugin) pluginGate.release();
+                return;
+            }
+        }
+
+        final RequestScope scope = new RequestScope();
+        final CountDownLatch startedLatch = new CountDownLatch(1);
+        final AtomicLong execStartNs = new AtomicLong(0L);
+        final AtomicReference<Thread> probeThreadRef = new AtomicReference<>();
+        final AtomicBoolean markedWedged = new AtomicBoolean(false);
+        final AtomicBoolean taskFinished = new AtomicBoolean(false);
+        Future<String[]> probe = null;
         try {
-            String[] outcome = probe.get(SITE_VERIFY_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-            long ms = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
+            ExecutorService pool = directHttp ? HTTP_PROBES : PLUGIN_PROBES;
+            try {
+                probe =
+                        pool.submit(
+                                () -> {
+                                    probeThreadRef.set(Thread.currentThread());
+                                    execStartNs.set(System.nanoTime());
+                                    startedLatch.countDown();
+                                    ACTIVE_SCOPES.add(scope);
+                                    try {
+                                        return scope.call(
+                                                () -> {
+                                                    RequestScope.configureSearchBudget(
+                                                            timeoutMs, true);
+                                                    return executeSiteProbe(
+                                                            a, site, ctx, timeoutMs);
+                                                });
+                                    } finally {
+                                        ACTIVE_SCOPES.remove(scope);
+                                        taskFinished.set(true);
+                                        if (markedWedged.compareAndSet(true, false)) {
+                                            WEDGED_PLUGIN_THREADS.decrementAndGet();
+                                        }
+                                        probeThreadRef.set(null);
+                                        Thread.interrupted();
+                                    }
+                                });
+            } catch (RejectedExecutionException busy) {
+                item.status = STATUS_FAIL;
+                item.latencyMs = 0L;
+                item.detail = "扩展并发已满，请稍后复测";
+                return;
+            }
+
+            if (!startedLatch.await(Math.min(3000L, timeoutMs), TimeUnit.MILLISECONDS)) {
+                scope.cancel();
+                probe.cancel(true);
+                item.status = STATUS_FAIL;
+                item.latencyMs = 0L;
+                item.detail = "核验调度繁忙，请重试";
+                return;
+            }
+            if (activeRunId != runId) {
+                scope.cancel();
+                probe.cancel(true);
+                return;
+            }
+
+            String[] outcome = probe.get(timeoutMs, TimeUnit.MILLISECONDS);
+            long start = execStartNs.get();
+            long ms =
+                    start > 0L
+                            ? Math.max(1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start))
+                            : 1L;
             item.status = outcome[0];
             item.latencyMs = ms;
             item.detail = outcome[1];
         } catch (TimeoutException timeout) {
-            probe.cancel(true);
+            Thread stuck = probeThreadRef.get();
+            String stackHint = stuck != null ? formatStackSummary(stuck.getStackTrace()) : "idle";
+            if (!directHttp && !taskFinished.get() && markedWedged.compareAndSet(false, true)) {
+                WEDGED_PLUGIN_THREADS.incrementAndGet();
+            }
+            scope.cancel();
+            if (probe != null) probe.cancel(true);
+            if (stuck != null) SourceGate.markWedged(stuck);
+            AppLog.w(
+                    "TvSourceHealth",
+                    "probe_timeout key="
+                            + site.key
+                            + " api="
+                            + site.api
+                            + " budgetMs="
+                            + timeoutMs
+                            + " wedged="
+                            + WEDGED_PLUGIN_THREADS.get()
+                            + " stack="
+                            + stackHint,
+                    null);
             item.status = STATUS_FAIL;
-            item.latencyMs = SITE_VERIFY_TIMEOUT_MS;
-            item.detail = "请求超时 (>" + (SITE_VERIFY_TIMEOUT_MS / 1000L) + "s)";
+            item.latencyMs = timeoutMs;
+            item.detail = "请求超时 (>" + (timeoutMs / 1000L) + "s)";
         } catch (Throwable err) {
-            probe.cancel(true);
-            long ms = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs));
+            scope.cancel();
+            if (probe != null) probe.cancel(true);
+            long start = execStartNs.get();
+            long ms =
+                    start > 0L
+                            ? Math.max(1L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start))
+                            : 0L;
             Throwable cause = err.getCause() != null ? err.getCause() : err;
             String msg = SourceController.message(cause);
             if (msg == null || msg.trim().isEmpty()) msg = "连接或解析失败";
@@ -421,7 +656,83 @@ final class TvSourceHealthTools {
             item.status = STATUS_FAIL;
             item.latencyMs = ms;
             item.detail = msg;
+        } finally {
+            if (acquiredPlugin) pluginGate.release();
         }
+    }
+
+    private static String[] executeSiteProbe(
+            MainActivity a, Cms.Site site, TvSearchContext ctx, long timeoutMs) throws Exception {
+        SourceEngine eng = SourceController.engine(a, site, ctx);
+        boolean utility = isUtilityOrPushSite(site);
+        String raw = null;
+        Exception homeErr = null;
+        try {
+            raw = eng.home();
+        } catch (Exception err) {
+            homeErr = err;
+        }
+        if (utility && homeErr == null) {
+            return new String[] {STATUS_OK, "配置/推送入口正常"};
+        }
+        if (raw != null && !raw.trim().isEmpty()) {
+            int catCount = 0;
+            int vodCount = 0;
+            try {
+                List<Cms.Category> cats = Cms.categories(raw);
+                catCount = cats == null ? 0 : cats.size();
+            } catch (Throwable ignored) {
+            }
+            try {
+                Cms.Listing list = Cms.listing(raw);
+                vodCount = (list == null || list.videos == null) ? 0 : list.videos.size();
+            } catch (Throwable ignored) {
+            }
+            if (catCount == 0 && vodCount == 0 && RequestScope.remainingBudgetMs() >= 1500L) {
+                try {
+                    String rec = eng.homeVideos();
+                    if (rec != null && !rec.trim().isEmpty()) {
+                        Cms.Listing recList = Cms.listing(rec);
+                        vodCount =
+                                (recList == null || recList.videos == null)
+                                        ? 0
+                                        : recList.videos.size();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (catCount > 0 || vodCount > 0) {
+                return new String[] {STATUS_OK, "分类 " + catCount + " · 影片 " + vodCount};
+            }
+        }
+        // Many pan/aggregator spiders leave homeContent() empty and only implement search().
+        boolean emptyHomeError =
+                homeErr != null
+                        && homeErr.getMessage() != null
+                        && (homeErr.getMessage().contains("返回空结果")
+                                || homeErr.getMessage().contains("End of input"));
+        if ((homeErr == null || emptyHomeError)
+                && site.searchable
+                && RequestScope.remainingBudgetMs() >= 2000L) {
+            try {
+                String searchRaw = eng.search(TvSourceCheck.TERM, 1);
+                List<Cms.Video> found = TvSourceCheck.parse(searchRaw);
+                if (found != null && !found.isEmpty()) {
+                    return new String[] {STATUS_OK, "仅支持搜索 · 命中 " + found.size() + " 条"};
+                }
+                if (searchRaw != null && !searchRaw.trim().isEmpty()) {
+                    return new String[] {STATUS_EMPTY, "仅支持搜索 · 暂无示例命中"};
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (homeErr != null) {
+            if (utility && emptyHomeError) {
+                return new String[] {STATUS_OK, "配置/推送入口正常"};
+            }
+            throw homeErr;
+        }
+        return new String[] {STATUS_EMPTY, raw == null || raw.trim().isEmpty() ? "返回为空" : "无分类与片单"};
     }
 
     static List<String> collectCleanableSiteKeys(

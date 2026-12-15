@@ -559,10 +559,10 @@ public final class TvAppleOverhaulChecks {
                         Files.readAllBytes(tvSrc.resolve("AccountPanel.java")),
                         StandardCharsets.UTF_8);
         check(
-                AccountPanel.DRIVES.length == 10
+                AccountPanel.DRIVES.length == 11
                         && !accountSrc.contains("showExtendedDrivesPicker")
                         && !accountSrc.contains("account-action:more-drives"),
-                "AccountPanel promotes all 10 drives to first-class cards and removes 图1 picker");
+                "AccountPanel promotes all 10 drives + UC TV dual-scan card to first-class cards and removes 图1 picker");
         check(
                 "pikpak".equals(PluginDialogStyler.detectDriveKeyFromLabel("光鸭网盘"))
                         && "pikpak".equals(PluginDialogStyler.detectDriveKeyFromLabel("PikPak"))

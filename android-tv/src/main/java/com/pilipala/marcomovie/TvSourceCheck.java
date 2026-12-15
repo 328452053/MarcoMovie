@@ -96,9 +96,14 @@ final class TvSourceCheck {
     }
 
     // This cache belongs to the activity's UI thread. A new effective config drops old keys.
+    private static final String PREF_PERSISTED_TIMINGS = "tv_search_timings_v1";
     private static final long SEARCH_TIMING_TTL_MS = 5 * 60_000L;
+    private static final long PERSISTED_TIMING_TTL_MS = 24L * 3600_000L;
     private static final long UNKNOWN_SEARCH_COST_MS = 2000L;
+    private static final int MAX_PERSISTED_TIMINGS = 512;
     private final Map<String, SearchTiming> searchTimings = new HashMap<>();
+    private final Map<String, Long> persistedCosts = new HashMap<>();
+    private String persistedOriginHash = "";
     private TvSearchContext timingContext;
 
     private static final class SearchTiming {
@@ -118,12 +123,74 @@ final class TvSourceCheck {
         }
     }
 
+    void loadPersistedTimings(
+            SharedPreferences prefs, Cms.Config config, boolean privateMode) {
+        if (prefs == null || config == null || privateMode) return;
+        String originHash = Integer.toHexString((config.origin == null ? "" : config.origin).hashCode());
+        if (originHash.equals(persistedOriginHash) && !persistedCosts.isEmpty()) return;
+        persistedOriginHash = originHash;
+        persistedCosts.clear();
+        try {
+            String raw = prefs.getString(PREF_PERSISTED_TIMINGS, "");
+            if (raw == null || raw.isEmpty()) return;
+            JSONObject root = new JSONObject(raw);
+            if (!originHash.equals(root.optString("origin", ""))) return;
+            long savedAt = root.optLong("savedAt", 0L);
+            if (savedAt <= 0L || System.currentTimeMillis() - savedAt > PERSISTED_TIMING_TTL_MS) {
+                return;
+            }
+            JSONObject costs = root.optJSONObject("costs");
+            if (costs == null) return;
+            java.util.Iterator<String> it = costs.keys();
+            while (it.hasNext() && persistedCosts.size() < MAX_PERSISTED_TIMINGS) {
+                String k = it.next();
+                long c = costs.optLong(k, -1L);
+                if (k != null && !k.isEmpty() && c > 0L) {
+                    persistedCosts.put(k, c);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    void savePersistedTimings(
+            SharedPreferences prefs, Cms.Config config, boolean privateMode) {
+        if (prefs == null || config == null || privateMode || persistedCosts.isEmpty()) return;
+        try {
+            String originHash =
+                    Integer.toHexString((config.origin == null ? "" : config.origin).hashCode());
+            JSONObject costs = new JSONObject();
+            int count = 0;
+            for (Map.Entry<String, Long> e : persistedCosts.entrySet()) {
+                if (count++ >= MAX_PERSISTED_TIMINGS) break;
+                costs.put(e.getKey(), e.getValue().longValue());
+            }
+            JSONObject root = new JSONObject();
+            root.put("origin", originHash);
+            root.put("savedAt", System.currentTimeMillis());
+            root.put("costs", costs);
+            prefs.edit().putString(PREF_PERSISTED_TIMINGS, root.toString()).apply();
+        } catch (Throwable ignored) {
+        }
+    }
+
     void recordSearchTiming(Cms.Site site, SearchCoordinator.Outcome outcome, long latencyMs, long now) {
-        if (outcome == SearchCoordinator.Outcome.RESULT || outcome == SearchCoordinator.Outcome.EMPTY) {
-            if (latencyMs > 0) searchTimings.put(site.key, new SearchTiming(now, latencyMs));
+        if (site == null || site.key == null) return;
+        if (outcome == SearchCoordinator.Outcome.RESULT) {
+            if (latencyMs > 0) {
+                long hitCost = Math.max(80L, Math.min(latencyMs, 1500L));
+                searchTimings.put(site.key, new SearchTiming(now, latencyMs));
+                persistedCosts.put(site.key, hitCost);
+            }
+        } else if (outcome == SearchCoordinator.Outcome.EMPTY) {
+            if (latencyMs > 0) {
+                searchTimings.put(site.key, new SearchTiming(now, latencyMs));
+                persistedCosts.put(site.key, Math.max(400L, latencyMs));
+            }
         } else if (outcome == SearchCoordinator.Outcome.FAILED
                 || outcome == SearchCoordinator.Outcome.TIMEOUT) {
             searchTimings.put(site.key, new SearchTiming(now, 12_000L));
+            persistedCosts.put(site.key, 12_000L);
         }
     }
 
@@ -135,15 +202,23 @@ final class TvSourceCheck {
             boolean leftPreferred = left.key.equals(preferredKey);
             boolean rightPreferred = right.key.equals(preferredKey);
             if (leftPreferred != rightPreferred) return leftPreferred ? -1 : 1;
-            return Long.compare(searchCost(left, now), searchCost(right, now));
+            return Long.compare(searchCost(left, now, privateMode), searchCost(right, now, privateMode));
         });
         return ordered;
     }
 
-    private long searchCost(Cms.Site site, long now) {
+    private long searchCost(Cms.Site site, long now, boolean privateMode) {
         SearchTiming timing = searchTimings.get(site.key);
-        return timing == null || now - timing.observedAtMs >= SEARCH_TIMING_TTL_MS
-                ? UNKNOWN_SEARCH_COST_MS : timing.costMs;
+        if (timing != null) {
+            return now - timing.observedAtMs >= SEARCH_TIMING_TTL_MS
+                    ? UNKNOWN_SEARCH_COST_MS
+                    : timing.costMs;
+        }
+        if (!privateMode && !persistedOriginHash.isEmpty()) {
+            Long persisted = persistedCosts.get(site.key);
+            if (persisted != null && persisted > 0L) return persisted;
+        }
+        return UNKNOWN_SEARCH_COST_MS;
     }
 
     private Cms.Config config;

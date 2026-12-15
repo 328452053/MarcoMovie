@@ -6,6 +6,10 @@ import java.util.Map;
 import org.json.JSONObject;
 
 final class CatPawEngine implements SourceEngine {
+    static boolean eligible(Cms.Site site) {
+        return site != null && site.api != null && site.api.startsWith("catpaw://");
+    }
+
     private final CatPawHost host;
     private final String api;
 

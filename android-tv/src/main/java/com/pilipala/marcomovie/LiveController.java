@@ -462,6 +462,24 @@ final class LiveController {
         LiveEpgService.Request request = new LiveEpgService.Request(epgUrl, headers, cacheDir);
         long now = System.currentTimeMillis();
         long retryDelay = session.epgGuide == null || session.epgGuide.isEmpty() ? 30_000L : 30 * 60_000L;
+        if (!retry && (session.epgGuide == null || session.epgGuide.isEmpty())) {
+            LiveEpgService.Guide memHit = LiveEpgService.peekMemoryCached(epgUrl, now);
+            if (memHit != null && !memHit.isEmpty()) {
+                session.epgGuide = memHit;
+                session.epgLoading = false;
+                session.epgLoadFailed = false;
+                session.epgCheckedAt = now;
+                synchronized (CATALOG_CACHE) {
+                    CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
+                    if (cached != null && cached.catalog == session.catalog) {
+                        CATALOG_CACHE.put(
+                                cacheKey, new CachedCatalog(cached.catalog, memHit, cached.loadedAtMs));
+                    }
+                }
+                if (onLoaded != null) onLoaded.receive(memHit, LiveSession.EpgUpdate.COMPLETE);
+                return;
+            }
+        }
         if (request.equals(session.epgRequest)) {
             if (session.epgLoading) {
                 session.addEpgListener(onLoaded);
@@ -477,10 +495,20 @@ final class LiveController {
         if (!a.liveEpgFlights.join(request, (guide, complete) ->
                 publishEpg(a, session, sourceKey, request, cacheKey, guide, complete))) return;
         try {
-            a.pageWorker.submit(() -> LiveEpgService.loadGuide(
-                    needsDiskRead ? () -> LiveEpgService.readCached(epgUrl, cacheDir, now) : null,
-                    () -> LiveEpgService.refresh(epgUrl, headers, cacheDir, now),
-                    (guide, complete) -> a.ui.post(() -> a.liveEpgFlights.publish(request, guide, complete))));
+            a.pageWorker.submit(() -> {
+                if (!retry && needsDiskRead && LiveEpgService.isDiskCacheFresh(epgUrl, cacheDir, now)) {
+                    LiveEpgService.Guide freshDisk = LiveEpgService.readCached(epgUrl, cacheDir, now);
+                    if (freshDisk != null && !freshDisk.isEmpty()) {
+                        LiveEpgService.putMemoryCached(epgUrl, freshDisk, now);
+                        a.ui.post(() -> a.liveEpgFlights.publish(request, freshDisk, true));
+                        return;
+                    }
+                }
+                LiveEpgService.loadGuide(
+                        needsDiskRead ? () -> LiveEpgService.readStaleCached(epgUrl, cacheDir, now) : null,
+                        () -> LiveEpgService.refresh(epgUrl, headers, cacheDir, now),
+                        (guide, complete) -> a.ui.post(() -> a.liveEpgFlights.publish(request, guide, complete)));
+            });
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
             a.liveEpgFlights.publish(request, null, true);
         }

@@ -15,7 +15,7 @@ final class TvHomeRecommendationPolicy {
                     "血腥|暴力|虐杀|虐待|屠杀|杀戮|血浆|血战|凶杀|谋杀|杀人|尸体|恐怖|惊悚|僵尸|犯罪|战争|打斗|枪战|动作|武侠|格斗|\\b(?:violent|violence|gore|gory|horror|thriller|war|crime|action|murder|torture|slasher)\\b");
     private static final Pattern KNOWN_LOW_RISK_GENRE =
             Pattern.compile(
-                    "家庭|儿童|亲子|音乐|歌舞|美食|旅行|旅游|喜剧|爱情|生活|益智|真人秀|综艺|\\b(?:family|kids|children|music|musical|cooking|travel|comedy|romance|lifestyle)\\b");
+                    "家庭|儿童|亲子|音乐|歌舞|美食|旅行|旅游|喜剧|爱情|生活|益智|真人秀|综艺|治愈|青春|校园|励志|纪录片|传记|运动|体育|脱口秀|文化|自然|动物|\\b(?:family|kids|children|music|musical|cooking|travel|comedy|romance|lifestyle|documentary|biography|sport|sports|youth|school|healing)\\b");
 
     private TvHomeRecommendationPolicy() {}
 

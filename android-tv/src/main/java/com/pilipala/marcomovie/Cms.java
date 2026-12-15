@@ -189,8 +189,22 @@ public final class Cms {
             String lowerApi = api == null ? "" : api.toLowerCase(Locale.ROOT);
             String lowerName = name == null ? "" : name.toLowerCase(Locale.ROOT);
             String lowerKey = key == null ? "" : key.toLowerCase(Locale.ROOT);
+            boolean explicitNetdisk =
+                    lowerApi.contains("wogg")
+                            || lowerApi.contains("quark")
+                            || lowerApi.contains("ucpan")
+                            || lowerApi.contains("alipan")
+                            || lowerApi.contains("pan123")
+                            || lowerApi.contains("panbaidu")
+                            || lowerApi.contains("pansou")
+                            || lowerApi.contains("pansearch")
+                            || lowerName.contains("玩偶")
+                            || lowerName.contains("木偶")
+                            || lowerName.contains("网盘")
+                            || lowerName.contains("云盘")
+                            || lowerName.contains("夸克");
             if (lowerName.contains("秒播")
-                    || lowerApi.startsWith("csp_wex")
+                    || (lowerApi.startsWith("csp_wex") && !explicitNetdisk)
                     || lowerApi.contains("ikanbot")
                     || lowerApi.contains("yiys")) {
                 return false;
@@ -1527,14 +1541,44 @@ public final class Cms {
         }
         if (ext instanceof String) {
             String path = (String) ext;
+            if (path.contains("$$$")) {
+                String[] segments = path.split("\\$\\$\\$", -1);
+                boolean changed = false;
+                for (int i = 0; i < segments.length; i++) {
+                    String seg = segments[i];
+                    if (seg.startsWith("./") || seg.startsWith("../")) {
+                        String resolved = resolve(origin, seg);
+                        if (!resolved.equals(seg)) {
+                            segments[i] = resolved;
+                            changed = true;
+                        }
+                    }
+                }
+                if (changed) {
+                    StringBuilder sb = new StringBuilder(path.length() + 32);
+                    for (int i = 0; i < segments.length; i++) {
+                        if (i > 0) sb.append("$$$");
+                        sb.append(segments[i]);
+                    }
+                    return sb.toString();
+                }
+                return ext;
+            }
             if (path.startsWith("./") || path.startsWith("../")) return resolve(origin, path);
         } else if (ext instanceof JSONObject) {
             JSONObject object = (JSONObject) ext;
-            for (String field :
-                    new String[] {
-                        "json", "url", "rule", "site", "file", "token", "quark", "uc", "ali",
-                        "cookie", "config", "api", "danmaku", "danmu"
-                    }) {
+            boolean localOrigin = origin.startsWith("file://") || origin.startsWith("clan://");
+            String[] fields =
+                    localOrigin
+                            ? new String[] {
+                                "json", "url", "rule", "site", "file", "token", "quark", "uc",
+                                "ali", "cookie", "config", "api", "danmaku", "danmu"
+                            }
+                            : new String[] {
+                                "json", "url", "rule", "site", "file", "token", "config", "api",
+                                "danmaku", "danmu"
+                            };
+            for (String field : fields) {
                 String path = optSafeString(object, field, "").trim();
                 if (path.startsWith("./") || path.startsWith("../")) {
                     try {
@@ -2517,15 +2561,17 @@ public final class Cms {
             if (useDoh) {
                 List<InetAddress> addrs = resolveViaDoh(next.getHost());
                 if (!addrs.isEmpty()) dohOverride = addrs.get(0);
+            } else if (!hasActiveHttpProxy(next)) {
+                dohOverride = preferredIpv4ForDualStackHost(next.getHost());
             }
             boolean canFallbackDirect =
                     !forceDirect && dohOverride == null && hasActiveHttpProxy(next);
             HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
             boolean fastFail = RequestScope.isSearchFastFail();
             int connectMs =
-                    RequestScope.boundedTimeoutMs(fastFail ? 3500 : 6500, fastFail ? 800 : 1200);
+                    RequestScope.boundedTimeoutMs(fastFail ? 2500 : 6500, fastFail ? 700 : 1200);
             int readMs =
-                    RequestScope.boundedTimeoutMs(fastFail ? 6500 : 11000, fastFail ? 1000 : 1500);
+                    RequestScope.boundedTimeoutMs(fastFail ? 3500 : 11000, fastFail ? 900 : 1500);
             c.setConnectTimeout(connectMs);
             c.setReadTimeout(readMs);
             c.setInstanceFollowRedirects(false);
@@ -2628,7 +2674,37 @@ public final class Cms {
         throw new NonRetryableFetchException("来源重定向次数过多");
     }
 
-    private static HttpURLConnection openConnectionWithOverride(
+    /**
+     * When the OS resolver returns an IPv6 address before IPv4 for a dual-stack domain, prefer the
+     * IPv4 address for {@link HttpURLConnection} (which lacks RFC 8305 Happy Eyeballs) so broken
+     * IPv6 routes on Android TV boxes do not stall for the full connect timeout. IPv6-only hosts
+     * and IPv4-first networks return {@code null} and are unaffected.
+     */
+    static InetAddress preferredIpv4ForDualStackHost(String host) {
+        if (host == null) return null;
+        String trimmed = host.trim();
+        if (trimmed.isEmpty() || shouldBypassDoh(trimmed)) return null;
+        try {
+            InetAddress[] addrs = InetAddress.getAllByName(trimmed);
+            return pickPreferredIpv4IfIpv6First(addrs);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    static InetAddress pickPreferredIpv4IfIpv6First(InetAddress[] addrs) {
+        if (addrs == null || addrs.length < 2 || !(addrs[0] instanceof Inet6Address)) {
+            return null;
+        }
+        for (int i = 1; i < addrs.length; i++) {
+            if (addrs[i] instanceof java.net.Inet4Address) {
+                return addrs[i];
+            }
+        }
+        return null;
+    }
+
+    static HttpURLConnection openConnectionWithOverride(
             URL url, InetAddress overrideIp, boolean forceDirect) throws IOException {
         if (overrideIp == null) {
             return openHttpConnection(url, forceDirect);
@@ -2692,7 +2768,11 @@ public final class Cms {
                                     new IndexedDohQueryResult(
                                             epIndex, queryDohEndpoint(endpoint, asciiHost))));
         }
-        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(4000);
+        long dohBudgetMs =
+                RequestScope.isSearchFastFail()
+                        ? RequestScope.boundedTimeoutMs(1800, 600)
+                        : 4000L;
+        long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(dohBudgetMs);
         IndexedDohQueryResult[] collected = new IndexedDohQueryResult[endpoints.length];
         boolean hasAnyAnswer = false;
         long mergeDeadlineNs = 0L;

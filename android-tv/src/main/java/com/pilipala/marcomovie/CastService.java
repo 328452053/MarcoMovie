@@ -311,15 +311,21 @@ final class CastService implements Closeable {
             InetAddress group = InetAddress.getByName(SSDP_ADDR);
             boolean joined = false;
             try {
-                for (NetworkInterface nif :
-                        Collections.list(NetworkInterface.getNetworkInterfaces())) {
-                    if (!nif.isUp() || nif.isLoopback() || !nif.supportsMulticast()) continue;
-                    for (InetAddress addr : Collections.list(nif.getInetAddresses())) {
-                        if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
-                            try {
-                                ms.joinGroup(new InetSocketAddress(group, SSDP_PORT), nif);
-                                joined = true;
-                            } catch (Exception ignored) {
+                java.util.Enumeration<NetworkInterface> rawIfaces =
+                        NetworkInterface.getNetworkInterfaces();
+                if (rawIfaces != null) {
+                    for (NetworkInterface nif : Collections.list(rawIfaces)) {
+                        if (nif == null || !nif.isUp() || nif.isLoopback() || !nif.supportsMulticast())
+                            continue;
+                        java.util.Enumeration<InetAddress> addrs = nif.getInetAddresses();
+                        if (addrs == null) continue;
+                        for (InetAddress addr : Collections.list(addrs)) {
+                            if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
+                                try {
+                                    ms.joinGroup(new InetSocketAddress(group, SSDP_PORT), nif);
+                                    joined = true;
+                                } catch (Exception ignored) {
+                                }
                             }
                         }
                     }

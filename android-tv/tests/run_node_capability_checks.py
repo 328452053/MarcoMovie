@@ -14,12 +14,18 @@ with tempfile.TemporaryDirectory(prefix='node-capability-') as folder:
         'android/content/Context.java': '''package android.content;
 public class Context { private final java.io.File root;
 public Context(java.io.File r){root=r;} public android.content.res.AssetManager getAssets(){return new android.content.res.AssetManager(root);}
+public java.io.File getFilesDir(){return new java.io.File(root,"files");}
+public String getPackageName(){return "com.pilipala.marcomovie.test";}
+public android.content.pm.PackageManager getPackageManager(){return new android.content.pm.PackageManager();}
 public android.content.pm.ApplicationInfo getApplicationInfo(){android.content.pm.ApplicationInfo a=new android.content.pm.ApplicationInfo();a.nativeLibraryDir=new java.io.File(root,"lib").getPath();a.sourceDir=new java.io.File(root,"app.apk").getPath();return a;} }''',
         'android/content/pm/ApplicationInfo.java': '''package android.content.pm; public class ApplicationInfo { public String nativeLibraryDir,sourceDir; }''',
+        'android/content/pm/PackageInfo.java': '''package android.content.pm; public class PackageInfo { public int versionCode = 1; public long lastUpdateTime = 1L; public long getLongVersionCode(){return versionCode;} }''',
+        'android/content/pm/PackageManager.java': '''package android.content.pm; public class PackageManager { public PackageInfo getPackageInfo(String pkg, int flags) { return new PackageInfo(); } }''',
         'android/content/res/AssetManager.java': '''package android.content.res;
 public class AssetManager { private final java.io.File root; public AssetManager(java.io.File r){root=r;}
 public java.io.InputStream open(String name)throws java.io.IOException{return new java.io.FileInputStream(new java.io.File(root,name));} }''',
-        'android/os/Build.java': '''package android.os; public class Build { public static String[] SUPPORTED_ABIS={"x86_64","x86"}; }''',
+        'android/os/Build.java': '''package android.os; public class Build { public static String[] SUPPORTED_ABIS={"x86_64","x86"}; public static class VERSION { public static int SDK_INT = 31; } }''',
+        'android/os/Process.java': '''package android.os; public class Process { public static boolean is64Bit(){return true;} }''',
         'android/system/OsConstants.java': '''package android.system; public class OsConstants { public static int _SC_PAGESIZE=1; }''',
         'android/system/Os.java': '''package android.system; public class Os { public static long sysconf(int name){return 16384;} }''',
     }

@@ -21,6 +21,17 @@ final class HomeScreen {
     static final int MAX_RETAINED_CARDS = 360;
     static final long HERO_CROSSFADE_DURATION_MS = 360L;
     static final long HERO_FOCUS_DEBOUNCE_MS = 180L;
+    static final long LIBRARY_HOME_BUDGET_MS = 14_000L;
+    static final long LIBRARY_HOME_VIDEOS_PROBE_MS = 4_000L;
+    static final long LIBRARY_CATEGORY_BUDGET_MS = 14_000L;
+    static final long LIBRARY_SILENT_REFRESH_BUDGET_MS = 10_000L;
+    private static final java.util.concurrent.ScheduledExecutorService LIBRARY_WATCHDOG =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(
+                    r -> {
+                        Thread t = new Thread(r, "tv-library-watchdog");
+                        t.setDaemon(true);
+                        return t;
+                    });
     private static final long NAVIGATION_QUIET_MS = 160L;
     private long navigationUntil;
     private boolean navigationBusy, viewportPostersDeferred;
@@ -91,6 +102,15 @@ final class HomeScreen {
     int ticket, request, posterWidth, gridEpoch;
     Runnable pendingGrid;
     Runnable pendingTabSwitch;
+    private java.util.concurrent.ScheduledFuture<?> activeLoadWatchdog;
+
+    private void replaceLoadWatchdog(java.util.concurrent.ScheduledFuture<?> next) {
+        java.util.concurrent.ScheduledFuture<?> prev = activeLoadWatchdog;
+        activeLoadWatchdog = next;
+        if (prev != null && prev != next) {
+            prev.cancel(false);
+        }
+    }
 
     /** Tag of the card that should take focus once drawn after "加载更多". */
     String pendingFocus;
@@ -709,7 +729,7 @@ final class HomeScreen {
             Snapshot disk =
                     startupCache != null && site.key.equals(startupCache.siteKey)
                             ? startupCache.library
-                            : readDiskSnapshot(a, site.key);
+                            : null;
             if (disk != null && !disk.videos.isEmpty()) {
                 snapshot = disk;
                 a.homeData.put(site.key, disk);
@@ -725,10 +745,16 @@ final class HomeScreen {
         else loadHome();
     }
 
-    // The public TV shelves are independent of the selected source's native plugin.
+    // The public TV shelves are independent of heavy native/JS/Node/Python spider runtimes;
+    // deferring them during passive boot prevents cold WebView/Node/JAR init stalls on startup.
     static boolean deferPluginLibrary(
             boolean publicTvHome, boolean explicitSelection, Cms.Site site) {
-        return publicTvHome && !explicitSelection && CspEngine.eligible(site);
+        if (!publicTvHome || explicitSelection || site == null) return false;
+        return CspEngine.eligible(site)
+                || JsEngine.eligible(site)
+                || DrpyEngine.eligible(site)
+                || NativePythonEngine.eligible(site)
+                || CatPawEngine.eligible(site);
     }
 
     static boolean canRestoreDeferredLibrary(
@@ -949,6 +975,7 @@ final class HomeScreen {
             pendingTabSwitch = null;
         }
         a.cancelPageRequests();
+        replaceLoadWatchdog(null);
         request++;
         gridEpoch++;
         sourceSwitchSerial++;
@@ -1040,8 +1067,10 @@ final class HomeScreen {
         final int token = request;
         final Cms.Site reqSite = site;
         if (reqSite == null) return;
-        a.submitPage(
+        RequestScope.submit(
+                a.worker,
                 () -> {
+                    RequestScope.configureSearchBudget(LIBRARY_SILENT_REFRESH_BUDGET_MS, true);
                     commitLoadingSite(a, reqSite.key);
                     try {
                         SourceEngine engine = libraryEngine(reqSite);
@@ -1050,14 +1079,30 @@ final class HomeScreen {
                         List<Cms.Category> categories = Cms.categories(raw);
                         Cms.Listing list = parseHomeListing(raw);
                         clean(list.videos);
-                        if (list.videos.isEmpty())
+                        if (list.videos.isEmpty()
+                                && (categories.isEmpty()
+                                        || RequestScope.remainingBudgetMs() > 4_000L)) {
+                            long outerRemaining = RequestScope.remainingBudgetMs();
+                            if (!categories.isEmpty() && outerRemaining < Long.MAX_VALUE) {
+                                RequestScope.configureSearchBudget(
+                                        Math.min(
+                                                LIBRARY_HOME_VIDEOS_PROBE_MS,
+                                                Math.max(1_500L, outerRemaining - 3_500L)),
+                                        true);
+                            }
                             try {
                                 traceSourcePhase("recommendations_begin");
                                 list = Cms.listing(engine.homeVideos());
                                 traceSourcePhase("recommendations_ready");
                                 clean(list.videos);
                             } catch (Throwable ignored) {
+                            } finally {
+                                if (!categories.isEmpty() && outerRemaining < Long.MAX_VALUE) {
+                                    RequestScope.configureSearchBudget(
+                                            Math.max(2_500L, outerRemaining - 1_500L), true);
+                                }
                             }
+                        }
                         RequestScope.checkCurrent();
                         String skip = "";
                         if (list.videos.isEmpty() && !categories.isEmpty()) {
@@ -1233,6 +1278,7 @@ final class HomeScreen {
             PlaybackControls.resetTvSessionSpeed();
         }
         a.preparePage(true);
+        replaceLoadWatchdog(null);
         ticket = a.generation;
         request++;
         cancelGrid();
@@ -1257,7 +1303,9 @@ final class HomeScreen {
             boolean showHistory = TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING);
             boolean showDramas = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS);
             boolean hasDramas =
-                    showDramas && !filterHomeRecommendations(curatedCatalog.hotDramas).isEmpty();
+                    showDramas
+                            && !selectCuratedDramas(curatedCatalog, greenHomeRecommendations())
+                                    .isEmpty();
             boolean expandFullRow =
                     TvHomeSections.shouldExpandContinueWatchingFullRow(
                             showHistory, showDramas, hasDramas);
@@ -1270,7 +1318,7 @@ final class HomeScreen {
             String nextSig =
                     (expandFullRow ? "F:" : "S:") + buildCuratedHistorySignature(recentEntries);
             if (!Objects.equals(nextSig, lastCuratedHistorySig)) {
-                renderCuratedFirstShelfRow(curatedCatalog.hotDramas);
+                renderCuratedFirstShelfRow(curatedCatalog);
                 curatedFirstShelfRebuilt = true;
             }
             if (TvCuratedHome.isMemoryCatalogStale()) {
@@ -1452,103 +1500,200 @@ final class HomeScreen {
         if (a.prefs != null) {
             a.prefs.edit().putString(Prefs.LOADING_SITE, site.key == null ? "" : site.key).apply();
         }
-        a.submitPage(
-                () -> {
-                    if (a.loadingGuard.isOwner(reqSite.key, reqGeneration, token)) {
-                        commitLoadingSite(a, reqSite.key);
-                    }
-                    try {
-                        SourceEngine engine = libraryEngine(reqSite);
-                        String raw = libraryHome(engine);
-                        RequestScope.checkCurrent();
-                        List<Cms.Category> categories = Cms.categories(raw);
-                        Cms.Listing list = parseHomeListing(raw);
-                        clean(list.videos);
-                        if (list.videos.isEmpty()
-                                && !categories.isEmpty()
-                                && !SourceController.isConfigOrNetdiskSite(reqSite)) {
-                            Snapshot navigation =
-                                    new Snapshot(new ArrayList<>(), categories, "", 1);
-                            navigation.filterSchema = raw;
-                            navigation.recommendationsPending = true;
+        final java.util.concurrent.atomic.AtomicBoolean settled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Thread> workerThread =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>>
+                submittedFuture = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.ScheduledFuture<?> watchdog =
+                LIBRARY_WATCHDOG.schedule(
+                        () -> {
+                            if (!settled.compareAndSet(false, true)) return;
+                            SourceGate.markWedged(workerThread.get());
+                            java.util.concurrent.Future<?> pending = submittedFuture.get();
+                            if (pending != null) pending.cancel(true);
+                            AppLog.w(
+                                    "HomeScreen",
+                                    "loadHome watchdog timed out for " + reqSite.key,
+                                    null);
                             a.ui.post(
                                     () -> {
+                                        if (a.loadingGuard.releaseIfOwner(
+                                                reqSite.key, reqGeneration, token)) {
+                                            a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+                                        }
                                         if (!active() || token != request || reqSite != site)
                                             return;
-                                        snapshot = navigation;
-                                        renderSnapshot();
-                                        status.setText("正在读取推荐…");
+                                        busy = false;
+                                        status.setVisibility(View.VISIBLE);
+                                        status.setText("线路响应超时，请重试或切换其他线路");
+                                        more.setText("重新加载");
+                                        more.setVisibility(View.VISIBLE);
+                                        wireNavigation();
+                                        if (pendingSwitchAnchor != null
+                                                && pendingSwitchAnchor.canApplyFocus(
+                                                        ticket,
+                                                        sourceSwitchSerial,
+                                                        site == null ? "" : site.key,
+                                                        hasModalDialogOpen())) {
+                                            alignSwitchAnchorIfActive(true);
+                                        } else if (source != null
+                                                && source.isShown()
+                                                && (pendingSwitchAnchor == null
+                                                        || !pendingSwitchAnchor.userMovedFocus)) {
+                                            source.requestFocus();
+                                        }
                                     });
-                        }
-                        if (list.videos.isEmpty())
-                            try {
-                                traceSourcePhase("recommendations_begin");
-                                list = Cms.listing(engine.homeVideos());
-                                traceSourcePhase("recommendations_ready");
-                                clean(list.videos);
-                            } catch (Throwable ignored) {
+                        },
+                        LIBRARY_HOME_BUDGET_MS,
+                        java.util.concurrent.TimeUnit.MILLISECONDS);
+        replaceLoadWatchdog(watchdog);
+        java.util.concurrent.Future<?> future =
+                a.submitPage(
+                        () -> {
+                            workerThread.set(Thread.currentThread());
+                            RequestScope.configureSearchBudget(LIBRARY_HOME_BUDGET_MS, true);
+                            if (a.loadingGuard.isOwner(reqSite.key, reqGeneration, token)) {
+                                commitLoadingSite(a, reqSite.key);
                             }
-                        RequestScope.checkCurrent();
-                        String skip = "";
-                        if (list.videos.isEmpty() && !categories.isEmpty()) {
-                            skip = categories.get(0).id;
-                            traceSourcePhase("category_begin");
-                            list = Cms.listing(engine.category(skip, 1));
-                            traceSourcePhase("category_ready");
-                            clean(list.videos);
-                        }
-                        Snapshot result =
-                                new Snapshot(list.videos, categories, skip, list.pageCount);
-                        RequestScope.checkCurrent();
-                        result.filterSchema = raw;
-                        if ((!a.reduced
-                                        || deferPluginLibrary(
-                                                a.isTvDevice() && !a.privateMode, false, reqSite))
-                                && (reqSite.api == null || !reqSite.api.contains("fixture.test"))) {
-                            a.worker.execute(() -> writeDiskSnapshot(a, reqSite.key, result));
-                        }
-                        a.ui.post(
-                                () -> {
-                                    if (a.loadingGuard.releaseIfOwner(
-                                            reqSite.key, reqGeneration, token)) {
-                                        a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+                            try {
+                                SourceEngine engine = libraryEngine(reqSite);
+                                String raw = libraryHome(engine);
+                                RequestScope.checkCurrent();
+                                List<Cms.Category> categories = Cms.categories(raw);
+                                Cms.Listing list = parseHomeListing(raw);
+                                clean(list.videos);
+                                if (list.videos.isEmpty()
+                                        && !categories.isEmpty()
+                                        && !SourceController.isConfigOrNetdiskSite(reqSite)) {
+                                    Snapshot navigation =
+                                            new Snapshot(new ArrayList<>(), categories, "", 1);
+                                    navigation.filterSchema = raw;
+                                    navigation.recommendationsPending = true;
+                                    a.ui.post(
+                                            () -> {
+                                                if (!active()
+                                                        || token != request
+                                                        || reqSite != site
+                                                        || settled.get()) return;
+                                                snapshot = navigation;
+                                                renderSnapshot();
+                                                status.setText("正在读取推荐…");
+                                            });
+                                }
+                                if (list.videos.isEmpty()
+                                        && (categories.isEmpty()
+                                                || RequestScope.remainingBudgetMs() > 5_000L)) {
+                                    long outerDeadlineMs = RequestScope.remainingBudgetMs();
+                                    long probeStartMs = android.os.SystemClock.elapsedRealtime();
+                                    if (!categories.isEmpty() && outerDeadlineMs < Long.MAX_VALUE) {
+                                        RequestScope.configureSearchBudget(
+                                                Math.min(
+                                                        LIBRARY_HOME_VIDEOS_PROBE_MS,
+                                                        Math.max(
+                                                                1_500L, outerDeadlineMs - 4_500L)),
+                                                true);
                                     }
-                                    if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
-                                    snapshot = result;
-                                    a.homeData.put(reqSite.key, result);
-                                    renderSnapshot();
-                                });
-                    } catch (Throwable e) {
-                        AppLog.w("HomeScreen", "loadHome failed for " + reqSite.key, e);
-                        a.ui.post(
-                                () -> {
-                                    if (a.loadingGuard.releaseIfOwner(
-                                            reqSite.key, reqGeneration, token)) {
-                                        a.prefs.edit().putString(Prefs.LOADING_SITE, "").apply();
+                                    try {
+                                        traceSourcePhase("recommendations_begin");
+                                        list = Cms.listing(engine.homeVideos());
+                                        traceSourcePhase("recommendations_ready");
+                                        clean(list.videos);
+                                    } catch (Throwable ignored) {
+                                    } finally {
+                                        if (!categories.isEmpty()
+                                                && outerDeadlineMs < Long.MAX_VALUE) {
+                                            long elapsedProbe =
+                                                    Math.max(
+                                                            0L,
+                                                            android.os.SystemClock.elapsedRealtime()
+                                                                    - probeStartMs);
+                                            RequestScope.configureSearchBudget(
+                                                    Math.max(
+                                                            3_000L, outerDeadlineMs - elapsedProbe),
+                                                    true);
+                                        }
                                     }
-                                    if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
-                                    status.setText(a.message(e));
-                                    more.setText("重新加载");
-                                    more.setVisibility(View.VISIBLE);
-                                    wireNavigation();
-                                    if (pendingSwitchAnchor != null
-                                            && pendingSwitchAnchor.canApplyFocus(
-                                                    ticket,
-                                                    sourceSwitchSerial,
-                                                    site == null ? "" : site.key,
-                                                    hasModalDialogOpen())) {
-                                        alignSwitchAnchorIfActive(true);
-                                    } else if (source != null
-                                            && source.isShown()
-                                            && (pendingSwitchAnchor == null
-                                                    || !pendingSwitchAnchor.userMovedFocus)) {
-                                        source.requestFocus();
-                                    }
-                                });
-                    }
-                });
+                                }
+                                RequestScope.checkCurrent();
+                                String skip = "";
+                                if (list.videos.isEmpty() && !categories.isEmpty()) {
+                                    skip = categories.get(0).id;
+                                    traceSourcePhase("category_begin");
+                                    list = Cms.listing(engine.category(skip, 1));
+                                    traceSourcePhase("category_ready");
+                                    clean(list.videos);
+                                }
+                                Snapshot result =
+                                        new Snapshot(list.videos, categories, skip, list.pageCount);
+                                RequestScope.checkCurrent();
+                                result.filterSchema = raw;
+                                if ((!a.reduced
+                                                || deferPluginLibrary(
+                                                        a.isTvDevice() && !a.privateMode,
+                                                        false,
+                                                        reqSite))
+                                        && (reqSite.api == null
+                                                || !reqSite.api.contains("fixture.test"))) {
+                                    a.worker.execute(() -> writeDiskSnapshot(a, reqSite.key, result));
+                                }
+                                watchdog.cancel(false);
+                                if (!settled.compareAndSet(false, true)) return;
+                                a.ui.post(
+                                        () -> {
+                                            if (a.loadingGuard.releaseIfOwner(
+                                                    reqSite.key, reqGeneration, token)) {
+                                                a.prefs.edit()
+                                                        .putString(Prefs.LOADING_SITE, "")
+                                                        .apply();
+                                            }
+                                            if (!active() || token != request || reqSite != site)
+                                                return;
+                                            busy = false;
+                                            snapshot = result;
+                                            a.homeData.put(reqSite.key, result);
+                                            renderSnapshot();
+                                        });
+                            } catch (Throwable e) {
+                                watchdog.cancel(false);
+                                if (!settled.compareAndSet(false, true)) return;
+                                AppLog.w("HomeScreen", "loadHome failed for " + reqSite.key, e);
+                                a.ui.post(
+                                        () -> {
+                                            if (a.loadingGuard.releaseIfOwner(
+                                                    reqSite.key, reqGeneration, token)) {
+                                                a.prefs.edit()
+                                                        .putString(Prefs.LOADING_SITE, "")
+                                                        .apply();
+                                            }
+                                            if (!active() || token != request || reqSite != site)
+                                                return;
+                                            busy = false;
+                                            status.setText(a.message(e));
+                                            more.setText("重新加载");
+                                            more.setVisibility(View.VISIBLE);
+                                            wireNavigation();
+                                            if (pendingSwitchAnchor != null
+                                                    && pendingSwitchAnchor.canApplyFocus(
+                                                            ticket,
+                                                            sourceSwitchSerial,
+                                                            site == null ? "" : site.key,
+                                                            hasModalDialogOpen())) {
+                                                alignSwitchAnchorIfActive(true);
+                                            } else if (source != null
+                                                    && source.isShown()
+                                                    && (pendingSwitchAnchor == null
+                                                            || !pendingSwitchAnchor.userMovedFocus)) {
+                                                source.requestFocus();
+                                            }
+                                        });
+                            } finally {
+                                watchdog.cancel(false);
+                                workerThread.set(null);
+                            }
+                        });
+        submittedFuture.set(future);
     }
 
     private static void traceSourcePhase(String phase) {
@@ -1748,9 +1893,21 @@ final class HomeScreen {
                         ? a.prefs.getInt(TvHomeRecommendationPolicy.CATEGORY_KEY, 0)
                         : TvHomeRecommendationPolicy.ALL;
         final List<Cms.Video> hero = recommendationHero(catalog, heroCategory);
-        final List<Cms.Video> movies = filterHomeRecommendations(catalog.hotMovies);
-        final List<Cms.Video> anime = filterHomeRecommendations(catalog.hotAnime);
-        final List<Cms.Video> variety = filterHomeRecommendations(catalog.hotVariety);
+        final List<Cms.Video> movies =
+                selectCuratedShelf(
+                        catalog.hotMovies,
+                        TvHomeRecommendationPolicy.MOVIE,
+                        greenHomeRecommendations());
+        final List<Cms.Video> anime =
+                selectCuratedShelf(
+                        catalog.hotAnime,
+                        TvHomeRecommendationPolicy.ANIME,
+                        greenHomeRecommendations());
+        final List<Cms.Video> variety =
+                selectCuratedShelf(
+                        catalog.hotVariety,
+                        TvHomeRecommendationPolicy.VARIETY,
+                        greenHomeRecommendations());
 
         if (showHero && !hero.isEmpty()) {
             if (curatedHeroIndex < 0 || curatedHeroIndex >= hero.size()) {
@@ -1779,7 +1936,7 @@ final class HomeScreen {
         curatedFirstShelfHost.setClipChildren(false);
         curatedFirstShelfHost.setClipToPadding(false);
         curatedHost.addView(curatedFirstShelfHost, new LinearLayout.LayoutParams(-1, -2));
-        renderCuratedFirstShelfRow(catalog.hotDramas);
+        renderCuratedFirstShelfRow(catalog);
         if (curatedFirstShelfHost.getChildCount() > 0) {
             a.gap(curatedHost, 18);
         }
@@ -1974,6 +2131,9 @@ final class HomeScreen {
         return sb.toString();
     }
 
+    static final int MIN_CURATED_HOME_COUNT = 6;
+    static final int TARGET_CURATED_HERO_COUNT = 8;
+
     private boolean greenHomeRecommendations() {
         return a.isTvDevice() && a.prefs.getBoolean(TvHomeRecommendationPolicy.GREEN_KEY, false);
     }
@@ -1984,59 +2144,184 @@ final class HomeScreen {
                         == TvHomeRecommendationPolicy.Assessment.ELIGIBLE;
     }
 
-    private List<Cms.Video> filterHomeRecommendations(List<Cms.Video> items) {
-        if (items == null) return java.util.Collections.emptyList();
-        if (!greenHomeRecommendations()) return items;
+    private static void appendUniqueRecommendations(
+            List<Cms.Video> out,
+            Set<String> seenKeys,
+            List<Cms.Video> source,
+            boolean greenMode,
+            int categoryFilter,
+            int limit) {
+        if (source == null || out.size() >= limit) return;
+        for (Cms.Video item : source) {
+            if (item == null || item.title == null || item.title.trim().isEmpty()) continue;
+            if (greenMode && !eligibleHomeRecommendation(item)) continue;
+            if (categoryFilter != TvHomeRecommendationPolicy.ALL
+                    && !TvHomeRecommendationPolicy.matchesCategory(categoryFilter, item.tag)) {
+                continue;
+            }
+            String key = TvCuratedHome.normalizeTitleForMatch(item.title);
+            if (key.isEmpty()) key = item.title.trim();
+            if (seenKeys.add(key)) {
+                out.add(item);
+                if (out.size() >= limit) return;
+            }
+        }
+    }
+
+    /**
+     * Selects Home Hero big posters ensuring at least {@link #MIN_CURATED_HOME_COUNT} (6) items
+     * regardless of whether Green Mode is enabled. Under Green Mode every single item strictly
+     * passes {@link TvHomeRecommendationPolicy#assess}; missing slots automatically backfill from
+     * live qualified shelves and curated Green-eligible seeds.
+     */
+    static List<Cms.Video> selectRecommendationHero(
+            TvCuratedHome.Catalog catalog, int category, boolean greenMode) {
+        List<Cms.Video> result = new ArrayList<>(TARGET_CURATED_HERO_COUNT);
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        if (catalog != null) {
+            switch (category) {
+                case TvHomeRecommendationPolicy.MOVIE:
+                    appendUniqueRecommendations(
+                            result,
+                            seen,
+                            catalog.hotMovies,
+                            greenMode,
+                            category,
+                            TARGET_CURATED_HERO_COUNT);
+                    break;
+                case TvHomeRecommendationPolicy.DRAMA:
+                    appendUniqueRecommendations(
+                            result,
+                            seen,
+                            catalog.hotDramas,
+                            greenMode,
+                            category,
+                            TARGET_CURATED_HERO_COUNT);
+                    break;
+                case TvHomeRecommendationPolicy.VARIETY:
+                    appendUniqueRecommendations(
+                            result,
+                            seen,
+                            catalog.hotVariety,
+                            greenMode,
+                            category,
+                            TARGET_CURATED_HERO_COUNT);
+                    break;
+                case TvHomeRecommendationPolicy.ANIME:
+                    appendUniqueRecommendations(
+                            result,
+                            seen,
+                            catalog.hotAnime,
+                            greenMode,
+                            category,
+                            TARGET_CURATED_HERO_COUNT);
+                    break;
+                default:
+                    appendUniqueRecommendations(
+                            result,
+                            seen,
+                            catalog.hero,
+                            greenMode,
+                            TvHomeRecommendationPolicy.ALL,
+                            TARGET_CURATED_HERO_COUNT);
+                    if (result.size() < TARGET_CURATED_HERO_COUNT) {
+                        List<Cms.Video> interleavedLive =
+                                TvCuratedHome.interleaveVideoLists(
+                                        java.util.Arrays.asList(
+                                                catalog.hotDramas,
+                                                catalog.hotMovies,
+                                                catalog.hotVariety,
+                                                catalog.hotAnime),
+                                        Integer.MAX_VALUE);
+                        appendUniqueRecommendations(
+                                result,
+                                seen,
+                                interleavedLive,
+                                greenMode,
+                                TvHomeRecommendationPolicy.ALL,
+                                TARGET_CURATED_HERO_COUNT);
+                    }
+                    break;
+            }
+            if (category != TvHomeRecommendationPolicy.ALL && result.size() < MIN_CURATED_HOME_COUNT) {
+                appendUniqueRecommendations(
+                        result, seen, catalog.hero, greenMode, category, TARGET_CURATED_HERO_COUNT);
+            }
+        }
+        if (result.size() < MIN_CURATED_HOME_COUNT) {
+            appendUniqueRecommendations(
+                    result,
+                    seen,
+                    TvCuratedHome.greenSeedForCategory(category),
+                    greenMode,
+                    category,
+                    MIN_CURATED_HOME_COUNT);
+        }
+        return result;
+    }
+
+    /**
+     * Selects Hot Dramas ensuring at least {@link #MIN_CURATED_HOME_COUNT} (6) dramas whether
+     * Green Mode is ON or OFF. Under Green Mode every title is strictly Green-eligible.
+     */
+    static List<Cms.Video> selectCuratedDramas(TvCuratedHome.Catalog catalog, boolean greenMode) {
         List<Cms.Video> result = new ArrayList<>();
-        for (Cms.Video item : items) if (eligibleHomeRecommendation(item)) result.add(item);
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        if (catalog != null) {
+            appendUniqueRecommendations(
+                    result,
+                    seen,
+                    catalog.hotDramas,
+                    greenMode,
+                    TvHomeRecommendationPolicy.ALL,
+                    24);
+            if (result.size() < MIN_CURATED_HOME_COUNT) {
+                appendUniqueRecommendations(
+                        result,
+                        seen,
+                        catalog.hero,
+                        greenMode,
+                        TvHomeRecommendationPolicy.DRAMA,
+                        MIN_CURATED_HOME_COUNT);
+            }
+        }
+        if (result.size() < MIN_CURATED_HOME_COUNT) {
+            appendUniqueRecommendations(
+                    result,
+                    seen,
+                    TvCuratedHome.greenSeedDramas(),
+                    greenMode,
+                    TvHomeRecommendationPolicy.DRAMA,
+                    MIN_CURATED_HOME_COUNT);
+        }
+        return result;
+    }
+
+    static List<Cms.Video> selectCuratedShelf(
+            List<Cms.Video> items, int category, boolean greenMode) {
+        List<Cms.Video> result = new ArrayList<>();
+        Set<String> seen = new java.util.LinkedHashSet<>();
+        appendUniqueRecommendations(
+                result, seen, items, greenMode, TvHomeRecommendationPolicy.ALL, 24);
+        if (greenMode && result.size() < MIN_CURATED_HOME_COUNT) {
+            appendUniqueRecommendations(
+                    result,
+                    seen,
+                    TvCuratedHome.greenSeedForCategory(category),
+                    true,
+                    category,
+                    MIN_CURATED_HOME_COUNT);
+        }
         return result;
     }
 
     private List<Cms.Video> recommendationHero(TvCuratedHome.Catalog catalog, int category) {
-        List<Cms.Video> candidates;
-        switch (category) {
-            case TvHomeRecommendationPolicy.MOVIE:
-                candidates = catalog.hotMovies;
-                break;
-            case TvHomeRecommendationPolicy.DRAMA:
-                candidates = catalog.hotDramas;
-                break;
-            case TvHomeRecommendationPolicy.VARIETY:
-                candidates = catalog.hotVariety;
-                break;
-            case TvHomeRecommendationPolicy.ANIME:
-                candidates = catalog.hotAnime;
-                break;
-            default:
-                List<Cms.Video> existing = filterHomeRecommendations(catalog.hero);
-                if (!greenHomeRecommendations() || !existing.isEmpty()) return existing;
-                List<Cms.Video> fallback = new ArrayList<>();
-                java.util.Set<String> seenTitles = new java.util.HashSet<>();
-                for (List<Cms.Video> shelf :
-                        java.util.Arrays.asList(
-                                catalog.hotDramas,
-                                catalog.hotMovies,
-                                catalog.hotAnime,
-                                catalog.hotVariety)) {
-                    for (Cms.Video item : filterHomeRecommendations(shelf)) {
-                        if (item.title != null && seenTitles.add(item.title)) fallback.add(item);
-                        if (fallback.size() == 8) return fallback;
-                    }
-                }
-                return fallback;
-        }
-        List<Cms.Video> result = new ArrayList<>();
-        for (Cms.Video item : filterHomeRecommendations(candidates)) {
-            if (item != null && TvHomeRecommendationPolicy.matchesCategory(category, item.tag)) {
-                result.add(item);
-                if (result.size() == 8) break;
-            }
-        }
-        return result;
+        return selectRecommendationHero(catalog, category, greenHomeRecommendations());
     }
 
-    private void renderCuratedFirstShelfRow(List<Cms.Video> hotDramas) {
-        final List<Cms.Video> eligibleDramas = filterHomeRecommendations(hotDramas);
+    private void renderCuratedFirstShelfRow(TvCuratedHome.Catalog catalog) {
+        final List<Cms.Video> eligibleDramas =
+                selectCuratedDramas(catalog, greenHomeRecommendations());
 
         if (curatedFirstShelfHost == null) return;
         curatedFirstShelfHost.removeAllViews();
@@ -4332,6 +4617,7 @@ final class HomeScreen {
     void choose(String category, boolean user) {
         if (category.equals(state.category) && (state.ready || busy)) return;
         a.cancelPageRequests();
+        replaceLoadWatchdog(null);
         request++;
         busy = false;
         state.categoryFailed = false;
@@ -4460,10 +4746,54 @@ final class HomeScreen {
         status.setText(selections.isEmpty() ? "正在读取分类…" : "正在按筛选条件加载…");
         more.setVisibility(View.GONE);
         DetailRequest timing = new DetailRequest("MovieCategoryTiming");
-        a.submitPage(
-                () -> {
-                    try {
-                        timing.dispatched = android.os.SystemClock.elapsedRealtime();
+        final java.util.concurrent.atomic.AtomicBoolean catSettled =
+                new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Thread> catWorker =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.Future<?>>
+                catFutureRef = new java.util.concurrent.atomic.AtomicReference<>();
+        final java.util.concurrent.ScheduledFuture<?> catWatchdog =
+                LIBRARY_WATCHDOG.schedule(
+                        () -> {
+                            if (!catSettled.compareAndSet(false, true)) return;
+                            SourceGate.markWedged(catWorker.get());
+                            java.util.concurrent.Future<?> f = catFutureRef.get();
+                            if (f != null) f.cancel(true);
+                            AppLog.w(
+                                    "HomeScreen",
+                                    "loadCategory watchdog timed out for " + reqSite.key,
+                                    null);
+                            a.ui.post(
+                                    () -> {
+                                        if (!active() || token != request || reqSite != site)
+                                            return;
+                                        busy = false;
+                                        state.categoryFailed = true;
+                                        status.setVisibility(View.VISIBLE);
+                                        status.setText("分类响应超时，请重试或切换其他线路");
+                                        more.setText("重新加载");
+                                        more.setVisibility(View.VISIBLE);
+                                        wireNavigation();
+                                        if (pendingSwitchAnchor != null
+                                                && pendingSwitchAnchor.canApplyFocus(
+                                                        ticket,
+                                                        sourceSwitchSerial,
+                                                        site == null ? "" : site.key,
+                                                        hasModalDialogOpen())) {
+                                            alignSwitchAnchorIfActive(true);
+                                        }
+                                    });
+                        },
+                        LIBRARY_CATEGORY_BUDGET_MS,
+                        java.util.concurrent.TimeUnit.MILLISECONDS);
+        replaceLoadWatchdog(catWatchdog);
+        java.util.concurrent.Future<?> catFuture =
+                a.submitPage(
+                        () -> {
+                            catWorker.set(Thread.currentThread());
+                            RequestScope.configureSearchBudget(LIBRARY_CATEGORY_BUDGET_MS, true);
+                            try {
+                                timing.dispatched = android.os.SystemClock.elapsedRealtime();
                         SourceEngine engine = a.engine(reqSite);
                         timing.engineReady = android.os.SystemClock.elapsedRealtime();
                         long[] phases = new long[2];
@@ -4575,6 +4905,8 @@ final class HomeScreen {
                             filterNote = "已按片源筛选条件加载";
                         }
                         timing.parsed = android.os.SystemClock.elapsedRealtime();
+                        catWatchdog.cancel(false);
+                        if (!catSettled.compareAndSet(false, true)) return;
                         a.ui.post(
                                 () -> {
                                     if (!active() || token != request || reqSite != site) return;
@@ -4632,6 +4964,8 @@ final class HomeScreen {
                                     }
                                 });
                     } catch (Throwable e) {
+                        catWatchdog.cancel(false);
+                        if (!catSettled.compareAndSet(false, true)) return;
                         AppLog.w("HomeScreen", "loadCategory failed for " + reqSite.key, e);
                         a.ui.post(
                                 () -> {
@@ -4652,8 +4986,12 @@ final class HomeScreen {
                                         alignSwitchAnchorIfActive(true);
                                     }
                                 });
+                    } finally {
+                        catWatchdog.cancel(false);
+                        catWorker.set(null);
                     }
                 });
+        catFutureRef.set(catFuture);
     }
 
     static void clean(List<Cms.Video> videos) {

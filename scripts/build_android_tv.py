@@ -113,9 +113,17 @@ def main():
                 dependencies.append(jar)
             if item['name'] == 'OkHttp':
                 # Loaded with Class.getResourceAsStream for domain cookies. D8 only packages code.
-                suffix_list = 'okhttp3/internal/publicsuffix/publicsuffixes.gz'
                 with zipfile.ZipFile(jar) as z:
-                    java_resources[suffix_list] = z.read(suffix_list)
+                    names = set(z.namelist())
+                    for suffix_list in (
+                        'okhttp3/internal/publicsuffix/PublicSuffixDatabase.gz',
+                        'okhttp3/internal/publicsuffix/publicsuffixes.gz',
+                    ):
+                        if suffix_list in names:
+                            java_resources[suffix_list] = z.read(suffix_list)
+                            break
+                    else:
+                        raise RuntimeError('OkHttp public suffix database resource missing')
             if item.get('native_members'):
                 with zipfile.ZipFile(jar) as z:
                     for name in item['native_members']:

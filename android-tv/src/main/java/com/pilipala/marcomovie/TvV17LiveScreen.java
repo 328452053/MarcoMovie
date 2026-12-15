@@ -270,7 +270,7 @@ final class TvV17LiveScreen {
                 return false;
             }
         });
-        columns.addView(rail, new LinearLayout.LayoutParams(a.dp(Math.min(176, usableWidth / 5)), -1));
+        columns.addView(rail, new LinearLayout.LayoutParams(a.dp(Math.min(164, usableWidth / 5)), -1));
 
         adapter = new TvLiveChannelAdapter(a, false, new TvLiveChannelAdapter.Listener() {
             @Override
@@ -330,7 +330,7 @@ final class TvV17LiveScreen {
         panel.setPadding(inset, inset, inset, inset);
         panel.setBackground(TvLiveStyle.panel(a, TvLiveStyle.PANEL_RADIUS));
         columns.addView(panel, new LinearLayout.LayoutParams(
-                a.dp(Math.min(316, (usableWidth * 3) / 8)), -1));
+                a.dp(Math.min(416, (usableWidth * 45) / 100)), -1));
         inspector = new TvLiveEpgCard(a, TvLiveEpgCard.Mode.GUIDE);
         panel.addView(inspector, new LinearLayout.LayoutParams(-1, 0, 1f));
         watch = new TvLivePill(a, "立即观看", TvLiveGlyphs.Icon.PLAY, "v17-live-inspector-play", () -> {

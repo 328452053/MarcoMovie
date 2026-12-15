@@ -238,12 +238,16 @@ final class PlayerChrome {
         return d;
     }
 
-    private String formatWallTime() {
+    static String formatCurrentWallTime() {
         return String.valueOf(
                 android.text.format.DateFormat.format("HH:mm", System.currentTimeMillis()));
     }
 
-    private CharSequence styledWallTime(String raw) {
+    private String formatWallTime() {
+        return formatCurrentWallTime();
+    }
+
+    static CharSequence styledWallTime(String raw) {
         if (raw == null) return "";
         int colon = raw.indexOf(':');
         if (colon < 0) return raw;

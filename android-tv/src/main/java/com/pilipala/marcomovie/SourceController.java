@@ -22,6 +22,8 @@ import java.util.concurrent.Future;
 final class SourceController {
     static final int MAX_CACHED_ENGINES_TV = 14;
     static final int MAX_CACHED_ENGINES_MOBILE = 24;
+    private static final int MAX_CACHED_ENGINES_TV_2GB = 32;
+    private static final int MAX_CACHED_ENGINES_TV_HIGH = 56;
     // A live player or account dialog may finish using its existing engine. Reload it on the
     // first lookup after that use ends; a source with the same key in a later config is distinct.
     private static final java.util.Map<SourceEngine, Boolean> pendingAccountReload =
@@ -42,7 +44,7 @@ final class SourceController {
     }
 
     static int maxCachedEngines(MainActivity a) {
-        if (a == null || !a.isTvDevice()) return MAX_CACHED_ENGINES_MOBILE;
+        if (a == null || !a.isTvDevice()) return MAX_CACHED_ENGINES_TV_HIGH;
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
@@ -51,8 +53,11 @@ final class SourceController {
                 android.app.ActivityManager.MemoryInfo mi =
                         new android.app.ActivityManager.MemoryInfo();
                 am.getMemoryInfo(mi);
-                if (mi.totalMem >= 2L * 1024L * 1024L * 1024L) {
-                    return MAX_CACHED_ENGINES_MOBILE;
+                if (mi.totalMem >= 3L * 1024L * 1024L * 1024L) {
+                    return MAX_CACHED_ENGINES_TV_HIGH;
+                }
+                if (mi.totalMem >= 1536L * 1024L * 1024L) {
+                    return MAX_CACHED_ENGINES_TV_2GB;
                 }
             }
         } catch (Throwable ignored) {
@@ -114,6 +119,13 @@ final class SourceController {
                                         && cfg != null)));
     }
 
+    static boolean shouldTryWebViewFallback(
+            boolean prefEnabled, boolean searchFastFail, Throwable jsError) {
+        return prefEnabled
+                && !searchFastFail
+                && WebViewJsEngine.shouldFallbackFromJsError(jsError);
+    }
+
     static String siteSupportSummary(MainActivity a, Cms.Config cfg, Cms.Site s) {
         if (s == null) return "该线路当前不可用";
         if (!a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
@@ -139,20 +151,25 @@ final class SourceController {
         List<SourceEngine> evicted = new ArrayList<>();
         synchronized (a) {
             a.engineEpoch++;
-            if (a.engines.isEmpty()) return 0;
-            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
-                    a.engines.entrySet().iterator();
-            while (it.hasNext()) {
-                java.util.Map.Entry<String, SourceEngine> entry = it.next();
-                String key = entry.getKey();
-                if (accountEngineInUse(a, key)) {
-                    pendingAccountReload.put(entry.getValue(), Boolean.TRUE);
-                    continue;
+            if (a.detailCache != null) {
+                a.detailCache.clear();
+            }
+            if (!a.engines.isEmpty()) {
+                java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
+                        a.engines.entrySet().iterator();
+                while (it.hasNext()) {
+                    java.util.Map.Entry<String, SourceEngine> entry = it.next();
+                    String key = entry.getKey();
+                    if (accountEngineInUse(a, key)) {
+                        pendingAccountReload.put(entry.getValue(), Boolean.TRUE);
+                        continue;
+                    }
+                    evicted.add(entry.getValue());
+                    it.remove();
                 }
-                evicted.add(entry.getValue());
-                it.remove();
             }
         }
+        CspEngine.evictPureDexLoadersForCookieSync();
         if (!evicted.isEmpty()) {
             closeEnginesAsync(evicted);
         }
@@ -205,6 +222,9 @@ final class SourceController {
         if (retired != null) {
             closeEnginesAsync(java.util.Collections.singletonList(retired));
         }
+        long remainingBudget = RequestScope.remainingBudgetMs();
+        long waitTimeoutMs =
+                remainingBudget > 0L && remainingBudget < Long.MAX_VALUE ? remainingBudget : 0L;
         return a.engineInitializations.get(
                 epoch + ":" + s.key,
                 () -> {
@@ -278,8 +298,10 @@ final class SourceController {
                         } catch (JsEngine.DrpyRuleDetected rule) {
                             raw = new DrpyEngine(a, snapshot, s, rule.source);
                         } catch (Throwable jsError) {
-                            if (a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true)
-                                    && WebViewJsEngine.shouldFallbackFromJsError(jsError)) {
+                            if (shouldTryWebViewFallback(
+                                    a.prefs.getBoolean(Prefs.WEBVIEW_JS_FALLBACK, true),
+                                    RequestScope.isSearchFastFail(),
+                                    jsError)) {
                                 AppLog.w(
                                         "SourceController",
                                         "QuickJS failed for "
@@ -343,7 +365,8 @@ final class SourceController {
                     if (accepted) return created;
                     created.close();
                     throw new IOException("配置已更改，请重新选择来源");
-                });
+                },
+                waitTimeoutMs);
     }
 
     private static final Object PROXY_LOCK = new Object();
@@ -352,6 +375,7 @@ final class SourceController {
         synchronized (PROXY_LOCK) {
             if (a.localProxy == null || a.localProxy.closed) {
                 a.localProxy = new LocalProxy(a.getApplication(), snapshot);
+                CspEngine.syncAllPluginProxyPorts(ProxyAddress.port);
             } else if (snapshot != null) {
                 a.localProxy.config = snapshot;
             }
@@ -545,7 +569,7 @@ final class SourceController {
         if (a == null || a.privateMode || a.reduced || site == null || id == null || id.isEmpty()) {
             return null;
         }
-        if (isConfigOrNetdiskSite(site)) return null;
+        if (isConfigOrNetdiskSite(site) || site.isNetdiskSite()) return null;
         if (site.api != null && site.api.contains("fixture.test")) return null;
         java.io.File cacheRoot = a.getCacheDir();
         if (cacheRoot == null) return null;
@@ -613,7 +637,9 @@ final class SourceController {
                 || video == null
                 || video.id == null
                 || video.id.isEmpty()) return;
-        if (isConfigOrNetdiskSite(site) || isConfigOrNetdiskActionCard(site, video)) return;
+        if (isConfigOrNetdiskSite(site)
+                || site.isNetdiskSite()
+                || isConfigOrNetdiskActionCard(site, video)) return;
         if (ListingRoute.isRedirect(video.tag, video.action, video.id)) return;
         if (SearchCoordinator.isSiteWedged(site.key)) return;
         // Speculation must never initialize a new source, and keeps at most one in-flight request.
@@ -1827,48 +1853,51 @@ final class SourceController {
                                 t.setDaemon(true);
                                 return t;
                             });
-            List<Future<FetchedSpecOutcome>> futures = new ArrayList<>(specs.size());
-            for (final SubscriptionManager.ImportSpec spec : specs) {
-                futures.add(
-                        batchPool.submit(
-                                () -> {
-                                    FetchedSpecOutcome o = new FetchedSpecOutcome(spec);
-                                    try {
-                                        String origin = importOrigin(spec.url);
-                                        String fetched = fetchImport(a, spec.url);
-                                        o.parsed = Cms.parseConfig(fetched, origin);
-                                        o.effectiveOrigin =
-                                                !o.parsed.warehouse.isEmpty()
-                                                        ? o.parsed.warehouse
-                                                        : (!o.parsed.origin.isEmpty()
-                                                                ? o.parsed.origin
-                                                                : origin);
-                                        o.savedName =
-                                                !spec.name.isEmpty()
-                                                        ? spec.name
-                                                        : configName(o.parsed);
-                                    } catch (Exception err) {
-                                        o.error = err;
-                                    }
-                                    return o;
-                                }));
-            }
-            for (int i = 0; i < futures.size(); i++) {
-                SubscriptionManager.ImportSpec spec = specs.get(i);
-                Future<FetchedSpecOutcome> f = futures.get(i);
-                FetchedSpecOutcome o = new FetchedSpecOutcome(spec);
-                try {
-                    o = f.get(20L, java.util.concurrent.TimeUnit.SECONDS);
-                } catch (Exception err) {
-                    f.cancel(true);
-                    o.error =
-                            err instanceof java.util.concurrent.TimeoutException
-                                    ? new IOException("读取子仓库超时 (20s): " + spec.url)
-                                    : err;
+            try {
+                List<Future<FetchedSpecOutcome>> futures = new ArrayList<>(specs.size());
+                for (final SubscriptionManager.ImportSpec spec : specs) {
+                    futures.add(
+                            batchPool.submit(
+                                    () -> {
+                                        FetchedSpecOutcome o = new FetchedSpecOutcome(spec);
+                                        try {
+                                            String origin = importOrigin(spec.url);
+                                            String fetched = fetchImport(a, spec.url);
+                                            o.parsed = Cms.parseConfig(fetched, origin);
+                                            o.effectiveOrigin =
+                                                    !o.parsed.warehouse.isEmpty()
+                                                            ? o.parsed.warehouse
+                                                            : (!o.parsed.origin.isEmpty()
+                                                                    ? o.parsed.origin
+                                                                    : origin);
+                                            o.savedName =
+                                                    !spec.name.isEmpty()
+                                                            ? spec.name
+                                                            : configName(o.parsed);
+                                        } catch (Exception err) {
+                                            o.error = err;
+                                        }
+                                        return o;
+                                    }));
                 }
-                fetchedOutcomes.add(o);
+                for (int i = 0; i < futures.size(); i++) {
+                    SubscriptionManager.ImportSpec spec = specs.get(i);
+                    Future<FetchedSpecOutcome> f = futures.get(i);
+                    FetchedSpecOutcome o = new FetchedSpecOutcome(spec);
+                    try {
+                        o = f.get(20L, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (Exception err) {
+                        f.cancel(true);
+                        o.error =
+                                err instanceof java.util.concurrent.TimeoutException
+                                        ? new IOException("读取子仓库超时 (20s): " + spec.url)
+                                        : err;
+                    }
+                    fetchedOutcomes.add(o);
+                }
+            } finally {
+                batchPool.shutdownNow();
             }
-            batchPool.shutdownNow();
         }
         boolean useTvMultiSource =
                 a.isTvDevice()

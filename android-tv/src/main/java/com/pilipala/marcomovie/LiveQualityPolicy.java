@@ -38,7 +38,21 @@ public final class LiveQualityPolicy {
     private static volatile boolean cachedHasIpv6 = false;
 
     private static final Pattern CCTV_NUMERIC =
-            Pattern.compile("(?i)^CCTV[-\\s_]*0*([1-9]|1[0-7])(?![0-9+]).*$");
+            Pattern.compile("(?i)^CCTV[-\\s_]*0*([1-9]|1[0-7])(?![0-9+＋加]).*$");
+    private static final Pattern CCTV_8K = Pattern.compile("^CCTV[-\\s_]*8K.*");
+    private static final Pattern CCTV_4K = Pattern.compile("^CCTV[-\\s_]*4K.*");
+    private static final Pattern CCTV_5_PLUS =
+            Pattern.compile("^CCTV[-\\s_]*0*5(?:[+＋加]|[-\\s_]*(?:体育)?赛事).*");
+    private static final Pattern CCTV_CN_PREFIX =
+            Pattern.compile("^(?:中央|央视|CCTV)[-\\s_]*(?:第)?([一二三四五六七八九十]+|[0-9]{1,2})[套台]?([+＋加])?.*");
+    private static final Pattern CCTV_4 = Pattern.compile("^CCTV[-\\s_]*0*4(?![0-9]).*");
+    private static final Pattern SATELLITE_4K = Pattern.compile("(?i)卫视[-\\s]*4K");
+    private static final Pattern BRACKET_4K_TAG = Pattern.compile("(?i)\\[\\s*4K\\s*\\]");
+    private static final Pattern SATELLITE_PREFIX_SEP = Pattern.compile("[\\s\\-_·]+");
+    private static final Pattern MULTI_SPACE = Pattern.compile("\\s{2,}");
+    private static final Pattern V6_TOKEN = Pattern.compile("(?<![A-Z0-9])V6(?![A-Z0-9])");
+    private static final Pattern HD_TOKEN = Pattern.compile("(?<![A-Z])HD(?![A-Z])");
+    private static final Pattern SD_TOKEN = Pattern.compile("(?<![A-Z])SD(?![A-Z])");
     private static final Pattern NOISE_BRACKETS =
             Pattern.compile(
                     "(?i)[\\[\\(（【]\\s*(?:8K|4K|2K|UHD|FHD|HD|SD|"
@@ -222,15 +236,29 @@ public final class LiveQualityPolicy {
         String s = rawName.trim();
         if (s.isEmpty()) return "未命名频道";
         s = NOISE_BRACKETS.matcher(s).replaceAll(" ").trim();
+        if (s.indexOf('＋') >= 0) s = s.replace('＋', '+');
+        if (s.startsWith("中央") || s.startsWith("央视")) {
+            if (s.contains("体育赛事")) return "CCTV-5+";
+            Matcher cm = CCTV_CN_PREFIX.matcher(s);
+            if (cm.matches()) {
+                int num = parseSmallChineseOrAsciiNumber(cm.group(1));
+                boolean plus = cm.group(2) != null;
+                if (num == 5 && plus) return "CCTV-5+";
+                if (num >= 1 && num <= 17) return "CCTV-" + num;
+            }
+        }
         String upper = s.toUpperCase(Locale.ROOT);
 
         if (upper.startsWith("CCTV")) {
-            if (upper.matches("^CCTV[-\\s_]*8K.*")) return "CCTV-8K";
-            if (upper.matches("^CCTV[-\\s_]*4K.*")) return "CCTV-4K";
-            if (upper.matches("^CCTV[-\\s_]*5\\+.*") || upper.contains("CCTV5+")) {
+            if (CCTV_8K.matcher(upper).matches()) return "CCTV-8K";
+            if (CCTV_4K.matcher(upper).matches()) return "CCTV-4K";
+            if (CCTV_5_PLUS.matcher(upper).matches()
+                    || upper.contains("CCTV5+")
+                    || upper.contains("CCTV-5+")
+                    || (upper.startsWith("CCTV") && s.contains("体育赛事"))) {
                 return "CCTV-5+";
             }
-            if (upper.matches("^CCTV[-\\s_]*0*4(?![0-9]).*")) {
+            if (CCTV_4.matcher(upper).matches()) {
                 if (s.contains("欧洲") || upper.contains("EURO")) return "CCTV-4欧洲";
                 if (s.contains("美洲") || upper.contains("AMER")) return "CCTV-4美洲";
                 return "CCTV-4";
@@ -257,16 +285,45 @@ public final class LiveQualityPolicy {
 
         if (s.contains("卫视")) {
             boolean dedicated4k =
-                    s.matches("(?i).*卫视[-\\s]*4K.*")
-                            && !rawName.matches("(?i).*\\[\\s*4K\\s*\\].*");
+                    SATELLITE_4K.matcher(s).find()
+                            && !BRACKET_4K_TAG.matcher(rawName).find();
             int idx = s.indexOf("卫视");
-            String prefix = s.substring(0, idx).replaceAll("[\\s\\-_·]+", "").trim();
+            String prefix = SATELLITE_PREFIX_SEP.matcher(s.substring(0, idx)).replaceAll("").trim();
             if (!prefix.isEmpty() && prefix.length() <= 8) {
                 return dedicated4k ? prefix + "卫视4K" : prefix + "卫视";
             }
         }
 
-        return s.replaceAll("\\s{2,}", " ").trim();
+        return MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+    }
+
+    private static int parseSmallChineseOrAsciiNumber(String raw) {
+        if (raw == null || raw.isEmpty()) return -1;
+        String t = raw.trim();
+        try {
+            return Integer.parseInt(t);
+        } catch (NumberFormatException ignored) {
+        }
+        switch (t) {
+            case "一": return 1;
+            case "二": return 2;
+            case "三": return 3;
+            case "四": return 4;
+            case "五": return 5;
+            case "六": return 6;
+            case "七": return 7;
+            case "八": return 8;
+            case "九": return 9;
+            case "十": return 10;
+            case "十一": return 11;
+            case "十二": return 12;
+            case "十三": return 13;
+            case "十四": return 14;
+            case "十五": return 15;
+            case "十六": return 16;
+            case "十七": return 17;
+            default: return -1;
+        }
     }
 
     public static String standardGroupForChannel(String canonicalName, String originalGroup) {
@@ -533,7 +590,7 @@ public final class LiveQualityPolicy {
         String combined =
                 ((url == null ? "" : url) + " " + (label == null ? "" : label))
                         .toUpperCase(Locale.ROOT);
-        return combined.contains("IPV6") || combined.matches(".*(?<![A-Z0-9])V6(?![A-Z0-9]).*");
+        return combined.contains("IPV6") || V6_TOKEN.matcher(combined).find();
     }
 
     public static boolean hasGlobalIpv6Connectivity() {
@@ -639,14 +696,14 @@ public final class LiveQualityPolicy {
                         || combined.contains("60FPS")) {
                     score += 1300;
                 } else if (combined.contains("高清")
-                        || combined.matches(".*(?<![A-Z])HD(?![A-Z]).*")) {
+                        || HD_TOKEN.matcher(combined).find()) {
                     score += 550;
                 }
             }
             if (combined.contains("720")
                     || combined.contains("标清")
                     || combined.contains("流畅")
-                    || combined.matches(".*(?<![A-Z])SD(?![A-Z]).*")) {
+                    || SD_TOKEN.matcher(combined).find()) {
                 score -= 300;
             }
             if (hasIpv6 && isIpv6Stream(effectiveUrl, stream.label)) {
@@ -714,7 +771,7 @@ public final class LiveQualityPolicy {
             return "1080P";
         }
         if (s.contains("720")) return "720P";
-        if (s.contains("超清") || s.contains("高清") || s.matches(".*(?<![A-Z])HD(?![A-Z]).*")) {
+        if (s.contains("超清") || s.contains("高清") || HD_TOKEN.matcher(s).find()) {
             return "HD";
         }
         return "";

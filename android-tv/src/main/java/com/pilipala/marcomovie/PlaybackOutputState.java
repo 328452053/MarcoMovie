@@ -184,6 +184,7 @@ final class PlaybackOutputState {
         if (firstFrameMs < 0L && elapsedMs >= 0L) {
             firstFrameMs = elapsedMs;
         }
+        reportedStalled = false;
         fault = FaultCategory.NONE;
         waitingSinceMs = 0L;
     }
@@ -214,9 +215,8 @@ final class PlaybackOutputState {
                         || frameState == VideoFrameState.RECONFIRM_REQUIRED) {
                     frameState = VideoFrameState.OUTPUT_UNCONFIRMED;
                 }
-                if (!reportedStalled) {
-                    fault = FaultCategory.NONE;
-                }
+                reportedStalled = false;
+                fault = FaultCategory.NONE;
                 waitingSinceMs = 0L;
             }
         } else {

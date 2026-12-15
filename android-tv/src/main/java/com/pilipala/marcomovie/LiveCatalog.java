@@ -374,7 +374,12 @@ public final class LiveCatalog {
             long remaining = (deadline - System.nanoTime()) / 1000000L;
             if (remaining <= 0) throw new SocketTimeoutException("直播列表请求超时");
             boolean canFallbackDirect = !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
-            HttpURLConnection connection = ProxyAddress.openHttpConnection(next, forceDirect);
+            java.net.InetAddress ipv4Override =
+                    canFallbackDirect ? null : Cms.preferredIpv4ForDualStackHost(next.getHost());
+            HttpURLConnection connection =
+                    ipv4Override != null
+                            ? Cms.openConnectionWithOverride(next, ipv4Override, forceDirect)
+                            : ProxyAddress.openHttpConnection(next, forceDirect);
             connection.setConnectTimeout((int) Math.min(remaining, 12000));
             connection.setReadTimeout((int) Math.min(remaining, 12000));
             connection.setInstanceFollowRedirects(false);

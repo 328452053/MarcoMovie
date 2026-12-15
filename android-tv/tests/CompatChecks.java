@@ -624,10 +624,15 @@ public final class CompatChecks {
                                         + "import android.content.Context;\n"
                                         + "import java.util.*;\n"
                                         + "final class NetdiskCookieSync {\n"
+                                        + "    static final String VAULT_PREF_NAME = \"marco_netdisk_vault\";\n"
                                         + "    static Map<String, String> approvedCredentials(Context c, Cms.Config cfg, Cms.Site s) { return Collections.emptyMap(); }\n"
                                         + "    static Object approvedExt(Context c, Cms.Config cfg, Cms.Site s) { return s == null ? null : s.ext; }\n"
                                         + "    static Object panFileExt(Context c, Object o, Map<String, String> a) { return o; }\n"
                                         + "    static String readScriptCredential(Map<String, String> a, String k, char sep, String local) { return local; }\n"
+                                        + "    static void repairPoisonedSpiderPrefs(Context c) {}\n"
+                                        + "    static boolean recordObservedPluginPref(String name) { return false; }\n"
+                                        + "    static boolean recordObservedPluginPrefKey(String name, String key) { return false; }\n"
+                                        + "    static boolean isExcludedAppPrefName(String name) { return true; }\n"
                                         + "}\n")
                                 .getBytes(StandardCharsets.UTF_8));
                 List<Path> cpEntries = new ArrayList<>();
@@ -657,6 +662,8 @@ public final class CompatChecks {
                                 root.resolve("shared/java/com/pilipala/source/Json.java")
                                         .toString(),
                                 root.resolve("shared/java/com/pilipala/source/Warehouse.java")
+                                        .toString(),
+                                root.resolve("shared/java/com/pilipala/emby/CheckedScript.java")
                                         .toString(),
                                 root.resolve("shared/java/com/pilipala/catpaw/CatPawHost.java")
                                         .toString(),
@@ -689,9 +696,14 @@ public final class CompatChecks {
                                                 "android-tv/src/main/java/com/github/catvod/crawler/SpiderApi.java")
                                         .toString(),
                                 pkg.resolve("Cms.java").toString(),
+                                pkg.resolve("MediaOptions.java").toString(),
                                 pkg.resolve("DanmuProvider.java").toString(),
                                 pkg.resolve("DanmuOwnership.java").toString(),
                                 pkg.resolve("JsEngine.java").toString(),
+                                pkg.resolve("TvFtyQuarkSession.java").toString(),
+                                pkg.resolve("TvFtyBaiduStream.java").toString(),
+                                pkg.resolve("TvCloudShareResolver.java").toString(),
+                                pkg.resolve("TvUcTvOpenApi.java").toString(),
                                 pkg.resolve("CspEngine.java").toString());
                 JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
                 ByteArrayOutputStream compilerErr = new ByteArrayOutputStream();

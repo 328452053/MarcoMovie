@@ -755,10 +755,57 @@ def _install_spider_base_shims():
         spider_mod.Spider.getDependence = lambda self: []
     if not hasattr(spider_mod.Spider, "loadSpider"):
         spider_mod.Spider.loadSpider = lambda self, name: None
-    if not hasattr(spider_mod.Spider, "setCache"):
-        spider_mod.Spider.setCache = lambda self, key, value: None
-    if not hasattr(spider_mod.Spider, "getCache"):
-        spider_mod.Spider.getCache = lambda self, key: None
+    if not hasattr(spider_mod.Spider, "setCache") or spider_mod.Spider.setCache.__name__ == "<lambda>":
+        def _marco_cache_path(self):
+            base = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+            py_cache = os.path.join(os.path.dirname(base), "py-cache")
+            os.makedirs(py_cache, exist_ok=True)
+            name = re.sub(r"[^A-Za-z0-9_.-]+", "_", self.__class__.__name__ or "spider")
+            return py_cache, os.path.join(py_cache, f"{name}.json")
+
+        def _marco_set_cache(self, key, value):
+            try:
+                _, path = _marco_cache_path(self)
+                data = {}
+                if os.path.isfile(path):
+                    with open(path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, dict):
+                            data = loaded
+                data[str(key)] = value
+                with open(path, "w", encoding="utf-8") as f:
+                    json.dump(data, f, ensure_ascii=False)
+            except Exception:
+                pass
+
+        def _marco_get_cache(self, key):
+            try:
+                py_cache, path = _marco_cache_path(self)
+                if os.path.isfile(path):
+                    with open(path, "r", encoding="utf-8") as f:
+                        loaded = json.load(f)
+                        if isinstance(loaded, dict) and str(key) in loaded:
+                            val = loaded.get(str(key))
+                            if val:
+                                return val
+                shared_path = os.path.join(py_cache, "shared_cookies.json")
+                if os.path.isfile(shared_path):
+                    with open(shared_path, "r", encoding="utf-8") as f:
+                        shared = json.load(f)
+                        if isinstance(shared, dict):
+                            k = str(key)
+                            if k in shared and shared[k]:
+                                return shared[k]
+                            kl = k.lower()
+                            for sk, sv in shared.items():
+                                if sv and str(sk).lower() == kl:
+                                    return sv
+            except Exception:
+                pass
+            return None
+
+        spider_mod.Spider.setCache = _marco_set_cache
+        spider_mod.Spider.getCache = _marco_get_cache
 
     if "base.localProxy" not in sys.modules:
         lp_mod = types.ModuleType("base.localProxy")

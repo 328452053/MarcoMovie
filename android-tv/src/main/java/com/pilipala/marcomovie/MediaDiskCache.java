@@ -11,6 +11,7 @@ import java.io.OutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
@@ -20,14 +21,19 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import okhttp3.Call;
+import okhttp3.ConnectionPool;
+import okhttp3.Dispatcher;
 import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -45,7 +51,50 @@ public final class MediaDiskCache {
     private static final int STREAM_CHUNK_SIZE = 64 * 1024;
     private static final int MAX_PENDING_BLOCKS = 24;
     private static final int MAX_SESSIONS = 64;
+    static final int CLOUD_PARALLEL_LANES = 6;
+    static final int CLOUD_PARALLEL_SLICE = 512 * 1024;
+    static volatile long cloudParallelMinFileBytes = 16L * 1024L * 1024L;
+    static volatile long cloudParallelMinSpanBytes = 1024L * 1024L;
     private static volatile MediaDiskCache shared;
+    private static volatile OkHttpClient cloudParallelClient;
+    private static final ThreadPoolExecutor CLOUD_RANGE_POOL = createCloudRangePool();
+
+    private static ThreadPoolExecutor createCloudRangePool() {
+        ThreadPoolExecutor pool =
+                new ThreadPoolExecutor(
+                        12,
+                        12,
+                        30L,
+                        TimeUnit.SECONDS,
+                        new LinkedBlockingQueue<>(64),
+                        r -> {
+                            Thread t = new Thread(r, "marco-tv-cloud-cache");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    private static OkHttpClient getCloudParallelClient() {
+        OkHttpClient existing = cloudParallelClient;
+        if (existing != null) return existing;
+        synchronized (MediaDiskCache.class) {
+            if (cloudParallelClient == null) {
+                Dispatcher dispatcher = new Dispatcher();
+                dispatcher.setMaxRequests(32);
+                dispatcher.setMaxRequestsPerHost(16);
+                cloudParallelClient =
+                        MoviePlayer.mediaHttpClient()
+                                .newBuilder()
+                                .protocols(Collections.singletonList(Protocol.HTTP_1_1))
+                                .connectionPool(new ConnectionPool(16, 5, TimeUnit.MINUTES))
+                                .dispatcher(dispatcher)
+                                .build();
+            }
+            return cloudParallelClient;
+        }
+    }
 
     static final class Session {
         final String id;
@@ -53,6 +102,7 @@ public final class MediaDiskCache {
         final Map<String, String> headers;
         final String cacheKey;
         final boolean quark;
+        final boolean cloudDrive;
 
         Session(String id, String url, Map<String, String> headers, String cacheKey) {
             this.id = id;
@@ -62,14 +112,17 @@ public final class MediaDiskCache {
                             ? Collections.emptyMap()
                             : Collections.unmodifiableMap(new LinkedHashMap<>(headers));
             this.cacheKey = cacheKey;
-            boolean namedOrigin = quarkHost(url);
+            boolean namedQuark = quarkHost(url);
+            boolean namedCloud = namedQuark || ucHost(url);
             for (Map.Entry<String, String> header : this.headers.entrySet()) {
                 if ("Referer".equalsIgnoreCase(header.getKey())
                         || "Origin".equalsIgnoreCase(header.getKey())) {
-                    namedOrigin |= quarkHost(header.getValue());
+                    namedQuark |= quarkHost(header.getValue());
+                    namedCloud |= quarkHost(header.getValue()) || ucHost(header.getValue());
                 }
             }
-            this.quark = namedOrigin;
+            this.quark = namedQuark;
+            this.cloudDrive = namedCloud;
         }
 
         private static boolean quarkHost(String value) {
@@ -79,6 +132,18 @@ public final class MediaDiskCache {
                 return host != null
                         && ("quark.cn".equalsIgnoreCase(host)
                                 || host.toLowerCase(Locale.ROOT).endsWith(".quark.cn"));
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+
+        private static boolean ucHost(String value) {
+            if (value == null) return false;
+            try {
+                String host = new URI(value).getHost();
+                return host != null
+                        && ("uc.cn".equalsIgnoreCase(host)
+                                || host.toLowerCase(Locale.ROOT).endsWith(".uc.cn"));
             } catch (Exception ignored) {
                 return false;
             }
@@ -447,6 +512,25 @@ public final class MediaDiskCache {
                 Math.min(meta.contentLength - 1L, (lastMissBlock + 1L) * (long) BLOCK_SIZE - 1L);
         if (missStart > alignEnd) return startPos;
         long windowEnd = Math.min(alignEnd, endPos);
+        if (session.cloudDrive
+                && !meta.cappedRanges
+                && meta.contentLength >= cloudParallelMinFileBytes
+                && (windowEnd - missStart + 1L) >= cloudParallelMinSpanBytes) {
+            long parallelPos =
+                    streamCloudParallelMiss(
+                            session,
+                            entryDir,
+                            meta,
+                            startPos,
+                            endPos,
+                            missStart,
+                            alignEnd,
+                            lastMissBlock,
+                            out);
+            if (parallelPos > startPos) {
+                return parallelPos;
+            }
+        }
         int quarkSlice = 0;
         String rangeSpec =
                 alignEnd == meta.contentLength - 1L
@@ -546,6 +630,189 @@ public final class MediaDiskCache {
             }
             return pos;
         }
+    }
+
+    private long streamCloudParallelMiss(
+            Session session,
+            File entryDir,
+            Meta meta,
+            long startPos,
+            long endPos,
+            long missStart,
+            long alignEnd,
+            long lastMissBlock,
+            OutputStream out)
+            throws IOException {
+        final AtomicBoolean cancelled = new AtomicBoolean(false);
+        final java.util.Set<Call> activeCalls = Collections.synchronizedSet(new java.util.HashSet<>());
+        final Runnable cancelHook =
+                () -> {
+                    cancelled.set(true);
+                    synchronized (activeCalls) {
+                        for (Call c : activeCalls) {
+                            try {
+                                c.cancel();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
+                };
+        RequestScope.onCancel(cancelHook);
+        ArrayDeque<Future<byte[]>> queue = new ArrayDeque<>();
+        ArrayDeque<long[]> bounds = new ArrayDeque<>();
+        long nextSliceStart = missStart;
+        long curPos = startPos;
+        try {
+            while (curPos <= Math.min(alignEnd, endPos)) {
+                RequestScope.checkCurrent();
+                while (!cancelled.get()
+                        && queue.size() < CLOUD_PARALLEL_LANES
+                        && nextSliceStart <= alignEnd) {
+                    final long sFrom = nextSliceStart;
+                    final long sTo = Math.min(alignEnd, sFrom + CLOUD_PARALLEL_SLICE - 1L);
+                    nextSliceStart = sTo + 1L;
+                    try {
+                        Future<byte[]> fut =
+                                CLOUD_RANGE_POOL.submit(
+                                        () ->
+                                                fetchCloudSlice(
+                                                        session,
+                                                        meta.contentLength,
+                                                        sFrom,
+                                                        sTo,
+                                                        cancelled,
+                                                        activeCalls));
+                        queue.addLast(fut);
+                        bounds.addLast(new long[] {sFrom, sTo});
+                    } catch (Throwable rejected) {
+                        nextSliceStart = sFrom;
+                        break;
+                    }
+                }
+                Future<byte[]> head = queue.pollFirst();
+                long[] span = bounds.pollFirst();
+                if (head == null || span == null) break;
+                byte[] sliceBytes;
+                try {
+                    sliceBytes = head.get();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Cloud parallel range interrupted", ie);
+                } catch (ExecutionException ee) {
+                    // Fall back cleanly from curPos via single-connection path if origin rejected 206.
+                    return curPos;
+                }
+                if (sliceBytes == null || sliceBytes.length == 0) {
+                    return curPos;
+                }
+                long sliceEnd = span[0] + sliceBytes.length - 1L;
+                if (sliceEnd < span[1]) {
+                    meta.cappedRanges = true;
+                }
+                curPos =
+                        pumpUpstreamAndCacheBlocks(
+                                entryDir,
+                                meta,
+                                new ByteArrayInputStream(sliceBytes),
+                                span[0],
+                                curPos,
+                                endPos,
+                                lastMissBlock,
+                                sliceEnd,
+                                out);
+                if (sliceEnd < span[1]) {
+                    return curPos;
+                }
+            }
+            return curPos;
+        } finally {
+            cancelled.set(true);
+            RequestScope.offCancel(cancelHook);
+            for (Future<byte[]> f : queue) f.cancel(true);
+            synchronized (activeCalls) {
+                for (Call c : activeCalls) {
+                    try {
+                        c.cancel();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                activeCalls.clear();
+            }
+        }
+    }
+
+    private static byte[] fetchCloudSlice(
+            Session session,
+            long total,
+            long start,
+            long end,
+            AtomicBoolean cancelled,
+            java.util.Set<Call> activeCalls)
+            throws IOException {
+        int expected = (int) (end - start + 1L);
+        byte[] out = new byte[expected];
+        int filled = 0;
+        int retries = 0;
+        while (filled < expected) {
+            if (cancelled.get() || Thread.currentThread().isInterrupted()) {
+                throw new IOException("Cloud slice cancelled");
+            }
+            long from = start + filled;
+            Request.Builder rb = new Request.Builder().url(session.url);
+            boolean hasUa = false;
+            for (Map.Entry<String, String> entry : session.headers.entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k == null
+                        || v == null
+                        || k.equalsIgnoreCase("Host")
+                        || k.equalsIgnoreCase("Range")
+                        || k.equalsIgnoreCase("Accept-Encoding")) continue;
+                if (k.equalsIgnoreCase("User-Agent")) hasUa = true;
+                rb.header(k, v);
+            }
+            if (!hasUa) rb.header("User-Agent", "MarcoMovie/0.2.0");
+            rb.header("Accept-Encoding", "identity");
+            rb.header("Range", "bytes=" + from + "-" + end);
+            Call call = getCloudParallelClient().newCall(rb.build());
+            activeCalls.add(call);
+            try (Response resp = call.execute()) {
+                if (resp.code() != 206 || resp.body() == null) {
+                    if (resp.code() == 416) return null;
+                    throw new IOException("Cloud slice HTTP " + resp.code());
+                }
+                long[] cr = LocalProxy.parseContentRange(resp.header("Content-Range"));
+                if (cr == null || cr[0] != from || cr[2] != total || cr[1] < cr[0]) {
+                    return null;
+                }
+                int chunk = (int) Math.min(expected - filled, cr[1] - cr[0] + 1L);
+                InputStream in = resp.body().byteStream();
+                int got = 0;
+                while (got < chunk) {
+                    if (cancelled.get() || Thread.currentThread().isInterrupted()) {
+                        throw new IOException("Cloud slice cancelled");
+                    }
+                    int n = in.read(out, filled + got, chunk - got);
+                    if (n <= 0) break;
+                    got += n;
+                }
+                if (got <= 0) throw new IOException("Cloud slice short read");
+                filled += got;
+                if (cr[1] < end) {
+                    // Origin caps ranges -> return exact received prefix so caller switches to capped mode.
+                    byte[] partial = new byte[filled];
+                    System.arraycopy(out, 0, partial, 0, filled);
+                    return partial;
+                }
+            } catch (IOException err) {
+                if (cancelled.get() || Thread.currentThread().isInterrupted()) throw err;
+                if (++retries <= 1) continue;
+                throw err;
+            } finally {
+                activeCalls.remove(call);
+            }
+        }
+        return out;
     }
 
     private static byte[] readQuarkRange(
@@ -778,6 +1045,11 @@ public final class MediaDiskCache {
             throws IOException {
         long initialEnd = initialRangeEnd(method, rangeHeader);
         long requestedEnd = Math.max(BLOCK_SIZE - 1L, initialEnd);
+        if (session.cloudDrive && requestedEnd > CLOUD_PARALLEL_SLICE - 1L) {
+            // Keep cold bootstrap to 512 KiB on throttled cloud drives (Quark/UC) so playback
+            // starts immediately and switches into 6-lane parallel prefetch for remaining blocks.
+            requestedEnd = CLOUD_PARALLEL_SLICE - 1L;
+        }
         Meta meta = new Meta();
         while (true) {
             try (UpstreamCall up =

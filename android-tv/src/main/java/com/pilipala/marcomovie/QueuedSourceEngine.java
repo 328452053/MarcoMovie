@@ -14,11 +14,11 @@ final class QueuedSourceEngine implements SourceEngine {
     }
 
     public String home() throws Exception {
-        return gate.call(false, delegate::home);
+        return gate.call(true, delegate::home);
     }
 
     public String homeVideos() throws Exception {
-        return gate.call(false, delegate::homeVideos);
+        return gate.call(true, delegate::homeVideos);
     }
 
     public String liveContent(String url) throws Exception {
@@ -26,13 +26,13 @@ final class QueuedSourceEngine implements SourceEngine {
     }
 
     public String category(String id, int page) throws Exception {
-        return gate.call(false, () -> delegate.category(id, page));
+        return gate.call(true, () -> delegate.category(id, page));
     }
 
     public String category(String id, int page, java.util.Map<String, String> filters)
             throws Exception {
         java.util.Map<String, String> values = new java.util.LinkedHashMap<>(filters);
-        return gate.call(false, () -> delegate.category(id, page, values));
+        return gate.call(true, () -> delegate.category(id, page, values));
     }
 
     public String search(String query, int page) throws Exception {

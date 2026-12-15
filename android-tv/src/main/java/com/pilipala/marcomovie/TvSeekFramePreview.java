@@ -57,15 +57,106 @@ final class TvSeekFramePreview {
     private final Runnable dispatch = this::startLatest;
     private final android.util.SparseBooleanArray missing = new android.util.SparseBooleanArray();
     private LinearLayout panel;
+    private FrameLayout imageFrame;
     private ImageView image;
+    private TextView loadingHint;
     private TextView caption;
-    private boolean closed, busy;
+    private boolean closed, busy, extractionFailedNoFrame;
     private int wanted = -1, shown = -1, lastReady = -1, target, duration;
     private long nextRead, retryAfter, readMs;
     private SeekGesture remoteGesture;
     private volatile int gesture;
+    private volatile int latestTargetMs;
     private TvPreviewRangeFile.Budget budget;
     private TvPreviewRangeFile.Pages sessionPages;
+    // Persistent warm MediaMetadataRetriever kept across seeks for the active episode (worker thread only).
+    private volatile TvPreviewRangeFile.Budget warmBudget;
+    private MediaMetadataRetriever warmRetriever;
+    private MediaDataSource warmSource;
+    private TvPreviewRangeFile warmFile;
+
+    static final class PreviewVariant {
+        final String url;
+        final Map<String, String> headers;
+        final boolean lowerResFallback;
+
+        PreviewVariant(String url, Map<String, String> headers, boolean lowerResFallback) {
+            this.url = url;
+            this.headers = headers;
+            this.lowerResFallback = lowerResFallback;
+        }
+    }
+
+    private static int qualityWeight(String label) {
+        if (label == null) return 50;
+        String lower = label.toLowerCase(java.util.Locale.ROOT);
+        if (lower.contains("流畅") || lower.contains("360") || lower.contains("480") || lower.contains("标清") || lower.contains("普清")) {
+            return 10;
+        }
+        if (lower.contains("高清") || lower.contains("720")) return 20;
+        if (lower.contains("超清") || lower.contains("1080") || lower.contains("蓝光")) return 35;
+        if (lower.contains("4k") || lower.contains("2160") || lower.contains("原画") || lower.contains("臻彩") || lower.contains("hdr") || lower.contains("remux")) {
+            return 90;
+        }
+        return 50;
+    }
+
+    /**
+     * When playing a heavy 4K/original stream with lighter quality alternatives (such as Quark/UC
+     * 720p/480p variants), pick the lowest-bitrate alternative for seek-preview decoding so we
+     * never compete for a TV SoC's sole 4K hardware video decoder.
+     */
+    static PreviewVariant selectPreviewVariant(
+            String activeAddress,
+            Map<String, String> activeHeaders,
+            org.json.JSONArray qualities,
+            int activeQualityIdx) {
+        if (qualities == null || qualities.length() <= 1 || activeAddress == null || activeAddress.isEmpty()) {
+            return new PreviewVariant(activeAddress, activeHeaders, false);
+        }
+        String activeName = "";
+        org.json.JSONObject activeObj = qualities.optJSONObject(activeQualityIdx);
+        if (activeObj != null) activeName = activeObj.optString("name", "");
+        int activeWeight = qualityWeight(activeName);
+        if (activeWeight < 80 && activeQualityIdx > 0) {
+            return new PreviewVariant(activeAddress, activeHeaders, false);
+        }
+        String bestUrl = null;
+        Map<String, String> bestHeaders = null;
+        int bestScore = Integer.MAX_VALUE;
+        for (int i = 0; i < qualities.length(); i++) {
+            org.json.JSONObject q = qualities.optJSONObject(i);
+            if (q == null) continue;
+            String candUrl = q.optString("url", "").trim();
+            if (candUrl.isEmpty() || candUrl.equals(activeAddress)) continue;
+            if (!candUrl.startsWith("http://") && !candUrl.startsWith("https://")) continue;
+            int w = qualityWeight(q.optString("name", ""));
+            if (w >= 80) continue; // never pick another 4K/original variant
+            // Prefer progressive over HLS at the same resolution tier, otherwise lowest resolution.
+            boolean isHls = candUrl.toLowerCase(java.util.Locale.ROOT).contains(".m3u8");
+            int score = w * 2 + (isHls ? 1 : 0);
+            if (score < bestScore) {
+                bestScore = score;
+                bestUrl = candUrl;
+                Map<String, String> merged = new java.util.LinkedHashMap<>();
+                if (activeHeaders != null) merged.putAll(activeHeaders);
+                org.json.JSONObject qh = q.optJSONObject("headers");
+                if (qh != null) {
+                    java.util.Iterator<String> it = qh.keys();
+                    while (it.hasNext()) {
+                        String k = it.next();
+                        String v = qh.optString(k, "");
+                        if (k != null && !v.isEmpty()) merged.put(k, v);
+                    }
+                }
+                bestHeaders = merged;
+            }
+        }
+        if (bestUrl != null) {
+            return new PreviewVariant(bestUrl, bestHeaders, true);
+        }
+        return new PreviewVariant(activeAddress, activeHeaders, false);
+    }
 
     static TvSeekFramePreview create(
             MainActivity host, Cms.Site site, Cms.Episode episode, TvSeekPreviewAnchor anchor) {
@@ -127,17 +218,31 @@ final class TvSeekFramePreview {
         TvSeekStoryboard track = TvSeekStoryboard.from(address, vtt);
         TvHlsFramePreview hls = null;
         Map<String, String> headers = java.util.Collections.emptyMap();
+        String previewAddress = address;
         if (!local && track == null) {
             headers = Cms.inheritedHeaders(site.api, address, site.headers);
             Cms.mergeHeaders(headers, episode.headers);
             String declaredMime = MediaOptions.mime(episode.media);
-            hls = TvHlsFramePreview.forPlayback(address, headers, declaredMime);
-            if (hls == null && !TvPreviewRangeFile.isPlaybackMedia(address, declaredMime)) {
-                TvSeekPerf.rejected("media_policy");
-                return null;
+            int qIdx = episode.media.optInt("_qualityIdx", 0);
+            PreviewVariant variant = selectPreviewVariant(address, headers, qualities, qIdx);
+            if (variant.lowerResFallback) {
+                TvHlsFramePreview altHls =
+                        TvHlsFramePreview.forPlayback(variant.url, variant.headers, "");
+                if (altHls != null || TvPreviewRangeFile.isPlaybackMedia(variant.url, "")) {
+                    previewAddress = variant.url;
+                    headers = variant.headers;
+                    hls = altHls;
+                }
+            }
+            if (hls == null && previewAddress.equals(address)) {
+                hls = TvHlsFramePreview.forPlayback(address, headers, declaredMime);
+                if (hls == null && !TvPreviewRangeFile.isPlaybackMedia(address, declaredMime)) {
+                    TvSeekPerf.rejected("media_policy");
+                    return null;
+                }
             }
         }
-        return new TvSeekFramePreview(host, address, !local, track, hls, headers, anchor);
+        return new TvSeekFramePreview(host, previewAddress, !local, track, hls, headers, anchor);
     }
 
     private TvSeekFramePreview(
@@ -236,6 +341,7 @@ final class TvSeekFramePreview {
         }
         duration = durationMs;
         target = Math.max(0, Math.min(positionMs, durationMs - 1));
+        latestTargetMs = target;
         wanted = keyAt(target);
         if (budget == null) {
             budget =
@@ -393,32 +499,56 @@ final class TvSeekFramePreview {
             return;
         }
         final long started = now;
-        nextRead = now + (network && storyboard == null ? 650 : 130);
+        nextRead = now + (network && storyboard == null ? 240 : 130);
         WORKER.execute(
                 () -> {
                     Bitmap frame = null;
-                    if (token == gesture) frame = extract(key, currentBudget);
+                    int decodedKey = key;
+                    if (!closed && token == gesture) {
+                        frame = extract(key, currentBudget);
+                        // If warm container header init took time and the user scrubbed further,
+                        // immediately decode the freshest target using the now-warm retriever.
+                        int freshTarget = latestTargetMs;
+                        int freshKey = keyAt(Math.min(Math.max(0, freshTarget), Math.max(0, duration - 1)));
+                        if (frame != null
+                                && !closed
+                                && token == gesture
+                                && storyboard == null
+                                && hls == null
+                                && warmRetriever != null
+                                && freshKey >= 0
+                                && freshKey != decodedKey) {
+                            Bitmap newer = extract(freshKey, currentBudget);
+                            if (newer != null) {
+                                frame = newer;
+                                decodedKey = freshKey;
+                            }
+                        }
+                    }
                     final Bitmap result = frame;
+                    final int finalKey = decodedKey;
                     ui.post(
                             () -> {
                                 busy = false;
                                 if (!closed && token == gesture) {
                                     if (result != null) {
-                                        cache.put(key, result);
-                                        lastReady = key;
+                                        extractionFailedNoFrame = false;
+                                        cache.put(finalKey, result);
+                                        lastReady = finalKey;
                                         perf.report(
                                                 TvSeekPerf.Event.DECODED,
                                                 "ready",
-                                                sampleTime(key),
+                                                sampleTime(finalKey),
                                                 target,
                                                 started,
                                                 result.getWidth(),
                                                 result.getHeight());
-                                        if (key != wanted && !near(key, SystemClock.uptimeMillis()))
+                                        if (finalKey != wanted
+                                                && !near(finalKey, SystemClock.uptimeMillis()))
                                             perf.report(
                                                     TvSeekPerf.Event.DROPPED,
                                                     "outside_cursor",
-                                                    sampleTime(key),
+                                                    sampleTime(finalKey),
                                                     target,
                                                     started,
                                                     0,
@@ -428,20 +558,26 @@ final class TvSeekFramePreview {
                                                         3000L,
                                                         SystemClock.uptimeMillis() - started);
                                     } else if (network) {
+                                        if (shown < 0 && lastReady < 0) {
+                                            extractionFailedNoFrame = true;
+                                        }
                                         // One failure must not trigger a request storm on a server
                                         // without Range.
                                         retryAfter =
-                                                transientFailure && commit.active() && key != wanted
+                                                transientFailure && commit.active() && finalKey != wanted
                                                         ? 0
                                                         : SystemClock.uptimeMillis() + 2500;
                                     } else {
-                                        missing.put(key, true);
+                                        if (shown < 0 && lastReady < 0) {
+                                            extractionFailedNoFrame = true;
+                                        }
+                                        missing.put(finalKey, true);
                                     }
                                 } else if (result != null) {
                                     perf.report(
                                             TvSeekPerf.Event.DROPPED,
                                             "gesture_ended",
-                                            sampleTime(key),
+                                            sampleTime(finalKey),
                                             target,
                                             started,
                                             0,
@@ -450,6 +586,36 @@ final class TvSeekFramePreview {
                                 if (!closed && wanted >= 0) update(target, duration);
                             });
                 });
+    }
+
+    private void releaseWarmRetrieverOnWorker() {
+        MediaMetadataRetriever r = warmRetriever;
+        MediaDataSource s = warmSource;
+        TvPreviewRangeFile f = warmFile;
+        TvPreviewRangeFile.Budget wb = warmBudget;
+        warmRetriever = null;
+        warmSource = null;
+        warmFile = null;
+        warmBudget = null;
+        if (wb != null) {
+            if (wb.sharedPages != null) sessionPages = wb.sharedPages;
+            wb.cancel();
+        }
+        if (r != null) {
+            try {
+                r.release();
+            } catch (Exception ignored) {
+            }
+        }
+        if (s != null) {
+            try {
+                s.close();
+            } catch (IOException ignored) {
+            }
+        }
+        if (f != null) {
+            f.close();
+        }
     }
 
     private Bitmap extract(int position, TvPreviewRangeFile.Budget currentBudget) {
@@ -468,46 +634,79 @@ final class TvSeekFramePreview {
                         0);
             return picture;
         }
-        MediaMetadataRetriever retriever = null;
-        MediaDataSource remote = null;
         try {
             if (hls != null) return hls.frame(position, currentBudget, perf);
-            retriever = new MediaMetadataRetriever();
-            if (network) {
-                TvPreviewRangeFile file =
-                        new TvPreviewRangeFile(new URL(address), currentBudget, playbackHeaders);
-                remote =
-                        new MediaDataSource() {
-                            @Override
-                            public synchronized int readAt(long p, byte[] b, int off, int n)
-                                    throws IOException {
-                                return file.read(p, b, off, n);
-                            }
+            if (closed) return null;
+            // Reuse a single warm MediaMetadataRetriever across seeks so MKV Cues / MP4 moov
+            // parsing happens once per episode and is never aborted mid-_setDataSource on D-pad taps.
+            if (warmRetriever == null) {
+                MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+                if (network) {
+                    TvPreviewRangeFile.Budget persistentBudget =
+                            TvPreviewRangeFile.Budget.forPlayback(
+                                    null, false, playbackHeaders, sessionPages);
+                    warmBudget = persistentBudget;
+                    TvPreviewRangeFile file =
+                            new TvPreviewRangeFile(
+                                    new URL(address), persistentBudget, playbackHeaders);
+                    MediaDataSource remote =
+                            new MediaDataSource() {
+                                @Override
+                                public synchronized int readAt(long p, byte[] b, int off, int n)
+                                        throws IOException {
+                                    return file.read(p, b, off, n);
+                                }
 
-                            @Override
-                            public synchronized long getSize() throws IOException {
-                                return file.size();
-                            }
+                                @Override
+                                public synchronized long getSize() throws IOException {
+                                    return file.size();
+                                }
 
-                            @Override
-                            public synchronized void close() {
-                                file.close();
-                            }
-                        };
-                retriever.setDataSource(remote);
-            } else {
-                Uri uri = Uri.parse(address);
-                if (uri.getScheme() == null) retriever.setDataSource(address);
-                else if ("file".equalsIgnoreCase(uri.getScheme()))
-                    retriever.setDataSource(uri.getPath());
-                else retriever.setDataSource(app, uri);
+                                @Override
+                                public synchronized void close() {
+                                    file.close();
+                                }
+                            };
+                    retriever.setDataSource(remote);
+                    if (closed) {
+                        try {
+                            retriever.release();
+                        } catch (Exception ignored) {
+                        }
+                        remote.close();
+                        return null;
+                    }
+                    warmFile = file;
+                    warmSource = remote;
+                    warmRetriever = retriever;
+                } else {
+                    Uri uri = Uri.parse(address);
+                    if (uri.getScheme() == null) retriever.setDataSource(address);
+                    else if ("file".equalsIgnoreCase(uri.getScheme()))
+                        retriever.setDataSource(uri.getPath());
+                    else retriever.setDataSource(app, uri);
+                    if (closed) {
+                        try {
+                            retriever.release();
+                        } catch (Exception ignored) {
+                        }
+                        return null;
+                    }
+                    warmRetriever = retriever;
+                }
+            } else if (warmFile != null) {
+                warmFile.resetFrameBudget();
             }
-            Bitmap result = decodeStill(retriever, position * 1000L);
+            if (closed) return null;
+            Bitmap result = decodeStill(warmRetriever, position * 1000L);
             if (result == null)
                 perf.report(TvSeekPerf.Event.FAILURE, "decoder_frame", position, 0, started, 0, 0);
             return result;
         } catch (Exception | OutOfMemoryError unreadable) {
-            if (!currentBudget.cancelled()) transientFailure = TvSeekPerf.isTransient(unreadable);
+            releaseWarmRetrieverOnWorker();
+            if (!closed && !currentBudget.cancelled()) {
+                transientFailure = TvSeekPerf.isTransient(unreadable);
+            }
             perf.report(
                     TvSeekPerf.Event.FAILURE,
                     TvSeekPerf.failure(unreadable),
@@ -517,16 +716,6 @@ final class TvSeekFramePreview {
                     0,
                     0);
             return null;
-        } finally {
-            try {
-                if (retriever != null) retriever.release();
-            } catch (Exception ignored) {
-            }
-            if (remote != null)
-                try {
-                    remote.close();
-                } catch (IOException ignored) {
-                }
         }
     }
 
@@ -603,16 +792,27 @@ final class TvSeekFramePreview {
             background.setCornerRadius(Math.max(4, width / 20));
             panel.setBackground(background);
             panel.setClipToOutline(true);
+            imageFrame = new FrameLayout(context);
+            imageFrame.setBackgroundColor(0xFF151922);
             image = new ImageView(context);
             image.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            image.setBackgroundColor(Color.BLACK);
-            panel.addView(image, new LinearLayout.LayoutParams(-1, height));
+            image.setBackgroundColor(Color.TRANSPARENT);
+            imageFrame.addView(image, new FrameLayout.LayoutParams(-1, -1));
+            loadingHint = new TextView(context);
+            loadingHint.setGravity(Gravity.CENTER);
+            loadingHint.setTextColor(0xB8C7D1E0);
+            loadingHint.setTextSize(11.5f);
+            loadingHint.setSingleLine();
+            loadingHint.setText("提取画面…");
+            imageFrame.addView(loadingHint, new FrameLayout.LayoutParams(-1, -1));
+            panel.addView(imageFrame, new LinearLayout.LayoutParams(-1, height));
             caption = new TextView(context);
             caption.setGravity(Gravity.CENTER);
             caption.setTextColor(Color.WHITE);
             caption.setTextSize(13);
             caption.setTypeface(Typeface.MONOSPACE);
             caption.setSingleLine();
+            caption.setPadding(0, Math.max(2, width / 48), 0, Math.max(2, width / 48));
             caption.setText("00:00");
             panel.addView(caption, new LinearLayout.LayoutParams(-1, -2));
             FrameLayout.LayoutParams lp =
@@ -625,11 +825,21 @@ final class TvSeekFramePreview {
     private void showPendingPlaceholder() {
         if (panel == null || caption == null) return;
         caption.setText(PlaybackController.formatTime(target));
+        if (imageFrame != null) {
+            if (extractionFailedNoFrame) {
+                imageFrame.setVisibility(View.GONE);
+            } else {
+                imageFrame.setVisibility(View.VISIBLE);
+                if (loadingHint != null) loadingHint.setVisibility(View.VISIBLE);
+            }
+        }
         anchor.showPicture(panel);
     }
 
     private void show(int key, Bitmap frame) {
         boolean changed = shown != key;
+        if (imageFrame != null) imageFrame.setVisibility(View.VISIBLE);
+        if (loadingHint != null) loadingHint.setVisibility(View.GONE);
         if (changed) {
             image.setImageBitmap(frame);
             caption.setText(
@@ -656,6 +866,7 @@ final class TvSeekFramePreview {
         if (panel != null) {
             if (budget == null) panel.setVisibility(View.GONE);
             image.setImageDrawable(null);
+            if (loadingHint != null) loadingHint.setVisibility(View.VISIBLE);
         }
         shown = -1;
     }
@@ -682,7 +893,10 @@ final class TvSeekFramePreview {
         if (closed) return;
         closed = true;
         sessionPages = null;
+        TvPreviewRangeFile.Budget wb = warmBudget;
+        if (wb != null) wb.cancel();
         cancel();
+        WORKER.execute(this::releaseWarmRetrieverOnWorker);
         if (panel != null) layer.removeView(panel);
         cache.evictAll();
     }

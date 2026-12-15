@@ -10,13 +10,7 @@ public final class QbSdk {
         void onViewInitFinished(boolean isX5Core);
     }
 
-    public interface TbsListener {
-        void onDownloadFinish(int i);
-
-        void onInstallFinish(int i);
-
-        void onDownloadProgress(int i);
-    }
+    public interface TbsListener extends com.tencent.smtt.sdk.TbsListener {}
 
     public static void initX5Environment(Context context, PreInitCallback cb) {
         if (cb != null) {
@@ -32,6 +26,8 @@ public final class QbSdk {
     public static void setCoreMinVersion(int version) {}
 
     public static void setDownloadWithoutWifi(boolean value) {}
+
+    public static void setTbsListener(com.tencent.smtt.sdk.TbsListener listener) {}
 
     public static void setTbsListener(TbsListener listener) {}
 

@@ -32,7 +32,7 @@ final class TvEpisodeFocusCard extends LinearLayout {
     static final float SUMMARY_SP = 12.5f;
     private static final int IMAGE_WAIT_MS = 6000;
     private static final long FAILURE_COOLDOWN_MS = 60_000L;
-    private static final ThreadPoolExecutor LOOKUPS = pool("tv-episode-metadata", 2, 12);
+    private static final ThreadPoolExecutor LOOKUPS = pool("tv-episode-metadata", 4, 24);
     private static final ThreadPoolExecutor FRAMES = pool("tv-episode-still", 1, 8);
     private static final WeakHashMap<View, Viewport> VIEWPORTS = new WeakHashMap<>();
 

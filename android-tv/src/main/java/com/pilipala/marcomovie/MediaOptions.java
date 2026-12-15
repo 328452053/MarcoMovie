@@ -256,6 +256,10 @@ final class MediaOptions {
         return ProxyAddress.rewrite(t);
     }
 
+    static String extractPlayUrl(Object rawUrl, JSONArray qualities) {
+        return extractPlayUrl(rawUrl, qualities, false);
+    }
+
     private static String extractPlayUrl(
             Object rawUrl, JSONArray qualities, boolean parserRequested) {
         if (rawUrl == null || rawUrl == JSONObject.NULL) return "";

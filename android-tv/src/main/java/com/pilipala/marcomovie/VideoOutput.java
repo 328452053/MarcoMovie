@@ -388,6 +388,57 @@ final class VideoOutput extends FrameLayout
         }
     }
 
+    /** Bounded tiny SDR snapshot exclusively for transient Live OSD Liquid Glass refraction. */
+    void captureLiveGlassFrame(int maxW, int maxH, EpisodePicture callback) {
+        if (callback == null) return;
+        int w = getWidth();
+        int h = getHeight();
+        if (shouldSkipSurfacePixelCopy(
+                        surfaceView != null, tvDevice, hdrContent, externalNativeRenderer)
+                || externalNativeRenderer
+                || hdrContent
+                || current == null
+                || !current.isValid()
+                || w <= 0
+                || h <= 0
+                || maxW <= 0
+                || maxH <= 0
+                || !isShown()
+                || !hasWindowFocus()
+                || (texture == null && (surfaceView == null || Build.VERSION.SDK_INT < 24))) {
+            callback.accept(null);
+            return;
+        }
+        double scale = Math.min(1.0, Math.min((double) maxW / w, (double) maxH / h));
+        int bw = Math.max(16, (int) Math.round(w * scale));
+        int bh = Math.max(9, (int) Math.round(h * scale));
+        final Bitmap bitmap = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888);
+        final int token = frameGeneration;
+        try {
+            if (texture != null) {
+                Bitmap result = texture.getBitmap(bitmap);
+                if (result != bitmap && !bitmap.isRecycled()) bitmap.recycle();
+                callback.accept(result);
+            } else {
+                PixelCopy.request(
+                        surfaceView,
+                        bitmap,
+                        result -> {
+                            if (result == PixelCopy.SUCCESS && token == frameGeneration) {
+                                callback.accept(bitmap);
+                            } else {
+                                if (!bitmap.isRecycled()) bitmap.recycle();
+                                callback.accept(null);
+                            }
+                        },
+                        new Handler(Looper.getMainLooper()));
+            }
+        } catch (RuntimeException unavailable) {
+            if (!bitmap.isRecycled()) bitmap.recycle();
+            callback.accept(null);
+        }
+    }
+
     private void finishGlassFrame() {
         java.util.ArrayList<Runnable> callbacks = new java.util.ArrayList<>(frameWaiters);
         frameWaiters.clear();

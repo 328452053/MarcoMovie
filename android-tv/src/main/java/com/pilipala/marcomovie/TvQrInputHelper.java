@@ -361,7 +361,48 @@ final class TvQrInputHelper {
         if (Boolean.TRUE.equals(input.getTag(AppDialog.TAG_EDIT_STYLED))) return;
         ViewGroup parent =
                 input.getParent() instanceof ViewGroup ? (ViewGroup) input.getParent() : null;
-        if (!(parent instanceof LinearLayout)) return;
+        if (!(parent instanceof LinearLayout)) {
+            if (parent == null || TAG_WRAPPED_INPUT.equals(parent.getTag())) return;
+            input.setTag(AppDialog.TAG_EDIT_STYLED, Boolean.TRUE);
+            adaptEditTextForTv(a, input);
+            int idx = parent.indexOfChild(input);
+            if (idx < 0) return;
+            CharSequence hintSeq = input.getHint();
+            String rawLabel =
+                    hintSeq != null && hintSeq.length() > 0 ? hintSeq.toString().trim() : "输入内容";
+            final String label = rawLabel.length() > 16 ? "扫码输入内容" : rawLabel;
+            boolean multiline =
+                    (input.getInputType() & android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE) != 0;
+            int variation = input.getInputType() & android.text.InputType.TYPE_MASK_VARIATION;
+            boolean password =
+                    variation == android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                            || variation == android.text.InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+                            || variation == android.text.InputType.TYPE_NUMBER_VARIATION_PASSWORD;
+            ViewGroup.LayoutParams origLp = input.getLayoutParams();
+            parent.removeViewAt(idx);
+            LinearLayout row = a.row();
+            row.setTag(TAG_WRAPPED_INPUT);
+            row.setGravity(multiline ? Gravity.TOP : Gravity.CENTER_VERTICAL);
+            row.setClipChildren(false);
+            row.setClipToPadding(false);
+            row.addView(
+                    input, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            View qrBtn = buildQrIconButton(a, TAG_QR_BUTTON, "扫码输入");
+            qrBtn.setOnClickListener(
+                    v -> showFieldBubble(a, qrBtn, input, label, multiline, password, false, null));
+            LinearLayout.LayoutParams qrLp = new LinearLayout.LayoutParams(a.dp(40), a.dp(40));
+            qrLp.leftMargin = a.dp(8);
+            row.addView(qrBtn, qrLp);
+            if (origLp != null) {
+                if (origLp.width == ViewGroup.LayoutParams.WRAP_CONTENT) {
+                    origLp.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                }
+                parent.addView(row, idx, origLp);
+            } else {
+                parent.addView(row, idx);
+            }
+            return;
+        }
         LinearLayout ll = (LinearLayout) parent;
         if (TAG_WRAPPED_INPUT.equals(ll.getTag())) return;
         int idx = ll.indexOfChild(input);

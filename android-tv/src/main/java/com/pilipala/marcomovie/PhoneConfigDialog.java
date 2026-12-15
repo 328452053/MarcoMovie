@@ -35,26 +35,26 @@ final class PhoneConfigDialog {
     }
 
     static String lanAddress() throws Exception {
-        List<NetworkInterface> interfaces =
-                Collections.list(NetworkInterface.getNetworkInterfaces());
+        Enumeration<NetworkInterface> rawIfaces = NetworkInterface.getNetworkInterfaces();
+        if (rawIfaces == null) throw new java.io.IOException("No LAN address");
+        List<NetworkInterface> interfaces = Collections.list(rawIfaces);
         Collections.sort(
                 interfaces,
                 (a, b) -> {
-                    int pa =
-                            a.getName().startsWith("wlan")
-                                    ? 0
-                                    : a.getName().startsWith("eth") ? 1 : 2;
-                    int pb =
-                            b.getName().startsWith("wlan")
-                                    ? 0
-                                    : b.getName().startsWith("eth") ? 1 : 2;
+                    String na = a.getName() == null ? "" : a.getName();
+                    String nb = b.getName() == null ? "" : b.getName();
+                    int pa = na.startsWith("wlan") ? 0 : na.startsWith("eth") ? 1 : 2;
+                    int pb = nb.startsWith("wlan") ? 0 : nb.startsWith("eth") ? 1 : 2;
                     return pa < pb ? -1 : (pa > pb ? 1 : 0);
                 });
-        for (NetworkInterface network : interfaces)
-            if (network.isUp() && !network.isLoopback())
-                for (InetAddress ip : Collections.list(network.getInetAddresses()))
-                    if (ip instanceof Inet4Address && ip.isSiteLocalAddress())
-                        return ip.getHostAddress();
+        for (NetworkInterface network : interfaces) {
+            if (network == null || !network.isUp() || network.isLoopback()) continue;
+            Enumeration<InetAddress> addrs = network.getInetAddresses();
+            if (addrs == null) continue;
+            for (InetAddress ip : Collections.list(addrs))
+                if (ip instanceof Inet4Address && ip.isSiteLocalAddress())
+                    return ip.getHostAddress();
+        }
         throw new java.io.IOException("No LAN address");
     }
 

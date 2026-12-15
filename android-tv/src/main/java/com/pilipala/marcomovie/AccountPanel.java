@@ -224,7 +224,15 @@ final class AccountPanel {
 
     static final DriveSpec[] DRIVES = {
         new DriveSpec("quark", "我的夸父", "夸克网盘", "对应线路：夸父 / 夸克4K", "quark", "quarkcookie"),
-        new DriveSpec("uc", "我的优汐", "UC网盘", "对应线路：优汐 / UC4K", "uccookie", "ucpancookie"),
+        new DriveSpec(
+                "uc", "扫码① 优汐", "UC网盘", "第1次扫码 · 优汐 / UC4K 分享转存", "uccookie", "ucpancookie"),
+        new DriveSpec(
+                "uc_tv",
+                "扫码② 双端加速",
+                "UC TV",
+                "第2次扫码 · 免会员满速原画加速",
+                "uctoken",
+                "uctvpancookie"),
         new DriveSpec("baidu", "我的嘟嘟", "百度网盘", "对应线路：嘟嘟 / 百度原画", "baidu", "baidupanlogin"),
         new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸 / 阿里原画", "LoginShow", "aliyuntoken"),
         new DriveSpec("115", "115网盘", "115网盘", "对应线路：115原画 / 115盘", "pan115", "115pancookie"),
@@ -365,12 +373,29 @@ final class AccountPanel {
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Integer>
             LIVE_SPIDER_DRIVE_STATUS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean>
+            CACHED_DISK_LOGIN = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean DISK_SCAN_IN_FLIGHT =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile long cachedDiskScanAtMs = 0L;
+    private static final long DISK_SCAN_TTL_MS = 20_000L;
+
+    static void invalidateDiskLoginCache() {
+        cachedDiskScanAtMs = 0L;
+    }
+
+    static boolean shouldSkipPrefXmlForDiskScan(String fileName) {
+        if (fileName == null || !fileName.endsWith(".xml")) return true;
+        return NetdiskCookieSync.isExcludedAppPrefName(fileName);
+    }
 
     static void onPluginConfigRefreshed() {
+        invalidateDiskLoginCache();
         NetdiskQrBubble.onPluginConfigRefreshed();
         final MainActivity a = MainActivity.activeActivity;
         final Runnable refresh = activePageRefresh;
         if (a != null && !a.isFinishing()) {
+            refreshDiskLoginCacheAsync(a, true);
             if (refresh != null) {
                 a.ui.post(refresh);
             }
@@ -378,9 +403,11 @@ final class AccountPanel {
     }
 
     static void notifyLiveRefreshIfShowing() {
+        invalidateDiskLoginCache();
         final MainActivity a = MainActivity.activeActivity;
         final Runnable refresh = activePageRefresh;
         if (a != null && !a.isFinishing() && refresh != null) {
+            refreshDiskLoginCacheAsync(a, true);
             a.ui.post(refresh);
         }
     }
@@ -391,6 +418,7 @@ final class AccountPanel {
         String scope = configScopePrefix(a);
         LIVE_SPIDER_DRIVE_STATUS.put(scope + key, 1);
         LIVE_SPIDER_DRIVE_STATUS.put("global_" + key, 1);
+        CACHED_DISK_LOGIN.put(key, Boolean.TRUE);
         if (a.prefs != null) {
             a.prefs
                     .edit()
@@ -414,6 +442,8 @@ final class AccountPanel {
         String scope = configScopePrefix(a);
         LIVE_SPIDER_DRIVE_STATUS.put(scope + key, loggedIn ? 1 : 0);
         LIVE_SPIDER_DRIVE_STATUS.put("global_" + key, loggedIn ? 1 : 0);
+        CACHED_DISK_LOGIN.put(key, Boolean.valueOf(loggedIn));
+        cachedDiskScanAtMs = 0L;
         if (a.prefs != null) {
             SharedPreferences.Editor ed = a.prefs.edit();
             ed.putInt(PREF_LOGIN_PREFIX + scope + key, loggedIn ? 1 : 0);
@@ -506,8 +536,13 @@ final class AccountPanel {
         String scope = configScopePrefix(a);
         int scopedObs = a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + scope + key, -1) : -1;
         if (scopedObs == 0) return false;
+        // Never perform synchronous disk/XML scanning on the UI thread (caused 3.7s / 220+ frame
+        // stalls when opening the Netdisk page). Read O(1) memory/vault state and refresh disk
+        // snapshot asynchronously on a background worker in a single pass across all drives.
         boolean hasFile =
-                hasNonEmptyCookieFile(a, key) || NetdiskCookieSync.hasVaultCredential(a, key);
+                Boolean.TRUE.equals(CACHED_DISK_LOGIN.get(key))
+                        || NetdiskCookieSync.hasVaultCredential(a, key);
+        refreshDiskLoginCacheAsync(a, false);
         int globalObs =
                 a.prefs != null ? a.prefs.getInt(PREF_LOGIN_PREFIX + "global_" + key, -1) : -1;
         int obs = scopedObs != -1 ? scopedObs : globalObs;
@@ -516,6 +551,50 @@ final class AccountPanel {
         if (liveObj == null) liveObj = LIVE_SPIDER_DRIVE_STATUS.get("global_" + key);
         int live = liveObj == null ? -1 : liveObj;
         return resolveEffectiveLoginState(obs, hasFile, live);
+    }
+
+    private static void refreshDiskLoginCacheAsync(final MainActivity a, boolean force) {
+        if (a == null || a.worker == null || a.isFinishing()) return;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!force && cachedDiskScanAtMs > 0L && now - cachedDiskScanAtMs < DISK_SCAN_TTL_MS) {
+            return;
+        }
+        if (!DISK_SCAN_IN_FLIGHT.compareAndSet(false, true)) return;
+        try {
+            a.worker.execute(
+                    () -> {
+                        try {
+                            File[] dirs = credentialSearchDirs(a);
+                            File dataDir =
+                                    a.getFilesDir() != null
+                                            ? a.getFilesDir().getParentFile()
+                                            : null;
+                            File spDir = dataDir != null ? new File(dataDir, "shared_prefs") : null;
+                            java.util.Map<String, Boolean> scanned =
+                                    scanAllDrivesDiskLoginInSinglePass(dirs, spDir);
+                            boolean changed = false;
+                            for (DriveSpec d : DRIVES) {
+                                boolean next = Boolean.TRUE.equals(scanned.get(d.key));
+                                Boolean prev = CACHED_DISK_LOGIN.put(d.key, Boolean.valueOf(next));
+                                if (prev == null || prev.booleanValue() != next) {
+                                    changed = true;
+                                }
+                            }
+                            cachedDiskScanAtMs = android.os.SystemClock.elapsedRealtime();
+                            if (changed && !a.isFinishing()) {
+                                Runnable refresh = activePageRefresh;
+                                if (refresh != null) {
+                                    a.ui.post(refresh);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        } finally {
+                            DISK_SCAN_IN_FLIGHT.set(false);
+                        }
+                    });
+        } catch (Throwable rejected) {
+            DISK_SCAN_IN_FLIGHT.set(false);
+        }
     }
 
     static boolean isDriveEnabled(MainActivity a, String driveKey) {
@@ -548,13 +627,18 @@ final class AccountPanel {
                 };
             case "uc":
                 return new String[] {
-                    "uc.txt",
-                    ".uc",
-                    "uc_cookie.txt",
-                    "uc_cookie",
+                    "uc.txt", ".uc", "uc_cookie.txt", "uc_cookie", "ucck.txt", "ucpan.txt"
+                };
+            case "uc_tv":
+                return new String[] {
                     "uc_token.txt",
-                    "ucck.txt",
-                    "ucpan.txt"
+                    "uctoken.txt",
+                    "uc_tv_token.txt",
+                    "uctv.txt",
+                    "uc_tv.txt",
+                    ".uctoken",
+                    ".uctv",
+                    ".uc_tv"
                 };
             case "baidu":
                 return new String[] {
@@ -613,7 +697,15 @@ final class AccountPanel {
             case "quark":
                 return new String[] {"quark_cookie", "quarkcookie", "\"quark\"", "kuake"};
             case "uc":
-                return new String[] {"uc_cookie", "uccookie", "ucpan", "uc_token", "\"uc\""};
+                return new String[] {"uc_cookie", "uccookie", "ucpan", "\"uc\""};
+            case "uc_tv":
+                return new String[] {
+                    "uc_token",
+                    "uctoken",
+                    "uc_tv_token",
+                    "wex_ucpan_token",
+                    "uc_refresh_token"
+                };
             case "baidu":
                 return new String[] {
                     "baidu_cookie", "baiducookie", "bd_cookie", "bduss", "\"baidu\""
@@ -652,11 +744,12 @@ final class AccountPanel {
             a.getFilesDir(),
             a.getExternalCacheDir(),
             a.getExternalFilesDir(null),
-            new File(Environment.getExternalStorageDirectory(), "TV")
+            new File(Environment.getExternalStorageDirectory(), "TV"),
+            new File(Environment.getExternalStorageDirectory(), "TVData/cookie")
         };
         String[] subNames = {
-            "TV", "tv", "wex", "pan", "ok", "cfg", "config", "token", "cookie", "drive", "catvod",
-            "box"
+            "TV", "tv", "DuoDuo", "pg", "AiWex", "wex", "pan", "ok", "cfg", "config", "token",
+            "cookie", "drive", "catvod", "box"
         };
         for (File r : roots) {
             if (r == null || !r.isDirectory()) continue;
@@ -669,96 +762,108 @@ final class AccountPanel {
         return dirs.toArray(new File[0]);
     }
 
-    private static boolean hasNonEmptyCookieFile(MainActivity a, String driveKey) {
-        try {
-            String[] names = driveFileNames(driveKey);
-            String[] keywords = driveKeywordTokens(driveKey);
-            if (names.length == 0 && keywords.length == 0) return false;
-            File[] dirs = credentialSearchDirs(a);
-            String[] unifiedJsonNames = {
-                "pan_config.json",
-                "config.json",
-                "token.json",
-                "cookie.json",
-                "drive.json",
-                "local_config.json",
-                "wex.json"
-            };
-            for (File dir : dirs) {
-                for (String name : names) {
-                    File f = new File(dir, name);
-                    if (f.isFile() && f.length() >= 8 && f.length() < 128 * 1024) {
-                        String raw = readSmallTextFile(f, 64 * 1024);
-                        if (isPlausibleCredentialString(raw)) return true;
-                    }
-                }
-                for (String jName : unifiedJsonNames) {
-                    File jf = new File(dir, jName);
-                    if (jf.isFile() && jf.length() > 16 && jf.length() < 512 * 1024) {
-                        if (jsonFileHasDriveCredential(jf, keywords)) return true;
-                    }
-                }
-            }
-            // Also probe spider-owned SharedPreferences XML files (excluding our own prefs)
-            File dataDir = a.getFilesDir() != null ? a.getFilesDir().getParentFile() : null;
-            if (dataDir != null) {
-                File spDir = new File(dataDir, "shared_prefs");
-                File[] xmls = spDir.isDirectory() ? spDir.listFiles() : null;
-                if (xmls != null) {
-                    for (File xf : xmls) {
-                        if (xf == null || !xf.isFile() || !xf.getName().endsWith(".xml")) continue;
-                        String n = xf.getName();
-                        if (n.contains("marcomovie")
-                                || n.contains("tv_nav_custom")
-                                || n.contains("series_scrape")
-                                || n.contains("marco_player_hud")) {
-                            continue;
-                        }
-                        if (xf.length() > 32 && xf.length() < 256 * 1024) {
-                            if (xmlPrefHasDriveCredential(xf, keywords)) return true;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {
+    /**
+     * Scans loose credential files, unified JSONs, and non-excluded spider SharedPreferences XMLs
+     * in ONE single pass across all supported drives so each file is read at most once.
+     */
+    static java.util.Map<String, Boolean> scanAllDrivesDiskLoginInSinglePass(
+            File[] dirs, File spDir) {
+        java.util.Map<String, Boolean> found = new java.util.LinkedHashMap<>();
+        java.util.List<String> pending = new java.util.ArrayList<>(DRIVES.length);
+        for (DriveSpec d : DRIVES) {
+            found.put(d.key, Boolean.FALSE);
+            pending.add(d.key);
         }
-        return false;
+        String[] unifiedJsonNames = {
+            "pan_config.json",
+            "config.json",
+            "token.json",
+            "cookie.json",
+            "drive.json",
+            "local_config.json",
+            "wex.json",
+            "wexfnwconfig.json",
+            "tokenm.json",
+            "config_center.json",
+            "cloud-drive.json",
+            "Cloud-drive.txt"
+        };
+        if (dirs != null) {
+            for (File dir : dirs) {
+                if (dir == null || !dir.isDirectory() || pending.isEmpty()) continue;
+                for (int pi = pending.size() - 1; pi >= 0; pi--) {
+                    String dk = pending.get(pi);
+                    for (String name : driveFileNames(dk)) {
+                        File f = new File(dir, name);
+                        if (f.isFile() && f.length() >= 8 && f.length() < 128 * 1024) {
+                            String raw = readSmallTextFile(f, 64 * 1024);
+                            if (isPlausibleCredentialStringForDrive(dk, raw)) {
+                                found.put(dk, Boolean.TRUE);
+                                pending.remove(pi);
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (pending.isEmpty()) break;
+                for (String jName : unifiedJsonNames) {
+                    if (pending.isEmpty()) break;
+                    File jf = new File(dir, jName);
+                    if (!jf.isFile() || jf.length() <= 16 || jf.length() >= 512 * 1024) continue;
+                    String text = readSmallTextFile(jf, 131072);
+                    if (text.isEmpty()) continue;
+                    for (int pi = pending.size() - 1; pi >= 0; pi--) {
+                        String dk = pending.get(pi);
+                        if (textHasDriveCredentialValue(text, dk, driveKeywordTokens(dk))) {
+                            found.put(dk, Boolean.TRUE);
+                            pending.remove(pi);
+                        }
+                    }
+                }
+            }
+        }
+        if (!pending.isEmpty() && spDir != null && spDir.isDirectory()) {
+            File[] xmls = spDir.listFiles();
+            if (xmls != null) {
+                for (File xf : xmls) {
+                    if (pending.isEmpty()) break;
+                    if (xf == null || !xf.isFile() || shouldSkipPrefXmlForDiskScan(xf.getName())) {
+                        continue;
+                    }
+                    if (xf.length() <= 32 || xf.length() >= 256 * 1024) continue;
+                    String text = readSmallTextFile(xf, 131072);
+                    if (text.isEmpty()) continue;
+                    String lower = text.toLowerCase(Locale.ROOT);
+                    for (int pi = pending.size() - 1; pi >= 0; pi--) {
+                        String dk = pending.get(pi);
+                        if (xmlTextHasDriveCredential(text, lower, dk, driveKeywordTokens(dk))) {
+                            found.put(dk, Boolean.TRUE);
+                            pending.remove(pi);
+                        }
+                    }
+                }
+            }
+        }
+        return found;
     }
 
-    private static boolean jsonFileHasDriveCredential(File file, String[] keywords) {
-        if (file == null || keywords == null || keywords.length == 0) return false;
-        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-            byte[] buf = new byte[(int) Math.min(file.length(), 131072)];
-            int read = in.read(buf);
-            if (read <= 0) return false;
-            String text = new String(buf, 0, read, java.nio.charset.StandardCharsets.UTF_8);
-            return textHasDriveCredentialValue(text, keywords);
-        } catch (Throwable ignored) {
+    private static boolean xmlTextHasDriveCredential(
+            String text, String lower, String driveKey, String[] keywords) {
+        if (text == null || lower == null || keywords == null || keywords.length == 0) {
             return false;
         }
-    }
-
-    private static boolean xmlPrefHasDriveCredential(File file, String[] keywords) {
-        if (file == null || keywords == null || keywords.length == 0) return false;
-        try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
-            byte[] buf = new byte[(int) Math.min(file.length(), 131072)];
-            int read = in.read(buf);
-            if (read <= 0) return false;
-            String text = new String(buf, 0, read, java.nio.charset.StandardCharsets.UTF_8);
-            String lower = text.toLowerCase(Locale.ROOT);
-            for (String kw : keywords) {
-                int idx = lower.indexOf(kw.toLowerCase(Locale.ROOT));
-                while (idx >= 0) {
-                    int gt = text.indexOf('>', idx);
-                    int lt = gt > 0 ? text.indexOf("</string>", gt) : -1;
-                    if (gt > 0 && lt > gt) {
-                        String val = text.substring(gt + 1, lt).trim();
-                        if (isPlausibleCredentialString(val)) return true;
-                    }
-                    idx = lower.indexOf(kw.toLowerCase(Locale.ROOT), idx + kw.length());
+        for (String kw : keywords) {
+            String kwLower = kw.toLowerCase(Locale.ROOT);
+            int idx = lower.indexOf(kwLower);
+            while (idx >= 0) {
+                int gt = text.indexOf('>', idx);
+                int lt = gt > 0 ? text.indexOf("</string>", gt) : -1;
+                if (gt > 0 && lt > gt) {
+                    String val = text.substring(gt + 1, lt).trim();
+                    if (isPlausibleCredentialStringForDrive(driveKey, val)) return true;
                 }
+                idx = lower.indexOf(kwLower, idx + kwLower.length());
             }
-        } catch (Throwable ignored) {
         }
         return false;
     }
@@ -801,7 +906,18 @@ final class AccountPanel {
         return true;
     }
 
+    private static boolean isPlausibleCredentialStringForDrive(String driveKey, String raw) {
+        if ("uc_tv".equalsIgnoreCase(driveKey)) {
+            return NetdiskCookieSync.isValidCredentialForDrive("uc_tv", raw);
+        }
+        return isPlausibleCredentialString(raw);
+    }
+
     static boolean textHasDriveCredentialValue(String raw, String[] keywords) {
+        return textHasDriveCredentialValue(raw, null, keywords);
+    }
+
+    static boolean textHasDriveCredentialValue(String raw, String driveKey, String[] keywords) {
         if (raw == null || raw.isEmpty() || keywords == null) return false;
         String lower = raw.toLowerCase(Locale.ROOT);
         for (String kw : keywords) {
@@ -847,7 +963,7 @@ final class AccountPanel {
                             int q2 = raw.indexOf('"', q1 + 1);
                             if (q2 > q1) {
                                 String val = raw.substring(q1 + 1, q2).trim();
-                                if (isPlausibleCredentialString(val)) {
+                                if (isPlausibleCredentialStringForDrive(driveKey, val)) {
                                     return true;
                                 }
                             }
@@ -1069,12 +1185,7 @@ final class AccountPanel {
                                 a.ensureStoragePermissionForNetdisk(
                                         () -> {
                                             savedTvFocusRef = new WeakReference<>(driveCard);
-                                            NetdiskQrBubble.arm(
-                                                    a,
-                                                    driveCard,
-                                                    drive.key,
-                                                    drive.providerName,
-                                                    activeSiteRef[0],
+                                            Runnable afterChange =
                                                     () -> {
                                                         if (refreshDriveStatesRef[0] != null) {
                                                             refreshDriveStatesRef[0].run();
@@ -1082,7 +1193,19 @@ final class AccountPanel {
                                                         if (reloadEmbeddedConfigRef[0] != null) {
                                                             reloadEmbeddedConfigRef[0].run();
                                                         }
-                                                    });
+                                                    };
+                                            if ("uc_tv".equals(drive.key)) {
+                                                NetdiskQrBubble.showNativeUcTvQrBubble(
+                                                        a, driveCard, afterChange);
+                                                return;
+                                            }
+                                            NetdiskQrBubble.arm(
+                                                    a,
+                                                    driveCard,
+                                                    drive.key,
+                                                    drive.providerName,
+                                                    activeSiteRef[0],
+                                                    afterChange);
                                             dispatchDriveLoginAction(
                                                     a, activeSiteRef[0], drive, false);
                                         }));
@@ -1144,6 +1267,8 @@ final class AccountPanel {
                                             + cs.name
                                             + " · 按菜单键/长按可填 Cookie 或清除凭据")
                                     : "点击网盘扫码，登录后可选择同步全部源，按菜单键/长按可填 Cookie 或清除凭据");
+                    boolean ucWebLogged = isDriveLoggedIn(a, "uc");
+                    boolean ucTvLogged = isDriveLoggedIn(a, "uc_tv");
                     for (DriveSpec drive : DRIVES) {
                         android.widget.Button btn = driveButtons.get(drive.key);
                         if (btn == null) continue;
@@ -1152,7 +1277,20 @@ final class AccountPanel {
                                 drive.providerName.equals(drive.tvAlias)
                                         ? drive.providerName
                                         : (drive.providerName + " · " + drive.tvAlias);
-                        String stateBadge = loggedIn ? "已配置 · 点击重新扫码" : "未登录 · 点击扫码登录";
+                        String stateBadge;
+                        if ("uc".equals(drive.key)) {
+                            stateBadge =
+                                    loggedIn
+                                            ? (ucTvLogged ? "已配置 · 双端加速已就绪" : "已配置 · 可扫②开启加速")
+                                            : "未登录 · 点击扫码①登录";
+                        } else if ("uc_tv".equals(drive.key)) {
+                            stateBadge =
+                                    loggedIn
+                                            ? (ucWebLogged ? "已配置 · 双端加速已就绪" : "已配置 · 请同时扫①优汐")
+                                            : "未配置 · 点击扫码②加速";
+                        } else {
+                            stateBadge = loggedIn ? "已配置 · 点击重新扫码" : "未登录 · 点击扫码登录";
+                        }
                         android.text.SpannableString label =
                                 new android.text.SpannableString(titleLine + "\n" + stateBadge);
                         label.setSpan(
@@ -1985,10 +2123,43 @@ final class AccountPanel {
             savedTvFocusRef = new WeakReference<>(driveCard);
         }
         final boolean logged = isDriveLoggedIn(a, drive.key);
-        final String[] options =
-                logged
-                        ? new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token", "清除该网盘登录凭据"}
-                        : new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token"};
+        final boolean isUcTv = "uc_tv".equals(drive.key);
+        final boolean isUcWeb = "uc".equals(drive.key);
+        final String[] options;
+        if (isUcTv) {
+            options =
+                    logged
+                            ? new String[] {
+                                "UC TV 原画扫码（内置双端加速）",
+                                "通过配置中心扫码（uctoken）",
+                                "手机扫码粘贴 TV Token",
+                                "清除 UC TV 双端加速凭据"
+                            }
+                            : new String[] {
+                                "UC TV 原画扫码（内置双端加速）",
+                                "通过配置中心扫码（uctoken）",
+                                "手机扫码粘贴 TV Token"
+                            };
+        } else if (isUcWeb) {
+            options =
+                    logged
+                            ? new String[] {
+                                "扫码① 登录 UC 网盘 Cookie",
+                                "扫码② UC TV 双端加速（免会员原画）",
+                                "手机扫码粘贴 Cookie / Token",
+                                "清除该网盘登录凭据"
+                            }
+                            : new String[] {
+                                "扫码① 登录 UC 网盘 Cookie",
+                                "扫码② UC TV 双端加速（免会员原画）",
+                                "手机扫码粘贴 Cookie / Token"
+                            };
+        } else {
+            options =
+                    logged
+                            ? new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token", "清除该网盘登录凭据"}
+                            : new String[] {"扫码登录 / 获取二维码", "手机扫码粘贴 Cookie / Token"};
+        }
         Runnable afterChange =
                 () -> {
                     if (refreshDriveStates != null) refreshDriveStates.run();
@@ -2001,6 +2172,72 @@ final class AccountPanel {
                         options,
                         (d, idx) -> {
                             d.dismiss();
+                            if (isUcTv) {
+                                if (idx == 0) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showNativeUcTvQrBubble(
+                                                            a, driveCard, afterChange));
+                                } else if (idx == 1) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () -> {
+                                                NetdiskQrBubble.arm(
+                                                        a,
+                                                        driveCard,
+                                                        drive.key,
+                                                        drive.providerName,
+                                                        activeSite,
+                                                        afterChange);
+                                                dispatchDriveLoginAction(a, activeSite, drive, false);
+                                            });
+                                } else if (idx == 2) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showLanCookieBubble(
+                                                            a,
+                                                            driveCard,
+                                                            drive.key,
+                                                            drive.providerName,
+                                                            afterChange));
+                                } else if (idx == 3 && logged) {
+                                    NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                            a, drive.key, afterChange);
+                                }
+                                return;
+                            }
+                            if (isUcWeb) {
+                                if (idx == 0) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () -> {
+                                                NetdiskQrBubble.arm(
+                                                        a,
+                                                        driveCard,
+                                                        drive.key,
+                                                        drive.providerName,
+                                                        activeSite,
+                                                        afterChange);
+                                                dispatchDriveLoginAction(a, activeSite, drive, false);
+                                            });
+                                } else if (idx == 1) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showNativeUcTvQrBubble(
+                                                            a, driveCard, afterChange));
+                                } else if (idx == 2) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showLanCookieBubble(
+                                                            a,
+                                                            driveCard,
+                                                            drive.key,
+                                                            drive.providerName,
+                                                            afterChange));
+                                } else if (idx == 3 && logged) {
+                                    NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                            a, drive.key, afterChange);
+                                }
+                                return;
+                            }
                             if (idx == 0) {
                                 a.ensureStoragePermissionForNetdisk(
                                         () -> {
@@ -2076,7 +2313,7 @@ final class AccountPanel {
                     || title.contains("Cookie")
                     || title.contains("Token")
                     || lowerCode.matches(
-                            "^(quark|uccookie|uctoken|baidu|pan115|pan189|pan139|guangya|thunder|pan123.*|quarkcookie|ucpancookie|baidupanlogin|aliyuntoken|115pancookie|pikpak|tianyilogin|ydyuncookie|panxunleiuser)$")) {
+                            "^(quark|uccookie|uctoken|baidu|pan115|pan189|pan139|guangya|thunder|pan123.*|quarkcookie|ucpancookie|uctvpancookie|baidupanlogin|aliyuntoken|115pancookie|pikpak|tianyilogin|ydyuncookie|panxunleiuser)$")) {
                 return true;
             }
         }

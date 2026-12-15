@@ -110,8 +110,9 @@ public final class InteractionProbe extends Instrumentation {
                                                                             SystemClock
                                                                                             .uptimeMillis()
                                                                                     - pressStarted
-                                                                                    - 500)
-                                                                    * 60
+                                                                                    - SeekGesture
+                                                                                            .HOLD_DELAY_MS)
+                                                                    * SeekGesture.MAX_SPEED
                                             && fake.calls == before));
             SystemClock.sleep(1100);
             check(

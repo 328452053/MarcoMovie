@@ -1367,6 +1367,7 @@ public class TextView extends View {
     private int textColor = 0xffffffff;
     private float textSize = 14f;
     private int gravity;
+    private int maxWidth = Integer.MAX_VALUE;
     private final TextPaint paint = new TextPaint();
 
     public TextView(Context context) { super(context); }
@@ -1389,7 +1390,8 @@ public class TextView extends View {
     public void setMaxLines(int maxLines) {}
     public void setEllipsize(TextUtils.TruncateAt where) {}
     public void setMinWidth(int minWidth) { setMinimumWidth(minWidth); }
-    public void setMaxWidth(int maxWidth) {}
+    public void setMaxWidth(int maxWidth) { this.maxWidth = maxWidth; }
+    public int getMaxWidth() { return maxWidth; }
     public void setMinHeight(int minHeight) { setMinimumHeight(minHeight); }
     public void setLineSpacing(float add, float mult) {}
     public void setFontFeatureSettings(String settings) {}

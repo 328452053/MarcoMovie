@@ -11,7 +11,7 @@ public final class SeekGestureChecks {
 
     static void movingFrameChecks(int direction) {
         SeekGesture remote = new SeekGesture();
-        remote.begin(direction, 3600000, 7200000, 0);
+        remote.begin(direction, 5400000, 10800000, 0);
         check(
                 remote.frameReadPosition(200, 420) == remote.target
                         && !remote.nearFrame(remote.target, 200),
@@ -22,11 +22,11 @@ public final class SeekGestureChecks {
             int oldTarget = remote.target;
             int sample = (remote.frameReadPosition(dispatch, 420) / 5000) * 5000;
             if (remote.target != oldTarget) throw new AssertionError("read moved the cursor");
-            // A 420 ms worker return lands between two of the real 100 ms cursor pulses.
+            // A 420 ms worker return lands between two cursor pulses.
             remote.advance(dispatch + 400);
             if (remote.nearFrame(sample, dispatch + 420)) visible++;
-            if (dispatch > 7500 && remote.nearFrame(oldTarget, dispatch + 420))
-                throw new AssertionError("remote would show a sample about 100 seconds away");
+            if (dispatch > 4500 && remote.nearFrame(oldTarget, dispatch + 420))
+                throw new AssertionError("remote would show a sample far behind the cursor");
         }
         check(
                 visible == 19,
@@ -72,7 +72,7 @@ public final class SeekGestureChecks {
         movingFrameChecks(-1);
         for (int direction : new int[] {1, -1}) {
             SeekGesture hls = new SeekGesture();
-            hls.begin(direction, direction == 1 ? 56000 : 574000, 634584, 0);
+            hls.begin(direction, direction == 1 ? 60000 : 3540000, 3600000, 0);
             int reads = 0;
             long estimate = 1800;
             int dispatch = 1000;
@@ -102,23 +102,23 @@ public final class SeekGestureChecks {
         s.advance(1100);
         check(s.target == 135000, "single right tap adds exactly 15 seconds");
         s.begin(-1, 120000, 3600000, 1000);
-        s.advance(1499);
+        s.advance(1299);
         check(
                 s.target == 105000,
                 "single left tap subtracts exactly 15 seconds without early repeat");
         s.begin(1, 0, 3600000, 0);
         s.advance(1000);
-        check(s.target == 33750, "holding starts a linear speed ramp after half-second threshold");
+        check(s.target == 79050, "holding starts a snappy speed ramp after 300ms threshold");
         s.advance(3000);
         check(
-                s.target == 183750,
-                "held seek integrates the increasing speed through three seconds");
+                s.target == 505050,
+                "held seek integrates the accelerated speed through three seconds");
         s.advance(4000);
-        check(s.target == 303750, "four-second hold previews five minutes into a long video");
+        check(s.target == 853050, "four-second hold previews ~14 minutes into a long video");
         check(s.accelerated(4000), "accelerated state exposed for feedback");
         SeekGesture frequent = new SeekGesture();
         frequent.begin(1, 0, 3600000, 0);
-        for (int t = 100; t <= 4000; t += 100) frequent.advance(t);
+        for (int t = 50; t <= 4000; t += 50) frequent.advance(t);
         check(
                 frequent.target == s.target,
                 "speed independent of callback and remote repeat frequency");
@@ -130,16 +130,16 @@ public final class SeekGestureChecks {
                 irregular.target == s.target,
                 "irregular callback timing does not accumulate rounding drift");
         check(
-                s.speed(1500) == 60 && s.speed(2500) == 90 && s.speed(3500) == 120,
-                "speed grows linearly by thirty playback seconds per second held");
+                s.speed(1300) == 150 && s.speed(2300) == 240 && s.speed(3300) == 330,
+                "speed grows linearly by ninety playback seconds per second held");
         check(
-                s.speed(7500) == 240 && s.speed(20000) == 240,
-                "maximum seek speed is capped to preserve control");
+                s.speed(4300) == 420 && s.speed(20000) == 420,
+                "maximum seek speed caps at 420 s/s to preserve control");
         s.advance(10000);
-        check(s.target == 1560000, "capped ramp integrates correctly after reaching maximum speed");
-        s.begin(-1, 600000, 3600000, 0);
+        check(s.target == 3369000, "capped ramp integrates correctly after reaching maximum speed");
+        s.begin(-1, 1000000, 3600000, 0);
         s.advance(4000);
-        check(s.target == 296250, "rewind has symmetric acceleration");
+        check(s.target == 146950, "rewind has symmetric acceleration");
         s.begin(-1, 10000, 3600000, 0);
         s.advance(10000);
         check(s.target == 0, "rewind clamps at beginning");

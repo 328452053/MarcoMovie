@@ -19,6 +19,10 @@ final class SingleFlight<T> {
     private final ConcurrentHashMap<String, Pending<T>> pending = new ConcurrentHashMap<>();
 
     T get(String key, Callable<T> factory) throws Exception {
+        return get(key, factory, 0L);
+    }
+
+    T get(String key, Callable<T> factory, long timeoutMs) throws Exception {
         Pending<T> existing = pending.get(key);
         if (existing != null
                 && !existing.task.isDone()
@@ -32,7 +36,12 @@ final class SingleFlight<T> {
             entry.task.run();
         }
         try {
+            if (timeoutMs > 0L) {
+                return entry.task.get(timeoutMs, TimeUnit.MILLISECONDS);
+            }
             return entry.task.get();
+        } catch (TimeoutException timeout) {
+            throw new java.net.SocketTimeoutException("来源初始化超时");
         } catch (ExecutionException failure) {
             Throwable cause = failure.getCause();
             if (cause instanceof Exception) throw (Exception) cause;

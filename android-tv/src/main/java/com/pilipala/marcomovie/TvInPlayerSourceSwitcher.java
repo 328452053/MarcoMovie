@@ -110,6 +110,82 @@ final class TvInPlayerSourceSwitcher {
         chooseLineOrSourceInternal(a, controls, onCancelBack, false, "");
     }
 
+    static final class MenuModel {
+        final String panelTitle;
+        final String statusBanner;
+        final List<PlayerBubble.Row> rows;
+        final int initialFocus;
+        final int altCount;
+        final boolean canCrossSource;
+        final String signature;
+        final PlayerBubble.IntAction action;
+
+        MenuModel(
+                String panelTitle,
+                String statusBanner,
+                List<PlayerBubble.Row> rows,
+                int initialFocus,
+                int altCount,
+                boolean canCrossSource,
+                String signature,
+                PlayerBubble.IntAction action) {
+            this.panelTitle = panelTitle;
+            this.statusBanner = statusBanner;
+            this.rows = rows;
+            this.initialFocus = initialFocus;
+            this.altCount = altCount;
+            this.canCrossSource = canCrossSource;
+            this.signature = signature;
+            this.action = action;
+        }
+    }
+
+    static String buildStatusBanner(
+            boolean canCrossSource,
+            int altCount,
+            boolean scanning,
+            boolean finished,
+            boolean explicitScanning) {
+        if (!canCrossSource) return "";
+        if (scanning) {
+            if (explicitScanning) {
+                return altCount > 0
+                        ? "正在并发扫描更多同名片源（已找到 " + altCount + " 个）"
+                        : "正在并发扫描更多同名片源，匹配到新片源后将自动刷新";
+            }
+            return altCount == 0
+                    ? "正在后台匹配同名片源，匹配后可直接原地切源续播"
+                    : "正在后台匹配同名片源（已找到 " + altCount + " 个）";
+        }
+        if (finished) {
+            return altCount > 0 ? ("本轮匹配完成 · 共 " + altCount + " 个同名片源") : "本轮匹配结束";
+        }
+        return "";
+    }
+
+    static String computeMenuSignature(
+            String panelTitle, String statusBanner, List<PlayerBubble.Row> rows) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(panelTitle == null ? "" : panelTitle)
+                .append('\n')
+                .append(statusBanner == null ? "" : statusBanner)
+                .append('\n');
+        if (rows != null) {
+            for (PlayerBubble.Row row : rows) {
+                if (row == null) continue;
+                sb.append(row.header ? 'H' : 'I')
+                        .append('|')
+                        .append(row.key)
+                        .append('|')
+                        .append(row.label)
+                        .append('|')
+                        .append(row.checked ? '1' : '0')
+                        .append('\n');
+            }
+        }
+        return sb.toString();
+    }
+
     private static void chooseLineOrSourceInternal(
             final MainActivity a,
             final PlaybackControls controls,
@@ -118,6 +194,171 @@ final class TvInPlayerSourceSwitcher {
             final String focusedLabel) {
         if (a == null || controls == null) return;
         final int openGen = DIALOG_GENERATION.incrementAndGet();
+        final boolean[] explicitScanningRef = {explicitScanning};
+        final String[] lastSignature = {""};
+        final android.app.Dialog[] menuRef = new android.app.Dialog[1];
+        final WarmListener[] listenerRef = new WarmListener[1];
+
+        final Runnable[] triggerInPlaceRescan = new Runnable[1];
+        triggerInPlaceRescan[0] =
+                () -> {
+                    android.app.Dialog active = menuRef[0];
+                    if (a.playbackControls != controls
+                            || controls.activeDialog != active
+                            || active == null
+                            || !active.isShowing()
+                            || DIALOG_GENERATION.get() != openGen) {
+                        return;
+                    }
+                    explicitScanningRef[0] = true;
+                    Cms.Video curVideo = controls.video;
+                    if (curVideo != null && curVideo.title != null && !curVideo.title.isEmpty()) {
+                        a.toast("正在并发匹配《" + curVideo.title + "》同名片源…");
+                    }
+                    refreshLineOrSourceInPlace(
+                            a,
+                            controls,
+                            active,
+                            onCancelBack,
+                            openGen,
+                            lastSignature,
+                            true,
+                            false,
+                            true,
+                            triggerInPlaceRescan[0]);
+                    WarmListener warmListener = listenerRef[0];
+                    if (warmListener != null) {
+                        warmSourcesInBackground(a, controls, warmListener);
+                    }
+                };
+
+        boolean initialScanning =
+                explicitScanning
+                        || controls.sourceWarmCoordinator != null
+                        || willAutoScan(a, controls);
+        MenuModel initialModel =
+                buildMenuModel(
+                        a,
+                        controls,
+                        focusedLabel,
+                        initialScanning,
+                        false,
+                        explicitScanning,
+                        triggerInPlaceRescan[0]);
+        if (initialModel == null) {
+            controls.message("此内容只有当前地址。", onCancelBack);
+            return;
+        }
+        lastSignature[0] = initialModel.signature;
+        controls.showStructuredBubble(
+                initialModel.panelTitle,
+                initialModel.statusBanner,
+                initialModel.rows,
+                initialModel.initialFocus,
+                initialModel.action,
+                "",
+                true,
+                onCancelBack);
+        menuRef[0] = controls.activeDialog;
+        final WarmListener warmCallback =
+                found -> {
+                    android.app.Dialog active = menuRef[0];
+                    if (a.playbackControls != controls
+                            || controls.activeDialog != active
+                            || active == null
+                            || !active.isShowing()
+                            || DIALOG_GENERATION.get() != openGen) {
+                        return;
+                    }
+                    boolean stillScanning = controls.sourceWarmCoordinator != null;
+                    refreshLineOrSourceInPlace(
+                            a,
+                            controls,
+                            active,
+                            onCancelBack,
+                            openGen,
+                            lastSignature,
+                            stillScanning,
+                            !stillScanning,
+                            explicitScanningRef[0],
+                            triggerInPlaceRescan[0]);
+                };
+        listenerRef[0] = warmCallback;
+        if (initialModel.canCrossSource
+                && (initialModel.altCount == 0
+                        || explicitScanning
+                        || controls.sourceWarmCoordinator != null)) {
+            final android.app.Dialog menu = controls.activeDialog;
+            warmSourcesInBackground(a, controls, found -> {
+                if (a.playbackControls != controls || controls.activeDialog != menu
+                        || menu == null || !menu.isShowing() || DIALOG_GENERATION.get() != openGen) return;
+                warmCallback.accept(found);
+            });
+        }
+    }
+
+    private static boolean willAutoScan(MainActivity a, PlaybackControls controls) {
+        Cms.Site site = controls.site;
+        Cms.Video video = controls.video;
+        boolean isLiveMode = site != null && "live".equals(site.key);
+        boolean canCrossSource =
+                video != null
+                        && video.title != null
+                        && !video.title.trim().isEmpty()
+                        && !isLiveMode;
+        if (!canCrossSource) return false;
+        String curSiteKey = site != null && site.key != null ? site.key : "";
+        for (TvDetailHost.SourceCandidate c : TvDetailHost.getCachedAggregatedSources(a, video)) {
+            if (c != null && c.site != null && !Objects.equals(curSiteKey, c.site.key)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static void refreshLineOrSourceInPlace(
+            MainActivity a,
+            PlaybackControls controls,
+            android.app.Dialog menu,
+            Runnable onCancelBack,
+            int openGen,
+            String[] lastSignature,
+            boolean scanning,
+            boolean finished,
+            boolean explicitScanning,
+            Runnable onRescanInPlace) {
+        if (a == null
+                || controls == null
+                || menu == null
+                || !menu.isShowing()
+                || controls.activeDialog != menu
+                || DIALOG_GENERATION.get() != openGen) {
+            return;
+        }
+        MenuModel updated =
+                buildMenuModel(
+                        a,
+                        controls,
+                        "",
+                        scanning,
+                        finished,
+                        explicitScanning,
+                        onRescanInPlace);
+        if (updated == null) return;
+        if (updated.signature.equals(lastSignature[0])) return;
+        lastSignature[0] = updated.signature;
+        controls.updateStructuredBubble(
+                menu, updated.panelTitle, updated.statusBanner, updated.rows, updated.action);
+    }
+
+    private static MenuModel buildMenuModel(
+            final MainActivity a,
+            final PlaybackControls controls,
+            final String focusedLabel,
+            final boolean scanning,
+            final boolean finished,
+            final boolean explicitScanning,
+            final Runnable onRescanInPlace) {
         final Cms.Site site = controls.site;
         final Cms.Video video = controls.video;
         final Cms.Episode resolved = controls.resolved;
@@ -157,8 +398,7 @@ final class TvInPlayerSourceSwitcher {
         }
 
         if (lineCount == 0 && qCount == 0 && vTrackMenuCount == 0 && !canCrossSource && !canEpg) {
-            controls.message("此内容只有当前地址。", onCancelBack);
-            return;
+            return null;
         }
 
         int groupCount =
@@ -189,7 +429,9 @@ final class TvInPlayerSourceSwitcher {
                 if (!quality.isEmpty()) label.append(" · ").append(quality);
                 if (epCnt > 1) label.append(" · ").append(epCnt).append("集");
                 if (active) label.append("（当前）");
-                rows.add(PlayerBubble.Row.item(nextActionIdx++, label.toString(), active));
+                rows.add(
+                        PlayerBubble.Row.itemWithKey(
+                                nextActionIdx++, "line:" + i, label.toString(), active, true));
             }
         }
 
@@ -208,8 +450,12 @@ final class TvInPlayerSourceSwitcher {
             String qName = qObj != null ? qObj.optString("name", "线路 " + (q + 1)) : "线路 " + (q + 1);
             boolean activeQ = (q == currentQualityIdx);
             rows.add(
-                    PlayerBubble.Row.item(
-                            nextActionIdx++, qPrefix + qName + (activeQ ? "（当前）" : ""), activeQ));
+                    PlayerBubble.Row.itemWithKey(
+                            nextActionIdx++,
+                            "quality:" + q,
+                            qPrefix + qName + (activeQ ? "（当前）" : ""),
+                            activeQ,
+                            true));
         }
         final int vTrackStart = nextActionIdx;
         if (vTrackMenuCount > 0) {
@@ -220,18 +466,29 @@ final class TvInPlayerSourceSwitcher {
                     break;
                 }
             }
-            rows.add(PlayerBubble.Row.item(nextActionIdx++, "视频轨 · 自动优选画质", !anyChecked));
-            for (String vt : videoTracks) {
+            rows.add(
+                    PlayerBubble.Row.itemWithKey(
+                            nextActionIdx++, "vtrack:auto", "视频轨 · 自动优选画质", !anyChecked, true));
+            for (int vtIdx = 0; vtIdx < videoTracks.size(); vtIdx++) {
+                String vt = videoTracks.get(vtIdx);
                 boolean checked = vt != null && vt.startsWith("✓");
                 String clean = vt == null ? "" : vt.replaceFirst("^✓\\s*", "");
-                rows.add(PlayerBubble.Row.item(nextActionIdx++, "视频轨 · " + clean, checked));
+                rows.add(
+                        PlayerBubble.Row.itemWithKey(
+                                nextActionIdx++,
+                                "vtrack:" + vtIdx,
+                                "视频轨 · " + clean,
+                                checked,
+                                true));
             }
         }
 
         final int epgIndex = canEpg ? nextActionIdx : -1;
         if (canEpg) {
             if (useHeaders) rows.add(PlayerBubble.Row.header("直播节目单"));
-            rows.add(PlayerBubble.Row.item(nextActionIdx++, "节目单与回看 (EPG)", false));
+            rows.add(
+                    PlayerBubble.Row.itemWithKey(
+                            nextActionIdx++, "action:epg", "节目单与回看 (EPG)", false, true));
         }
 
         // 3. 同名其他片源 (原地无缝切换并续接当前进度)
@@ -243,16 +500,28 @@ final class TvInPlayerSourceSwitcher {
             if (useHeaders) rows.add(PlayerBubble.Row.header("同名其他片源（保持进度原地切换）"));
             for (int i = 0; i < altCount; i++) {
                 TvDetailHost.SourceCandidate cand = altSources.get(i);
-                rows.add(PlayerBubble.Row.item(nextActionIdx++, formatAltSourceRow(cand), false));
+                String altKey =
+                        "alt:" + (cand != null && cand.site != null ? cand.site.key : String.valueOf(i));
+                rows.add(
+                        PlayerBubble.Row.itemWithKey(
+                                nextActionIdx++, altKey, formatAltSourceRow(cand), false, true));
             }
             scanMoreIdx = nextActionIdx++;
             rows.add(
-                    PlayerBubble.Row.item(
+                    PlayerBubble.Row.itemWithKey(
                             scanMoreIdx,
+                            "action:scan-more",
                             altCount == 0 ? "↻ 后台并发搜索同名片源" : "↻ 刷新 / 扫描更多同名片源",
-                            false));
+                            false,
+                            onRescanInPlace == null));
             crossSearchIdx = nextActionIdx++;
-            rows.add(PlayerBubble.Row.item(crossSearchIdx, "🔍 离开播放去全局搜索 · " + video.title, false));
+            rows.add(
+                    PlayerBubble.Row.itemWithKey(
+                            crossSearchIdx,
+                            "action:cross-search",
+                            "🔍 离开播放去全局搜索 · " + video.title,
+                            false,
+                            true));
         }
 
         int initialFocus;
@@ -268,7 +537,7 @@ final class TvInPlayerSourceSwitcher {
             initialFocus = 0;
         }
 
-        if (!focusedLabel.isEmpty()) {
+        if (focusedLabel != null && !focusedLabel.isEmpty()) {
             for (PlayerBubble.Row row : rows) {
                 if (row.actionIndex >= 0 && focusedLabel.equals(row.label)) {
                     initialFocus = row.actionIndex;
@@ -278,27 +547,23 @@ final class TvInPlayerSourceSwitcher {
         }
 
         String statusBanner =
-                explicitScanning
-                        ? "正在并发扫描更多同名片源，匹配到新片源后将自动刷新"
-                        : (canCrossSource && altCount == 0 ? "正在后台匹配同名片源，匹配后可直接原地切源续播" : "");
-
-        final int finalVTrackMenuCount = vTrackMenuCount;
-        final int finalQCount = qCount;
-        final org.json.JSONArray finalQualities = qualities;
-        final int finalScanMoreIdx = scanMoreIdx;
-        final int finalCrossSearchIdx = crossSearchIdx;
-
+                buildStatusBanner(canCrossSource, altCount, scanning, finished, explicitScanning);
         String panelTitle =
                 altCount > 0
                         ? "换源 / 线路 / 画质"
                         : ((lineCount > 0 && (qCount > 0 || vTrackMenuCount > 0))
                                 ? "线路 / 画质"
                                 : (lineCount > 0 ? "线路与换源" : "清晰度 / 片源"));
-        controls.showStructuredBubble(
-                panelTitle,
-                statusBanner,
-                rows,
-                initialFocus,
+        String signature = computeMenuSignature(panelTitle, statusBanner, rows);
+
+        final int finalVTrackMenuCount = vTrackMenuCount;
+        final int finalQCount = qCount;
+        final org.json.JSONArray finalQualities = qualities;
+        final int finalScanMoreIdx = scanMoreIdx;
+        final int finalCrossSearchIdx = crossSearchIdx;
+        final List<TvDetailHost.SourceCandidate> finalAltSources = altSources;
+
+        PlayerBubble.IntAction action =
                 i -> {
                     final int selection = SOURCE_SELECTION.incrementAndGet();
                     if (epgIndex >= 0 && i == epgIndex) {
@@ -306,8 +571,12 @@ final class TvInPlayerSourceSwitcher {
                         return;
                     }
                     if (finalScanMoreIdx >= 0 && i == finalScanMoreIdx) {
-                        a.toast("正在并发匹配《" + video.title + "》同名片源…");
-                        chooseLineOrSourceInternal(a, controls, onCancelBack, true, "");
+                        if (onRescanInPlace != null) {
+                            onRescanInPlace.run();
+                        } else {
+                            a.toast("正在并发匹配《" + video.title + "》同名片源…");
+                            chooseLineOrSourceInternal(a, controls, null, true, "");
+                        }
                         return;
                     }
                     if (finalCrossSearchIdx >= 0 && i == finalCrossSearchIdx) {
@@ -317,7 +586,7 @@ final class TvInPlayerSourceSwitcher {
                         return;
                     }
                     if (altCount > 0 && i >= altStart && i < altStart + altCount) {
-                        TvDetailHost.SourceCandidate picked = altSources.get(i - altStart);
+                        TvDetailHost.SourceCandidate picked = finalAltSources.get(i - altStart);
                         switchToSourceInPlace(a, controls, picked, selection);
                         return;
                     }
@@ -392,30 +661,16 @@ final class TvInPlayerSourceSwitcher {
                             a.changeEpisode(site, video, line, matched, resumePos);
                         }
                     }
-                },
-                "",
-                true,
-                onCancelBack);
-        if (canCrossSource && (altCount == 0 || explicitScanning
-                || controls.sourceWarmCoordinator != null)) {
-            final android.app.Dialog menu = controls.activeDialog;
-            warmSourcesInBackground(a, controls, found -> {
-                if (a.playbackControls != controls || controls.activeDialog != menu
-                        || menu == null || !menu.isShowing() || DIALOG_GENERATION.get() != openGen) return;
-                if (!found) {
-                    android.view.View status = menu.getWindow().getDecorView()
-                            .findViewWithTag("player-bubble-status");
-                    if (status instanceof android.widget.TextView)
-                        ((android.widget.TextView) status).setText("本轮匹配结束");
-                    return;
-                }
-                android.view.View focused = menu.getCurrentFocus();
-                String label = focused instanceof android.widget.TextView
-                        ? ((android.widget.TextView) focused).getText().toString()
-                                .replaceFirst("^✓\\s*", "") : "";
-                chooseLineOrSourceInternal(a, controls, onCancelBack, false, label);
-            });
-        }
+                };
+        return new MenuModel(
+                panelTitle,
+                statusBanner,
+                rows,
+                initialFocus,
+                altCount,
+                canCrossSource,
+                signature,
+                action);
     }
 
     private static String formatAltSourceRow(TvDetailHost.SourceCandidate cand) {
@@ -620,7 +875,7 @@ final class TvInPlayerSourceSwitcher {
                                 refreshScheduled[0] = false;
                                 WarmListener listener = controls.sourceWarmListener;
                                 if (listener != null) listener.accept(true);
-                            }, 90L);
+                            }, 280L);
                         }
                     }
                     if (--pending[0] == 0) {

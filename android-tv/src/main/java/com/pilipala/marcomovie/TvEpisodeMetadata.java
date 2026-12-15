@@ -33,7 +33,16 @@ final class TvEpisodeMetadata {
                     "(?i)(?<![a-z0-9])S0+E0*([1-9][0-9]{0,3})(?![0-9a-z]|[-~至]\\s*(?:E)?[0-9])");
     private static final Pattern EPISODE_MARKER =
             Pattern.compile(
-                    "(?i)(?:S[0-9]+E[0-9]+|(?:^|[^a-z0-9])EP?\\s*0*[1-9][0-9]*|第\\s*[一二两三四五六七八九十百零〇0-9]+\\s*[集话話]|(?:^|[^0-9])0*[1-9][0-9]{0,2}\\s*[集话話]|(?:^|[\\s_\\[【(-])0*[1-9][0-9]{0,2}(?:[\\]】)]|\\.(?:mp4|mkv|m4v|ts|avi|flv|webm))?$)");
+                    "(?i)(?:S[0-9]+E[0-9]+|(?:^|[^a-z0-9])EP?\\s*0*[1-9][0-9]*|第\\s*[一二两三四五六七八九十百零〇0-9]+\\s*[集话話]|(?:^|[^0-9])0*[1-9][0-9]{0,2}\\s*[集话話]|(?:^|[\\s._\\[【(-])0*[1-9][0-9]{0,2}\\.(?:4k|2160p|1080p|720p|hdr|dv|sdr|hevc|h265|x265|mp4|mkv|m4v|ts|avi|flv|webm)(?![a-z0-9])|(?:^|[\\s_\\[【(-])0*[1-9][0-9]{0,2}(?:[\\]】)]|\\.(?:mp4|mkv|m4v|ts|avi|flv|webm))?$)");
+    private static final Pattern DOUBAN_DATE = Pattern.compile("([0-9]{4}-[01][0-9]-[0-3][0-9])");
+    private static final Pattern DOUBAN_MINUTES = Pattern.compile("([1-9][0-9]{0,2})\\s*分钟");
+    private static final Pattern TMDB_EMPTY_OVERVIEW =
+            Pattern.compile(
+                    "(?i)^(?:暂无.{0,12}简介|we don['’]t have an overview|no overview).*");
+    private static final String DOUBAN_MOBILE_UA =
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 "
+                    + "(KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.40";
+    private static volatile long tmdbWebUnreachableUntilMs = 0L;
     private static final Pattern PUBLIC_WEB_STILL =
             Pattern.compile(
                     "https?://(?:image|media)\\.themoviedb\\.org/t/p/[^\"'\\s<>]+(/[A-Za-z0-9_-]+\\.(?i:jpe?g|png|webp))");
@@ -184,8 +193,9 @@ final class TvEpisodeMetadata {
         if (scraped != null
                 && (scraped.endEpisodeNumber > scraped.episodeNumber
                         || scraped.isVarietyPeriod
-                        || !scraped.variantTag.isEmpty()
-                        || !scraped.partTag.isEmpty())) return null;
+                        || !scraped.partTag.isEmpty()
+                        || (!scraped.variantTag.isEmpty()
+                                && !isBenignEditionVariant(scraped.variantTag)))) return null;
         if (number > 0 && season >= 0) return new int[] {season, number};
         Matcher special = SPECIAL_ID.matcher(name);
         if (special.find()) return new int[] {0, Integer.parseInt(special.group(1))};
@@ -198,6 +208,37 @@ final class TvEpisodeMetadata {
             number = scraped.episodeNumber;
         }
         return new int[] {season >= 0 ? season : scraped.season, number};
+    }
+
+    private static boolean isBenignEditionVariant(String tag) {
+        if (tag == null || tag.trim().isEmpty()) return true;
+        String lower = tag.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("完整")
+                || lower.contains("未删减")
+                || lower.contains("抢先")
+                || lower.contains("4k")
+                || lower.contains("2160")
+                || lower.contains("1080")
+                || lower.contains("hdr")
+                || lower.contains("杜比")
+                || lower.contains("臻彩")
+                || lower.contains("国语")
+                || lower.contains("粤语")
+                || lower.contains("高码")
+                || lower.contains("原盘")
+                || lower.contains("蓝光");
+    }
+
+    private static boolean containsCjk(List<String> names) {
+        if (names == null) return false;
+        for (String n : names) {
+            if (n == null) continue;
+            for (int i = 0; i < n.length(); i++) {
+                char c = n.charAt(i);
+                if (c >= '\u4e00' && c <= '\u9fff') return true;
+            }
+        }
+        return false;
     }
 
     /** Call on a bounded worker for a visible episode. */
@@ -314,6 +355,21 @@ final class TvEpisodeMetadata {
                 } catch (java.io.IOException ignored) {
                 }
             }
+            boolean preferDoubanFirst = containsCjk(names);
+            if (preferDoubanFirst
+                    && (source.stillUrl.isEmpty() || source.overview.isEmpty())
+                    && identity[0] != 0
+                    && externalAllowed(
+                            a.privateMode,
+                            a.switchingPrivacy,
+                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true),
+                            site)
+                    && !Thread.currentThread().isInterrupted()) {
+                try {
+                    source = fromDouban(source, video, identity, names);
+                } catch (java.io.IOException ignored) {
+                }
+            }
             if ((source.stillUrl.isEmpty() || source.overview.isEmpty())
                     && identity[0] != 0
                     && externalAllowed(
@@ -367,6 +423,20 @@ final class TvEpisodeMetadata {
                     }
                 } catch (java.io.IOException failure) {
                     failed = true;
+                }
+            }
+            if (!preferDoubanFirst
+                    && (source.stillUrl.isEmpty() || source.overview.isEmpty())
+                    && identity[0] != 0
+                    && externalAllowed(
+                            a.privateMode,
+                            a.switchingPrivacy,
+                            a.prefs.getBoolean(Prefs.TV_EPISODE_METADATA, true),
+                            site)
+                    && !Thread.currentThread().isInterrupted()) {
+                try {
+                    source = fromDouban(source, video, identity, names);
+                } catch (java.io.IOException ignored) {
                 }
             }
             if (!externalAllowed(
@@ -696,7 +766,27 @@ final class TvEpisodeMetadata {
             }
             String overview = "";
             org.jsoup.nodes.Element ovEl = card.selectFirst(".overview p, .episode_overview p");
-            if (ovEl != null) overview = synopsis(ovEl.text());
+            if (ovEl != null) {
+                String rawOv = synopsis(ovEl.text());
+                if (!isTmdbPlaceholderOverview(rawOv)) overview = rawOv;
+            }
+            String airDate = "";
+            org.jsoup.nodes.Element dateEl = card.selectFirst("span.date");
+            if (dateEl != null) {
+                Matcher dm = DOUBAN_DATE.matcher(dateEl.text());
+                if (dm.find()) airDate = dm.group(1);
+            }
+            int runtimeMin = 0;
+            org.jsoup.nodes.Element rtEl = card.selectFirst("span.runtime");
+            if (rtEl != null) {
+                Matcher rm = Pattern.compile("([1-9][0-9]{0,2})").matcher(rtEl.text());
+                if (rm.find()) {
+                    try {
+                        runtimeMin = Integer.parseInt(rm.group(1));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
             String stillPath = "";
             for (org.jsoup.nodes.Element img : card.select("img")) {
                 String cand = img.attr("data-src");
@@ -716,13 +806,30 @@ final class TvEpisodeMetadata {
             if (!epTitle.isEmpty()) row.put("name", epTitle);
             if (!overview.isEmpty()) row.put("overview", overview);
             if (!stillPath.isEmpty()) row.put("still_path", stillPath);
+            if (!airDate.isEmpty()) row.put("air_date", airDate);
+            if (runtimeMin > 0) row.put("runtime", runtimeMin);
             episodes.put(row);
         }
         return new JSONObject().put("season_number", seasonNumber).put("episodes", episodes);
     }
 
+    static boolean isTmdbPlaceholderOverview(String text) {
+        if (text == null || text.trim().isEmpty()) return true;
+        String trimmed = text.trim();
+        return TMDB_EMPTY_OVERVIEW.matcher(trimmed).matches()
+                || trimmed.contains("请添加内容帮助我们完善数据库")
+                || trimmed.contains("help expand our database");
+    }
+
     private static String fetchPublicWebHtml(okhttp3.HttpUrl url) throws Exception {
-        okhttp3.OkHttpClient client = TvTmdbArtworkClient.getTmdbOkHttpClient();
+        long now = System.nanoTime() / 1_000_000L;
+        if (now < tmdbWebUnreachableUntilMs) return null;
+        okhttp3.OkHttpClient client =
+                TvTmdbArtworkClient.getTmdbOkHttpClient()
+                        .newBuilder()
+                        .connectTimeout(2200, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .readTimeout(2800, java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .build();
         okhttp3.Request req =
                 new okhttp3.Request.Builder()
                         .url(url)
@@ -737,8 +844,246 @@ final class TvEpisodeMetadata {
             if (bytes.length == 0 || bytes.length > 1024 * 1024) return null;
             return new String(bytes, java.nio.charset.StandardCharsets.UTF_8);
         } catch (java.io.IOException e) {
+            tmdbWebUnreachableUntilMs = (System.nanoTime() / 1_000_000L) + 5L * 60_000L;
             return null;
         }
+    }
+
+    // ---- China-native Douban episode metadata & official stills fallback ----
+
+    private static TvEpisodeMetadata fromDouban(
+            TvEpisodeMetadata source,
+            Cms.Video video,
+            int[] identity,
+            List<String> names)
+            throws Exception {
+        if (identity[1] <= 0 || names == null || names.isEmpty()) return source;
+        String wantedYear = yearOf(video.year);
+        String subjectId = "";
+        for (String name : names) {
+            JSONObject search =
+                    cached("douban/search/" + norm(name), () -> fetchDoubanSearch(name));
+            if (search == null) continue;
+            subjectId = matchDoubanSubject(search, name, identity[0] > 1 ? "" : wantedYear);
+            if (subjectId.isEmpty() && !wantedYear.isEmpty()) {
+                subjectId = matchDoubanSubject(search, name, "");
+            }
+            if (!subjectId.isEmpty()) break;
+        }
+        if (!subjectId.matches("[1-9][0-9]{0,11}")) return source;
+        final String sid = subjectId;
+        JSONObject detail =
+                cached("douban/detail/" + sid, () -> fetchDoubanDetail(sid));
+        JSONObject photos =
+                cached("douban/photos/" + sid, () -> fetchDoubanPhotos(sid));
+        return fromDoubanData(source, detail, photos, identity[1]);
+    }
+
+    private static JSONObject fetchDoubanSearch(String query) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        String url =
+                "https://m.douban.com/rexxar/api/v2/search/weixin?q="
+                        + URLEncoder.encode(query, "UTF-8")
+                        + "&start=0&count=8";
+        String body = fetchJsonText(url, DOUBAN_MOBILE_UA, "https://m.douban.com/search/");
+        if (body == null || !body.trim().startsWith("{")) return null;
+        JSONObject root = new JSONObject(body);
+        JSONArray items = root.optJSONArray("items");
+        JSONArray compact = new JSONArray();
+        if (items != null) {
+            for (int i = 0; i < items.length(); i++) {
+                JSONObject item = items.optJSONObject(i);
+                if (item == null) continue;
+                String targetType = text(item, "target_type");
+                JSONObject target = item.optJSONObject("target");
+                if (target == null) continue;
+                String id = target.optString("id", "").trim();
+                String title = text(target, "title");
+                if (id.isEmpty() || title.isEmpty()) continue;
+                if (!"tv".equalsIgnoreCase(targetType) && !"movie".equalsIgnoreCase(targetType)) {
+                    continue;
+                }
+                JSONObject row = new JSONObject();
+                row.put("target_type", targetType.toLowerCase(Locale.ROOT));
+                row.put("id", id);
+                row.put("title", title);
+                row.put("year", text(target, "year"));
+                compact.put(row);
+            }
+        }
+        return new JSONObject().put("items", compact);
+    }
+
+    static String matchDoubanSubject(JSONObject search, String title, String year) {
+        JSONArray items = search == null ? null : search.optJSONArray("items");
+        if (items == null || items.length() == 0) return "";
+        String target = norm(title);
+        String requiredYear = yearOf(year);
+        String tvExact = "";
+        int tvExactCount = 0;
+        String tvFirst = "";
+        int tvFirstYear = 0;
+        int tvSecondYear = 0;
+        String movieFallback = "";
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.optJSONObject(i);
+            if (item == null) continue;
+            String t = text(item, "title");
+            String stripped =
+                    TvSeriesScraper.extractSeasonNumber(t) > 0
+                            ? TvTmdbArtworkClient.stripSeasonQualifier(t)
+                            : t;
+            if (!target.equals(norm(t)) && !target.equals(norm(stripped))) continue;
+            String itemYear = yearOf(text(item, "year"));
+            if (!requiredYear.isEmpty() && !requiredYear.equals(itemYear)) continue;
+            String id = item.optString("id", "").trim();
+            if (!id.matches("[1-9][0-9]{0,11}")) continue;
+            String type = text(item, "target_type");
+            if ("tv".equalsIgnoreCase(type)) {
+                tvExactCount++;
+                if (tvFirst.isEmpty()) {
+                    tvFirst = id;
+                    tvFirstYear = parseYearInt(itemYear);
+                } else if (tvSecondYear == 0) {
+                    tvSecondYear = parseYearInt(itemYear);
+                }
+                tvExact = id;
+            } else if (movieFallback.isEmpty()) {
+                movieFallback = id;
+            }
+        }
+        if (tvExactCount == 1) return tvExact;
+        if (tvExactCount > 1 && requiredYear.isEmpty()) {
+            // Douban ranks the current/popular release first (e.g. 2026 drama ahead of 1987
+            // namesake). Accept the lead entry when separated by a decade from older namesakes.
+            if (tvFirstYear > 0 && (tvSecondYear == 0 || tvFirstYear - tvSecondYear >= 10)) {
+                return tvFirst;
+            }
+            return "";
+        }
+        return tvExactCount == 0 ? movieFallback : "";
+    }
+
+    private static int parseYearInt(String y) {
+        if (y == null || y.length() != 4) return 0;
+        try {
+            return Integer.parseInt(y);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static JSONObject fetchDoubanDetail(String subjectId) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        String url = "https://m.douban.com/rexxar/api/v2/tv/" + subjectId;
+        String ref = "https://m.douban.com/movie/subject/" + subjectId + "/";
+        String body = fetchJsonText(url, DOUBAN_MOBILE_UA, ref);
+        if (body == null || !body.trim().startsWith("{")) return null;
+        JSONObject root = new JSONObject(body);
+        JSONObject compact = new JSONObject();
+        compact.put("intro", synopsis(text(root, "intro")));
+        compact.put("episodes_count", root.optInt("episodes_count", 0));
+        JSONArray pubdate = root.optJSONArray("pubdate");
+        if (pubdate != null && pubdate.length() > 0) {
+            Matcher dm = DOUBAN_DATE.matcher(pubdate.optString(0, ""));
+            if (dm.find()) compact.put("air_date", dm.group(1));
+        }
+        JSONArray durations = root.optJSONArray("durations");
+        if (durations != null && durations.length() > 0) {
+            Matcher mm = DOUBAN_MINUTES.matcher(durations.optString(0, ""));
+            if (mm.find()) {
+                try {
+                    compact.put("runtime", Integer.parseInt(mm.group(1)));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return compact;
+    }
+
+    private static JSONObject fetchDoubanPhotos(String subjectId) throws Exception {
+        if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
+        String url =
+                "https://m.douban.com/rexxar/api/v2/tv/"
+                        + subjectId
+                        + "/photos?start=0&count=30&type=S";
+        String ref = "https://m.douban.com/movie/subject/" + subjectId + "/";
+        String body = fetchJsonText(url, DOUBAN_MOBILE_UA, ref);
+        if (body == null || !body.trim().startsWith("{")) return null;
+        JSONObject root = new JSONObject(body);
+        JSONArray photos = root.optJSONArray("photos");
+        JSONArray landscape = new JSONArray();
+        JSONArray fallback = new JSONArray();
+        if (photos != null) {
+            for (int i = 0; i < photos.length(); i++) {
+                JSONObject ph = photos.optJSONObject(i);
+                if (ph == null) continue;
+                JSONObject img = ph.optJSONObject("image");
+                JSONObject variant =
+                        img == null
+                                ? null
+                                : (img.optJSONObject("normal") != null
+                                        ? img.optJSONObject("normal")
+                                        : img.optJSONObject("large"));
+                if (variant == null) continue;
+                String rawUrl = normalizeDoubanStillUrl(text(variant, "url"));
+                if (rawUrl.isEmpty()) continue;
+                int w = variant.optInt("width", 0);
+                int h = variant.optInt("height", 0);
+                JSONObject row = new JSONObject();
+                row.put("url", rawUrl);
+                String desc = synopsis(text(ph, "description"));
+                if (!desc.isEmpty()) row.put("desc", desc);
+                if (w > h) landscape.put(row);
+                else fallback.put(row);
+            }
+        }
+        return new JSONObject().put("stills", landscape.length() > 0 ? landscape : fallback);
+    }
+
+    static String normalizeDoubanStillUrl(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String cleaned = raw.trim().replace("img9.doubanio.com", "img3.doubanio.com");
+        if (cleaned.startsWith("http://")) {
+            cleaned = "https://" + cleaned.substring(7);
+        }
+        if (cleaned.endsWith(".webp") && !cleaned.contains("-sign.doubanio.com")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 5) + ".jpg";
+        }
+        return url(cleaned);
+    }
+
+    static TvEpisodeMetadata fromDoubanData(
+            TvEpisodeMetadata source, JSONObject detail, JSONObject photos, int episodeNumber) {
+        if (detail == null && photos == null) return source;
+        String still = "";
+        String photoDesc = "";
+        JSONArray stills = photos == null ? null : photos.optJSONArray("stills");
+        if (stills != null && stills.length() > 0 && episodeNumber > 0) {
+            JSONObject pick = stills.optJSONObject((episodeNumber - 1) % stills.length());
+            if (pick != null) {
+                still = text(pick, "url");
+                String desc = text(pick, "desc");
+                if (desc.length() >= 8
+                        && !desc.contains("剧照")
+                        && !desc.contains("海报")
+                        && !desc.contains("开机")) {
+                    photoDesc = desc;
+                }
+            }
+        }
+        String overview = photoDesc;
+        if (overview.isEmpty() && detail != null) {
+            String intro = text(detail, "intro");
+            if (!intro.isEmpty()) {
+                overview = "剧情简介 · " + intro;
+            }
+        }
+        TvEpisodeMetadata merged = source.fill("", overview, still);
+        if (detail != null) {
+            merged = merged.withBroadcastFacts(detail, "air_date", "runtime");
+        }
+        return merged;
     }
 
     private static TvEpisodeMetadata fromBangumi(
@@ -864,6 +1209,10 @@ final class TvEpisodeMetadata {
     }
 
     private static String fetchJsonText(String rawUrl, String ua) {
+        return fetchJsonText(rawUrl, ua, null);
+    }
+
+    private static String fetchJsonText(String rawUrl, String ua, String referer) {
         java.net.HttpURLConnection conn = null;
         try {
             conn = (java.net.HttpURLConnection) new java.net.URL(rawUrl).openConnection();
@@ -872,6 +1221,9 @@ final class TvEpisodeMetadata {
             conn.setInstanceFollowRedirects(true);
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", "application/json");
+            if (referer != null && !referer.isEmpty()) {
+                conn.setRequestProperty("Referer", referer);
+            }
             if (conn.getResponseCode() != 200) return null;
             java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
             byte[] buf = new byte[4096];

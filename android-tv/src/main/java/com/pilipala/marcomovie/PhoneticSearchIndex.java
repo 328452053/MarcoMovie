@@ -131,12 +131,37 @@ public final class PhoneticSearchIndex {
         private final Map<String, Token[]> tokens = new HashMap<>();
     }
 
+    private static final java.util.regex.Pattern JUNK_LEARNED_TITLE =
+            java.util.regex.Pattern.compile(
+                    "(?:的搜索有\\d+条|共\\d+条|搜索结果|暂无.*资源|没有找到|未找到相关|剧集更新|请更换关键词|点击查看更多)");
+
+    static boolean isValidLearnedTitle(String raw) {
+        if (raw == null) return false;
+        String t = raw.trim();
+        if (t.isEmpty() || t.length() > 100) return false;
+        if (JUNK_LEARNED_TITLE.matcher(t).find()) return false;
+        return true;
+    }
+
+    private static String suggestionDedupeKey(String title) {
+        if (title == null) return "";
+        String t = title.trim();
+        while (t.length() >= 2
+                && ((t.startsWith("《") && t.endsWith("》"))
+                        || (t.startsWith("【") && t.endsWith("】"))
+                        || (t.startsWith("[") && t.endsWith("]")))) {
+            t = t.substring(1, t.length() - 1).trim();
+        }
+        return t.replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+
     /** Compute pronunciations on the worker without changing any visible/session state. */
     PreparedTitles prepareTitles(Collection<String> pending) {
         PreparedTitles result = new PreparedTitles();
         if (!learningAllowed) return result;
-        for (String title : pending) {
-            if (title == null || title.trim().isEmpty() || title.length() > 100) continue;
+        for (String raw : pending) {
+            if (!isValidLearnedTitle(raw)) continue;
+            String title = raw.trim();
             result.values.put(title, titleEntries(title));
             result.tokens.put(title, tokenizeTitle(title));
             if (result.values.size() >= 400) break;
@@ -261,13 +286,11 @@ public final class PhoneticSearchIndex {
     }
 
     public synchronized void learn(String title) {
-        if (!learningAllowed
-                || title == null
-                || title.trim().isEmpty()
-                || title.length() > 100
-                || titles.containsKey(title)) return;
-        titles.put(title, titleEntries(title));
-        titleTokens.put(title, tokenizeTitle(title));
+        if (!learningAllowed || !isValidLearnedTitle(title)) return;
+        String clean = title.trim();
+        if (titles.containsKey(clean)) return;
+        titles.put(clean, titleEntries(clean));
+        titleTokens.put(clean, tokenizeTitle(clean));
         while (titles.size() > 2000) {
             String oldest = titles.keySet().iterator().next();
             titles.remove(oldest);
@@ -491,7 +514,17 @@ public final class PhoneticSearchIndex {
                     int rank = Integer.compare(ranks.get(y), ranks.get(x));
                     return rank != 0 ? rank : x.compareTo(y);
                 });
-        return new ArrayList<>(out.subList(0, Math.min(out.size(), Math.min(8, limit))));
+        List<String> deduped = new ArrayList<>();
+        Set<String> seenKeys = new HashSet<>();
+        int maxOut = Math.min(8, limit);
+        for (String item : out) {
+            if (!isValidLearnedTitle(item)) continue;
+            String dk = suggestionDedupeKey(item);
+            if (dk.isEmpty() || !seenKeys.add(dk)) continue;
+            deduped.add(item.trim());
+            if (deduped.size() >= maxOut) break;
+        }
+        return deduped;
     }
 
     private void scoreTitleMap(

@@ -338,7 +338,11 @@ final class AppDialog extends TvRemoteDialog {
         } else if (a.isTvDevice()) {
             int glassTier = TvGlassTier.currentTier(a);
             panel.setBackground(TvGlassTier.createLiquidPanel(a, a.dp(24), glassTier));
+            // On Android 12+ TV (API 31+), TvGlassTier.frostWindow() already renders hardware
+            // SurfaceFlinger FLAG_BLUR_BEHIND; skip redundant full-screen CPU GlassworkSurface
+            // backdrop.draw() capture that can stall the UI thread during startup/Home dialogs.
             if (glassTier == TvGlassTier.TIER_CINEMA
+                    && android.os.Build.VERSION.SDK_INT < 31
                     && !a.isLowRamTv()
                     && (a.current == null || !a.current.player)
                     && a.root != null) {

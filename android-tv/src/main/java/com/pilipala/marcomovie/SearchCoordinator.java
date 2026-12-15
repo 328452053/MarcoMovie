@@ -29,7 +29,7 @@ public final class SearchCoordinator implements AutoCloseable {
         void source(Cms.Site site, List<Cms.Video> videos, Outcome outcome);
     }
 
-    static final int HTTP_CONCURRENCY = 16;
+    static final int HTTP_CONCURRENCY = 24;
     private static int baseThreads = 6;
     private static int maxPoolThreads = 16;
     private static int wedgedWorkers = 0;
@@ -115,7 +115,7 @@ public final class SearchCoordinator implements AutoCloseable {
     }
 
     static synchronized void configureThreads(int count) {
-        baseThreads = Math.max(2, Math.min(6, count));
+        baseThreads = Math.max(2, Math.min(8, count));
         syncPoolCapacity();
     }
 
@@ -125,7 +125,7 @@ public final class SearchCoordinator implements AutoCloseable {
     }
 
     static int computePoolCapacity(int base, int wedged, int maxCap) {
-        int safeBase = Math.max(2, Math.min(6, base));
+        int safeBase = Math.max(2, Math.min(8, base));
         int safeCap = Math.max(safeBase, Math.min(16, maxCap));
         return Math.max(2, Math.min(safeCap, safeBase + Math.max(0, wedged)));
     }

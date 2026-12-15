@@ -47,20 +47,35 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
     private final int mode;
     private final boolean displaySupportsDolbyVision;
     private final TvAudioEffectProcessor audioEffectProcessor;
+    private final boolean dv5GlToneMap;
 
     DecoderRenderersFactory(Context context, int decoderMode) {
-        this(context, decoderMode, null);
+        this(context, decoderMode, null, false);
     }
 
     DecoderRenderersFactory(
             Context context, int decoderMode, TvAudioEffectProcessor audioEffectProcessor) {
+        this(context, decoderMode, audioEffectProcessor, false);
+    }
+
+    DecoderRenderersFactory(
+            Context context,
+            int decoderMode,
+            TvAudioEffectProcessor audioEffectProcessor,
+            boolean dv5GlToneMap) {
         super(context);
         DecoderSupport.configure();
         appContext = context.getApplicationContext();
         mode = decoderMode;
         this.audioEffectProcessor = audioEffectProcessor;
+        this.dv5GlToneMap = dv5GlToneMap;
         displaySupportsDolbyVision = hasDisplayDolbyVisionSupport(appContext);
         setEnableDecoderFallback(true);
+        if (Build.VERSION.SDK_INT >= 26) {
+            // Offload MediaCodec input/output queueing off ExoPlayer's playback thread so
+            // 4K 60fps streams on Android 8-11 TV SoCs (e.g. Amlogic) avoid OMX queue stalls.
+            forceEnableMediaCodecAsynchronousQueueing();
+        }
         setExtensionRendererMode(
                 (mode == 2
                                 || mode == 3
@@ -384,6 +399,52 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         return format.buildUpon().setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION).build();
     }
 
+    private static volatile Boolean nativeDvProfile5Supported;
+
+    /**
+     * Returns whether this Android device exposes a hardware {@code video/dolby-vision} codec
+     * supporting Dolby Vision Profile 5 ({@code dvhe.05}, IPT-PQ-C2). Result is cached per process.
+     */
+    static boolean hasNativeDolbyVisionProfile5Decoder(Context context) {
+        Boolean cached = nativeDvProfile5Supported;
+        if (cached != null) return cached.booleanValue();
+        boolean supported = false;
+        try {
+            Context appCtx = context != null ? context.getApplicationContext() : null;
+            Format probe =
+                    new Format.Builder()
+                            .setSampleMimeType(MimeTypes.VIDEO_DOLBY_VISION)
+                            .setCodecs("dvhe.05.08")
+                            .build();
+            for (MediaCodecInfo info :
+                    MediaCodecUtil.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false)) {
+                if (!info.hardwareAccelerated || isSoftwareCodec(info)) continue;
+                try {
+                    if (appCtx != null && info.isFormatSupported(appCtx, probe)) {
+                        supported = true;
+                        break;
+                    }
+                } catch (Throwable ignored) {
+                }
+                android.media.MediaCodecInfo.CodecProfileLevel[] levels = info.getProfileLevels();
+                if (levels == null || levels.length == 0) {
+                    supported = true;
+                    break;
+                }
+                for (android.media.MediaCodecInfo.CodecProfileLevel pl : levels) {
+                    if (pl != null && pl.profile == 0x20) {
+                        supported = true;
+                        break;
+                    }
+                }
+                if (supported) break;
+            }
+        } catch (Throwable ignored) {
+        }
+        nativeDvProfile5Supported = Boolean.valueOf(supported);
+        return supported;
+    }
+
     private boolean hasNativeDolbyVisionDecoder(Format format) {
         try {
             Format dvFormat = format != null ? ensureDolbyVisionMime(format) : null;
@@ -481,6 +542,41 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                 .setColorSpace(missingSpace ? defaultSpace : existing.colorSpace)
                 .setColorRange(missingRange ? C.COLOR_RANGE_LIMITED : existing.colorRange)
                 .setColorTransfer(missingTransfer ? defaultTransfer : existing.colorTransfer)
+                .build();
+    }
+
+    /**
+     * Converts a Dolby Vision Profile 5 ({@code dvhe.05}) track into a raw full-range BT.709 HEVC
+     * format for zero-copy hardware {@code video/hevc} decoding ONLY when {@link
+     * Dv5GlSurfaceBridge} is attached to reshape the raw IPT-PQ-C2 output planes to SDR on GPU.
+     */
+    static Format toDv5GlHevcFormat(Format format) {
+        if (format == null) return null;
+        List<byte[]> initData = format.initializationData;
+        if (initData != null && !initData.isEmpty()) {
+            List<byte[]> filtered = new ArrayList<>(initData.size());
+            for (byte[] buf : initData) {
+                if (!isDolbyVisionConfigRecord(buf)) {
+                    filtered.add(buf);
+                }
+            }
+            if (!filtered.isEmpty()) {
+                initData = filtered;
+            } else if (initData.size() > 1) {
+                initData = Collections.singletonList(initData.get(0));
+            }
+        }
+        ColorInfo fullBt709 =
+                new ColorInfo.Builder()
+                        .setColorSpace(C.COLOR_SPACE_BT709)
+                        .setColorRange(C.COLOR_RANGE_FULL)
+                        .setColorTransfer(C.COLOR_TRANSFER_SDR)
+                        .build();
+        return format.buildUpon()
+                .setSampleMimeType(MimeTypes.VIDEO_H265)
+                .setCodecs(null)
+                .setColorInfo(fullBt709)
+                .setInitializationData(initData != null ? initData : Collections.emptyList())
                 .build();
     }
 
@@ -664,6 +760,12 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                             throws MediaCodecUtil.DecoderQueryException {
                         if (format != null && isDolbyVisionProfile5(format)) {
                             Format dvFormat = ensureDolbyVisionMime(format);
+                            if (dv5GlToneMap
+                                    && mode != 2
+                                    && !hasNativeDolbyVisionDecoder(dvFormat)) {
+                                return super.supportsFormat(
+                                        mediaCodecSelector, toDv5GlHevcFormat(format));
+                            }
                             if (mode == 2 || !hasNativeDolbyVisionDecoder(dvFormat)) {
                                 return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE);
                             }
@@ -697,6 +799,17 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                             throws MediaCodecUtil.DecoderQueryException {
                         if (format != null && isDolbyVisionProfile5(format)) {
                             Format dvFormat = ensureDolbyVisionMime(format);
+                            if (dv5GlToneMap
+                                    && mode != 2
+                                    && !hasNativeDolbyVisionDecoder(dvFormat)) {
+                                List<MediaCodecInfo> hevcDecoders =
+                                        new ArrayList<>(
+                                                super.getDecoderInfos(
+                                                        mediaCodecSelector,
+                                                        toDv5GlHevcFormat(format),
+                                                        requiresSecureDecoder));
+                                return prioritizeHardwareDecoders(hevcDecoders);
+                            }
                             if (mode == 2 || !hasNativeDolbyVisionDecoder(dvFormat)) {
                                 return Collections.emptyList();
                             }
@@ -804,19 +917,39 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                             Format format,
                             MediaCrypto crypto,
                             float codecOperatingRate) {
+                        boolean dv5GlRawHevc =
+                                dv5GlToneMap
+                                        && format != null
+                                        && isDolbyVisionProfile5(format)
+                                        && codecInfo != null
+                                        && !MimeTypes.VIDEO_DOLBY_VISION.equals(codecInfo.mimeType);
                         Format resolved =
-                                codecInfo != null
-                                                && !MimeTypes.VIDEO_DOLBY_VISION.equals(
-                                                        codecInfo.mimeType)
-                                        ? toBaseLayerFormat(format)
-                                        : format;
+                                dv5GlRawHevc
+                                        ? toDv5GlHevcFormat(format)
+                                        : (codecInfo != null
+                                                        && !MimeTypes.VIDEO_DOLBY_VISION.equals(
+                                                                codecInfo.mimeType)
+                                                ? toBaseLayerFormat(format)
+                                                : format);
                         MediaCodecAdapter.Configuration config =
                                 super.getMediaCodecConfiguration(
                                         codecInfo, resolved, crypto, codecOperatingRate);
                         MediaFormat mf = config.mediaFormat;
                         if (mf != null && Build.VERSION.SDK_INT >= 24) {
+                            if (dv5GlRawHevc) {
+                                mf.setInteger(
+                                        MediaFormat.KEY_COLOR_STANDARD,
+                                        MediaFormat.COLOR_STANDARD_BT709);
+                                mf.setInteger(
+                                        MediaFormat.KEY_COLOR_TRANSFER,
+                                        MediaFormat.COLOR_TRANSFER_SDR_VIDEO);
+                                mf.setInteger(
+                                        MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_FULL);
+                            }
                             boolean isHdr =
-                                    resolved != null && ColorInfo.isTransferHdr(resolved.colorInfo);
+                                    !dv5GlRawHevc
+                                            && resolved != null
+                                            && ColorInfo.isTransferHdr(resolved.colorInfo);
                             if (!isHdr
                                     && resolved != null
                                     && MimeTypes.VIDEO_H265.equals(resolved.sampleMimeType)) {
@@ -873,7 +1006,15 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                             throws ExoPlaybackException {
                         if (formatHolder != null && formatHolder.format != null) {
                             if (isDolbyVisionProfile5(formatHolder.format)) {
-                                formatHolder.format = ensureDolbyVisionMime(formatHolder.format);
+                                if (dv5GlToneMap
+                                        && mode != 2
+                                        && !hasNativeDolbyVisionDecoder(
+                                                ensureDolbyVisionMime(formatHolder.format))) {
+                                    formatHolder.format = toDv5GlHevcFormat(formatHolder.format);
+                                } else {
+                                    formatHolder.format =
+                                            ensureDolbyVisionMime(formatHolder.format);
+                                }
                             } else if (MimeTypes.VIDEO_DOLBY_VISION.equals(
                                             formatHolder.format.sampleMimeType)
                                     && (mode == 2

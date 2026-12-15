@@ -30,13 +30,67 @@ final class CrashReportDialog {
     private static boolean promptedThisSession;
     private static CrashReportShareServer activeShareServer;
     private static AppDialog activeShareDialog;
+    private static final Object PRE_QR_LOCK = new Object();
+    private static String preRenderedQrContent;
+    private static int preRenderedQrSize;
+    private static Bitmap preRenderedQrBitmap;
+
+    private static final class PreparedFallback {
+        final String qrTargetUrl;
+        final boolean lanMode;
+        final CrashReportShareServer server;
+
+        PreparedFallback(String qrTargetUrl, boolean lanMode, CrashReportShareServer server) {
+            this.qrTargetUrl = qrTargetUrl;
+            this.lanMode = lanMode;
+            this.server = server;
+        }
+    }
+
+    private static void stagePreRenderedQr(String content, int sizePx, Bitmap bmp) {
+        synchronized (PRE_QR_LOCK) {
+            preRenderedQrContent = content;
+            preRenderedQrSize = sizePx;
+            preRenderedQrBitmap = bmp;
+        }
+    }
+
+    private static Bitmap takePreRenderedQr(String content, int sizePx) {
+        synchronized (PRE_QR_LOCK) {
+            if (preRenderedQrBitmap != null
+                    && !preRenderedQrBitmap.isRecycled()
+                    && preRenderedQrSize == sizePx
+                    && content != null
+                    && content.equals(preRenderedQrContent)) {
+                Bitmap hit = preRenderedQrBitmap;
+                preRenderedQrContent = null;
+                preRenderedQrSize = 0;
+                preRenderedQrBitmap = null;
+                return hit;
+            }
+            return null;
+        }
+    }
+
+    private static void clearPreRenderedQr() {
+        synchronized (PRE_QR_LOCK) {
+            preRenderedQrContent = null;
+            preRenderedQrSize = 0;
+            preRenderedQrBitmap = null;
+        }
+    }
 
     private CrashReportDialog() {}
 
     static void closeActiveShareSession() {
         CrashReportShareServer srv = activeShareServer;
         activeShareServer = null;
-        if (srv != null) srv.close();
+        if (srv != null) {
+            try {
+                srv.close();
+            } catch (Throwable ignored) {
+            }
+        }
         AppDialog dlg = activeShareDialog;
         activeShareDialog = null;
         if (dlg != null && dlg.isShowing()) {
@@ -52,22 +106,25 @@ final class CrashReportDialog {
         if (a == null || a.privateMode || promptedThisSession) return;
         a.worker.execute(
                 () -> {
-                    CrashReportStore.collectHistoricalExitReasons(a);
-                    final List<CrashReportStore.CrashReport> pending =
-                            CrashReportStore.loadUnsubmittedReports(a.getFilesDir());
-                    if (pending.isEmpty()) return;
-                    a.ui.postDelayed(
-                            () -> {
-                                if (a.isFinishing()
-                                        || a.isDestroyed()
-                                        || a.privateMode
-                                        || promptedThisSession) return;
-                                if (a.appDialog != null && a.appDialog.isShowing()) return;
-                                if (a.current != null && a.current.player) return;
-                                promptedThisSession = true;
-                                show(a, false);
-                            },
-                            1500L);
+                    try {
+                        CrashReportStore.collectHistoricalExitReasons(a);
+                        final List<CrashReportStore.CrashReport> pending =
+                                CrashReportStore.loadUnsubmittedReports(a.getFilesDir());
+                        if (pending.isEmpty()) return;
+                        a.ui.postDelayed(
+                                () -> {
+                                    if (a.isFinishing()
+                                            || a.isDestroyed()
+                                            || a.privateMode
+                                            || promptedThisSession) return;
+                                    if (a.appDialog != null && a.appDialog.isShowing()) return;
+                                    if (a.current != null && a.current.player) return;
+                                    promptedThisSession = true;
+                                    show(a, false);
+                                },
+                                1500L);
+                    } catch (Throwable ignored) {
+                    }
                 });
     }
 
@@ -79,14 +136,31 @@ final class CrashReportDialog {
         }
         a.worker.execute(
                 () -> {
-                    CrashReportStore.collectHistoricalExitReasons(a);
-                    final List<CrashReportStore.CrashReport> reports =
-                            CrashReportStore.loadReports(a.getFilesDir());
-                    a.ui.post(
-                            () -> {
-                                if (a.isFinishing() || a.isDestroyed()) return;
-                                renderReviewDialog(a, reports, manual);
-                            });
+                    try {
+                        CrashReportStore.collectHistoricalExitReasons(a);
+                        final List<CrashReportStore.CrashReport> reports =
+                                CrashReportStore.loadReports(a.getFilesDir());
+                        a.ui.post(
+                                () -> {
+                                    if (a.isFinishing() || a.isDestroyed()) return;
+                                    try {
+                                        renderReviewDialog(a, reports, manual);
+                                    } catch (Throwable t) {
+                                        AppLog.w("CrashReportDialog", "Failed to show dialog", t);
+                                        a.toast("打开崩溃日志窗口失败，请稍后重试");
+                                    }
+                                });
+                    } catch (Throwable t) {
+                        AppLog.w("CrashReportDialog", "Failed to load crash reports", t);
+                        if (manual) {
+                            a.ui.post(
+                                    () -> {
+                                        if (!a.isFinishing() && !a.isDestroyed()) {
+                                            a.toast("读取崩溃日志失败，请稍后重试");
+                                        }
+                                    });
+                        }
+                    }
                 });
     }
 
@@ -103,9 +177,35 @@ final class CrashReportDialog {
                     .setPositiveButton(
                             "提交当前运行诊断",
                             (d, w) -> {
-                                List<CrashReportStore.CrashReport> single = new ArrayList<>();
-                                single.add(CrashReportStore.buildManualDiagnostic(a));
-                                startHybridSubmit(a, single, false);
+                                a.toast("正在采集并提交脱敏运行诊断…");
+                                a.worker.execute(
+                                        () -> {
+                                            try {
+                                                List<CrashReportStore.CrashReport> single =
+                                                        new ArrayList<>();
+                                                single.add(
+                                                        CrashReportStore.buildManualDiagnostic(a));
+                                                a.ui.post(
+                                                        () -> {
+                                                            if (!a.isFinishing()
+                                                                    && !a.isDestroyed()) {
+                                                                startHybridSubmit(a, single, false);
+                                                            }
+                                                        });
+                                            } catch (Throwable t) {
+                                                AppLog.w(
+                                                        "CrashReportDialog",
+                                                        "Manual diagnostic build failed",
+                                                        t);
+                                                a.ui.post(
+                                                        () -> {
+                                                            if (!a.isFinishing()
+                                                                    && !a.isDestroyed()) {
+                                                                a.toast("采集诊断日志失败，请稍后重试");
+                                                            }
+                                                        });
+                                            }
+                                        });
                             })
                     .setNegativeButton("关闭", null)
                     .show();
@@ -233,15 +333,32 @@ final class CrashReportDialog {
             restylePreview.run();
             previewBtn.setOnFocusChangeListener((v, f) -> restylePreview.run());
             previewBtn.setOnClickListener(
-                    v -> {
-                        List<CrashReportStore.CrashReport> one = new ArrayList<>();
-                        one.add(r);
-                        new AppDialog.Builder(a)
-                                .setTitle("脱敏日志预览")
-                                .setMessage(CrashReportStore.formatIssueMarkdown(one))
-                                .setPositiveButton("返回", null)
-                                .show();
-                    });
+                    v ->
+                            a.worker.execute(
+                                    () -> {
+                                        try {
+                                            List<CrashReportStore.CrashReport> one =
+                                                    new ArrayList<>();
+                                            one.add(r);
+                                            final String preview =
+                                                    CrashReportStore.formatIssueMarkdown(one);
+                                            a.ui.post(
+                                                    () -> {
+                                                        if (a.isFinishing() || a.isDestroyed()) {
+                                                            return;
+                                                        }
+                                                        try {
+                                                            new AppDialog.Builder(a)
+                                                                    .setTitle("脱敏日志预览")
+                                                                    .setMessage(preview)
+                                                                    .setPositiveButton("返回", null)
+                                                                    .show();
+                                                        } catch (Throwable ignored) {
+                                                        }
+                                                    });
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }));
 
             LinearLayout outerRow = a.row();
             outerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -282,8 +399,21 @@ final class CrashReportDialog {
                         .setNeutralButton(
                                 "清空记录",
                                 (d, w) -> {
-                                    CrashReportStore.clearAll(a.getFilesDir());
-                                    a.toast("已清空本地崩溃日志");
+                                    final java.io.File filesDir = a.getFilesDir();
+                                    a.worker.execute(
+                                            () -> {
+                                                try {
+                                                    CrashReportStore.clearAll(filesDir);
+                                                } catch (Throwable ignored) {
+                                                }
+                                                a.ui.post(
+                                                        () -> {
+                                                            if (!a.isFinishing()
+                                                                    && !a.isDestroyed()) {
+                                                                a.toast("已清空本地崩溃日志");
+                                                            }
+                                                        });
+                                            });
                                 })
                         .setNegativeButton("暂不提交", null)
                         .create();
@@ -295,47 +425,12 @@ final class CrashReportDialog {
         }
     }
 
-    private static void startHybridSubmit(
-            final MainActivity a,
-            final List<CrashReportStore.CrashReport> chosen,
-            final boolean persistSubmittedFlag) {
-        a.toast("正在自动提交崩溃日志至 GitHub Issue…");
-        a.worker.execute(
-                () -> {
-                    final CrashReportUploader.UploadResult res = CrashReportUploader.submit(chosen);
-                    if (res.ok && persistSubmittedFlag) {
-                        CrashReportStore.markSubmitted(
-                                a.getFilesDir(), chosen, res.issueNumber, res.issueUrl);
-                    }
-                    a.ui.post(
-                            () -> {
-                                if (a.isFinishing() || a.isDestroyed()) return;
-                                if (res.ok) {
-                                    String tag =
-                                            res.issueNumber > 0 ? ("#" + res.issueNumber) : "成功";
-                                    new AppDialog.Builder(a)
-                                            .setTitle("崩溃日志提交成功")
-                                            .setMessage(
-                                                    "已自动提交脱敏日志至 GitHub Issue "
-                                                            + tag
-                                                            + "。\n\n感谢你的反馈，我们会尽快跟进修复。"
-                                                            + (res.issueUrl.isEmpty()
-                                                                    ? ""
-                                                                    : ("\n\n地址：" + res.issueUrl)))
-                                            .setPositiveButton("知道了", null)
-                                            .show();
-                                } else {
-                                    showQrFallbackDialog(a, chosen, res.errorMessage);
-                                }
-                            });
-                });
+    private static int computeQrSizePx(MainActivity a) {
+        return Math.min(a.dp(172), Math.max(a.dp(132), Math.round(a.windowHeight() * 0.28f)));
     }
 
-    private static void showQrFallbackDialog(
-            final MainActivity a,
-            final List<CrashReportStore.CrashReport> chosen,
-            final String failureReason) {
-        closeActiveShareSession();
+    private static PreparedFallback prepareQrFallbackOnWorker(
+            List<CrashReportStore.CrashReport> chosen, int qrSize) {
         String qrTargetUrl;
         boolean lanMode = false;
         CrashReportShareServer server = null;
@@ -344,10 +439,120 @@ final class CrashReportDialog {
             server = new CrashReportShareServer(chosen);
             qrTargetUrl = server.address(ip);
             lanMode = true;
-            activeShareServer = server;
-        } catch (Exception ignored) {
-            if (server != null) server.close();
-            qrTargetUrl = CrashReportStore.buildGithubNewIssueUrl(chosen);
+        } catch (Throwable ignored) {
+            if (server != null) {
+                try {
+                    server.close();
+                } catch (Throwable closeIgnored) {
+                }
+                server = null;
+            }
+            qrTargetUrl = CrashReportStore.buildQrSafeGithubIssueUrl(chosen);
+        }
+        Bitmap prebuilt = renderQrBitmapDirect(qrTargetUrl, qrSize);
+        if (prebuilt == null && !lanMode) {
+            qrTargetUrl = CrashReportStore.GITHUB_ISSUES_NEW_URL;
+            prebuilt = renderQrBitmapDirect(qrTargetUrl, qrSize);
+        }
+        stagePreRenderedQr(qrTargetUrl, qrSize, prebuilt);
+        return new PreparedFallback(qrTargetUrl, lanMode, server);
+    }
+
+    private static void startHybridSubmit(
+            final MainActivity a,
+            final List<CrashReportStore.CrashReport> chosen,
+            final boolean persistSubmittedFlag) {
+        a.toast("正在自动提交崩溃日志至 GitHub Issue…");
+        final int qrSize = computeQrSizePx(a);
+        final java.io.File filesDir = a.getFilesDir();
+        a.worker.execute(
+                () -> {
+                    CrashReportUploader.UploadResult result;
+                    try {
+                        result = CrashReportUploader.submit(chosen);
+                    } catch (Throwable t) {
+                        result =
+                                CrashReportUploader.UploadResult.failure(
+                                        "上报异常：" + t.getClass().getSimpleName());
+                    }
+                    final CrashReportUploader.UploadResult res = result;
+                    if (res.ok && persistSubmittedFlag) {
+                        try {
+                            CrashReportStore.markSubmitted(
+                                    filesDir, chosen, res.issueNumber, res.issueUrl);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    final PreparedFallback preparedFallback =
+                            res.ok ? null : prepareQrFallbackOnWorker(chosen, qrSize);
+                    a.ui.post(
+                            () -> {
+                                if (a.isFinishing() || a.isDestroyed()) {
+                                    if (preparedFallback != null
+                                            && preparedFallback.server != null) {
+                                        try {
+                                            preparedFallback.server.close();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                    clearPreRenderedQr();
+                                    return;
+                                }
+                                try {
+                                    if (res.ok) {
+                                        String tag =
+                                                res.issueNumber > 0
+                                                        ? ("#" + res.issueNumber)
+                                                        : "成功";
+                                        new AppDialog.Builder(a)
+                                                .setTitle("崩溃日志提交成功")
+                                                .setMessage(
+                                                        "已自动提交脱敏日志至 GitHub Issue "
+                                                                + tag
+                                                                + "。\n\n感谢你的反馈，我们会尽快跟进修复。"
+                                                                + (res.issueUrl.isEmpty()
+                                                                        ? ""
+                                                                        : ("\n\n地址："
+                                                                                + res.issueUrl)))
+                                                .setPositiveButton("知道了", null)
+                                                .show();
+                                    } else {
+                                        showQrFallbackDialog(
+                                                a, chosen, res.errorMessage, preparedFallback);
+                                    }
+                                } catch (Throwable t) {
+                                    AppLog.w("CrashReportDialog", "Failed to show submit result", t);
+                                    if (preparedFallback != null
+                                            && preparedFallback.server != null
+                                            && activeShareServer != preparedFallback.server) {
+                                        try {
+                                            preparedFallback.server.close();
+                                        } catch (Throwable ignored) {
+                                        }
+                                    }
+                                    clearPreRenderedQr();
+                                    a.toast("展示提交结果失败，请稍后重试");
+                                }
+                            });
+                });
+    }
+
+    private static void showQrFallbackDialog(
+            final MainActivity a,
+            final List<CrashReportStore.CrashReport> chosen,
+            final String failureReason,
+            final PreparedFallback prepared) {
+        closeActiveShareSession();
+        String qrTargetUrl;
+        boolean lanMode = false;
+        if (prepared != null) {
+            qrTargetUrl = prepared.qrTargetUrl;
+            lanMode = prepared.lanMode;
+            if (prepared.server != null) {
+                activeShareServer = prepared.server;
+            }
+        } else {
+            qrTargetUrl = CrashReportStore.buildQrSafeGithubIssueUrl(chosen);
         }
 
         LinearLayout panel = a.vertical();
@@ -365,7 +570,7 @@ final class CrashReportDialog {
         panel.addView(note, new LinearLayout.LayoutParams(-1, -2));
         a.gap(panel, 10);
 
-        int qrSize = Math.min(a.dp(172), Math.max(a.dp(132), Math.round(a.windowHeight() * 0.28f)));
+        int qrSize = computeQrSizePx(a);
         Bitmap qrBmp = renderQrBitmap(qrTargetUrl, qrSize);
         if (qrBmp != null) {
             ImageView qr = new ImageView(a);
@@ -423,7 +628,12 @@ final class CrashReportDialog {
                     if (activeShareDialog == dlg) activeShareDialog = null;
                     CrashReportShareServer s = activeShareServer;
                     activeShareServer = null;
-                    if (s != null) s.close();
+                    if (s != null) {
+                        try {
+                            s.close();
+                        } catch (Throwable ignored) {
+                        }
+                    }
                 });
         dlg.show();
         if (dlg.getButton(-1) != null) dlg.getButton(-1).requestFocus();
@@ -433,6 +643,12 @@ final class CrashReportDialog {
     }
 
     static Bitmap renderQrBitmap(String content, int sizePx) {
+        Bitmap prebuilt = takePreRenderedQr(content, sizePx);
+        if (prebuilt != null) return prebuilt;
+        return renderQrBitmapDirect(content, sizePx);
+    }
+
+    private static Bitmap renderQrBitmapDirect(String content, int sizePx) {
         if (content == null || content.isEmpty() || sizePx <= 0) return null;
         try {
             BitMatrix matrix =
@@ -444,7 +660,7 @@ final class CrashReportDialog {
                 }
             }
             return Bitmap.createBitmap(pixels, sizePx, sizePx, Bitmap.Config.ARGB_8888);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             return null;
         }
     }

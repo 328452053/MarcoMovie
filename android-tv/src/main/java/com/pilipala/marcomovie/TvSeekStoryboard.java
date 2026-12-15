@@ -203,7 +203,8 @@ final class TvSeekStoryboard {
         URI currentUri = uri;
         int hops = 0;
         while (true) {
-            HttpURLConnection connection = (HttpURLConnection) currentUri.toURL().openConnection();
+            java.net.URL targetUrl = currentUri.toURL();
+            HttpURLConnection connection = TvPreviewRangeFile.openHttpConnection(targetUrl);
             try {
                 budget.attach(connection);
                 connection.setInstanceFollowRedirects(false);
@@ -216,19 +217,11 @@ final class TvSeekStoryboard {
                 connection.setUseCaches(false);
                 connection.setRequestProperty("Accept-Encoding", "identity");
                 if (budget.playbackMode && budget.playbackHeaders != null) {
-                    for (java.util.Map.Entry<String, String> entry :
-                            budget.playbackHeaders.entrySet()) {
-                        String name = entry.getKey();
-                        if ("User-Agent".equalsIgnoreCase(name)
-                                || "Referer".equalsIgnoreCase(name)
-                                || "Origin".equalsIgnoreCase(name)
-                                || "Authorization".equalsIgnoreCase(name)
-                                || "Cookie".equalsIgnoreCase(name)
-                                || "Accept".equalsIgnoreCase(name)
-                                || "X-Emby-Token".equalsIgnoreCase(name)
-                                || "X-MediaBrowser-Token".equalsIgnoreCase(name)) {
-                            connection.setRequestProperty(name, entry.getValue());
-                        }
+                    java.util.Map<String, String> safeHeaders =
+                            TvPreviewRangeFile.sanitizeHeadersForTarget(
+                                    targetUrl, budget.playbackHeaders, true);
+                    for (java.util.Map.Entry<String, String> entry : safeHeaders.entrySet()) {
+                        connection.setRequestProperty(entry.getKey(), entry.getValue());
                     }
                 }
                 if (prefix) connection.setRequestProperty("Range", "bytes=0-" + (maxBytes - 1));

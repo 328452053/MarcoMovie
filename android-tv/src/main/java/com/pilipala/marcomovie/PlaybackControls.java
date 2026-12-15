@@ -3053,6 +3053,18 @@ final class PlaybackControls {
         activeDialog = holder[0];
     }
 
+    boolean updateStructuredBubble(
+            Dialog dialog,
+            String title,
+            String statusBanner,
+            List<PlayerBubble.Row> rows,
+            PlayerBubble.IntAction action) {
+        return dialog != null
+                && dialog == activeDialog
+                && dialog.isShowing()
+                && PlayerBubble.updateStructured(dialog, title, statusBanner, rows, action);
+    }
+
     static final int EPISODE_GROUP_SIZE = 50;
 
     private String[] buildEpisodePickerLabels(Cms.Line line, int start, int count) {

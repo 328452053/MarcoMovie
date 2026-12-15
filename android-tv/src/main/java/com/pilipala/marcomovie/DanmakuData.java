@@ -77,15 +77,35 @@ final class DanmakuData {
                     return (r << 16) | (g << 8) | b;
                 }
             }
-            if (s.matches("[0-9]+")) {
+            if (isAllAsciiDigits(s)) {
                 return (int) (Long.parseLong(s) & 0xFFFFFFL);
             }
-            if (s.matches("[0-9a-fA-F]{6}")) {
+            if (s.length() == 6 && isAllAsciiHex(s)) {
                 return (int) (Long.parseLong(s, 16) & 0xFFFFFFL);
             }
         } catch (Exception ignored) {
         }
         return fallback;
+    }
+
+    private static boolean isAllAsciiDigits(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    private static boolean isAllAsciiHex(String s) {
+        if (s == null || s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static int parseModeValue(Object raw, int fallback, boolean dplayerMapping) {

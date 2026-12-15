@@ -35,27 +35,32 @@ final class TvLiveNumberInput extends LinearLayout {
         this.tune = tune;
         setOrientation(VERTICAL);
         setGravity(Gravity.CENTER);
-        setPadding(a.dp(16), a.dp(8), a.dp(16), a.dp(8));
-        setBackground(TvLiveStyle.panel(a, TvLiveStyle.ROW_RADIUS));
+        setPadding(a.dp(18), a.dp(10), a.dp(18), a.dp(12));
+        setBackground(
+                new TvLiveLiquidGlass(
+                        a, a.dp(20), TvLiveStyle.reducedTransparency(a), false));
+        UiCompat.setElevation(this, a.dp(10));
         setTag("live-number");
         setVisibility(GONE);
         digits = a.text("", TvLiveStyle.T_DISPLAY, TvLiveStyle.TEXT);
         digits.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         digits.setGravity(Gravity.CENTER);
+        TvLiveStyle.videoShadow(a, digits);
         addView(digits, new LayoutParams(-1, -2));
-        resolved = a.text("", TvLiveStyle.T_SUB, TvLiveStyle.MUTED);
+        resolved = a.text("", TvLiveStyle.T_SUB, 0xe8ffffff);
         resolved.setGravity(Gravity.CENTER);
         resolved.setSingleLine(true);
         resolved.setEllipsize(android.text.TextUtils.TruncateAt.END);
         resolved.setMaxWidth(a.dp(252));
-        setMinimumWidth(a.dp(148));
+        TvLiveStyle.videoShadow(a, resolved);
+        setMinimumWidth(a.dp(156));
         addView(resolved, new LayoutParams(-1, -2));
     }
 
     FrameLayout.LayoutParams overlayParams() {
         FrameLayout.LayoutParams size =
                 new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.RIGHT);
-        size.setMargins(0, a.dp(40), a.dp(TvLiveStyle.PAGE_X), 0);
+        size.setMargins(0, a.dp(68), a.dp(32), 0);
         return size;
     }
 
@@ -101,7 +106,15 @@ final class TvLiveNumberInput extends LinearLayout {
                 setInputVisible(true);
                 digits.setText(entry.value());
                 digits.setTextColor(TvLiveStyle.TEXT);
-                resolved.setText(index < 0 ? "无此频道" : TvLiveHudPolicy.display(target.channels.get(index).name, "频道 " + entry.value()));
+                String candidateName =
+                        index < 0
+                                ? "无此频道"
+                                : TvLiveHudPolicy.display(
+                                        ChannelVm.parseTitleSpec(
+                                                        target.channels.get(index).name)
+                                                .title,
+                                        "频道 " + entry.value());
+                resolved.setText(candidateName);
                 resolved.setTextColor(TvLiveStyle.MUTED);
                 a.ui.removeCallbacks(hide);
                 a.ui.removeCallbacks(commit);

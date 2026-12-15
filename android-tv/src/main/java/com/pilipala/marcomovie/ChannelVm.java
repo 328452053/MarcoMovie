@@ -63,6 +63,7 @@ final class ChannelVm {
     private static final Pattern EXTRA_SPEC_PATTERN =
             Pattern.compile(
                     "(?i)(?<![0-9A-Za-z])(HDR10\\+|HDR10|HDR|HLG|HEVC|H\\.?265|H\\.?264|AVC|AVS[23]|10bit|8bit|UHD|FHD)(?![0-9A-Za-z])");
+    private static final Pattern CCTV_PREFIX_ONLY = Pattern.compile("(?i)^CCTV[-\\s_]*$");
     private static final Pattern BITRATE_PATTERN =
             Pattern.compile(
                     "(?i)(?<=[\\s\\-_·/|(\\[（【])([1-9]\\d?(?:\\.\\d)?\\s*M(?:bps)?)(?=$|[\\s\\-_·/|)\\]）】])");
@@ -233,7 +234,7 @@ final class ChannelVm {
         Matcher km = kPattern.matcher(s);
         while (km.find()) {
             String before = s.substring(0, km.start()).trim();
-            if (!insideBrackets && before.matches("(?i)^CCTV[-\\s_]*$")) {
+            if (!insideBrackets && CCTV_PREFIX_ONLY.matcher(before).matches()) {
                 km.appendReplacement(sb, Matcher.quoteReplacement(km.group(0)));
             } else {
                 resolutionTags.add(km.group(1).toUpperCase(Locale.ROOT));
@@ -286,6 +287,7 @@ final class ChannelVm {
     final List<String> upcoming;
     final int progress;
     final boolean hasProgress;
+    final int remainingMinutes;
     final boolean favorite;
     final boolean catchup;
     final int lineCount;
@@ -338,6 +340,10 @@ final class ChannelVm {
         nowRange = current == null ? "" : current.timeRangeLabel();
         hasProgress = current != null && current.startMs > 0L && current.stopMs > current.startMs;
         progress = hasProgress ? computeProgress(current.startMs, current.stopMs, nowMs) : 0;
+        remainingMinutes =
+                hasProgress && current.stopMs > nowMs
+                        ? (int) Math.max(1L, (current.stopMs - nowMs + 59_999L) / 60_000L)
+                        : 0;
         rowProgram =
                 current != null
                         ? withRange(nowRange, nowTitle)
@@ -401,6 +407,7 @@ final class ChannelVm {
         upcoming = row.upcoming;
         progress = row.progress;
         hasProgress = row.hasProgress;
+        remainingMinutes = row.remainingMinutes;
         favorite = row.favorite;
         catchup = row.catchup;
         lineCount = row.lineCount;

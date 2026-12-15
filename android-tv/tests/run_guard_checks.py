@@ -40,7 +40,7 @@ public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeL
 public class AssetManager { private final java.io.File root; public AssetManager(java.io.File r){root=r;}
 public java.io.InputStream open(String name)throws java.io.IOException{return new java.io.FileInputStream(new java.io.File(root,name));} }''',
         'android/os/Looper.java': '''package android.os;
-public final class Looper { private static final Looper MAIN=new Looper(); public static Looper getMainLooper(){return MAIN;} }''',
+public final class Looper { private static final Looper MAIN=new Looper(); public static Looper getMainLooper(){return MAIN;} public static Looper myLooper(){return null;} }''',
         'android/os/Handler.java': '''package android.os;
 public class Handler { public Handler(){} public Handler(Looper l){} public boolean post(Runnable r){return false;} public boolean postDelayed(Runnable r,long d){return false;} }''',
         'com/pilipala/catpaw/NodeRuntime.java': '''package com.pilipala.catpaw;
@@ -66,8 +66,10 @@ public static void start(android.content.Context c,String a,String b,String d)th
                     '-cp', dependencies, '-d', classes, *sources,
                     ROOT / 'shared/java/com/pilipala/source/Json.java',
                     ROOT / 'shared/java/com/pilipala/source/Warehouse.java',
+                    ROOT / 'shared/java/com/pilipala/emby/CheckedScript.java',
                     ROOT / 'shared/java/com/pilipala/catpaw/CatPawHost.java',
                     *(SRC / name for name in ('Cms.java', 'RequestScope.java', 'SourceEngine.java', 'CspEngine.java',
+                                               'TvFtyQuarkSession.java', 'TvFtyBaiduStream.java', 'TvCloudShareResolver.java', 'TvUcTvOpenApi.java',
                                                'GuardEngine.java', 'DrpyEngine.java', 'MediaOptions.java', 'ProxyAddress.java',
                                                'Prefs.java', 'AppLog.java')),
                     ROOT / 'android-tv/tests/GuardChecks.java'], check=True)

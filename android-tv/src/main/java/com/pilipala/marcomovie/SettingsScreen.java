@@ -736,18 +736,7 @@ final class SettingsScreen {
                             .show();
                 });
         link("运行日志", "查看本机最近异常与诊断记录", "settings-logs", this::diagnostics);
-        if (!a.privateMode) {
-            int pendingCrashes = CrashReportStore.loadUnsubmittedReports(a.getFilesDir()).size();
-            String crashSub =
-                    pendingCrashes > 0
-                            ? ("待提交 " + pendingCrashes + " 条崩溃日志 · 自动提交 GitHub Issue / 扫码导出")
-                            : "闪退自动留痕，支持一键提交 GitHub Issue 或扫码导出脱敏日志";
-            link(
-                    "崩溃日志与问题反馈",
-                    crashSub,
-                    "settings-crash-feedback",
-                    () -> CrashReportDialog.show(a, true));
-        }
+        addCrashFeedbackLink();
         link(
                 TvOfficialNotice.SETTINGS_ROW_TITLE,
                 TvOfficialNotice.SETTINGS_ROW_DETAIL,
@@ -776,6 +765,55 @@ final class SettingsScreen {
                         + " · 交流群 "
                         + TvOfficialNotice.OFFICIAL_GROUP_URL
                         + " · github.com/Pilipala9919/MarcoMovie。本产品仅为工具，不含任何影视资源；内容与配置请自行合法获取。播放能力取决于服务授权和设备支持。");
+    }
+
+    private void addCrashFeedbackLink() {
+        if (a.privateMode) return;
+        link(
+                "崩溃日志与问题反馈",
+                "闪退自动留痕，支持一键提交 GitHub Issue 或扫码导出脱敏日志",
+                "settings-crash-feedback",
+                () -> CrashReportDialog.show(a, true));
+        final View rowView =
+                a.body != null && a.body.getChildCount() > 0
+                        ? a.body.getChildAt(a.body.getChildCount() - 1)
+                        : null;
+        final int gen = a.generation;
+        final java.io.File filesDir = a.getFilesDir();
+        if (rowView instanceof android.view.ViewGroup && filesDir != null) {
+            a.worker.execute(
+                    () -> {
+                        try {
+                            final int pending =
+                                    CrashReportStore.loadUnsubmittedReports(filesDir).size();
+                            if (pending <= 0) return;
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing()
+                                                || a.isDestroyed()
+                                                || a.generation != gen) return;
+                                        android.view.ViewGroup vg =
+                                                (android.view.ViewGroup) rowView;
+                                        if (vg.getChildCount() > 1
+                                                && vg.getChildAt(1)
+                                                        instanceof android.view.ViewGroup) {
+                                            android.view.ViewGroup copy =
+                                                    (android.view.ViewGroup) vg.getChildAt(1);
+                                            if (copy.getChildCount() > 1
+                                                    && copy.getChildAt(1) instanceof TextView) {
+                                                ((TextView) copy.getChildAt(1))
+                                                        .setText(
+                                                                "待提交 "
+                                                                        + pending
+                                                                        + " 条崩溃日志 · 自动提交 GitHub"
+                                                                        + " Issue / 扫码导出");
+                                            }
+                                        }
+                                    });
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        }
     }
 
     void link(String title, String detail, String key, Runnable action) {
@@ -1793,7 +1831,9 @@ final class SettingsScreen {
             if (title.contains("清除") || title.contains("重置") || id.contains("clear")) {
                 continue;
             }
-            String detected = PluginDialogStyler.detectDriveKeyFromLabel(title);
+            String detected =
+                    PluginDialogStyler.detectDriveKeyFromLabel(title + " " + id + " " + act);
+            if (detected == null) detected = PluginDialogStyler.detectDriveKeyFromLabel(title);
             if (detected == null) detected = PluginDialogStyler.detectDriveKeyFromLabel(id);
             if (detected == null) detected = PluginDialogStyler.detectDriveKeyFromLabel(act);
             if (!target.equals(detected)) continue;
@@ -4117,18 +4157,7 @@ final class SettingsScreen {
                                             });
                                 }));
         link("运行日志", "查看本机最近异常与诊断记录", "settings-logs", this::diagnostics);
-        if (!a.privateMode) {
-            int pendingCrashes = CrashReportStore.loadUnsubmittedReports(a.getFilesDir()).size();
-            String crashSub =
-                    pendingCrashes > 0
-                            ? ("待提交 " + pendingCrashes + " 条崩溃日志 · 自动提交 GitHub Issue / 扫码导出")
-                            : "闪退自动留痕，支持一键提交 GitHub Issue 或扫码导出脱敏日志";
-            link(
-                    "崩溃日志与问题反馈",
-                    crashSub,
-                    "settings-crash-feedback",
-                    () -> CrashReportDialog.show(a, true));
-        }
+        addCrashFeedbackLink();
         link(
                 TvOfficialNotice.SETTINGS_ROW_TITLE,
                 TvOfficialNotice.SETTINGS_ROW_DETAIL,

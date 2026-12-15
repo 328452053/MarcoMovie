@@ -499,21 +499,35 @@ public final class LocalProxy implements Closeable {
             return null;
         }
         String lower = rel.toLowerCase(Locale.ROOT);
+        String preferredRootName = null;
         if (lower.startsWith("tv/")) {
             rel = rel.substring(3);
             lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "tv";
         } else if (lower.startsWith("tvbox/tv/")) {
             rel = rel.substring(9);
             lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "tv";
         } else if (lower.startsWith("duoduo/")) {
             rel = rel.substring(7);
             lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "duoduo";
         } else if (lower.startsWith("pg/")) {
             rel = rel.substring(3);
             lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "pg";
         } else if (lower.startsWith("tvbox/")) {
             rel = rel.substring(6);
             lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "tvbox";
+        } else if (lower.startsWith("aiwex/")) {
+            rel = rel.substring(6);
+            lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "aiwex";
+        } else if (lower.startsWith("tvdata/cookie/")) {
+            rel = rel.substring(14);
+            lower = rel.toLowerCase(Locale.ROOT);
+            preferredRootName = "cookie";
         }
         if (rel.isEmpty()) return null;
         String baseFile = rel;
@@ -525,8 +539,17 @@ public final class LocalProxy implements Closeable {
         boolean allowedExtensionless =
                 "quark_cookie".equals(lowerBase)
                         || "uc_cookie".equals(lowerBase)
+                        || "uc_token".equals(lowerBase)
+                        || "uctoken".equals(lowerBase)
+                        || "uc_tv_token".equals(lowerBase)
+                        || "uctv".equals(lowerBase)
                         || "ali_token".equals(lowerBase)
                         || "bili_cookie".equals(lowerBase)
+                        || "tianyi_cookie".equals(lowerBase)
+                        || "yd_cookie".equals(lowerBase)
+                        || "123_cookie".equals(lowerBase)
+                        || "pikpak_cookie".equals(lowerBase)
+                        || "xunlei_cookie".equals(lowerBase)
                         || "cookie".equals(lowerBase)
                         || "token".equals(lowerBase)
                         || "tokenm".equals(lowerBase);
@@ -538,14 +561,23 @@ public final class LocalProxy implements Closeable {
                 || lower.endsWith(".ini")
                 || lower.endsWith(".quark")
                 || lower.endsWith(".uc")
+                || lower.endsWith(".uctoken")
+                || lower.endsWith(".uctv")
+                || lower.endsWith(".uc_tv")
                 || lower.endsWith(".ali")
+                || lower.endsWith(".aliyun")
                 || lower.endsWith(".baidu")
                 || lower.endsWith(".115")
                 || lower.endsWith(".189")
+                || lower.endsWith(".tianyi")
                 || lower.endsWith(".139")
                 || lower.endsWith(".123")
+                || lower.endsWith(".p123")
                 || lower.endsWith(".thunder")
-                || lower.endsWith(".bili"))) {
+                || lower.endsWith(".xunlei")
+                || lower.endsWith(".pikpak")
+                || lower.endsWith(".bili")
+                || lower.endsWith(".bilibili"))) {
             return null;
         }
         int singleSlash = rel.indexOf('/');
@@ -553,30 +585,58 @@ public final class LocalProxy implements Closeable {
                 (singleSlash > 0 && rel.indexOf('/', singleSlash + 1) < 0)
                         ? rel.substring(singleSlash + 1)
                         : null;
+        File preferredBest = null;
+        long preferredMtime = Long.MIN_VALUE;
+        boolean preferredNonEmpty = false;
+        File fallbackBest = null;
+        long fallbackMtime = Long.MIN_VALUE;
+        boolean fallbackNonEmpty = false;
         for (File root : allowedTvRoots) {
             if (root == null || !root.isDirectory()) continue;
             try {
                 String rootCanon = root.getCanonicalPath();
                 File candidate = new File(root, rel);
                 String candCanon = candidate.getCanonicalPath();
+                File matched = null;
                 if (candCanon.startsWith(rootCanon + File.separator)
                         && candidate.isFile()
                         && candidate.length() <= 512L * 1024L) {
-                    return candidate;
-                }
-                if (bareFileName != null && !bareFileName.isEmpty()) {
+                    matched = candidate;
+                } else if (bareFileName != null && !bareFileName.isEmpty()) {
                     File bare = new File(root, bareFileName);
                     String bareCanon = bare.getCanonicalPath();
                     if (bareCanon.startsWith(rootCanon + File.separator)
                             && bare.isFile()
                             && bare.length() <= 512L * 1024L) {
-                        return bare;
+                        matched = bare;
+                    }
+                }
+                if (matched != null) {
+                    boolean nonEmpty = matched.length() > 0L;
+                    long mtime = matched.lastModified();
+                    boolean matchesNamespace =
+                            preferredRootName != null
+                                    && preferredRootName.equalsIgnoreCase(root.getName());
+                    if (matchesNamespace) {
+                        if (preferredBest == null
+                                || (nonEmpty && !preferredNonEmpty)
+                                || (nonEmpty == preferredNonEmpty && mtime > preferredMtime)) {
+                            preferredBest = matched;
+                            preferredMtime = mtime;
+                            preferredNonEmpty = nonEmpty;
+                        }
+                    } else if (fallbackBest == null
+                            || (nonEmpty && !fallbackNonEmpty)
+                            || (nonEmpty == fallbackNonEmpty && mtime > fallbackMtime)) {
+                        fallbackBest = matched;
+                        fallbackMtime = mtime;
+                        fallbackNonEmpty = nonEmpty;
                     }
                 }
             } catch (Throwable ignored) {
             }
         }
-        return null;
+        return preferredBest != null ? preferredBest : fallbackBest;
     }
 
     private boolean serveLocalTvFile(
@@ -597,10 +657,11 @@ public final class LocalProxy implements Closeable {
             return false;
         }
         List<File> roots = new ArrayList<>();
-        String[] tvSubDirs = {"TV", "DuoDuo", "PG", "TVBox"};
+        String[] tvSubDirs = {"TV", "DuoDuo", "PG", "TVBox", "AiWex", "tvfan", "fatcat"};
         if (app != null) {
             if (app.getFilesDir() != null) {
                 for (String sub : tvSubDirs) roots.add(new File(app.getFilesDir(), sub));
+                roots.add(new File(new File(app.getFilesDir(), "TVData"), "cookie"));
             }
             File extFiles = app.getExternalFilesDir(null);
             if (extFiles != null) {

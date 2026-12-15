@@ -1,6 +1,7 @@
 """Exercise the production IME activation methods with a fake focus/input service."""
 
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -129,8 +130,19 @@ class SearchImeHarness {
     }
 }
 '''
+def _jdk_tool(name):
+    exe = name + (".exe" if os.name == "nt" else "")
+    for env_key in ("MARCOMOVIE_JDK", "JAVA_HOME"):
+        base = os.environ.get(env_key, "").strip()
+        if base:
+            candidate = Path(base) / "bin" / exe
+            if candidate.is_file():
+                return str(candidate)
+    return shutil.which(name) or name
+
+
 with tempfile.TemporaryDirectory(prefix="tv-ime-") as tmp:
     f = Path(tmp) / "SearchImeHarness.java"
     f.write_text(harness.replace("CHECK_EDITOR", check).replace("ACTIVATE", activation), encoding="utf-8")
-    subprocess.run([shutil.which("javac") or "javac", "-encoding", "UTF-8", str(f)], check=True)
-    subprocess.run([shutil.which("java") or "java", "-cp", tmp, "SearchImeHarness"], check=True)
+    subprocess.run([_jdk_tool("javac"), "-encoding", "UTF-8", str(f)], check=True)
+    subprocess.run([_jdk_tool("java"), "-cp", tmp, "SearchImeHarness"], check=True)

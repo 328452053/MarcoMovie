@@ -100,6 +100,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     Boolean lowRamTvCached;
     String lastAllCountKey = "";
     int lastAllCountValue = 0;
+    List<TvSearchMatcher.Hit> lastAllRankedHits;
     TvSearchImeState imeDraft = new TvSearchImeState();
     Runnable pendingSearch, pendingRender;
     java.util.concurrent.Future<?> suggestionWork;
@@ -1100,7 +1101,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         int footerBarH = a.dp(fontScale > 1.15f ? 36 : 40);
         int headerLinePx = (int) Math.ceil(21f * scaledDensity * 1.32f);
         int statusLinePx = (int) Math.ceil(12f * scaledDensity * 1.35f) + a.dp(6);
-        int rvVertPadPx = a.dp(10) + a.dp(12);
+        int rvVertPadPx = a.dp(6) + a.dp(12);
         int rightChromePx =
                 headerLinePx
                         + filterBarH
@@ -1112,11 +1113,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         + rvVertPadPx;
         int titleTwoLinesPx = (int) Math.ceil(2f * 13.5f * scaledDensity * 1.32f) + a.dp(6);
         int metaOneLinePx = (int) Math.ceil(11.5f * scaledDensity * 1.45f) + a.dp(6);
-        int cardChromePx = a.dp(5 + 10 + 4 + 7 + 3 + 12) + titleTwoLinesPx + metaOneLinePx;
+        int cardChromePx = a.dp(5 + 10 + 9 + 7 + 3 + 12) + titleTwoLinesPx + metaOneLinePx;
         tvRightChromePx = rightChromePx;
         tvCardChromePx = cardChromePx;
         int maxPosterH = Math.max(a.dp(108), splitHeightPx - rightChromePx - cardChromePx);
-        int rawPosterW = Math.max(a.dp(76), tvResultColumnWidthPx - cellOuterMarginPx - a.dp(6));
+        int rawPosterW = Math.max(a.dp(76), tvResultColumnWidthPx - cellOuterMarginPx - a.dp(12));
         int cappedPosterW = Math.max(a.dp(72), Math.round(maxPosterH / 1.5f));
         tvCardPosterWidthPx = Math.min(rawPosterW, cappedPosterW);
         tvCardPosterHeightPx = Math.round(tvCardPosterWidthPx * 1.5f);
@@ -1624,10 +1625,24 @@ public final class GlobalSearchScreen implements AutoCloseable {
         tvResultRecycler.setHasFixedSize(true);
         tvResultRecycler.setItemViewCacheSize(8);
         tvResultRecycler.setClipToPadding(false);
-        tvResultRecycler.setClipChildren(true);
+        tvResultRecycler.setClipChildren(false);
+        if (android.os.Build.VERSION.SDK_INT >= 21) {
+            tvResultRecycler.setOutlineProvider(
+                    new android.view.ViewOutlineProvider() {
+                        @Override
+                        public void getOutline(View view, android.graphics.Outline outline) {
+                            outline.setRect(
+                                    0,
+                                    0,
+                                    Math.max(1, view.getWidth()),
+                                    Math.max(1, view.getHeight()));
+                        }
+                    });
+            tvResultRecycler.setClipToOutline(true);
+        }
         tvResultRecycler.setItemAnimator(null);
         tvResultRecycler.setOverScrollMode(View.OVER_SCROLL_NEVER);
-        tvResultRecycler.setPadding(a.dp(10), a.dp(10), a.dp(10), a.dp(12));
+        tvResultRecycler.setPadding(a.dp(8), a.dp(6), a.dp(8), a.dp(12));
         tvResultLayout = new GridLayoutManager(a, columns);
         tvResultLayout.setSpanSizeLookup(
                 new GridLayoutManager.SpanSizeLookup() {
@@ -2364,7 +2379,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         tvResultColumnWidthPx =
                 Math.max(a.dp(92), (rightWidthPx - a.dp(8)) / Math.max(1, nextColumns));
         int maxPosterH = Math.max(a.dp(108), tvSplitHeightPx - tvRightChromePx - tvCardChromePx);
-        int rawPosterW = Math.max(a.dp(76), tvResultColumnWidthPx - tvCellOuterMarginPx - a.dp(6));
+        int rawPosterW = Math.max(a.dp(76), tvResultColumnWidthPx - tvCellOuterMarginPx - a.dp(12));
         int cappedPosterW = Math.max(a.dp(72), Math.round(maxPosterH / 1.5f));
         int nextPosterW = Math.min(rawPosterW, cappedPosterW);
         int nextPosterH = Math.round(nextPosterW * 1.5f);
@@ -3364,6 +3379,110 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return Math.min(clamped, 3);
         }
         return clamped;
+    }
+
+    /**
+     * Runtime TV concurrency budget based on actual physical RAM so 2GB+ TVs (whose Android
+     * memoryClass is 256MB) run 6-8 search workers instead of being throttled to 3.
+     */
+    static int computeRuntimeSearchThreads(
+            MainActivity a, int requestedThreads, boolean tvDevice, boolean lowRamTv) {
+        int clamped = Math.max(2, Math.min(8, requestedThreads));
+        if (!tvDevice || !lowRamTv) return clamped;
+        if (a != null) {
+            try {
+                android.app.ActivityManager am =
+                        (android.app.ActivityManager)
+                                a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+                if (am != null && !am.isLowRamDevice()) {
+                    android.app.ActivityManager.MemoryInfo mi =
+                            new android.app.ActivityManager.MemoryInfo();
+                    am.getMemoryInfo(mi);
+                    if (mi.totalMem >= 3L * 1024L * 1024L * 1024L) {
+                        return clamped;
+                    }
+                    if (mi.totalMem >= 1536L * 1024L * 1024L) {
+                        return Math.min(clamped, 6);
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return computeEffectiveSearchThreads(requestedThreads, tvDevice, true);
+    }
+
+    /**
+     * Deduplicates identical spider routes across merged multi-subscription configs (different
+     * {@code ::8hex} stable keys pointing to the exact same {@code (type, api, primaryJar, ext)}).
+     */
+    static List<Cms.Site> deduplicateSearchSites(Cms.Config config, List<Cms.Site> sites) {
+        if (sites == null || sites.size() <= 1) {
+            return sites == null ? Collections.emptyList() : new ArrayList<>(sites);
+        }
+        List<Cms.Site> out = new ArrayList<>(sites.size());
+        Set<String> seen = new HashSet<>(sites.size() * 2);
+        for (Cms.Site site : sites) {
+            if (site == null) continue;
+            String api = site.api == null ? "" : site.api.trim();
+            String sig;
+            if (api.isEmpty()) {
+                sig = "key:" + (site.key == null ? "" : site.key);
+            } else if (site.supported() || HttpT4Engine.eligible(site)) {
+                // HTTP JSON/XML CMS & T4 endpoints never use spider JARs; collapse identical
+                // API URLs merged from multiple sub-depots.
+                sig = "http|" + site.type + "|" + api;
+            } else {
+                String jar =
+                        config != null
+                                ? site.primaryJar(config)
+                                : (site.jar == null ? "" : site.jar.trim());
+                String ext = site.ext == null ? "" : site.ext.toString().trim();
+                sig = site.type + "|" + api + "|" + jar + "|" + ext;
+            }
+            if (seen.add(sig)) {
+                out.add(site);
+            }
+        }
+        return out;
+    }
+
+    /**
+     * Pre-orders search candidates into fast-first tiers (warm engines -> native HTTP/Emby/Alist ->
+     * high-value cloud/4K spiders -> remaining cold spiders). Because {@link
+     * TvSourceCheck#prioritizeSearch} uses stable sort, known-fast/hit sites still win while
+     * unknown cold sites no longer let dead secondary-depot spiders starve early results.
+     */
+    static List<Cms.Site> tierColdSearchSites(MainActivity a, List<Cms.Site> sites) {
+        if (sites == null || sites.size() <= 1) {
+            return sites == null ? Collections.emptyList() : new ArrayList<>(sites);
+        }
+        List<Cms.Site> warm = new ArrayList<>();
+        List<Cms.Site> fastHttp = new ArrayList<>();
+        List<Cms.Site> cloudSpiders = new ArrayList<>();
+        List<Cms.Site> others = new ArrayList<>();
+        for (Cms.Site site : sites) {
+            if (site == null) continue;
+            if (a != null && a.engines != null && a.engines.containsKey(site.key)) {
+                warm.add(site);
+            } else if (site.supported()
+                    || HttpT4Engine.eligible(site)
+                    || (site.api != null
+                            && (site.api.startsWith("emby://")
+                                    || site.api.startsWith("alist://")
+                                    || site.api.startsWith("catpaw://")))) {
+                fastHttp.add(site);
+            } else if (site.isNetdiskSite()) {
+                cloudSpiders.add(site);
+            } else {
+                others.add(site);
+            }
+        }
+        List<Cms.Site> ordered = new ArrayList<>(sites.size());
+        ordered.addAll(warm);
+        ordered.addAll(fastHttp);
+        ordered.addAll(cloudSpiders);
+        ordered.addAll(others);
+        return ordered;
     }
 
     static boolean isLowRamMemoryClass(boolean lowRamFlag, int memoryClassMb, long maxHeapBytes) {
@@ -4539,54 +4658,70 @@ public final class GlobalSearchScreen implements AutoCloseable {
                     List<Cms.Site> extra = new ArrayList<>();
                     java.util.concurrent.ExecutorService pool =
                             java.util.concurrent.Executors.newFixedThreadPool(
-                                    Math.min(4, depotSpecs.size()));
-                    List<java.util.concurrent.Future<List<Cms.Site>>> futures =
-                            new ArrayList<>(depotSpecs.size());
-                    for (final String[] spec : depotSpecs) {
-                        futures.add(
-                                pool.submit(
-                                        () -> {
-                                            List<Cms.Site> found = new ArrayList<>();
-                                            String depotIndex = spec[0];
-                                            String depotName = spec[1];
-                                            String depotUrl = spec[2];
-                                            try {
-                                                String origin = SourceController.importOrigin(depotUrl);
-                                                String raw = SourceController.fetchImport(activity, depotUrl);
-                                                Cms.Config depotCfg = Cms.parseConfig(raw, origin);
-                                                for (Cms.Site s : depotCfg.sites) {
-                                                    if (s == null
-                                                            || !s.searchable
-                                                            || "live-only-placeholder".equals(s.key)
-                                                            || SourceController.isConfigOrNetdiskSite(s)
-                                                            || !SourceController.available(
-                                                                    activity, depotCfg, s)) {
-                                                        continue;
+                                    Math.min(4, depotSpecs.size()),
+                                    r -> {
+                                        Thread t = new Thread(r, "tv-depot-search");
+                                        t.setDaemon(true);
+                                        return t;
+                                    });
+                    try {
+                        List<java.util.concurrent.Future<List<Cms.Site>>> futures =
+                                new ArrayList<>(depotSpecs.size());
+                        for (final String[] spec : depotSpecs) {
+                            futures.add(
+                                    pool.submit(
+                                            () -> {
+                                                List<Cms.Site> found = new ArrayList<>();
+                                                String depotIndex = spec[0];
+                                                String depotName = spec[1];
+                                                String depotUrl = spec[2];
+                                                try {
+                                                    String origin =
+                                                            SourceController.importOrigin(depotUrl);
+                                                    String raw =
+                                                            SourceController.fetchImport(
+                                                                    activity, depotUrl);
+                                                    Cms.Config depotCfg =
+                                                            Cms.parseConfig(raw, origin);
+                                                    for (Cms.Site s : depotCfg.sites) {
+                                                        if (s == null
+                                                                || !s.searchable
+                                                                || "live-only-placeholder"
+                                                                        .equals(s.key)
+                                                                || SourceController
+                                                                        .isConfigOrNetdiskSite(s)
+                                                                || !SourceController.available(
+                                                                        activity, depotCfg, s)) {
+                                                            continue;
+                                                        }
+                                                        // Stamp each site with its owning depot
+                                                        // spider so CspEngine loads the right JAR
+                                                        // even when active config differs.
+                                                        if (s.jar == null
+                                                                || s.jar.trim().isEmpty()) {
+                                                            s.jar = s.primaryJar(depotCfg);
+                                                        }
+                                                        s.key = "depot" + depotIndex + "::" + s.key;
+                                                        s.group = depotName;
+                                                        found.add(s);
                                                     }
-                                                    // Stamp each site with its owning depot spider so CspEngine
-                                                    // loads the right JAR even when active config differs.
-                                                    if (s.jar == null || s.jar.trim().isEmpty()) {
-                                                        s.jar = s.primaryJar(depotCfg);
-                                                    }
-                                                    s.key = "depot" + depotIndex + "::" + s.key;
-                                                    s.group = depotName;
-                                                    found.add(s);
+                                                } catch (Throwable ignored) {
                                                 }
-                                            } catch (Throwable ignored) {
-                                            }
-                                            return found;
-                                        }));
-                    }
-                    for (java.util.concurrent.Future<List<Cms.Site>> f : futures) {
-                        try {
-                            List<Cms.Site> batch =
-                                    f.get(8L, java.util.concurrent.TimeUnit.SECONDS);
-                            if (batch != null) extra.addAll(batch);
-                        } catch (Throwable ignored) {
-                            f.cancel(true);
+                                                return found;
+                                            }));
                         }
+                        for (java.util.concurrent.Future<List<Cms.Site>> f : futures) {
+                            try {
+                                List<Cms.Site> batch =
+                                        f.get(8L, java.util.concurrent.TimeUnit.SECONDS);
+                                if (batch != null) extra.addAll(batch);
+                            } catch (Throwable ignored) {
+                                f.cancel(true);
+                            }
+                        }
+                    } finally {
+                        pool.shutdownNow();
                     }
-                    pool.shutdownNow();
                     synchronized (DEPOT_CACHE_LOCK) {
                         cachedDepotScopeKey = scopeKey;
                         cachedDepotExtraSites = extra;
@@ -4829,6 +4964,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         sourceCount = 0;
         lastAllCountKey = "";
         lastAllCountValue = 0;
+        lastAllRankedHits = null;
         if (sourceFilters != null) sourceFilters.removeAllViews();
         shownLimit = 24;
         searchSites.clear();
@@ -4873,12 +5009,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
             int serial,
             String preserveFilter,
             boolean autoCollapseLeft) {
+        List<Cms.Site> deduped = deduplicateSearchSites(a.config, candidateSites);
         List<Cms.Site> sources =
                 a.isTvDevice()
                         ? a.tvSourceCheck.included(
-                                a.config, candidateSites, TvSourceCheck.skipped(a.prefs))
-                        : candidateSites;
-        excludedBySourceCheck = candidateSites.size() - sources.size();
+                                a.config, deduped, TvSourceCheck.skipped(a.prefs))
+                        : deduped;
+        excludedBySourceCheck = deduped.size() - sources.size();
         final int total = sources.size();
         sourceCount = total;
         searchSites.clear();
@@ -4949,8 +5086,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final int globalCap = TvSearchBudget.globalCap(tvDevice, lowRam);
         final int initialPerSource = TvSearchBudget.initialPerSourceCap(total, tvDevice, lowRam);
         int effectiveThreads =
-                computeEffectiveSearchThreads(
-                        a.prefs.getInt(Prefs.SEARCH_THREADS, tvDevice && !lowRam ? 8 : 6),
+                computeRuntimeSearchThreads(
+                        a,
+                        a.prefs.getInt(Prefs.SEARCH_THREADS, tvDevice ? 8 : 6),
                         tvDevice,
                         lowRam);
         SearchCoordinator.onLowMemoryHook =
@@ -4964,11 +5102,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
         long rawSearchTimeoutMs =
                 Prefs.clampSearchTimeoutSeconds(a.prefs.getInt(Prefs.SEARCH_TIMEOUT, 20)) * 1000L;
         long effectiveSearchTimeoutMs =
-                total >= 80
-                        ? Math.min(8000L, rawSearchTimeoutMs)
-                        : (sources.size() > 3
-                                ? Math.min(10000L, rawSearchTimeoutMs)
-                                : rawSearchTimeoutMs);
+                total >= 200
+                        ? Math.min(3500L, rawSearchTimeoutMs)
+                        : total >= 40
+                                ? Math.min(4500L, rawSearchTimeoutMs)
+                                : (sources.size() > 3
+                                        ? Math.min(6000L, rawSearchTimeoutMs)
+                                        : rawSearchTimeoutMs);
         long effectiveSessionMs =
                 SearchCoordinator.computeSessionTimeoutMs(
                         sources.size(), effectiveSearchTimeoutMs, effectiveThreads);
@@ -4976,13 +5116,17 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 new java.util.concurrent.ConcurrentHashMap<>();
         String preferredSearchSite =
                 activeFilter.isEmpty() ? a.prefs.getString(Prefs.SELECTED_SITE, "") : activeFilter;
+        if (tvDevice) {
+            a.tvSourceCheck.loadPersistedTimings(a.prefs, a.config, a.privateMode);
+        }
+        final List<Cms.Site> tieredSources = tvDevice ? tierColdSearchSites(a, sources) : sources;
         final List<Cms.Site> dispatchOrder =
                 tvDevice
                         ? a.tvSourceCheck.prioritizeSearch(
                                 a.config,
                                 a.privateMode,
                                 a.engineEpoch,
-                                sources,
+                                tieredSources,
                                 preferredSearchSite,
                                 android.os.SystemClock.elapsedRealtime())
                         : sources;
@@ -5036,6 +5180,12 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                                         outcome,
                                                         ms == null ? 0L : ms.longValue(),
                                                         android.os.SystemClock.elapsedRealtime());
+                                                if (finished == 0
+                                                        || (finished + 1) % 15 == 0
+                                                        || finished + 1 >= sourceCount) {
+                                                    a.tvSourceCheck.savePersistedTimings(
+                                                            a.prefs, a.config, a.privateMode);
+                                                }
                                             }
                                             boolean firstRelevantBatch =
                                                     tvDevice
@@ -5157,7 +5307,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         return SearchVariants.runVideos(
                 query,
                 Collections.singletonList(query),
-                TvSearchMatcher.SOURCE_VIDEOS,
+                TvSearchMatcher.queryRelevantMatcher(query),
                 term -> {
                     try {
                         return Cms.listing(a.engine(site).search(term, 1)).videos;
@@ -5186,7 +5336,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 TvSearchPages.firstVideos(
                         query,
                         Collections.singletonList(query),
-                        TvSearchMatcher.SOURCE_VIDEOS,
+                        TvSearchMatcher.queryRelevantMatcher(query),
                         (term, page) -> fetchSearchPage(context, site, term, page),
                         maxRetained,
                         0);
@@ -5443,7 +5593,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         (site, query) -> {
                             TvSearchPages next =
                                     source.pages.nextVideos(
-                                            TvSearchMatcher.SOURCE_VIDEOS,
+                                            TvSearchMatcher.queryRelevantMatcher(query),
                                             (term, page) ->
                                                     fetchSearchPage(context, site, term, page),
                                             stepCap,
@@ -6208,10 +6358,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     private List<TvSearchMatcher.Hit> collectRankedHitsForFilter(String filterKey) {
         if (submitted.isEmpty() || results.isEmpty()) return Collections.emptyList();
+        boolean allFilter = filterKey == null || filterKey.isEmpty();
+        String expectedKey = searchSerial + "|" + searchSourceArrivals + "|" + results.size();
+        if (allFilter && expectedKey.equals(lastAllCountKey) && lastAllRankedHits != null) {
+            return lastAllRankedHits;
+        }
         List<TvSearchMatcher.Hit> hits = TvSearchMatcher.sourceHits(results.values(), filterKey);
-        if (filterKey == null || filterKey.isEmpty()) {
-            lastAllCountKey = searchSerial + "|" + searchSourceArrivals + "|" + results.size();
+        if (allFilter) {
+            lastAllCountKey = expectedKey;
             lastAllCountValue = hits.size();
+            lastAllRankedHits = hits;
         }
         return hits;
     }
@@ -7268,7 +7424,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             card.setGravity(Gravity.CENTER_HORIZONTAL);
             card.setClipChildren(false);
             card.setClipToPadding(false);
-            card.setPadding(a.dp(4), a.dp(4), a.dp(4), a.dp(7));
+            card.setPadding(a.dp(6), a.dp(9), a.dp(6), a.dp(7));
             card.setFocusable(true);
             card.setFocusableInTouchMode(true);
             card.setClickable(true);

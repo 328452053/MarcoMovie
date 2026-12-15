@@ -1004,15 +1004,17 @@ final class CatalogScreen {
             a.notice("该观看记录缺少片名，无法自动匹配其他片源。");
             return;
         }
+        final String cleanTitle = TvTitleNormalizer.normalizeTitleForBackdrop(title);
+        final String searchTitle = cleanTitle.isEmpty() ? title : cleanTitle;
         final Cms.Video work = new Cms.Video();
-        work.title = title;
+        work.title = searchTitle;
         final List<Cms.Site> candidates = collectAlternativeHistorySites(a, failedSiteKey);
         if (candidates.isEmpty()) {
             a.historyFallbackInFlight = false;
             new AppDialog.Builder(a)
                     .setTitle("原片源暂不可用")
-                    .setMessage(reason + "，当前没有其他可用片源可自动切换，是否前往全网搜索「" + title + "」？")
-                    .setPositiveButton("全网搜索", (d, w) -> a.openSearch(title))
+                    .setMessage(reason + "，当前没有其他可用片源可自动切换，是否前往全网搜索「" + searchTitle + "」？")
+                    .setPositiveButton("全网搜索", (d, w) -> a.openSearch(searchTitle))
                     .setNegativeButton("保留记录", null)
                     .show();
             return;
@@ -1029,7 +1031,7 @@ final class CatalogScreen {
 
         final TextView statusText =
                 a.text(
-                        reason + "，正在从其他 " + candidates.size() + " 个片源自动匹配《" + title + "》…",
+                        reason + "，正在从其他 " + candidates.size() + " 个片源自动匹配《" + searchTitle + "》…",
                         14.5f,
                         MainActivity.WHITE);
         statusText.setLineSpacing(a.dp(4), 1f);
@@ -1066,8 +1068,8 @@ final class CatalogScreen {
                     if (progressDialog.isShowing()) progressDialog.dismiss();
                     new AppDialog.Builder(a)
                             .setTitle("未找到可直接续播的备用源")
-                            .setMessage("已尝试当前订阅中的其他片源，暂未匹配到《" + title + "》的可播剧集。是否打开全网搜索手动挑选？")
-                            .setPositiveButton("全网搜索", (d, w) -> a.openSearch(title))
+                            .setMessage("已尝试当前订阅中的其他片源，暂未匹配到《" + searchTitle + "》的可播剧集。是否打开全网搜索手动挑选？")
+                            .setPositiveButton("全网搜索", (d, w) -> a.openSearch(searchTitle))
                             .setNegativeButton("保留记录", null)
                             .show();
                 };
@@ -1215,7 +1217,7 @@ final class CatalogScreen {
                                             java.util.Collections.sort(hits, (x, y) -> Integer.compare(y.score, x.score));
                                             if (!detailChecking[0]) {
                                                 statusText.setText(
-                                                        "正在匹配《" + title + "》其他片源（"
+                                                        "正在匹配《" + searchTitle + "》其他片源（"
                                                         + finishedCount[0] + "/" + candidates.size()
                                                         + "）…");
                                                 tryNextHitRef[0].run();
@@ -1225,7 +1227,7 @@ final class CatalogScreen {
                         SearchCoordinator.computeSessionTimeoutMs(candidates.size(), requestMs, maxConc),
                         8, maxConc);
         coordRef[0] = coordinator;
-        coordinator.start(candidates, title);
+        coordinator.start(candidates, searchTitle);
     }
 
     static void playBookmark(
@@ -2091,7 +2093,7 @@ final class CatalogScreen {
                                                         }
                                                         try {
                                                             List<WatchHistory.Entry> curEntries =
-                                                                    a.watchHistory();
+                                                                    a.displayWatchHistory();
                                                             if (curEntries.isEmpty()) return;
                                                             String fp =
                                                                     historyEntriesFingerprint(
