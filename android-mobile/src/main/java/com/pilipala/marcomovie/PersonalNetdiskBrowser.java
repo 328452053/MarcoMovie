@@ -1066,9 +1066,11 @@ final class PersonalNetdiskBrowser {
 
         final Runnable[] renderList = new Runnable[1];
         final Runnable[] loadPageFn = new Runnable[1];
+        final Runnable[] maybeAutoLoadNextRef = {null};
 
         final Runnable loadNextOrFirst =
                 () -> {
+                    if (state.loading) return;
                     final FolderBreadcrumb cur = stack.get(stack.size() - 1);
                     final boolean replace = state.page <= 0;
                     final int targetPage = replace ? 1 : state.page + 1;
@@ -1087,6 +1089,9 @@ final class PersonalNetdiskBrowser {
                                                 if (seq != loadSeq.get()) return;
                                                 state.applyPageSuccess(pageResult, replace);
                                                 renderList[0].run();
+                                                if (maybeAutoLoadNextRef[0] != null) {
+                                                    sv.post(maybeAutoLoadNextRef[0]);
+                                                }
                                             });
                                 } catch (PersonalNetdiskLibrary.PersonalCloudException pce) {
                                     a.ui.post(
@@ -1107,6 +1112,38 @@ final class PersonalNetdiskBrowser {
                             });
                 };
         loadPageFn[0] = loadNextOrFirst;
+        maybeAutoLoadNextRef[0] =
+                () -> {
+                    if (a.isFinishing()
+                            || !UiCompat.isAttached(sv)
+                            || sv.getChildCount() == 0
+                            || !state.hasMore
+                            || state.loading
+                            || (state.inlineError != null && !state.inlineError.isEmpty())) {
+                        return;
+                    }
+                    if (sv.getScrollY() <= 0 && state.page >= 3) return;
+                    int thresholdPx = Math.max(a.dp(240), sv.getHeight() / 2);
+                    if (MobileHomePage.isNearScrollBottom(
+                            sv.getScrollY(),
+                            sv.getHeight(),
+                            sv.getChildAt(0).getBottom(),
+                            thresholdPx)) {
+                        loadPageFn[0].run();
+                    }
+                };
+        if (android.os.Build.VERSION.SDK_INT >= 23) {
+            sv.setOnScrollChangeListener(
+                    (v, sx, sy, osx, osy) -> {
+                        if (maybeAutoLoadNextRef[0] != null) maybeAutoLoadNextRef[0].run();
+                    });
+        } else {
+            sv.getViewTreeObserver()
+                    .addOnScrollChangedListener(
+                            () -> {
+                                if (maybeAutoLoadNextRef[0] != null) maybeAutoLoadNextRef[0].run();
+                            });
+        }
 
         renderList[0] =
                 () -> {
@@ -1314,18 +1351,20 @@ final class PersonalNetdiskBrowser {
                     }
                     listBody.addView(card, new LinearLayout.LayoutParams(-1, -2));
 
-                    if (state.hasMore) {
-                        a.gap(listBody, 12);
-                        TextView moreBtn =
-                                buildPillBtn(
-                                        a,
-                                        state.loading
-                                                ? "正在加载第 " + (state.page + 1) + " 页…"
-                                                : "加载下一页（当前第 " + state.page + " 页）",
-                                        false);
-                        moreBtn.setEnabled(!state.loading);
-                        moreBtn.setOnClickListener(v -> loadPageFn[0].run());
-                        listBody.addView(moreBtn, new LinearLayout.LayoutParams(-1, a.dp(42)));
+                    if (state.hasMore && state.loading) {
+                        TextView loadingMoreTv =
+                                a.text(
+                                        "正在加载第 " + (state.page + 1) + " 页…",
+                                        12f,
+                                        p.textTertiary);
+                        loadingMoreTv.setGravity(Gravity.CENTER);
+                        loadingMoreTv.setPadding(0, a.dp(12), 0, a.dp(8));
+                        listBody.addView(loadingMoreTv, new LinearLayout.LayoutParams(-1, -2));
+                    } else if (!state.hasMore && state.page > 1) {
+                        TextView endTv = a.text("— 已加载全部文件 —", 12f, p.textTertiary);
+                        endTv.setGravity(Gravity.CENTER);
+                        endTv.setPadding(0, a.dp(12), 0, a.dp(8));
+                        listBody.addView(endTv, new LinearLayout.LayoutParams(-1, -2));
                     }
                 };
 

@@ -628,6 +628,8 @@ final class PlaybackControls {
                             }
                         });
         danmaku.setTag("danmaku-view");
+        danmaku.setPipMode(
+                android.os.Build.VERSION.SDK_INT >= 24 && a.isInPictureInPictureMode());
         subtitle = new SubtitleOverlayView(a);
         subtitle.setUserDefaultStyle();
         subtitle.setPadding(a.dp(40), 0, a.dp(40), a.dp(12));
@@ -4025,6 +4027,7 @@ final class PlaybackControls {
         int visible = mask & MobilePlayerOverlay.REAL_CORNER_HUD_MASK;
         if (visible == 0) return "已关闭";
         List<String> parts = new ArrayList<>();
+        if ((visible & Prefs.HUD_PROGRESS) != 0) parts.add("进度");
         if ((visible & Prefs.HUD_CLOCK) != 0) parts.add("时间");
         if ((visible & Prefs.HUD_BATTERY) != 0) parts.add("电量");
         if ((visible & Prefs.HUD_NET_SPEED) != 0) parts.add("网速");
@@ -4123,7 +4126,7 @@ final class PlaybackControls {
         dlgRef[0] = openMobilePlayerSheet("画面与音轨", body, this::showMobileMoreSheet);
     }
 
-    /** Level 2 — Corner HUD switches (one-click master off incl. battery), follow-controls hide (#243), position & slim bar. */
+    /** Level 2 — Corner HUD switches (one-click master off incl. battery & TV-style progress), position & slim bar. */
     private void showMobileHudDisplaySubSheet() {
         final boolean live = "live".equals(site.key);
         final Dialog[] dlgRef = new Dialog[1];
@@ -4133,19 +4136,22 @@ final class PlaybackControls {
         final int[] hudMaskHolder = {a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)};
         boolean masterHudOn = (hudMaskHolder[0] & MobilePlayerOverlay.REAL_CORNER_HUD_MASK) != 0;
         boolean clockOn = (hudMaskHolder[0] & Prefs.HUD_CLOCK) != 0;
+        boolean progressOn = (hudMaskHolder[0] & Prefs.HUD_PROGRESS) != 0;
         boolean batteryOn = (hudMaskHolder[0] & Prefs.HUD_BATTERY) != 0;
         boolean netSpeedOn = (hudMaskHolder[0] & Prefs.HUD_NET_SPEED) != 0;
         boolean resolutionOn = (hudMaskHolder[0] & Prefs.HUD_RESOLUTION) != 0;
-        boolean followControlsOn =
-                a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false);
         boolean slimBarOn =
                 com.pilipala.marcomovie.hud.PlayerHudPrefs.isUnifiedSlimProgressEnabled(
                         a, a.mobilePrefs());
 
         final UiWidgets.IosSwitchView[] masterSwRef = new UiWidgets.IosSwitchView[1];
-        final UiWidgets.IosSwitchView[] subSwRefs = new UiWidgets.IosSwitchView[4];
+        final UiWidgets.IosSwitchView[] subSwRefs = new UiWidgets.IosSwitchView[5];
         final int[] subBits = {
-            Prefs.HUD_CLOCK, Prefs.HUD_BATTERY, Prefs.HUD_NET_SPEED, Prefs.HUD_RESOLUTION
+            Prefs.HUD_CLOCK,
+            Prefs.HUD_PROGRESS,
+            Prefs.HUD_BATTERY,
+            Prefs.HUD_NET_SPEED,
+            Prefs.HUD_RESOLUTION
         };
         final Runnable applyCornerMaskAndSync =
                 () -> {
@@ -4215,6 +4221,23 @@ final class PlaybackControls {
         subSwRefs[0] = MobileSectionGroup.findSwitch(clockRow);
         statusRows.add(clockRow);
 
+        if (!live) {
+            View progressRow =
+                    buildMobileMoreToggleRow(
+                            MobileIcons.IC_PLAY,
+                            "显示播放时间进度",
+                            progressOn,
+                            on -> {
+                                hudMaskHolder[0] =
+                                        on
+                                                ? (hudMaskHolder[0] | Prefs.HUD_PROGRESS)
+                                                : (hudMaskHolder[0] & ~Prefs.HUD_PROGRESS);
+                                applyCornerMaskAndSync.run();
+                            });
+            subSwRefs[1] = MobileSectionGroup.findSwitch(progressRow);
+            statusRows.add(progressRow);
+        }
+
         View batteryRow =
                 buildMobileMoreToggleRow(
                         MobileIcons.IC_BATTERY,
@@ -4227,7 +4250,7 @@ final class PlaybackControls {
                                             : (hudMaskHolder[0] & ~Prefs.HUD_BATTERY);
                             applyCornerMaskAndSync.run();
                         });
-        subSwRefs[1] = MobileSectionGroup.findSwitch(batteryRow);
+        subSwRefs[2] = MobileSectionGroup.findSwitch(batteryRow);
         statusRows.add(batteryRow);
 
         View netRow =
@@ -4242,7 +4265,7 @@ final class PlaybackControls {
                                             : (hudMaskHolder[0] & ~Prefs.HUD_NET_SPEED);
                             applyCornerMaskAndSync.run();
                         });
-        subSwRefs[2] = MobileSectionGroup.findSwitch(netRow);
+        subSwRefs[3] = MobileSectionGroup.findSwitch(netRow);
         statusRows.add(netRow);
 
         View resRow =
@@ -4257,23 +4280,8 @@ final class PlaybackControls {
                                             : (hudMaskHolder[0] & ~Prefs.HUD_RESOLUTION);
                             applyCornerMaskAndSync.run();
                         });
-        subSwRefs[3] = MobileSectionGroup.findSwitch(resRow);
+        subSwRefs[4] = MobileSectionGroup.findSwitch(resRow);
         statusRows.add(resRow);
-
-        statusRows.add(
-                buildMobileMoreToggleRow(
-                        MobileIcons.IC_EXIT_FULLSCREEN,
-                        "随播放栏同步隐藏",
-                        followControlsOn,
-                        on -> {
-                            a.mobilePrefs()
-                                    .edit()
-                                    .putBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, on)
-                                    .apply();
-                            if (a.mobilePlayerOverlay != null) {
-                                a.mobilePlayerOverlay.syncControlsVisibility();
-                            }
-                        }));
         addMoreGroupCard(body, statusRows);
 
         addMoreSectionLabel(body, "位置与进度显示");
@@ -4342,6 +4350,18 @@ final class PlaybackControls {
         int outroSec = live ? 0 : getVideoOutro(a, site, video);
 
         List<View> rows = new ArrayList<>();
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            boolean autoPipOn = a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, false);
+            rows.add(
+                    buildMobileMoreToggleRow(
+                            MobileIcons.IC_PIP,
+                            "返回桌面自动画中画",
+                            autoPipOn,
+                            on -> {
+                                a.mobilePrefs().edit().putBoolean(Prefs.AUTO_PIP, on).apply();
+                                a.syncAutoPip();
+                            }));
+        }
         if (!live) {
             rows.add(
                     buildMobileMoreToolRow(
@@ -4415,6 +4435,18 @@ final class PlaybackControls {
         body.setTag("mobile-more-sub-cast");
 
         List<View> rows = new ArrayList<>();
+        if (android.os.Build.VERSION.SDK_INT >= 26) {
+            boolean autoPipOn = a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, false);
+            rows.add(
+                    buildMobileMoreToggleRow(
+                            MobileIcons.IC_PIP,
+                            "返回桌面自动画中画",
+                            autoPipOn,
+                            on -> {
+                                a.mobilePrefs().edit().putBoolean(Prefs.AUTO_PIP, on).apply();
+                                a.syncAutoPip();
+                            }));
+        }
         if (!live) {
             boolean inShortDrama = PlaybackController.isShortDramaMode(a) || a.isPortrait();
             rows.add(

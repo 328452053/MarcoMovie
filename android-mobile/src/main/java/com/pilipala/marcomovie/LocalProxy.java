@@ -419,6 +419,9 @@ public final class LocalProxy implements Closeable {
         if (rel.isEmpty() || rel.startsWith("/")) return null;
         String lower = rel.toLowerCase(Locale.ROOT);
         if (!NetdiskCookieSync.isAccountFileName(lower)) return null;
+        File best = null;
+        long bestMtime = Long.MIN_VALUE;
+        boolean bestNonEmpty = false;
         for (File root : allowedTvRoots) {
             if (root == null || !root.isDirectory()) continue;
             try {
@@ -428,12 +431,20 @@ public final class LocalProxy implements Closeable {
                 if (candCanon.startsWith(rootCanon + File.separator)
                         && candidate.isFile()
                         && candidate.length() <= 512L * 1024L) {
-                    return candidate;
+                    boolean nonEmpty = candidate.length() > 0L;
+                    long mtime = candidate.lastModified();
+                    if (best == null
+                            || (nonEmpty && !bestNonEmpty)
+                            || (nonEmpty == bestNonEmpty && mtime > bestMtime)) {
+                        best = candidate;
+                        bestMtime = mtime;
+                        bestNonEmpty = nonEmpty;
+                    }
                 }
             } catch (Throwable ignored) {
             }
         }
-        return null;
+        return best;
     }
 
     private boolean serveLocalTvFile(
@@ -471,10 +482,20 @@ public final class LocalProxy implements Closeable {
         }
         List<File> roots = new ArrayList<>();
         if (app != null) {
-            if (app.getFilesDir() != null) roots.add(new File(app.getFilesDir(), "TV"));
+            if (app.getFilesDir() != null) {
+                roots.add(new File(app.getFilesDir(), "TV"));
+                File aiWex = new File(app.getFilesDir(), "AiWex");
+                if (aiWex.isDirectory()) roots.add(aiWex);
+            }
             File extFiles = app.getExternalFilesDir(null);
             if (extFiles != null) roots.add(new File(extFiles, "TV"));
             if (app.getCacheDir() != null) roots.add(new File(app.getCacheDir(), "TV"));
+            try {
+                File extTv =
+                        new File(android.os.Environment.getExternalStorageDirectory(), "TV");
+                if (extTv.isDirectory() && extTv.canRead()) roots.add(extTv);
+            } catch (Throwable ignored) {
+            }
         }
         File target = resolveSandboxedTvFile(path, roots);
         if (target == null) {

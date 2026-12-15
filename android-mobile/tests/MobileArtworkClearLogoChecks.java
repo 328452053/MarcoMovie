@@ -873,6 +873,142 @@ public final class MobileArtworkClearLogoChecks {
                 "Hygiene: MobileArtisticTitleView always maintains screen-reader accessibility");
     }
 
+    private static void testPostureAwareHdArtworkSwitching() {
+        // Orientation auto-switching across phone, wide foldable, big foldable, and tablet
+        check(
+                !MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(false, 1080, 1920)
+                        && !MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(false, 1320, 1750)
+                        && MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(false, 2120, 1180)
+                        && !MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(true, 1020, 1500)
+                        && MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(false, 1600, 1120)
+                        && MobileHeroArtworkResolver.shouldPreferLandscapeForSlot(true, 2360, 1040),
+                "Immersive Hero switches portrait/landscape artwork by live rendered slot geometry");
+
+        // Dynamic TMDB HD tier selection matched to physical slot size & RAM budget
+        check(
+                "original".equals(MobileHeroArtworkResolver.selectTmdbBackdropSize(2360, false))
+                        && "w1280".equals(MobileHeroArtworkResolver.selectTmdbBackdropSize(1280, false))
+                        && "w780".equals(MobileHeroArtworkResolver.selectTmdbBackdropSize(720, false))
+                        && "w780".equals(MobileHeroArtworkResolver.selectTmdbBackdropSize(2360, true))
+                        && "original".equals(MobileHeroArtworkResolver.selectTmdbPosterSize(1080, 1620, false))
+                        && "w780".equals(MobileHeroArtworkResolver.selectTmdbPosterSize(640, 960, false))
+                        && "w500".equals(MobileHeroArtworkResolver.selectTmdbPosterSize(400, 600, false))
+                        && "w500".equals(MobileHeroArtworkResolver.selectTmdbPosterSize(1080, 1620, true)),
+                "TMDB HD backdrop & poster size tiers scale cleanly from w500/w780 to w1280/original");
+
+        // Direct URL upgrading for tablets, foldables, and phones
+        String bdUrl = "https://image.tmdb.org/t/p/w780/backdrop_demo.jpg";
+        String psUrl = "https://image.tmdb.org/t/p/w500/poster_demo.jpg";
+        check(
+                "https://image.tmdb.org/t/p/original/backdrop_demo.jpg"
+                                .equals(
+                                        MobileHeroArtworkResolver.upgradeUrlForHeroSlot(
+                                                bdUrl, true, 2360, 1040, false))
+                        && "https://image.tmdb.org/t/p/w1280/backdrop_demo.jpg"
+                                .equals(
+                                        MobileHeroArtworkResolver.upgradeUrlForHeroSlot(
+                                                bdUrl, true, 1280, 720, false))
+                        && "https://image.tmdb.org/t/p/original/poster_demo.jpg"
+                                .equals(
+                                        MobileHeroArtworkResolver.upgradeUrlForHeroSlot(
+                                                psUrl, false, 1320, 1750, false))
+                        && "https://image.tmdb.org/t/p/w780/poster_demo.jpg"
+                                .equals(
+                                        MobileHeroArtworkResolver.upgradeUrlForHeroSlot(
+                                                psUrl, false, 600, 900, false)),
+                "upgradeUrlForHeroSlot upgrades direct TMDB backdrop/poster URLs to exact device HD tier");
+
+        // Fold/unfold/rotate cache keys stay cleanly isolated by orientation & slot size bucket
+        MobileHeroArtworkResolver.HeroArtRequest phonePort =
+                new MobileHeroArtworkResolver.HeroArtRequest(
+                        550, "movie", "Fight Club", "1999", psUrl, bdUrl, false, false, 1080, 1620);
+        MobileHeroArtworkResolver.HeroArtRequest tabletLand =
+                new MobileHeroArtworkResolver.HeroArtRequest(
+                        550, "movie", "Fight Club", "1999", psUrl, bdUrl, true, false, 2360, 1040);
+        check(
+                !phonePort.cacheKey().equals(tabletLand.cacheKey()),
+                "Fold/unfold & rotation produce separate portrait/landscape HD cache buckets");
+    }
+
+    private static void testTabletDetailBackdropAntiBlurGuard(Path root) throws Exception {
+        // 1. Resolution-monotone artwork replacement gate blocks every sharp->blurry regression
+        check(
+                MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                0, 0, false, 320, 480, false, true, 2560)
+                        && MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                320, 480, false, 1000, 1500, false, true, 2560)
+                        && !MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1000, 1500, false, 240, 360, false, true, 2560)
+                        && !MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1000, 1500, false, 320, 480, false, true, 2560)
+                        && !MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1000, 1500, false, 780, 439, true, true, 2560)
+                        && MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1000, 1500, false, 1920, 1080, true, true, 2560)
+                        && !MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1920, 1080, true, 1000, 1500, false, true, 2560)
+                        && !MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                2560, 1440, true, 1280, 720, true, true, 2560)
+                        && MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1280, 720, true, 2560, 1440, true, true, 2560)
+                        && MobileImmersiveBackdropView.shouldAcceptArtworkReplacement(
+                                1920, 1080, true, 1000, 1500, false, false, 1080),
+                "Tablet Detail backdrop replacement guard blocks low-res CMS fallback, cached grid preview, and stretched w780 landscape downgrades");
+
+        // 2. Decode plan keeps 2.6K-4K tablet backdrops sharp (no power-of-2 halving of 2800x1575 to 1400x787)
+        MobileHeroArtworkResolver.DecodePlan plan2800 =
+                MobileHeroArtworkResolver.computeDecodePlan(2800, 1575, 2880, 1000, false);
+        MobileHeroArtworkResolver.DecodePlan plan4k =
+                MobileHeroArtworkResolver.computeDecodePlan(3840, 2160, 2880, 1000, false);
+        MobileHeroArtworkResolver.DecodePlan plan1080 =
+                MobileHeroArtworkResolver.computeDecodePlan(1920, 1080, 2560, 960, false);
+        MobileHeroArtworkResolver.DecodePlan planLowRam =
+                MobileHeroArtworkResolver.computeDecodePlan(3840, 2160, 2560, 960, true);
+        check(
+                plan2800.sampleSize == 1
+                        && plan2800.targetWidth == 2560
+                        && plan2800.targetHeight >= 1430
+                        && plan4k.sampleSize == 1
+                        && plan4k.targetWidth == 2560
+                        && plan4k.targetHeight == 1440
+                        && plan1080.sampleSize == 1
+                        && plan1080.targetWidth == 1920
+                        && plan1080.targetHeight == 1080
+                        && planLowRam.targetWidth <= 1440
+                        && (long) planLowRam.targetWidth * planLowRam.targetHeight <= 921_600L,
+                "Tablet Hero decode plan preserves crisp 2560x1440 detail without halving 2.8K/4K artwork while capping low-RAM");
+
+        // 3. Landscape sharpness threshold rejects small thumbnails on wide tablets
+        check(
+                !MobileHeroArtworkResolver.isCrispLandscapeForSlot(780, 439, 2560)
+                        && !MobileHeroArtworkResolver.isCrispLandscapeForSlot(480, 270, 1280)
+                        && MobileHeroArtworkResolver.isCrispLandscapeForSlot(1280, 720, 2560)
+                        && MobileHeroArtworkResolver.isCrispLandscapeForSlot(1920, 1080, 2560)
+                        && !MobileHeroArtworkResolver.isCrispLandscapeForSlot(1000, 1500, 2560),
+                "isCrispLandscapeForSlot prevents small landscape thumbnails from being stretched across wide tablets");
+
+        // 4. Static wiring in MobileDetailScreen & MobileHeroArtworkResolver
+        String detailSrc =
+                new String(
+                        Files.readAllBytes(
+                                root.resolve(
+                                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileDetailScreen.java")),
+                        StandardCharsets.UTF_8);
+        String resolverSrc =
+                new String(
+                        Files.readAllBytes(
+                                root.resolve(
+                                        "android-mobile/src/main/java/com/pilipala/marcomovie/MobileHeroArtworkResolver.java")),
+                        StandardCharsets.UTF_8);
+        check(
+                detailSrc.contains("immersiveBackdrop.canAcceptArtwork(")
+                        && detailSrc.contains(
+                                "wideTablet && immersiveBackdrop != null ? View.GONE : View.VISIBLE")
+                        && resolverSrc.contains("isCrispLandscapeForSlot(")
+                        && resolverSrc.contains("sourceTag = \"tmdb_portrait_fallback\""),
+                "MobileDetailScreen & MobileHeroArtworkResolver enforce anti-blur guard, TMDB portrait fallback upgrade, and hide blurred PortraitBackdropView on tablets");
+    }
+
     public static void main(String[] args) throws Exception {
         Path root = args.length > 0 ? Paths.get(args[0]) : Paths.get(".");
         testPixelQaAndTrimming();
@@ -883,6 +1019,8 @@ public final class MobileArtworkClearLogoChecks {
         testWarmCacheZeroNetworkAndStaleTokens();
         testBackdropClearanceAndHeroPalette();
         testTmdbCompatAndStaticGuardrails(root);
+        testPostureAwareHdArtworkSwitching();
+        testTabletDetailBackdropAntiBlurGuard(root);
         System.out.println("ALL PASSED (" + passed + " checks)");
     }
 }

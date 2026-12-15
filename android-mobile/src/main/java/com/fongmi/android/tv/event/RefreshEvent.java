@@ -19,9 +19,13 @@ public final class RefreshEvent {
         CspEngine.onPluginSubtitle(path);
     }
 
-    public static void video() {}
+    public static void video() {
+        CspEngine.onPluginUiRefresh();
+    }
 
-    public static void detail() {}
+    public static void detail() {
+        CspEngine.onPluginUiRefresh();
+    }
 
     public static void player() {}
 

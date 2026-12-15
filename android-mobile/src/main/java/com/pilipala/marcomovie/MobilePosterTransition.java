@@ -449,7 +449,10 @@ final class MobilePosterTransition {
             final float sourceRadiusDp,
             final boolean isFullBleedHero) {
         if (a == null || video == null) return;
-        if (a.redirectListing(site, video)) return;
+        if (a.shouldBypassDetailTransition(site, video)) {
+            a.openListing(site, video);
+            return;
+        }
         if (a.isTvDevice()) {
             a.open(new MainActivity.Screen(() -> a.detail(site, video)), true);
             return;

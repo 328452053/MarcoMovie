@@ -436,6 +436,12 @@ final class MobileRootShell {
         return Math.max(0, lastInsetRight) + a.dp(94);
     }
 
+    /** Effective stage width available to page content after deducting any active side rail. */
+    int getContentStageWidthPx() {
+        int rawW = a != null ? Math.max(1, a.windowWidth()) : 1080;
+        return Math.max(a != null ? a.dp(240) : 240, rawW - getSideRailLeftPx() - getSideRailRightPx());
+    }
+
     MobilePostureLayout.AdaptiveShellSpec currentAdaptiveSpec() {
         if (a != null && a.windowTracker != null) {
             MobileWindowState.WindowSnapshot snap = a.windowTracker.currentSnapshot();
@@ -617,6 +623,24 @@ final class MobileRootShell {
     }
 
     private boolean pendingPostureRebuild;
+    private String lastAdaptiveLayoutSig = "";
+
+    private static String adaptiveLayoutSignature(MobilePostureLayout.AdaptiveShellSpec spec) {
+        if (spec == null) return "";
+        return spec.posture.name()
+                + "|"
+                + spec.settingsColumns
+                + "|"
+                + spec.gridHistoryCols
+                + "|"
+                + spec.cardsHistoryCols
+                + "|"
+                + spec.liveTwoPaneLandscape
+                + "|"
+                + spec.libraryWideHeader
+                + "|"
+                + spec.contentMaxWidthDp;
+    }
 
     void onPostureSnapshotChanged(MobileWindowState.WindowSnapshot snapshot) {
         if (a == null
@@ -627,7 +651,11 @@ final class MobileRootShell {
             return;
         }
         int nextDockPos = currentEffectiveDockPosition(a);
-        if (nextDockPos != activeDockPosition) {
+        String nextSig = adaptiveLayoutSignature(currentAdaptiveSpec());
+        boolean postureTierChanged =
+                !lastAdaptiveLayoutSig.isEmpty() && !lastAdaptiveLayoutSig.equals(nextSig);
+        lastAdaptiveLayoutSig = nextSig;
+        if (nextDockPos != activeDockPosition || (postureTierChanged && activeTab != TAB_HOME)) {
             if (pendingPostureRebuild) return;
             pendingPostureRebuild = true;
             MobileHomePage.captureHeroStateForRelayout();
@@ -1368,6 +1396,7 @@ final class MobileRootShell {
         activeDockPosition = DOCK_POS_BOTTOM;
         isSideRailLayout = false;
         final MobilePostureLayout.AdaptiveShellSpec adaptive = currentAdaptiveSpec();
+        lastAdaptiveLayoutSig = adaptiveLayoutSignature(adaptive);
         final boolean builtPortrait = renderedPortrait;
         final int builtDockPosition = activeDockPosition;
         final int[] builtWidthRef = {Math.max(0, a.windowWidth())};
@@ -2877,7 +2906,7 @@ final class MobileRootShell {
         LinearLayout footerRow = a.row();
         footerRow.setPadding(0, a.dp(6), 0, 0);
         if (a.config != null && !a.config.sites.isEmpty()) {
-            TextView fullPickerBtn = a.text("分组与整理", 12.5f, p.textPrimary);
+            TextView fullPickerBtn = a.text("管理线路", 12.5f, p.textPrimary);
             fullPickerBtn.setTypeface(null, Typeface.BOLD);
             fullPickerBtn.setGravity(Gravity.CENTER);
             fullPickerBtn.setBackground(MobileTheme.subtleBg(a, 999));

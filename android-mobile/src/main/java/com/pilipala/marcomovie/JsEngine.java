@@ -1404,6 +1404,40 @@ public final class JsEngine implements SourceEngine {
         return normalizePlayerResult(call("play", flag, id, new JSONArray()));
     }
 
+    @Override
+    public boolean supportsCustomAction() {
+        try {
+            return execute(
+                    () -> {
+                        Object res =
+                                evaluateSettled(
+                                        context,
+                                        "typeof __movieSpider.action === 'function' ? '1' : '0'",
+                                        "source-has-action.js");
+                        return "1".equals(res);
+                    });
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    @Override
+    public String action(String action) throws Exception {
+        return execute(
+                () -> {
+                    JSONArray a = new JSONArray().put(action == null ? "" : action);
+                    String invocation =
+                            "(()=>{const fn=__movieSpider['action'];"
+                                    + "if(typeof fn!=='function')throw new Error('Spider API is missing: action');"
+                                    + "const r=fn.apply(__movieSpider,"
+                                    + a.toString()
+                                    + ");return r==null?'':(typeof r==='string'?r:JSON.stringify(r));})()";
+                    Object result = evaluateSettled(context, invocation, "source-action.js");
+                    checkBudget();
+                    return result instanceof String ? (String) result : "";
+                });
+    }
+
     /** DRPY may retain its sniff flag after lazy has already resolved a media URL. */
     static String normalizePlayerResult(String response) throws JSONException {
         JSONObject result = new JSONObject(response);

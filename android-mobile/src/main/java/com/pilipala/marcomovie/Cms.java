@@ -513,6 +513,7 @@ public final class Cms {
 
     public static final class Listing {
         public int page = 1, pageCount = 1;
+        public boolean hasExplicitPageCount = false;
         public final List<Video> videos = new ArrayList<>();
     }
 
@@ -4055,8 +4056,35 @@ public final class Cms {
                                 .matcher(attrs);
                 if (pcM.find()) {
                     try {
-                        l.pageCount = Math.max(l.page, Integer.parseInt(pcM.group(1)));
+                        int parsedPc = Integer.parseInt(pcM.group(1));
+                        if (parsedPc > 0) {
+                            l.pageCount = Math.max(l.page, parsedPc);
+                            l.hasExplicitPageCount = true;
+                        }
                     } catch (Exception ignored) {
+                    }
+                }
+                if (!l.hasExplicitPageCount) {
+                    java.util.regex.Matcher rcM =
+                            java.util.regex.Pattern.compile(
+                                            "\\brecordcount\\s*=\\s*[\"']?(\\d+)",
+                                            java.util.regex.Pattern.CASE_INSENSITIVE)
+                                    .matcher(attrs);
+                    java.util.regex.Matcher psM =
+                            java.util.regex.Pattern.compile(
+                                            "\\bpagesize\\s*=\\s*[\"']?(\\d+)",
+                                            java.util.regex.Pattern.CASE_INSENSITIVE)
+                                    .matcher(attrs);
+                    if (rcM.find() && psM.find()) {
+                        try {
+                            int rc = Integer.parseInt(rcM.group(1));
+                            int ps = Integer.parseInt(psM.group(1));
+                            if (rc > 0 && ps > 0) {
+                                l.pageCount = Math.max(l.page, (rc + ps - 1) / ps);
+                                l.hasExplicitPageCount = true;
+                            }
+                        } catch (Exception ignored) {
+                        }
                     }
                 }
             }
@@ -4078,7 +4106,22 @@ public final class Cms {
         }
         Listing l = new Listing();
         l.page = Math.max(1, o.optInt("page", 1));
-        l.pageCount = Math.max(l.page, o.optInt("pagecount", l.page));
+        int rawPc = o.optInt("pagecount", 0);
+        if (rawPc <= 0) rawPc = o.optInt("pageCount", 0);
+        if (rawPc > 0) {
+            l.pageCount = Math.max(l.page, rawPc);
+            l.hasExplicitPageCount = true;
+        } else {
+            int total = o.optInt("total", 0);
+            int limit = o.optInt("limit", 0);
+            if (total > 0 && limit > 0) {
+                l.pageCount = Math.max(l.page, (total + limit - 1) / limit);
+                l.hasExplicitPageCount = true;
+            } else {
+                l.pageCount = l.page;
+                l.hasExplicitPageCount = false;
+            }
+        }
         JSONArray a = o.optJSONArray("list");
         if (a == null) throw new IOException("来源没有返回 JSON list");
         if (a.length() > 500) throw new IOException("单页超过 500 项限制");

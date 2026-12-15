@@ -348,9 +348,11 @@ public final class MainActivity extends Activity {
     static final int REQ_STORAGE_PERMISSION = 1409;
     static final int REQ_CAMERA_PERMISSION = 1410;
     static final int REQ_PICK_QR_IMAGE = 1411;
+    static final int REQ_PICK_BADGE_PACK = 1412;
     private Runnable pendingStorageAction;
     private Runnable pendingCameraAction;
     private MobileQrScannerDialog.UriCallback pendingQrImageCallback;
+    private MobileQrScannerDialog.UriCallback pendingBadgePackCallback;
 
     static boolean isManageAllFilesAction(String action) {
         return "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION".equals(action)
@@ -859,12 +861,34 @@ public final class MainActivity extends Activity {
         return prefs != null && prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
     }
 
+    private android.util.Rational resolvePipAspectRatio() {
+        int vw = 0;
+        int vh = 0;
+        try {
+            if (player != null && prepared) {
+                vw = player.getVideoWidth();
+                vh = player.getVideoHeight();
+            }
+        } catch (Throwable ignored) {
+        }
+        if (vw > 0 && vh > 0) {
+            float r = vw / (float) vh;
+            // Android enforces PiP aspect ratio within [0.418410, 2.390000].
+            if (r >= 0.43f && r <= 2.38f) {
+                return new android.util.Rational(vw, vh);
+            }
+            int clampedW = Math.round(Math.max(0.43f, Math.min(2.38f, r)) * 1000f);
+            return new android.util.Rational(clampedW, 1000);
+        }
+        return new android.util.Rational(16, 9);
+    }
+
     boolean enterAppPip() {
         if (android.os.Build.VERSION.SDK_INT < 26) return false;
         try {
             android.app.PictureInPictureParams.Builder b =
                     new android.app.PictureInPictureParams.Builder();
-            b.setAspectRatio(new android.util.Rational(16, 9));
+            b.setAspectRatio(resolvePipAspectRatio());
             if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(canAutoPip());
             return enterPictureInPictureMode(b.build());
         } catch (Throwable ignored) {
@@ -1209,6 +1233,17 @@ public final class MainActivity extends Activity {
 
     static boolean isRedirectListing(Cms.Video v) {
         return v != null && ListingRoute.isRedirect(v.tag, v.action, v.id);
+    }
+
+    /**
+     * Returns true when tapping a list card must execute an action / folder route directly via
+     * {@link #openListing(Cms.Site, Cms.Video)} instead of running a Detail poster transition.
+     * Unlike {@link #redirectListing(Cms.Site, Cms.Video)}, this never mutates {@code current} or
+     * pops the back stack when invoked from Home or a Config Center folder screen.
+     */
+    boolean shouldBypassDetailTransition(Cms.Site s, Cms.Video v) {
+        return v != null
+                && (isRedirectListing(v) || SourceController.isConfigOrNetdiskActionCard(s, v));
     }
 
     /**
@@ -3457,6 +3492,31 @@ public final class MainActivity extends Activity {
         }
     }
 
+    void pickBadgePackFile(MobileQrScannerDialog.UriCallback callback) {
+        if (callback == null) return;
+        pendingBadgePackCallback = callback;
+        try {
+            Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+            intent.setType("*/*");
+            intent.putExtra(
+                    Intent.EXTRA_MIME_TYPES,
+                    new String[] {
+                        "application/zip",
+                        "application/x-zip-compressed",
+                        "application/json",
+                        "text/plain",
+                        "application/octet-stream"
+                    });
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(
+                    Intent.createChooser(intent, "选择媒体徽章包 (.zip / .json)"),
+                    REQ_PICK_BADGE_PACK);
+        } catch (Throwable err) {
+            pendingBadgePackCallback = null;
+            toast("无法打开系统文件选择器，请改用链接导入");
+        }
+    }
+
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
@@ -3472,6 +3532,14 @@ public final class MainActivity extends Activity {
         if (request == REQ_PICK_QR_IMAGE) {
             MobileQrScannerDialog.UriCallback cb = pendingQrImageCallback;
             pendingQrImageCallback = null;
+            if (cb != null) {
+                cb.onUriPicked(result == RESULT_OK && data != null ? data.getData() : null);
+            }
+            return;
+        }
+        if (request == REQ_PICK_BADGE_PACK) {
+            MobileQrScannerDialog.UriCallback cb = pendingBadgePackCallback;
+            pendingBadgePackCallback = null;
             if (cb != null) {
                 cb.onUriPicked(result == RESULT_OK && data != null ? data.getData() : null);
             }
@@ -4361,6 +4429,9 @@ public final class MainActivity extends Activity {
         ui.postDelayed(automaticUpdate, 4000);
     }
 
+    private boolean lastStorageGrantedOnResume = false;
+    private boolean storageResumeObserved = false;
+
     @Override
     protected void onResume() {
         super.onResume();
@@ -4376,10 +4447,22 @@ public final class MainActivity extends Activity {
         AiAuthManager.notifyActivityResumed();
         syncCastService();
         syncSpiderGateway();
+        boolean curStorageGranted = hasFullStoragePermission();
+        boolean storageJustGranted =
+                storageResumeObserved && !lastStorageGrantedOnResume && curStorageGranted;
+        storageResumeObserved = true;
+        lastStorageGrantedOnResume = curStorageGranted;
+        if (storageJustGranted) {
+            CspEngine.prepareHostStorage(getApplication());
+            AccountPanel.refreshActivePage();
+            if (!privateMode && NetdiskCookieSync.countConfiguredDrives(this) > 0) {
+                NetdiskCookieSync.syncAllSourcesAsync(this, false, null);
+            }
+        }
         if (!isTvDevice() && config != null) {
             final Cms.Config snap = config;
             worker.execute(() -> ConfigCenterBridge.syncAll(this, snap, true, false, false));
-            if (!privateMode) {
+            if (!privateMode && !storageJustGranted) {
                 NetdiskCookieSync.syncIfActiveConfigNeedsGrantAsync(this);
             }
         }
@@ -4456,7 +4539,7 @@ public final class MainActivity extends Activity {
         try {
             setPictureInPictureParams(
                     new android.app.PictureInPictureParams.Builder()
-                            .setAspectRatio(new android.util.Rational(16, 9))
+                            .setAspectRatio(resolvePipAspectRatio())
                             .setAutoEnterEnabled(enable)
                             .build());
             autoPipArmed = enable;
@@ -4490,6 +4573,15 @@ public final class MainActivity extends Activity {
             // Manual entry and platform restoration can replace the last published parameters.
             autoPipArmed = null;
             syncAutoPip();
+        }
+        if (playbackControls != null && playbackControls.danmaku != null) {
+            playbackControls.danmaku.setPipMode(inPip);
+        }
+        if (mobilePlayerOverlay != null) {
+            mobilePlayerOverlay.setPipMode(inPip);
+        }
+        if (playerChrome != null) {
+            playerChrome.syncClockViews();
         }
     }
 

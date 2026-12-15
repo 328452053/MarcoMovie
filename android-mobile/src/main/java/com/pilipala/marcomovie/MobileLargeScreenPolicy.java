@@ -4,11 +4,76 @@ package com.pilipala.marcomovie;
 final class MobileLargeScreenPolicy {
     static final int DETAIL_CONTENT_MAX_DP = 1120;
     static final int SEARCH_CONTENT_MAX_DP = 1240;
+    static final int CURATED_WALL_MAX_DP = 1180;
 
     private MobileLargeScreenPolicy() {}
 
     static boolean splitDetailContent(float innerWidthDp, float fontScale) {
-        return innerWidthDp >= (fontScale >= 1.3f ? 960 : 800);
+        return innerWidthDp >= (fontScale >= 1.3f ? 900 : 680);
+    }
+
+    /**
+     * Adaptive episode grid column count across phone (3 cols), wide foldable (4 cols),
+     * large foldable / portrait tablet (4–5 cols), and landscape tablet (5–6 cols).
+     */
+    static int detailEpisodeColumns(
+            float paneWidthDp, boolean hasRichEpisodeMeta, boolean hasLongTitles) {
+        if (hasRichEpisodeMeta) return 1;
+        if (hasLongTitles) return paneWidthDp >= 600f ? 2 : 1;
+        if (paneWidthDp >= 680f) return 6;
+        if (paneWidthDp >= 540f) return 5;
+        if (paneWidthDp >= 416f) return 4;
+        return 3;
+    }
+
+    /** Adaptive curated poster-wall column count across phone / wide-fold / big-fold / tablet. */
+    static int curatedWallColumns(float stageWidthDp) {
+        if (stageWidthDp >= 1040f) return 6;
+        if (stageWidthDp >= 700f) return 5;
+        if (stageWidthDp >= 430f) return 4;
+        return 3;
+    }
+
+    /** Adaptive horizontal padding for Home curated & grid modules aligned with shell margins. */
+    static int curatedHorizontalPaddingDp(float stageWidthDp) {
+        if (stageWidthDp >= 840f) return 28;
+        if (stageWidthDp >= 600f) return 22;
+        if (stageWidthDp >= 430f) return 18;
+        return 16;
+    }
+
+    static int curatedWidescreenCardWidthDp(float stageWidthDp) {
+        if (stageWidthDp >= 960f) return 264;
+        if (stageWidthDp >= 640f) return 236;
+        if (stageWidthDp >= 430f) return 220;
+        return 208;
+    }
+
+    static int curatedEditorialCardWidthDp(float stageWidthDp) {
+        if (stageWidthDp >= 960f) return 340;
+        if (stageWidthDp >= 640f) return 312;
+        if (stageWidthDp >= 430f) return 304;
+        return 294;
+    }
+
+    static int curatedRankedCardWidthDp(float stageWidthDp) {
+        if (stageWidthDp >= 960f) return 134;
+        if (stageWidthDp >= 640f) return 122;
+        if (stageWidthDp >= 430f) return 116;
+        return 112;
+    }
+
+    static int curatedStudioCardWidthDp(float stageWidthDp) {
+        if (stageWidthDp >= 960f) return 268;
+        if (stageWidthDp >= 640f) return 244;
+        if (stageWidthDp >= 430f) return 228;
+        return 218;
+    }
+
+    static int curatedMosaicCardWidthDp(float stageWidthDp) {
+        if (stageWidthDp >= 960f) return 336;
+        if (stageWidthDp >= 640f) return 308;
+        return 286;
     }
 
     static int searchColumns(float paneDp, float fontScale) {

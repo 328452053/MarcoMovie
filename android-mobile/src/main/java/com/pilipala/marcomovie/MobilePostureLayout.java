@@ -1403,8 +1403,9 @@ public final class MobilePostureLayout {
         float w = Math.max(240f, widthDp);
         float h = Math.max(240f, heightDp);
         if (p == Posture.TABLET_LANDSCAPE || (w >= 840f && w >= h)) {
+            int maxContentDp = w >= 1200f ? 1160 : 1080;
             return new AdaptiveShellSpec(
-                    p, w, h, 52, 28, 520, 70, true, true, 1080, 2, 2, 5, 4, 2);
+                    p, w, h, 52, 28, 520, 70, true, true, maxContentDp, 2, 2, 5, 4, 2);
         }
         if (p == Posture.BOOK_VERTICAL_HINGE) {
             return new AdaptiveShellSpec(
@@ -1422,8 +1423,8 @@ public final class MobilePostureLayout {
                     70,
                     wideEnoughForLiveSplit,
                     true,
-                    860,
-                    w >= 700f ? 2 : 1,
+                    880,
+                    w >= 680f ? 2 : 1,
                     2,
                     4,
                     3,
@@ -1431,7 +1432,21 @@ public final class MobilePostureLayout {
         }
         if (p == Posture.TABLET_PORTRAIT || (w >= 600f && h > w)) {
             return new AdaptiveShellSpec(
-                    p, w, h, 52, 24, 500, 70, false, true, 880, w >= 720f ? 2 : 1, 2, 4, 3, 2);
+                    p,
+                    w,
+                    h,
+                    52,
+                    24,
+                    500,
+                    70,
+                    false,
+                    true,
+                    900,
+                    w >= 700f ? 2 : 1,
+                    2,
+                    w >= 800f ? 5 : 4,
+                    3,
+                    2);
         }
         if (p == Posture.LOW_HEIGHT_LANDSCAPE) {
             return new AdaptiveShellSpec(
@@ -1452,11 +1467,41 @@ public final class MobilePostureLayout {
                     w >= 600f ? 2 : 1);
         }
         if (p == Posture.WIDE_COVER_SINGLE) {
+            // Wide foldable unfolded (e.g. 16:10 440x707dp Pura X / 466x880dp wide cover)
             return new AdaptiveShellSpec(
-                    p, w, h, 48, 16, 444, 68, false, false, -1, 1, 1, 4, 2, 1);
+                    p,
+                    w,
+                    h,
+                    48,
+                    18,
+                    444,
+                    68,
+                    false,
+                    w >= 520f,
+                    -1,
+                    1,
+                    w >= 540f ? 2 : 1,
+                    4,
+                    w >= 500f ? 3 : 2,
+                    1);
         }
         return new AdaptiveShellSpec(
                 p, w, h, 48, 14, 428, 68, false, false, -1, 1, 1, 3, 2, 1);
+    }
+
+    /** Human-readable Chinese device form-factor profile label for diagnostics & tests. */
+    public static String deviceFormFactorLabel(Posture posture, float widthDp, float heightDp) {
+        if (posture == Posture.TABLET_LANDSCAPE) return "平板横屏";
+        if (posture == Posture.TABLET_PORTRAIT) return "平板竖屏";
+        if (posture == Posture.BOOK_VERTICAL_HINGE) return "大折叠书本态";
+        if (posture == Posture.TABLETOP_HORIZONTAL_HINGE) return "折叠悬停态";
+        if (posture == Posture.NEAR_SQUARE_INNER) return "大折叠内屏";
+        if (posture == Posture.WIDE_COVER_SINGLE) return "阔折叠屏";
+        if (posture == Posture.LOW_HEIGHT_LANDSCAPE) {
+            return widthDp >= 640f ? "阔折叠横屏" : "手机横屏";
+        }
+        if (posture == Posture.SPLIT_COMPACT) return "分屏小窗";
+        return "直板手机";
     }
 
     private static int boundTitleHeight(int desiredPx, int ratioCapPx, int containerHeightPx) {

@@ -1524,8 +1524,8 @@ final class TmdbService {
             } catch (Exception ignored) {
             }
         }
-        String poster = imageUrl(a, detail.optString("poster_path", ""), "w500");
-        String backdrop = imageUrl(a, detail.optString("backdrop_path", ""), "w780");
+        String poster = imageUrl(a, detail.optString("poster_path", ""), "w780");
+        String backdrop = imageUrl(a, detail.optString("backdrop_path", ""), "w1280");
         double vote = detail.optDouble("vote_average", 0.0);
         String date = detail.optString(isTv ? "first_air_date" : "release_date", "");
         String year = date.length() >= 4 ? date.substring(0, 4) : "";

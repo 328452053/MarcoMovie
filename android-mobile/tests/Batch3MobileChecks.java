@@ -884,40 +884,75 @@ public final class Batch3MobileChecks {
         mdbServer.createContext(
                 "/",
                 (HttpExchange ex) -> {
+                    String path = ex.getRequestURI().getPath();
                     String query = ex.getRequestURI().getQuery();
-                    if (query != null
-                            && query.contains("apikey=" + testToken)
-                            && query.contains("tm=550")) {
+                    if ("/tmdb/movie/550".equals(path)
+                            && query != null
+                            && query.contains("apikey=" + testToken)) {
                         String body =
-                                "{\"ratings\":[{\"source\":\"imdb\",\"value\":8.8},"
+                                "{\"score\":88,\"ids\":{\"tmdb\":550,\"imdb\":\"tt0137523\"},"
+                                        + "\"ratings\":[{\"source\":\"imdb\",\"value\":8.8},"
                                         + "{\"source\":\"tomatoes\",\"value\":93},"
+                                        + "{\"source\":\"popcorn\",\"value\":96},"
                                         + "{\"source\":\"trakt\",\"value\":87}]}";
                         sendBytes(
                                 ex, 200, "application/json", body.getBytes(StandardCharsets.UTF_8));
+                    } else if ("/tmdb/movie/550".equals(path)
+                            && query != null
+                            && query.contains("apikey=RATE_LIMITED_KEY")) {
+                        sendBytes(
+                                ex,
+                                429,
+                                "application/json",
+                                "{\"error\":\"Daily API limit exceeded!\"}"
+                                        .getBytes(StandardCharsets.UTF_8));
+                    } else if ("/".equals(path)) {
+                        sendBytes(
+                                ex,
+                                200,
+                                "application/json",
+                                "{\"website\":\"https://api.mdblist.com\",\"documentation\":\"https://api.mdblist.com/docs/\"}"
+                                        .getBytes(StandardCharsets.UTF_8));
                     } else {
                         sendBytes(
                                 ex,
                                 401,
                                 "application/json",
-                                "{\"error\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8));
+                                "{\"error\":\"Invalid API key\"}"
+                                        .getBytes(StandardCharsets.UTF_8));
                     }
                 });
         mdbServer.start();
         try {
-            String url =
-                    TrackingRatingService.buildMdblistUrl(
-                            "http://127.0.0.1:" + mdbServer.getAddress().getPort() + "/",
-                            testToken,
-                            550,
-                            false);
+            String baseUrl = "http://127.0.0.1:" + mdbServer.getAddress().getPort();
+            String url = TrackingRatingService.buildMdblistUrl(baseUrl, testToken, 550, false);
+            check(
+                    url.startsWith(baseUrl + "/tmdb/movie/550?apikey="),
+                    "P4: MDBList v1 URL uses /tmdb/movie/{id}?apikey= instead of deprecated root query");
             String raw = TmdbService.httpGet(url, java.util.Collections.emptyMap());
             TrackingRatingService.MultiRating rating = new TrackingRatingService.MultiRating();
             TrackingRatingService.parseMdblistResponse(raw, rating);
             check(
-                    Math.abs(rating.imdb - 8.8) < 0.01
+                    rating.mdblistScore == 88
+                            && Math.abs(rating.imdb - 8.8) < 0.01
                             && rating.rottenTomatoes == 93
-                            && Math.abs(rating.trakt - 8.7) < 0.01,
-                    "P4: MDBList test token query succeeds and parses IMDb/RT/Trakt ratings");
+                            && rating.rtAudience == 96
+                            && Math.abs(rating.trakt - 8.7) < 0.01
+                            && rating.resolvedTmdbId == 550
+                            && "tt0137523".equals(rating.imdbId),
+                    "P4: MDBList v1 query succeeds and parses score/IMDb/RT/Popcorn/Trakt/ids");
+            check(
+                    TrackingRatingService.testMdblistConnectivity(baseUrl, testToken) == null,
+                    "P4: MDBList connectivity test returns null on valid v1 key");
+            String badKeyErr = TrackingRatingService.testMdblistConnectivity(baseUrl, "WRONG_KEY");
+            check(
+                    badKeyErr != null && badKeyErr.contains("API Key 无效"),
+                    "P4: MDBList connectivity test distinguishes HTTP 401 invalid key from network failure");
+            String rateErr =
+                    TrackingRatingService.testMdblistConnectivity(baseUrl, "RATE_LIMITED_KEY");
+            check(
+                    rateErr != null && rateErr.contains("额度上限"),
+                    "P4: MDBList connectivity test distinguishes HTTP 429 daily limit from network failure");
             String logs = AppLog.dump();
             check(!logs.contains(testToken), "P4: MDBList API token never appears in AppLog");
         } finally {

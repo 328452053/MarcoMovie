@@ -124,6 +124,81 @@ final class MobileImmersiveBackdropView extends View {
         }
     }
 
+    static int minCrispLandscapeWidth(int slotWidthPx) {
+        if (slotWidthPx >= 1400) return 960;
+        if (slotWidthPx >= 840) return 780;
+        return 640;
+    }
+
+    static int minCrispLandscapeHeight(int slotWidthPx) {
+        if (slotWidthPx >= 1400) return 540;
+        if (slotWidthPx >= 840) return 420;
+        return 360;
+    }
+
+    /**
+     * Pure-JVM resolution-monotone artwork replacement gate preventing sharp Detail/Hero artwork
+     * from turning blurry on tablets and foldables when a slower low-res CMS thumbnail, cached grid
+     * preview, or tiny stretched landscape backdrop finishes after crisp HD artwork is displayed.
+     */
+    static boolean shouldAcceptArtworkReplacement(
+            int curW,
+            int curH,
+            boolean curIsLandscape,
+            int newW,
+            int newH,
+            boolean newIsLandscape,
+            boolean preferLandscape,
+            int slotWidthPx) {
+        if (newW <= 0 || newH <= 0) return false;
+        if (curW <= 0 || curH <= 0) return true;
+        if (preferLandscape) {
+            if (!curIsLandscape && newIsLandscape) {
+                return newW >= minCrispLandscapeWidth(slotWidthPx)
+                        && newH >= minCrispLandscapeHeight(slotWidthPx);
+            }
+            if (curIsLandscape && !newIsLandscape) {
+                return false;
+            }
+        } else {
+            if (curIsLandscape && !newIsLandscape) {
+                return newW >= 480 && newH >= 680;
+            }
+            if (!curIsLandscape && newIsLandscape) {
+                return false;
+            }
+        }
+        long curArea = (long) curW * (long) curH;
+        long newArea = (long) newW * (long) newH;
+        return newArea >= curArea;
+    }
+
+    boolean canAcceptArtwork(
+            long generation,
+            Bitmap bmp,
+            boolean isLandscape,
+            boolean preferLandscape,
+            int slotWidthPx) {
+        if (generation != bindGeneration) return false;
+        if (bmp == null || bmp.isRecycled()) return false;
+        int curW = 0;
+        int curH = 0;
+        if (currentBitmap != null && !currentBitmap.isRecycled()) {
+            curW = currentBitmap.getWidth();
+            curH = currentBitmap.getHeight();
+        }
+        int effectiveSlotW = slotWidthPx > 0 ? slotWidthPx : Math.max(getWidth(), getMeasuredWidth());
+        return shouldAcceptArtworkReplacement(
+                curW,
+                curH,
+                currentIsLandscape,
+                bmp.getWidth(),
+                bmp.getHeight(),
+                isLandscape,
+                preferLandscape,
+                effectiveSlotW);
+    }
+
     void setArtwork(
             long generation,
             Bitmap bmp,

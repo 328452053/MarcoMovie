@@ -113,6 +113,7 @@ final class SourcePicker {
 
     static void applyEdits(MainActivity a, Cms.Config config, String origin) {
         String legacyProfile = profile(origin);
+        String depotFallbackOrigin = origin;
         if (!config.origin.isEmpty()) origin = config.origin;
         String currentProfile = profile(origin, config.raw);
         if (!currentProfile.equals(legacyProfile)
@@ -128,6 +129,205 @@ final class SourcePicker {
         } catch (org.json.JSONException ignored) {
             /* Keep the imported order. */
         }
+        applyDepotEdits(a, config, depotFallbackOrigin);
+    }
+
+    static String depotIdentity(org.json.JSONObject depot) {
+        if (depot == null) return "";
+        String url = depot.optString("url", "").trim();
+        if (!url.isEmpty()) return url;
+        return depot.optString("name", "").trim();
+    }
+
+    static String depotProfileKey(Cms.Config config, String fallbackOrigin) {
+        if (config != null && config.warehouse != null && !config.warehouse.trim().isEmpty()) {
+            return "source-depots:" + config.warehouse.trim();
+        }
+        if (fallbackOrigin != null && !fallbackOrigin.trim().isEmpty()) {
+            return "source-depots:" + fallbackOrigin.trim();
+        }
+        if (config != null && config.origin != null && !config.origin.trim().isEmpty()) {
+            return "source-depots:" + config.origin.trim();
+        }
+        if (config != null && config.depots != null && config.depots.length() > 0) {
+            java.util.List<String> ids = new java.util.ArrayList<>();
+            for (int i = 0; i < config.depots.length(); i++) {
+                String id = depotIdentity(config.depots.optJSONObject(i));
+                if (!id.isEmpty()) ids.add(id);
+            }
+            java.util.Collections.sort(ids);
+            if (!ids.isEmpty()) {
+                StringBuilder sb = new StringBuilder("depots:");
+                for (String id : ids) sb.append(id).append('\n');
+                return "source-depots:local:"
+                        + NetdiskStore.sha256Hex(sb.toString()).substring(0, 16);
+            }
+        }
+        return "source-depots:";
+    }
+
+    static org.json.JSONArray filterRemovedDepots(
+            org.json.JSONArray depots, org.json.JSONArray removedDepots) {
+        org.json.JSONArray out = new org.json.JSONArray();
+        if (depots == null || depots.length() == 0) return out;
+        java.util.Set<String> removedIds = new java.util.HashSet<>();
+        if (removedDepots != null) {
+            for (int i = 0; i < removedDepots.length(); i++) {
+                Object entry = removedDepots.opt(i);
+                if (entry instanceof org.json.JSONObject) {
+                    String id = depotIdentity((org.json.JSONObject) entry);
+                    if (!id.isEmpty()) removedIds.add(id);
+                } else if (entry instanceof String) {
+                    String id = ((String) entry).trim();
+                    if (!id.isEmpty()) removedIds.add(id);
+                }
+            }
+        }
+        for (int i = 0; i < depots.length(); i++) {
+            org.json.JSONObject dep = depots.optJSONObject(i);
+            if (dep == null) continue;
+            String id = depotIdentity(dep);
+            if (!id.isEmpty() && removedIds.contains(id)) continue;
+            out.put(dep);
+        }
+        return out;
+    }
+
+    static void applyDepotEditsToConfig(Cms.Config config, org.json.JSONObject savedDepots) {
+        if (config == null || savedDepots == null || config.depots == null) return;
+        org.json.JSONArray removed = savedDepots.optJSONArray("removedDepots");
+        if (removed == null || removed.length() == 0) return;
+        config.depots = filterRemovedDepots(config.depots, removed);
+    }
+
+    static int recordRemovedDepots(
+            org.json.JSONObject savedDepots, java.util.List<org.json.JSONObject> targets) {
+        if (savedDepots == null || targets == null || targets.isEmpty()) return 0;
+        org.json.JSONArray existing = savedDepots.optJSONArray("removedDepots");
+        if (existing == null) existing = new org.json.JSONArray();
+        java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+        org.json.JSONArray next = new org.json.JSONArray();
+        for (int i = 0; i < existing.length(); i++) {
+            Object item = existing.opt(i);
+            if (item instanceof org.json.JSONObject) {
+                org.json.JSONObject o = (org.json.JSONObject) item;
+                String id = depotIdentity(o);
+                if (!id.isEmpty() && seen.add(id)) next.put(o);
+            } else if (item instanceof String) {
+                String id = ((String) item).trim();
+                if (!id.isEmpty() && seen.add(id)) {
+                    try {
+                        next.put(new org.json.JSONObject().put("url", id).put("name", id));
+                    } catch (org.json.JSONException ignored) {
+                    }
+                }
+            }
+        }
+        int added = 0;
+        for (org.json.JSONObject dep : targets) {
+            if (dep == null) continue;
+            String id = depotIdentity(dep);
+            if (id.isEmpty() || !seen.add(id)) continue;
+            String url = dep.optString("url", "").trim();
+            String name = dep.optString("name", "").trim();
+            if (name.isEmpty()) name = url;
+            try {
+                next.put(new org.json.JSONObject().put("url", url).put("name", name));
+                added++;
+            } catch (org.json.JSONException ignored) {
+            }
+        }
+        try {
+            savedDepots.put("removedDepots", next);
+        } catch (org.json.JSONException ignored) {
+        }
+        return added;
+    }
+
+    static boolean restoreRemovedDepot(org.json.JSONObject savedDepots, String targetIdentity) {
+        if (savedDepots == null) return false;
+        org.json.JSONArray existing = savedDepots.optJSONArray("removedDepots");
+        if (existing == null || existing.length() == 0) return false;
+        if (targetIdentity == null || targetIdentity.trim().isEmpty()) {
+            savedDepots.remove("removedDepots");
+            return true;
+        }
+        String target = targetIdentity.trim();
+        org.json.JSONArray next = new org.json.JSONArray();
+        boolean changed = false;
+        for (int i = 0; i < existing.length(); i++) {
+            Object item = existing.opt(i);
+            String id = "";
+            if (item instanceof org.json.JSONObject) {
+                id = depotIdentity((org.json.JSONObject) item);
+            } else if (item instanceof String) {
+                id = ((String) item).trim();
+            }
+            if (target.equals(id)) {
+                changed = true;
+                continue;
+            }
+            if (item != null) next.put(item);
+        }
+        if (changed) {
+            try {
+                if (next.length() == 0) savedDepots.remove("removedDepots");
+                else savedDepots.put("removedDepots", next);
+            } catch (org.json.JSONException ignored) {
+            }
+        }
+        return changed;
+    }
+
+    static java.util.List<org.json.JSONObject> listRemovedDepots(org.json.JSONObject savedDepots) {
+        java.util.List<org.json.JSONObject> out = new java.util.ArrayList<>();
+        if (savedDepots == null) return out;
+        org.json.JSONArray arr = savedDepots.optJSONArray("removedDepots");
+        if (arr == null) return out;
+        for (int i = 0; i < arr.length(); i++) {
+            Object item = arr.opt(i);
+            if (item instanceof org.json.JSONObject) {
+                org.json.JSONObject o = (org.json.JSONObject) item;
+                if (!depotIdentity(o).isEmpty()) out.add(o);
+            } else if (item instanceof String) {
+                String id = ((String) item).trim();
+                if (!id.isEmpty()) {
+                    try {
+                        out.add(new org.json.JSONObject().put("url", id).put("name", id));
+                    } catch (org.json.JSONException ignored) {
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
+    private static org.json.JSONObject loadSavedDepotProfile(
+            MainActivity a, Cms.Config config, String fallbackOrigin) {
+        if (a == null || a.prefs == null) return new org.json.JSONObject();
+        try {
+            return new org.json.JSONObject(
+                    a.prefs.getString(depotProfileKey(config, fallbackOrigin), "{}"));
+        } catch (org.json.JSONException ignored) {
+            return new org.json.JSONObject();
+        }
+    }
+
+    static void applyDepotEdits(MainActivity a, Cms.Config config, String fallbackOrigin) {
+        if (a == null || a.prefs == null || config == null) return;
+        org.json.JSONObject savedDepots = loadSavedDepotProfile(a, config, fallbackOrigin);
+        applyDepotEditsToConfig(config, savedDepots);
+    }
+
+    static int countRemovedSites(MainActivity a, Cms.Config config) {
+        if (a == null || a.prefs == null || config == null) return 0;
+        org.json.JSONArray arr = loadSavedProfile(a, config).optJSONArray("removed");
+        return arr == null ? 0 : arr.length();
+    }
+
+    static int countRemovedDepots(MainActivity a, Cms.Config config) {
+        if (a == null || a.prefs == null || config == null) return 0;
+        return listRemovedDepots(loadSavedDepotProfile(a, config, a.configOrigin)).size();
     }
 
     private static String activeProfileKey(MainActivity a, Cms.Config config) {
@@ -1827,7 +2027,16 @@ final class SourcePicker {
             } else {
                 org.json.JSONArray hidden = saved.optJSONArray("removed");
                 if (hidden == null) hidden = new org.json.JSONArray();
-                saved.put("removed", hidden.put(site.siteId()));
+                String sid = site.siteId();
+                boolean exists = false;
+                for (int i = 0; i < hidden.length(); i++) {
+                    if (sid.equals(hidden.optString(i))) {
+                        exists = true;
+                        break;
+                    }
+                }
+                if (!exists) hidden.put(sid);
+                saved.put("removed", hidden);
             }
             org.json.JSONArray order = new org.json.JSONArray();
             for (Cms.Site s : sites) order.put(s.siteId());
@@ -1844,7 +2053,22 @@ final class SourcePicker {
                 }
             }
             editor.apply();
+            if (target < 0) {
+                synchronized (a) {
+                    SourceEngine old = a.engines.remove(site.key);
+                    if (old != null) {
+                        a.worker.execute(
+                                () -> {
+                                    try {
+                                        old.close();
+                                    } catch (Exception ignored) {
+                                    }
+                                });
+                    }
+                }
+            }
             GlobalSearchScreen.invalidateContext(a);
+            MobileSearchPage.invalidateSession();
             config.sites.clear();
             config.sites.addAll(sites);
             return true;
@@ -1852,6 +2076,99 @@ final class SourcePicker {
             a.notice("无法保存线路操作");
             return false;
         }
+    }
+
+    private static boolean removeDepotsInPlace(
+            MainActivity a, Cms.Config config, java.util.List<org.json.JSONObject> targets) {
+        if (a == null || a.prefs == null || config == null || targets == null || targets.isEmpty()) {
+            return false;
+        }
+        String key = depotProfileKey(config, a.configOrigin);
+        org.json.JSONObject savedDepots = loadSavedDepotProfile(a, config, a.configOrigin);
+        recordRemovedDepots(savedDepots, targets);
+        a.prefs.edit().putString(key, savedDepots.toString()).apply();
+        applyDepotEditsToConfig(config, savedDepots);
+        GlobalSearchScreen.invalidateContext(a);
+        MobileSearchPage.invalidateSession();
+        return true;
+    }
+
+    private static void showMobileRestoreRemovedDepotsSheet(
+            final MainActivity a, final Cms.Config config, final Runnable onRestored) {
+        if (a == null || config == null) return;
+        final String key = depotProfileKey(config, a.configOrigin);
+        final org.json.JSONObject savedDepots = loadSavedDepotProfile(a, config, a.configOrigin);
+        final java.util.List<org.json.JSONObject> removed = listRemovedDepots(savedDepots);
+        if (removed.isEmpty()) {
+            a.toast("没有已删除的子仓");
+            return;
+        }
+        String[] labels = new String[removed.size() + 1];
+        labels[0] = "全部恢复（共 " + removed.size() + " 个子仓）";
+        for (int i = 0; i < removed.size(); i++) {
+            org.json.JSONObject dep = removed.get(i);
+            String n = dep.optString("name", "").trim();
+            String u = dep.optString("url", "").trim();
+            labels[i + 1] = "恢复 · " + (!n.isEmpty() ? n : compactHostOf(u));
+        }
+        MobileBottomSheet.showPicker(
+                a,
+                "恢复已删除的子仓",
+                null,
+                labels,
+                0,
+                idx -> {
+                    java.util.List<org.json.JSONObject> toMerge = new java.util.ArrayList<>();
+                    if (idx == 0) {
+                        toMerge.addAll(removed);
+                        restoreRemovedDepot(savedDepots, null);
+                    } else {
+                        org.json.JSONObject target = removed.get(idx - 1);
+                        toMerge.add(target);
+                        restoreRemovedDepot(savedDepots, depotIdentity(target));
+                    }
+                    a.prefs.edit().putString(key, savedDepots.toString()).apply();
+                    // Rebuild full depot list from raw config and re-apply remaining removals
+                    org.json.JSONArray rebuilt = new org.json.JSONArray();
+                    java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+                    if (config.raw != null && !config.raw.isEmpty()) {
+                        try {
+                            String origin =
+                                    !config.origin.isEmpty() ? config.origin : a.configOrigin;
+                            Cms.Config rawParsed = Cms.parseConfig(config.raw, origin);
+                            if (rawParsed.depots != null) {
+                                for (int i = 0; i < rawParsed.depots.length(); i++) {
+                                    org.json.JSONObject d = rawParsed.depots.optJSONObject(i);
+                                    String id = depotIdentity(d);
+                                    if (d != null && !id.isEmpty() && seen.add(id)) {
+                                        rebuilt.put(d);
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    if (config.depots != null) {
+                        for (int i = 0; i < config.depots.length(); i++) {
+                            org.json.JSONObject d = config.depots.optJSONObject(i);
+                            String id = depotIdentity(d);
+                            if (d != null && !id.isEmpty() && seen.add(id)) {
+                                rebuilt.put(d);
+                            }
+                        }
+                    }
+                    for (org.json.JSONObject d : toMerge) {
+                        String id = depotIdentity(d);
+                        if (d != null && !id.isEmpty() && seen.add(id)) {
+                            rebuilt.put(d);
+                        }
+                    }
+                    config.depots =
+                            filterRemovedDepots(
+                                    rebuilt, savedDepots.optJSONArray("removedDepots"));
+                    a.toast(idx == 0 ? "已恢复全部已删子仓" : "已恢复子仓");
+                    if (onRestored != null) onRestored.run();
+                });
     }
 
     private static void saveBatchGroupOverrideInPlace(
@@ -2459,8 +2776,9 @@ final class SourcePicker {
     }
 
     /**
-     * Full-featured Mobile Bottom Sheet source picker with group chips, responsive grid, resident
-     * inline star + anchored {@code ...} bubble popover, and strictly 1-to-1 footer actions.
+     * Full-featured Mobile Bottom Sheet source & route manager with search filter, group chips,
+     * responsive grid, resident inline star + anchored {@code ...} bubble popover, batch delete,
+     * and one-tap restore.
      */
     static void showMobileFullSourceSheet(final MainActivity a, String requestedGroup) {
         if (a == null || a.isFinishing()) return;
@@ -2473,9 +2791,42 @@ final class SourcePicker {
         final String[] activeGroup = {
             (requestedGroup == null || requestedGroup.trim().isEmpty()) ? "全部" : requestedGroup
         };
+        final String[] searchQuery = {""};
 
         LinearLayout content = a.vertical();
         content.setPadding(0, a.dp(2), 0, a.dp(6));
+
+        final Runnable[] rebuildAll = new Runnable[1];
+        if (a.config.sites.size() > 8) {
+            final EditText filterInput = new EditText(a);
+            filterInput.setTag("source-route-filter-input");
+            filterInput.setSingleLine(true);
+            filterInput.setHint("搜索线路名称或分组…");
+            filterInput.setTextColor(p.textPrimary);
+            filterInput.setHintTextColor(p.textTertiary);
+            filterInput.setTextSize(13f);
+            filterInput.setBackground(MobileTheme.subtleBg(a, 12));
+            filterInput.setPadding(a.dp(12), a.dp(8), a.dp(12), a.dp(8));
+            filterInput.addTextChangedListener(
+                    new android.text.TextWatcher() {
+                        @Override
+                        public void beforeTextChanged(
+                                CharSequence s, int start, int count, int after) {}
+
+                        @Override
+                        public void onTextChanged(
+                                CharSequence s, int start, int before, int count) {}
+
+                        @Override
+                        public void afterTextChanged(android.text.Editable s) {
+                            searchQuery[0] = s == null ? "" : s.toString().trim();
+                            if (rebuildAll[0] != null) rebuildAll[0].run();
+                        }
+                    });
+            LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(-1, -2);
+            fLp.bottomMargin = a.dp(8);
+            content.addView(filterInput, fLp);
+        }
 
         HorizontalScrollView groupScroll = new HorizontalScrollView(a);
         groupScroll.setHorizontalScrollBarEnabled(false);
@@ -2488,11 +2839,15 @@ final class SourcePicker {
         final LinearLayout gridHost = a.vertical();
         content.addView(gridHost, new LinearLayout.LayoutParams(-1, -2));
 
-        final Runnable[] rebuildAll = new Runnable[1];
+        final LinearLayout footer = a.row();
+        footer.setPadding(0, a.dp(6), 0, 0);
+        content.addView(footer, new LinearLayout.LayoutParams(-1, -2));
+
         rebuildAll[0] =
                 () -> {
                     groupRow.removeAllViews();
                     gridHost.removeAllViews();
+                    footer.removeAllViews();
 
                     java.util.List<String> filterGroups = new java.util.ArrayList<>();
                     filterGroups.add("全部");
@@ -2527,8 +2882,20 @@ final class SourcePicker {
 
                     java.util.List<Cms.Site> shown = new java.util.ArrayList<>();
                     String selectedKey = a.prefs.getString(Prefs.SELECTED_SITE, "");
+                    String qLower =
+                            searchQuery[0] == null
+                                    ? ""
+                                    : searchQuery[0].toLowerCase(java.util.Locale.ROOT);
                     for (Cms.Site s : a.config.sites) {
                         if (s == null) continue;
+                        if (!qLower.isEmpty()) {
+                            String n =
+                                    s.name == null
+                                            ? ""
+                                            : s.name.toLowerCase(java.util.Locale.ROOT);
+                            String g = siteGroup(s).toLowerCase(java.util.Locale.ROOT);
+                            if (!n.contains(qLower) && !g.contains(qLower)) continue;
+                        }
                         if ("全部".equals(activeGroup[0])) {
                             shown.add(s);
                         } else if ("★ 常用".equals(activeGroup[0])) {
@@ -2538,116 +2905,150 @@ final class SourcePicker {
                         }
                     }
                     if (shown.isEmpty()) {
-                        TextView empty = a.text("该分组暂无片源线路", 13f, p.textSecondary);
+                        TextView empty =
+                                a.text(
+                                        qLower.isEmpty() ? "该分组暂无片源线路" : "未找到匹配的片源线路",
+                                        13f,
+                                        p.textSecondary);
                         empty.setPadding(a.dp(4), a.dp(16), a.dp(4), a.dp(16));
                         gridHost.addView(empty);
-                        return;
+                    } else {
+                        float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
+                        float fontScale = a.getResources().getConfiguration().fontScale;
+                        float availWidthDp =
+                                SourcePickerLayout.computeQuickSwitchContentWidthDp(
+                                        a.windowWidth() / density, a.isPortrait());
+                        int cols =
+                                SourcePickerLayout.resolveColumns(
+                                        availWidthDp,
+                                        fontScale,
+                                        a.isPortrait() ? 2 : 3,
+                                        SourcePickerLayout.QUICK_SWITCH_MIN_CARD_DP,
+                                        SourcePickerLayout.DEFAULT_GAP_DP);
+                        int gapPx = a.dp(8);
+                        LinearLayout row = null;
+                        int colIdx = 0;
+                        for (final Cms.Site s : shown) {
+                            if (row == null || colIdx == cols) {
+                                row = a.row();
+                                row.setBaselineAligned(false);
+                                LinearLayout.LayoutParams rlp =
+                                        new LinearLayout.LayoutParams(-1, -2);
+                                rlp.bottomMargin = gapPx;
+                                gridHost.addView(row, rlp);
+                                colIdx = 0;
+                            }
+                            final boolean avail = a.available(s);
+                            final boolean isCur = s.key.equals(selectedKey);
+                            final boolean isPref = avail && SourcePreferences.isPreferred(a, s);
+                            LinearLayout card =
+                                    SourcePickerLayout.buildMobileSourceCard(
+                                            a,
+                                            s,
+                                            isCur,
+                                            isPref,
+                                            avail,
+                                            () -> {
+                                                if (!avail) {
+                                                    a.notice(s.limitation());
+                                                    return;
+                                                }
+                                                commitSelectedSiteForCrashGuard(a, s.key);
+                                                if (handleRef[0] != null) handleRef[0].dismiss();
+                                                a.back.clear();
+                                                a.open(new MainActivity.Screen(a::home), false);
+                                            },
+                                            () -> {
+                                                a.prefs
+                                                        .edit()
+                                                        .putString(
+                                                                Prefs.PREFERRED_SITE,
+                                                                isPref
+                                                                        ? ""
+                                                                        : SourcePreferences
+                                                                                .identity(s))
+                                                        .apply();
+                                                a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
+                                                rebuildAll[0].run();
+                                            },
+                                            anchorView ->
+                                                    showAnchoredSiteBubble(
+                                                            a,
+                                                            a.config,
+                                                            s,
+                                                            anchorView,
+                                                            rebuildAll[0]));
+                            LinearLayout.LayoutParams clp =
+                                    new LinearLayout.LayoutParams(0, -2, 1f);
+                            if (colIdx + 1 < cols) clp.rightMargin = gapPx;
+                            row.addView(card, clp);
+                            colIdx++;
+                        }
+                        if (row != null && colIdx > 0 && colIdx < cols) {
+                            for (int pad = colIdx; pad < cols; pad++) {
+                                LinearLayout.LayoutParams plp =
+                                        new LinearLayout.LayoutParams(0, 1, 1f);
+                                if (pad + 1 < cols) plp.rightMargin = gapPx;
+                                row.addView(new View(a), plp);
+                            }
+                        }
                     }
 
-                    float density = Math.max(1f, a.getResources().getDisplayMetrics().density);
-                    float fontScale = a.getResources().getConfiguration().fontScale;
-                    float availWidthDp =
-                            SourcePickerLayout.computeQuickSwitchContentWidthDp(
-                                    a.windowWidth() / density, a.isPortrait());
-                    int cols =
-                            SourcePickerLayout.resolveColumns(
-                                    availWidthDp,
-                                    fontScale,
-                                    a.isPortrait() ? 2 : 3,
-                                    SourcePickerLayout.QUICK_SWITCH_MIN_CARD_DP,
-                                    SourcePickerLayout.DEFAULT_GAP_DP);
-                    int gapPx = a.dp(8);
-                    LinearLayout row = null;
-                    int colIdx = 0;
-                    for (final Cms.Site s : shown) {
-                        if (row == null || colIdx == cols) {
-                            row = a.row();
-                            row.setBaselineAligned(false);
-                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-                            rlp.bottomMargin = gapPx;
-                            gridHost.addView(row, rlp);
-                            colIdx = 0;
-                        }
-                        final boolean avail = a.available(s);
-                        final boolean isCur = s.key.equals(selectedKey);
-                        final boolean isPref = avail && SourcePreferences.isPreferred(a, s);
-                        LinearLayout card =
-                                SourcePickerLayout.buildMobileSourceCard(
-                                        a,
-                                        s,
-                                        isCur,
-                                        isPref,
-                                        avail,
-                                        () -> {
-                                            if (!avail) {
-                                                a.notice(s.limitation());
-                                                return;
-                                            }
-                                            commitSelectedSiteForCrashGuard(a, s.key);
-                                            if (handleRef[0] != null) handleRef[0].dismiss();
-                                            a.back.clear();
-                                            a.open(new MainActivity.Screen(a::home), false);
-                                        },
-                                        () -> {
-                                            a.prefs
-                                                    .edit()
-                                                    .putString(
-                                                            Prefs.PREFERRED_SITE,
-                                                            isPref
-                                                                    ? ""
-                                                                    : SourcePreferences.identity(s))
-                                                    .apply();
-                                            a.toast(isPref ? "已取消常用片源" : "已设为常用片源");
-                                            rebuildAll[0].run();
-                                        },
-                                        anchorView ->
-                                                showAnchoredSiteBubble(
-                                                        a, a.config, s, anchorView, rebuildAll[0]));
-                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(0, -2, 1f);
-                        if (colIdx + 1 < cols) clp.rightMargin = gapPx;
-                        row.addView(card, clp);
-                        colIdx++;
+                    final int removedSitesCount = countRemovedSites(a, a.config);
+                    final boolean hasDepots =
+                            (a.config.depots != null && a.config.depots.length() > 1)
+                                    || countRemovedDepots(a, a.config) > 0;
+
+                    TextView batchBtn = a.text("批量删除/整理", 12f, p.textPrimary);
+                    batchBtn.setTypeface(null, Typeface.BOLD);
+                    batchBtn.setGravity(Gravity.CENTER);
+                    batchBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                    MobileMotion.bindPress(batchBtn, 0.95f);
+                    batchBtn.setOnClickListener(v -> showMobileBatchManageSheet(a, rebuildAll[0]));
+                    LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+                    blp.rightMargin = a.dp(6);
+                    footer.addView(batchBtn, blp);
+
+                    if (removedSitesCount > 0) {
+                        TextView restoreBtn =
+                                a.text("恢复已删(" + removedSitesCount + ")", 12f, p.accent);
+                        restoreBtn.setTypeface(null, Typeface.BOLD);
+                        restoreBtn.setGravity(Gravity.CENTER);
+                        restoreBtn.setBackground(MobileTheme.pillBg(a, true, 999));
+                        MobileMotion.bindPress(restoreBtn, 0.95f);
+                        restoreBtn.setOnClickListener(
+                                v ->
+                                        showMobileRestoreRemovedSheet(
+                                                a, a.config, rebuildAll[0]));
+                        LinearLayout.LayoutParams rlp =
+                                new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+                        rlp.rightMargin = a.dp(6);
+                        footer.addView(restoreBtn, rlp);
                     }
-                    if (row != null && colIdx > 0 && colIdx < cols) {
-                        for (int pad = colIdx; pad < cols; pad++) {
-                            LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(0, 1, 1f);
-                            if (pad + 1 < cols) plp.rightMargin = gapPx;
-                            row.addView(new View(a), plp);
-                        }
-                    }
+
+                    TextView depotBtn = a.text("多仓 / 订阅", 12f, p.accentOnFill);
+                    depotBtn.setTypeface(null, Typeface.BOLD);
+                    depotBtn.setGravity(Gravity.CENTER);
+                    depotBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+                    MobileMotion.bindPress(depotBtn, 0.95f);
+                    depotBtn.setOnClickListener(
+                            v -> {
+                                if (handleRef[0] != null) handleRef[0].dismiss();
+                                showMobileDepotCardsSheet(a, hasDepots ? 0 : 1);
+                            });
+                    footer.addView(depotBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
                 };
         rebuildAll[0].run();
 
-        final boolean hasDepots = a.config.depots != null && a.config.depots.length() > 1;
-        LinearLayout footer = a.row();
-        footer.setPadding(0, a.dp(6), 0, 0);
-
-        TextView batchBtn = a.text("批量整理", 12.5f, p.textPrimary);
-        batchBtn.setTypeface(null, Typeface.BOLD);
-        batchBtn.setGravity(Gravity.CENTER);
-        batchBtn.setBackground(MobileTheme.subtleBg(a, 999));
-        MobileMotion.bindPress(batchBtn, 0.95f);
-        batchBtn.setOnClickListener(v -> showMobileBatchManageSheet(a, rebuildAll[0]));
-        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
-        blp.rightMargin = a.dp(8);
-        footer.addView(batchBtn, blp);
-
-        TextView depotBtn = a.text("多仓 / 订阅", 12.5f, p.accentOnFill);
-        depotBtn.setTypeface(null, Typeface.BOLD);
-        depotBtn.setGravity(Gravity.CENTER);
-        depotBtn.setBackground(MobileTheme.accentPillBg(a, 999));
-        MobileMotion.bindPress(depotBtn, 0.95f);
-        depotBtn.setOnClickListener(
-                v -> {
-                    if (handleRef[0] != null) handleRef[0].dismiss();
-                    showMobileDepotCardsSheet(a, hasDepots ? 0 : 1);
-                });
-        footer.addView(depotBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
-        content.addView(footer, new LinearLayout.LayoutParams(-1, -2));
-
         handleRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, "全部片源与分组", "按分组筛选 · 点击右侧按钮可气泡管理线路", null, null, content, true);
+                        a,
+                        "片源与线路管理",
+                        "点选切换 · 点右侧 … 可删除/编辑单条线路，或使用批量删除",
+                        null,
+                        null,
+                        content,
+                        true);
     }
 
     /** Clean Mobile Bottom Sheet for batch move group, batch delete, and restoring deleted routes. */
@@ -2661,183 +3062,282 @@ final class SourcePicker {
         final MobileTheme.Palette p = MobileTheme.of(a);
         final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
         final java.util.Set<String> selectedIds = new java.util.LinkedHashSet<>();
+        final String[] activeGroup = {"全部"};
 
         LinearLayout content = a.vertical();
         content.setPadding(0, a.dp(2), 0, a.dp(6));
 
+        HorizontalScrollView groupScroll = new HorizontalScrollView(a);
+        groupScroll.setHorizontalScrollBarEnabled(false);
+        final LinearLayout groupRow = a.row();
+        groupScroll.addView(groupRow);
+        LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(-1, -2);
+        gLp.bottomMargin = a.dp(8);
+        content.addView(groupScroll, gLp);
+
+        final LinearLayout barHost = a.row();
+        barHost.setGravity(Gravity.CENTER_VERTICAL);
+        barHost.setPadding(a.dp(2), 0, a.dp(2), a.dp(8));
+        content.addView(barHost, new LinearLayout.LayoutParams(-1, -2));
+
         final LinearLayout listHost = a.vertical();
         content.addView(listHost, new LinearLayout.LayoutParams(-1, -2));
+
+        final LinearLayout footer = a.row();
+        footer.setPadding(0, a.dp(6), 0, 0);
+        content.addView(footer, new LinearLayout.LayoutParams(-1, -2));
 
         final Runnable[] rebuild = new Runnable[1];
         rebuild[0] =
                 () -> {
+                    groupRow.removeAllViews();
+                    barHost.removeAllViews();
                     listHost.removeAllViews();
-                    if (config.sites.isEmpty()) {
-                        TextView emp = a.text("当前暂无活跃线路", 13f, p.textSecondary);
-                        emp.setPadding(a.dp(4), a.dp(14), a.dp(4), a.dp(14));
-                        listHost.addView(emp);
-                        return;
+                    footer.removeAllViews();
+
+                    java.util.List<String> groups = new java.util.ArrayList<>();
+                    groups.add("全部");
+                    for (String g : collectGroups(config, false)) {
+                        if (!groups.contains(g)) groups.add(g);
                     }
-                    int cols = 2;
-                    int gap = a.dp(8);
-                    LinearLayout row = null;
-                    int colIdx = 0;
-                    for (final Cms.Site s : config.sites) {
-                        if (s == null) continue;
-                        final String sid = s.siteId();
-                        final boolean checked = selectedIds.contains(sid);
-                        if (row == null || colIdx >= cols) {
-                            row = a.row();
-                            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(-1, -2);
-                            rlp.bottomMargin = gap;
-                            listHost.addView(row, rlp);
-                            colIdx = 0;
-                        }
-                        LinearLayout card = a.row();
-                        card.setGravity(Gravity.CENTER_VERTICAL);
-                        card.setPadding(a.dp(10), a.dp(9), a.dp(10), a.dp(9));
-                        android.graphics.drawable.GradientDrawable bg =
-                                a.bg(
-                                        checked
-                                                ? MobileTheme.withAlpha(
-                                                        p.accent, p.isDark ? 0x2E : 0x1A)
-                                                : p.bgSubtle,
-                                        12);
-                        bg.setStroke(
-                                checked ? a.dp(1.2f) : MobileTheme.hairlinePx(a),
-                                checked ? p.accent : p.hairline);
-                        card.setBackground(bg);
-
-                        LinearLayout tc = a.vertical();
-                        TextView nt = a.text(s.name, 12.5f, checked ? p.accent : p.textPrimary);
-                        nt.setTypeface(null, Typeface.BOLD);
-                        nt.setSingleLine(true);
-                        nt.setEllipsize(android.text.TextUtils.TruncateAt.END);
-                        tc.addView(nt);
-                        TextView gt = a.text(siteGroup(s), 10.5f, p.textSecondary);
-                        gt.setSingleLine(true);
-                        tc.addView(gt);
-                        card.addView(tc, new LinearLayout.LayoutParams(0, -2, 1f));
-
-                        MobileIcons.IconView chk =
-                                MobileIcons.create(
-                                        a,
-                                        MobileIcons.IC_CHECK,
-                                        14f,
-                                        checked
-                                                ? p.accent
-                                                : MobileTheme.withAlpha(p.textTertiary, 0x55));
-                        LinearLayout.LayoutParams clp =
-                                new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
-                        clp.leftMargin = a.dp(6);
-                        card.addView(chk, clp);
-
-                        MobileMotion.bindPress(card, 0.96f);
-                        card.setOnClickListener(
+                    if (!groups.contains(activeGroup[0])) activeGroup[0] = "全部";
+                    for (int i = 0; i < groups.size(); i++) {
+                        final String grp = groups.get(i);
+                        boolean sel = grp.equals(activeGroup[0]);
+                        TextView chip = a.text(grp, 11.5f, sel ? p.accentOnFill : p.textSecondary);
+                        chip.setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+                        chip.setSingleLine(true);
+                        chip.setPadding(a.dp(11), a.dp(5), a.dp(11), a.dp(5));
+                        chip.setBackground(
+                                sel
+                                        ? MobileTheme.accentPillBg(a, 999)
+                                        : MobileTheme.subtleBg(a, 999));
+                        MobileMotion.bindPress(chip, 0.94f);
+                        chip.setOnClickListener(
                                 v -> {
-                                    if (checked) selectedIds.remove(sid);
-                                    else selectedIds.add(sid);
+                                    activeGroup[0] = grp;
                                     rebuild[0].run();
                                 });
-                        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(0, -2, 1f);
-                        if (colIdx + 1 < cols) cardLp.rightMargin = gap;
-                        row.addView(card, cardLp);
-                        colIdx++;
+                        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(-2, -2);
+                        if (i + 1 < groups.size()) clp.rightMargin = a.dp(6);
+                        groupRow.addView(chip, clp);
                     }
-                    if (row != null && colIdx > 0 && colIdx < cols) {
-                        row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+
+                    final java.util.List<Cms.Site> visibleSites = new java.util.ArrayList<>();
+                    for (Cms.Site s : config.sites) {
+                        if (s == null) continue;
+                        if ("全部".equals(activeGroup[0]) || activeGroup[0].equals(siteGroup(s))) {
+                            visibleSites.add(s);
+                        }
+                    }
+
+                    int visChecked = 0;
+                    for (Cms.Site s : visibleSites) {
+                        if (selectedIds.contains(s.siteId())) visChecked++;
+                    }
+                    final boolean allVisibleChecked =
+                            !visibleSites.isEmpty() && visChecked >= visibleSites.size();
+                    TextView selSummary =
+                            a.text(
+                                    "已选 " + selectedIds.size() + " 条（当前列表 " + visibleSites.size() + " 条）",
+                                    12f,
+                                    p.textSecondary);
+                    selSummary.setTypeface(null, Typeface.BOLD);
+                    barHost.addView(selSummary, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                    if (!visibleSites.isEmpty()) {
+                        TextView toggleAllBtn =
+                                a.text(allVisibleChecked ? "取消全选" : "全选本组", 12f, p.accent);
+                        toggleAllBtn.setTypeface(null, Typeface.BOLD);
+                        toggleAllBtn.setPadding(a.dp(10), a.dp(4), a.dp(10), a.dp(4));
+                        toggleAllBtn.setBackground(MobileTheme.pillBg(a, true, 999));
+                        MobileMotion.bindPress(toggleAllBtn, 0.94f);
+                        toggleAllBtn.setOnClickListener(
+                                v -> {
+                                    if (allVisibleChecked) {
+                                        for (Cms.Site s : visibleSites) {
+                                            selectedIds.remove(s.siteId());
+                                        }
+                                    } else {
+                                        for (Cms.Site s : visibleSites) {
+                                            selectedIds.add(s.siteId());
+                                        }
+                                    }
+                                    rebuild[0].run();
+                                });
+                        barHost.addView(toggleAllBtn);
+                    }
+
+                    if (visibleSites.isEmpty()) {
+                        TextView emp = a.text("当前暂无可整理的活跃线路", 13f, p.textSecondary);
+                        emp.setPadding(a.dp(4), a.dp(14), a.dp(4), a.dp(14));
+                        listHost.addView(emp);
+                    } else {
+                        int cols = 2;
+                        int gap = a.dp(8);
+                        LinearLayout row = null;
+                        int colIdx = 0;
+                        for (final Cms.Site s : visibleSites) {
+                            final String sid = s.siteId();
+                            final boolean checked = selectedIds.contains(sid);
+                            if (row == null || colIdx >= cols) {
+                                row = a.row();
+                                LinearLayout.LayoutParams rlp =
+                                        new LinearLayout.LayoutParams(-1, -2);
+                                rlp.bottomMargin = gap;
+                                listHost.addView(row, rlp);
+                                colIdx = 0;
+                            }
+                            LinearLayout card = a.row();
+                            card.setGravity(Gravity.CENTER_VERTICAL);
+                            card.setPadding(a.dp(10), a.dp(9), a.dp(10), a.dp(9));
+                            android.graphics.drawable.GradientDrawable bg =
+                                    a.bg(
+                                            checked
+                                                    ? MobileTheme.withAlpha(
+                                                            p.accent, p.isDark ? 0x2E : 0x1A)
+                                                    : p.bgSubtle,
+                                            12);
+                            bg.setStroke(
+                                    checked ? a.dp(1.2f) : MobileTheme.hairlinePx(a),
+                                    checked ? p.accent : p.hairline);
+                            card.setBackground(bg);
+
+                            LinearLayout tc = a.vertical();
+                            TextView nt = a.text(s.name, 12.5f, checked ? p.accent : p.textPrimary);
+                            nt.setTypeface(null, Typeface.BOLD);
+                            nt.setSingleLine(true);
+                            nt.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                            tc.addView(nt);
+                            TextView gt = a.text(siteGroup(s), 10.5f, p.textSecondary);
+                            gt.setSingleLine(true);
+                            tc.addView(gt);
+                            card.addView(tc, new LinearLayout.LayoutParams(0, -2, 1f));
+
+                            MobileIcons.IconView chk =
+                                    MobileIcons.create(
+                                            a,
+                                            MobileIcons.IC_CHECK,
+                                            14f,
+                                            checked
+                                                    ? p.accent
+                                                    : MobileTheme.withAlpha(p.textTertiary, 0x55));
+                            LinearLayout.LayoutParams clp =
+                                    new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+                            clp.leftMargin = a.dp(6);
+                            card.addView(chk, clp);
+
+                            MobileMotion.bindPress(card, 0.96f);
+                            card.setOnClickListener(
+                                    v -> {
+                                        if (checked) selectedIds.remove(sid);
+                                        else selectedIds.add(sid);
+                                        rebuild[0].run();
+                                    });
+                            LinearLayout.LayoutParams cardLp =
+                                    new LinearLayout.LayoutParams(0, -2, 1f);
+                            if (colIdx + 1 < cols) cardLp.rightMargin = gap;
+                            row.addView(card, cardLp);
+                            colIdx++;
+                        }
+                        if (row != null && colIdx > 0 && colIdx < cols) {
+                            row.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+                        }
+                    }
+
+                    final int removedCount = countRemovedSites(a, config);
+                    TextView moveBtn = a.text("批量改分组", 12f, p.textPrimary);
+                    moveBtn.setTypeface(null, Typeface.BOLD);
+                    moveBtn.setGravity(Gravity.CENTER);
+                    moveBtn.setBackground(MobileTheme.subtleBg(a, 999));
+                    MobileMotion.bindPress(moveBtn, 0.95f);
+                    moveBtn.setOnClickListener(
+                            v -> {
+                                java.util.List<Cms.Site> chosen = new java.util.ArrayList<>();
+                                for (Cms.Site s : config.sites) {
+                                    if (s != null && selectedIds.contains(s.siteId())) {
+                                        chosen.add(s);
+                                    }
+                                }
+                                if (chosen.isEmpty()) {
+                                    a.toast("请先点选要移动分组的线路");
+                                    return;
+                                }
+                                showMobileGroupSheet(
+                                        a,
+                                        config,
+                                        chosen,
+                                        () -> {
+                                            selectedIds.clear();
+                                            rebuild[0].run();
+                                            if (onParentMutated != null) onParentMutated.run();
+                                        });
+                            });
+                    LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+                    mLp.rightMargin = a.dp(6);
+                    footer.addView(moveBtn, mLp);
+
+                    TextView delBtn = a.text("批量删除", 12f, 0xFFFFFFFF);
+                    delBtn.setTypeface(null, Typeface.BOLD);
+                    delBtn.setGravity(Gravity.CENTER);
+                    delBtn.setBackground(a.bg(p.danger, 999));
+                    MobileMotion.bindPress(delBtn, 0.95f);
+                    delBtn.setOnClickListener(
+                            v -> {
+                                final java.util.List<Cms.Site> chosen = new java.util.ArrayList<>();
+                                for (Cms.Site s : config.sites) {
+                                    if (s != null && selectedIds.contains(s.siteId())) {
+                                        chosen.add(s);
+                                    }
+                                }
+                                if (chosen.isEmpty()) {
+                                    a.toast("请先点选要删除的线路");
+                                    return;
+                                }
+                                MobileBottomSheet.showConfirm(
+                                        a,
+                                        "删除所选 " + chosen.size() + " 条线路？",
+                                        "删除后不会在刷新订阅时重现；可随时点击「恢复已删」找回。",
+                                        "确认删除",
+                                        true,
+                                        () -> {
+                                            int deleted = 0;
+                                            for (Cms.Site remSite : chosen) {
+                                                if (mutateSiteOrderOrRemoveInPlace(
+                                                        a, config, remSite, -1)) {
+                                                    deleted++;
+                                                }
+                                            }
+                                            selectedIds.clear();
+                                            if (deleted > 0) a.toast("已删除 " + deleted + " 条线路");
+                                            rebuild[0].run();
+                                            if (onParentMutated != null) onParentMutated.run();
+                                        });
+                            });
+                    LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+                    if (removedCount > 0) dLp.rightMargin = a.dp(6);
+                    footer.addView(delBtn, dLp);
+
+                    if (removedCount > 0) {
+                        TextView restoreBtn =
+                                a.text("恢复已删(" + removedCount + ")", 12f, p.accentOnFill);
+                        restoreBtn.setTypeface(null, Typeface.BOLD);
+                        restoreBtn.setGravity(Gravity.CENTER);
+                        restoreBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+                        MobileMotion.bindPress(restoreBtn, 0.95f);
+                        restoreBtn.setOnClickListener(
+                                v -> {
+                                    if (handleRef[0] != null) handleRef[0].dismiss();
+                                    showMobileRestoreRemovedSheet(a, config, onParentMutated);
+                                });
+                        footer.addView(restoreBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
                     }
                 };
         rebuild[0].run();
 
-        org.json.JSONObject savedProf = loadSavedProfile(a, config);
-        org.json.JSONArray removedArr = savedProf.optJSONArray("removed");
-        final int removedCount = removedArr != null ? removedArr.length() : 0;
-
-        LinearLayout footer = a.row();
-        footer.setPadding(0, a.dp(6), 0, 0);
-
-        TextView moveBtn = a.text("批量改分组", 12f, p.textPrimary);
-        moveBtn.setTypeface(null, Typeface.BOLD);
-        moveBtn.setGravity(Gravity.CENTER);
-        moveBtn.setBackground(MobileTheme.subtleBg(a, 999));
-        MobileMotion.bindPress(moveBtn, 0.95f);
-        moveBtn.setOnClickListener(
-                v -> {
-                    java.util.List<Cms.Site> chosen = new java.util.ArrayList<>();
-                    for (Cms.Site s : config.sites) {
-                        if (s != null && selectedIds.contains(s.siteId())) chosen.add(s);
-                    }
-                    if (chosen.isEmpty()) {
-                        a.toast("请先点选要移动分组的线路");
-                        return;
-                    }
-                    showMobileGroupSheet(
-                            a,
-                            config,
-                            chosen,
-                            () -> {
-                                selectedIds.clear();
-                                rebuild[0].run();
-                                if (onParentMutated != null) onParentMutated.run();
-                            });
-                });
-        LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
-        mLp.rightMargin = a.dp(6);
-        footer.addView(moveBtn, mLp);
-
-        TextView delBtn = a.text("批量删除", 12f, 0xFFFFFFFF);
-        delBtn.setTypeface(null, Typeface.BOLD);
-        delBtn.setGravity(Gravity.CENTER);
-        delBtn.setBackground(a.bg(p.danger, 999));
-        MobileMotion.bindPress(delBtn, 0.95f);
-        delBtn.setOnClickListener(
-                v -> {
-                    final java.util.List<Cms.Site> chosen = new java.util.ArrayList<>();
-                    for (Cms.Site s : config.sites) {
-                        if (s != null && selectedIds.contains(s.siteId())) chosen.add(s);
-                    }
-                    if (chosen.isEmpty()) {
-                        a.toast("请先点选要删除的线路");
-                        return;
-                    }
-                    MobileBottomSheet.showConfirm(
-                            a,
-                            "删除所选 " + chosen.size() + " 条线路？",
-                            "删除后可随时在此页点击「恢复已删」找回。",
-                            "确认删除",
-                            true,
-                            () -> {
-                                for (Cms.Site remSite : chosen) {
-                                    mutateSiteOrderOrRemoveInPlace(a, config, remSite, -1);
-                                }
-                                selectedIds.clear();
-                                rebuild[0].run();
-                                if (onParentMutated != null) onParentMutated.run();
-                            });
-                });
-        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(0, a.dp(38), 1f);
-        if (removedCount > 0) dLp.rightMargin = a.dp(6);
-        footer.addView(delBtn, dLp);
-
-        if (removedCount > 0) {
-            TextView restoreBtn = a.text("恢复已删(" + removedCount + ")", 12f, p.accentOnFill);
-            restoreBtn.setTypeface(null, Typeface.BOLD);
-            restoreBtn.setGravity(Gravity.CENTER);
-            restoreBtn.setBackground(MobileTheme.accentPillBg(a, 999));
-            MobileMotion.bindPress(restoreBtn, 0.95f);
-            restoreBtn.setOnClickListener(
-                    v -> {
-                        if (handleRef[0] != null) handleRef[0].dismiss();
-                        showMobileRestoreRemovedSheet(a, config, onParentMutated);
-                    });
-            footer.addView(restoreBtn, new LinearLayout.LayoutParams(0, a.dp(38), 1f));
-        }
-        content.addView(footer, new LinearLayout.LayoutParams(-1, -2));
-
         handleRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, "批量整理线路", "点选卡片即可多选批量改分组或删除", null, null, content, true);
+                        a, "批量管理与删除线路", "点选卡片即可多选批量改分组或删除，支持随时恢复", null, null, content, true);
     }
 
     private static void showMobileRestoreRemovedSheet(
@@ -2907,23 +3407,29 @@ final class SourcePicker {
     }
 
     /**
-     * Compact 2-column small-card Multi-Depot / Saved-Subscription sheet replacing spacious legacy
-     * full-width AppDialog pickers (Item 9).
+     * Compact 2-column small-card Multi-Depot / Saved-Subscription sheet supporting single & batch
+     * sub-depot deletion, restore of deleted sub-depots, merging, and quick jump to route manager.
      */
     static void showMobileDepotCardsSheet(final MainActivity a, int initialTab) {
         if (a == null || a.isFinishing()) return;
         final Cms.Config previous = a.config;
         final String previousOrigin = a.configOrigin;
+        final String activeDepotUrl =
+                (previous != null && previous.origin != null && !previous.origin.trim().isEmpty())
+                        ? previous.origin.trim()
+                        : (previousOrigin == null ? "" : previousOrigin.trim());
         final String previousSelection = a.prefs.getString(Prefs.SELECTED_SITE, "");
         final ConfigLibrary library = new ConfigLibrary(a.configStore.directory);
         final MobileTheme.Palette p = MobileTheme.of(a);
         final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
 
-        final org.json.JSONArray depots = previous != null ? previous.depots : null;
-        final boolean hasDepots = depots != null && depots.length() > 0;
-        final int[] activeTab = {hasDepots && initialTab == 0 ? 0 : 1};
+        final boolean initialHasDepots =
+                previous != null
+                        && ((previous.depots != null && previous.depots.length() > 0)
+                                || countRemovedDepots(a, previous) > 0);
+        final int[] activeTab = {initialHasDepots && initialTab == 0 ? 0 : 1};
         final boolean[] multiMode = {false};
-        final java.util.Set<Integer> chosenDepots = new java.util.LinkedHashSet<>();
+        final java.util.Set<String> chosenDepotIds = new java.util.LinkedHashSet<>();
         final java.util.Set<String> chosenSubIds = new java.util.LinkedHashSet<>();
         final java.util.List<ConfigLibrary.Entry> loadedEntries = new java.util.ArrayList<>();
         final boolean[] entriesLoaded = {false};
@@ -2932,6 +3438,10 @@ final class SourcePicker {
         LinearLayout content = a.vertical();
         content.setPadding(0, a.dp(2), 0, a.dp(6));
 
+        final LinearLayout segHost = a.vertical();
+        final LinearLayout quickBarHost = a.row();
+        quickBarHost.setGravity(Gravity.CENTER_VERTICAL);
+        quickBarHost.setVisibility(View.GONE);
         final LinearLayout batchBarHost = a.row();
         batchBarHost.setGravity(Gravity.CENTER_VERTICAL);
         batchBarHost.setVisibility(View.GONE);
@@ -2942,24 +3452,99 @@ final class SourcePicker {
         final Runnable[] renderAll = new Runnable[1];
         renderAll[0] =
                 () -> {
+                    segHost.removeAllViews();
+                    quickBarHost.removeAllViews();
                     batchBarHost.removeAllViews();
                     bodyHost.removeAllViews();
                     footerHost.removeAllViews();
+
+                    final org.json.JSONArray curDepots =
+                            (previous != null && previous.depots != null)
+                                    ? previous.depots
+                                    : new org.json.JSONArray();
+                    final int removedDepotCount =
+                            previous != null ? countRemovedDepots(a, previous) : 0;
+                    final boolean hasDepots = curDepots.length() > 0 || removedDepotCount > 0;
+                    if (!hasDepots && activeTab[0] == 0) {
+                        activeTab[0] = 1;
+                    }
+
+                    if (hasDepots) {
+                        LinearLayout seg =
+                                MobileSectionGroup.segmentedControl(
+                                        a,
+                                        new String[] {
+                                            "当前多仓 (" + curDepots.length() + ")", "已存历史订阅"
+                                        },
+                                        activeTab[0],
+                                        idx -> {
+                                            activeTab[0] = idx;
+                                            multiMode[0] = false;
+                                            chosenDepotIds.clear();
+                                            chosenSubIds.clear();
+                                            renderAll[0].run();
+                                        });
+                        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
+                        slp.bottomMargin = a.dp(8);
+                        segHost.addView(seg, slp);
+                    }
+
                     int cols = 2;
                     int gap = a.dp(8);
                     LinearLayout row = null;
                     int colIdx = 0;
+
+                    if (!multiMode[0] && activeTab[0] == 0 && hasDepots) {
+                        quickBarHost.setVisibility(View.VISIBLE);
+                        quickBarHost.setPadding(a.dp(2), 0, a.dp(2), a.dp(8));
+                        TextView routesJump =
+                                a.text(
+                                        "管理当前源线路 ("
+                                                + (previous != null ? previous.sites.size() : 0)
+                                                + ")",
+                                        11.5f,
+                                        p.accent);
+                        routesJump.setTypeface(null, Typeface.BOLD);
+                        routesJump.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
+                        routesJump.setBackground(MobileTheme.pillBg(a, true, 999));
+                        MobileMotion.bindPress(routesJump, 0.94f);
+                        routesJump.setOnClickListener(
+                                v -> {
+                                    if (handleRef[0] != null) handleRef[0].dismiss();
+                                    showMobileFullSourceSheet(a, "全部");
+                                });
+                        quickBarHost.addView(routesJump);
+
+                        View spacer = new View(a);
+                        quickBarHost.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
+
+                        if (removedDepotCount > 0) {
+                            TextView restoreDepotsBtn =
+                                    a.text("恢复已删子仓 (" + removedDepotCount + ")", 11.5f, p.accent);
+                            restoreDepotsBtn.setTypeface(null, Typeface.BOLD);
+                            restoreDepotsBtn.setPadding(a.dp(10), a.dp(5), a.dp(10), a.dp(5));
+                            restoreDepotsBtn.setBackground(MobileTheme.pillBg(a, true, 999));
+                            MobileMotion.bindPress(restoreDepotsBtn, 0.94f);
+                            restoreDepotsBtn.setOnClickListener(
+                                    v ->
+                                            showMobileRestoreRemovedDepotsSheet(
+                                                    a, previous, renderAll[0]));
+                            quickBarHost.addView(restoreDepotsBtn);
+                        }
+                    } else {
+                        quickBarHost.setVisibility(View.GONE);
+                    }
 
                     if (multiMode[0]) {
                         batchBarHost.setVisibility(View.VISIBLE);
                         batchBarHost.setPadding(a.dp(2), 0, a.dp(2), a.dp(8));
                         final int totalSelectable =
                                 (activeTab[0] == 0 && hasDepots)
-                                        ? depots.length()
+                                        ? curDepots.length()
                                         : loadedEntries.size();
                         final int curSelected =
                                 (activeTab[0] == 0 && hasDepots)
-                                        ? chosenDepots.size()
+                                        ? chosenDepotIds.size()
                                         : chosenSubIds.size();
                         final boolean allChecked =
                                 totalSelectable > 0 && curSelected >= totalSelectable;
@@ -2979,10 +3564,12 @@ final class SourcePicker {
                         toggleAll.setOnClickListener(
                                 v -> {
                                     if (activeTab[0] == 0 && hasDepots) {
-                                        if (allChecked) chosenDepots.clear();
+                                        if (allChecked) chosenDepotIds.clear();
                                         else {
-                                            for (int k = 0; k < depots.length(); k++)
-                                                chosenDepots.add(k);
+                                            for (int k = 0; k < curDepots.length(); k++) {
+                                                String id = depotIdentity(curDepots.optJSONObject(k));
+                                                if (!id.isEmpty()) chosenDepotIds.add(id);
+                                            }
                                         }
                                     } else {
                                         if (allChecked) chosenSubIds.clear();
@@ -2999,17 +3586,81 @@ final class SourcePicker {
                     }
 
                     if (activeTab[0] == 0 && hasDepots) {
-                        for (int i = 0; i < depots.length(); i++) {
-                            final int depotIdx = i;
-                            org.json.JSONObject dep = depots.optJSONObject(i);
+                        if (curDepots.length() == 0) {
+                            TextView emptyDep =
+                                    a.text("当前多仓子仓已全部隐藏，可点击上方「恢复已删子仓」找回", 12.5f, p.textSecondary);
+                            emptyDep.setPadding(a.dp(4), a.dp(14), a.dp(4), a.dp(14));
+                            bodyHost.addView(emptyDep);
+                        }
+                        for (int i = 0; i < curDepots.length(); i++) {
+                            final org.json.JSONObject dep = curDepots.optJSONObject(i);
                             if (dep == null) continue;
                             final String dUrl = dep.optString("url", "").trim();
                             final String dName = dep.optString("name", "子仓库 " + (i + 1)).trim();
-                            boolean isCur =
-                                    !dUrl.isEmpty()
-                                            && dUrl.equals(
-                                                    previousOrigin == null ? "" : previousOrigin);
-                            boolean checked = chosenDepots.contains(depotIdx);
+                            final String dId = depotIdentity(dep);
+                            final boolean isCur =
+                                    !dUrl.isEmpty() && dUrl.equals(activeDepotUrl);
+                            final boolean checked = chosenDepotIds.contains(dId);
+                            Runnable onDeleteDepot =
+                                    (!multiMode[0] && curDepots.length() > 1)
+                                            ? () ->
+                                                    MobileBottomSheet.showConfirm(
+                                                            a,
+                                                            "删除子仓「" + dName + "」？",
+                                                            isCur
+                                                                    ? "删除当前子仓后将自动切换至其他子仓，且刷新订阅不会重现；可随时在「恢复已删子仓」找回。"
+                                                                    : "删除后不会在刷新订阅时重现；可随时点击「恢复已删子仓」找回。",
+                                                            "删除子仓",
+                                                            true,
+                                                            () -> {
+                                                                removeDepotsInPlace(
+                                                                        a,
+                                                                        previous,
+                                                                        java.util.Collections
+                                                                                .singletonList(
+                                                                                        dep));
+                                                                if (isCur
+                                                                        && previous.depots != null
+                                                                        && previous.depots.length()
+                                                                                > 0) {
+                                                                    org.json.JSONObject nextDep =
+                                                                            previous.depots
+                                                                                    .optJSONObject(
+                                                                                            0);
+                                                                    String nextUrl =
+                                                                            nextDep == null
+                                                                                    ? ""
+                                                                                    : nextDep
+                                                                                            .optString(
+                                                                                                    "url",
+                                                                                                    "")
+                                                                                            .trim();
+                                                                    String nextName =
+                                                                            nextDep == null
+                                                                                    ? "下一子仓"
+                                                                                    : nextDep
+                                                                                            .optString(
+                                                                                                    "name",
+                                                                                                    "下一子仓")
+                                                                                            .trim();
+                                                                    if (handleRef[0] != null)
+                                                                        handleRef[0].dismiss();
+                                                                    if (!nextUrl.isEmpty()) {
+                                                                        a.toast(
+                                                                                "已删除当前子仓，正切换至「"
+                                                                                        + nextName
+                                                                                        + "」…");
+                                                                        switchMobileWarehouse(
+                                                                                a,
+                                                                                previous,
+                                                                                nextUrl);
+                                                                    }
+                                                                    return;
+                                                                }
+                                                                a.toast("已删除子仓：" + dName);
+                                                                renderAll[0].run();
+                                                            })
+                                            : null;
                             if (row == null || colIdx >= cols) {
                                 row = a.row();
                                 row.setBaselineAligned(false);
@@ -3029,11 +3680,11 @@ final class SourcePicker {
                                             multiMode[0],
                                             checked,
                                             null,
-                                            null,
+                                            onDeleteDepot,
                                             () -> {
                                                 if (multiMode[0]) {
-                                                    if (checked) chosenDepots.remove(depotIdx);
-                                                    else chosenDepots.add(depotIdx);
+                                                    if (checked) chosenDepotIds.remove(dId);
+                                                    else chosenDepotIds.add(dId);
                                                     renderAll[0].run();
                                                     return;
                                                 }
@@ -3242,7 +3893,7 @@ final class SourcePicker {
 
                     // Footer bar
                     boolean canBatch =
-                            (activeTab[0] == 0 && hasDepots && depots.length() >= 2)
+                            (activeTab[0] == 0 && hasDepots && curDepots.length() >= 2)
                                     || (activeTab[0] == 1 && !loadedEntries.isEmpty());
                     if (multiMode[0]) {
                         TextView cancelBtn = a.text("完成", 12.5f, p.textPrimary);
@@ -3254,7 +3905,7 @@ final class SourcePicker {
                                 v -> {
                                     multiMode[0] = false;
                                     chosenSubIds.clear();
-                                    chosenDepots.clear();
+                                    chosenDepotIds.clear();
                                     renderAll[0].run();
                                 });
                         LinearLayout.LayoutParams cLp =
@@ -3262,7 +3913,88 @@ final class SourcePicker {
                         cLp.rightMargin = a.dp(6);
                         footerHost.addView(cancelBtn, cLp);
 
-                        if (activeTab[0] == 1) {
+                        if (activeTab[0] == 0 && hasDepots) {
+                            TextView batchDelDepotBtn = a.text("批量删除", 12.5f, p.danger);
+                            batchDelDepotBtn.setTypeface(null, Typeface.BOLD);
+                            batchDelDepotBtn.setGravity(Gravity.CENTER);
+                            batchDelDepotBtn.setBackground(
+                                    a.bg(
+                                            MobileTheme.withAlpha(p.danger, p.isDark ? 0x26 : 0x16),
+                                            999));
+                            MobileMotion.bindPress(batchDelDepotBtn, 0.95f);
+                            batchDelDepotBtn.setOnClickListener(
+                                    v -> {
+                                        if (chosenDepotIds.isEmpty()) {
+                                            a.toast("请先勾选要删除的子仓");
+                                            return;
+                                        }
+                                        final java.util.List<org.json.JSONObject> targets =
+                                                new java.util.ArrayList<>();
+                                        boolean includesActive = false;
+                                        for (int k = 0; k < curDepots.length(); k++) {
+                                            org.json.JSONObject r = curDepots.optJSONObject(k);
+                                            if (r == null) continue;
+                                            String id = depotIdentity(r);
+                                            if (chosenDepotIds.contains(id)) {
+                                                targets.add(r);
+                                                if (!activeDepotUrl.isEmpty()
+                                                        && activeDepotUrl.equals(
+                                                                r.optString("url", "").trim())) {
+                                                    includesActive = true;
+                                                }
+                                            }
+                                        }
+                                        if (targets.isEmpty()) return;
+                                        if (targets.size() >= curDepots.length()) {
+                                            a.toast("至少保留 1 个子仓；如需移除整个多仓，请切至「已存历史订阅」");
+                                            return;
+                                        }
+                                        final boolean fIncludesActive = includesActive;
+                                        MobileBottomSheet.showConfirm(
+                                                a,
+                                                "批量删除 " + targets.size() + " 个子仓？",
+                                                fIncludesActive
+                                                        ? "所选包含当前子仓，删除后将自动切换至其他子仓；可随时点击「恢复已删子仓」找回。"
+                                                        : "删除后不会在刷新订阅时重现；可随时点击「恢复已删子仓」找回。",
+                                                "确认删除",
+                                                true,
+                                                () -> {
+                                                    removeDepotsInPlace(a, previous, targets);
+                                                    chosenDepotIds.clear();
+                                                    multiMode[0] = false;
+                                                    if (fIncludesActive
+                                                            && previous.depots != null
+                                                            && previous.depots.length() > 0) {
+                                                        org.json.JSONObject nextDep =
+                                                                previous.depots.optJSONObject(0);
+                                                        String nextUrl =
+                                                                nextDep == null
+                                                                        ? ""
+                                                                        : nextDep
+                                                                                .optString(
+                                                                                        "url", "")
+                                                                                .trim();
+                                                        if (handleRef[0] != null)
+                                                            handleRef[0].dismiss();
+                                                        a.toast(
+                                                                "已删除 "
+                                                                        + targets.size()
+                                                                        + " 个子仓，正在切换至剩余子仓…");
+                                                        if (!nextUrl.isEmpty()) {
+                                                            switchMobileWarehouse(
+                                                                    a, previous, nextUrl);
+                                                        }
+                                                        return;
+                                                    }
+                                                    a.toast("已删除 " + targets.size() + " 个子仓");
+                                                    renderAll[0].run();
+                                                });
+                                    });
+                            LinearLayout.LayoutParams delLp =
+                                    new LinearLayout.LayoutParams(0, a.dp(38), 1f);
+                            delLp.rightMargin = a.dp(6);
+                            footerHost.addView(batchDelDepotBtn, delLp);
+                        } else if (activeTab[0] == 1) {
                             TextView batchDelBtn = a.text("批量删除", 12.5f, p.danger);
                             batchDelBtn.setTypeface(null, Typeface.BOLD);
                             batchDelBtn.setGravity(Gravity.CENTER);
@@ -3452,9 +4184,12 @@ final class SourcePicker {
                                     if (activeTab[0] == 0 && hasDepots) {
                                         java.util.List<SubscriptionManager.ImportSpec> specs =
                                                 new java.util.ArrayList<>();
-                                        for (int idx : chosenDepots) {
-                                            org.json.JSONObject r = depots.optJSONObject(idx);
+                                        for (int k = 0; k < curDepots.length(); k++) {
+                                            org.json.JSONObject r = curDepots.optJSONObject(k);
                                             if (r == null) continue;
+                                            if (!chosenDepotIds.contains(depotIdentity(r))) {
+                                                continue;
+                                            }
                                             String u = r.optString("url", "").trim();
                                             String n = r.optString("name", "").trim();
                                             if (Cms.isHttp(u)) {
@@ -3498,7 +4233,7 @@ final class SourcePicker {
                                     v -> {
                                         multiMode[0] = true;
                                         chosenSubIds.clear();
-                                        chosenDepots.clear();
+                                        chosenDepotIds.clear();
                                         renderAll[0].run();
                                     });
                             LinearLayout.LayoutParams ml =
@@ -3537,21 +4272,8 @@ final class SourcePicker {
                     }
                 };
 
-        if (hasDepots) {
-            LinearLayout seg =
-                    MobileSectionGroup.segmentedControl(
-                            a,
-                            new String[] {"当前多仓 (" + depots.length() + ")", "已存历史订阅"},
-                            activeTab[0],
-                            idx -> {
-                                activeTab[0] = idx;
-                                multiMode[0] = false;
-                                renderAll[0].run();
-                            });
-            LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(-1, -2);
-            slp.bottomMargin = a.dp(10);
-            content.addView(seg, slp);
-        }
+        content.addView(segHost, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(quickBarHost, new LinearLayout.LayoutParams(-1, -2));
         content.addView(batchBarHost, new LinearLayout.LayoutParams(-1, -2));
         content.addView(bodyHost, new LinearLayout.LayoutParams(-1, -2));
         content.addView(footerHost, new LinearLayout.LayoutParams(-1, -2));
@@ -3559,7 +4281,13 @@ final class SourcePicker {
 
         handleRef[0] =
                 MobileBottomSheet.showHandle(
-                        a, "多仓与订阅管理", "点选切换 · 长按或点编辑可重命名 · 支持多选文件与批量管理", null, null, content, true);
+                        a,
+                        "多仓与订阅管理",
+                        "点选切换 · 支持删除/恢复多仓子仓与管理源内线路 · 批量合并与删除",
+                        null,
+                        null,
+                        content,
+                        true);
 
         a.worker.execute(
                 () -> {
@@ -3582,7 +4310,7 @@ final class SourcePicker {
                                     activeEntryId[0] = finalActiveId;
                                     loadedEntries.clear();
                                     loadedEntries.addAll(entries);
-                                    if (activeTab[0] == 1 || !hasDepots) {
+                                    if (activeTab[0] == 1 || !initialHasDepots) {
                                         renderAll[0].run();
                                     }
                                 });

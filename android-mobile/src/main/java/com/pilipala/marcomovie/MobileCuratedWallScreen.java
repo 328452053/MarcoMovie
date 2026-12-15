@@ -389,9 +389,15 @@ final class MobileCuratedWallScreen {
         final int screenH = Math.max(a.dp(480), a.windowHeight());
         final float density = a.getResources().getDisplayMetrics().density;
         final float widthDp = screenW / Math.max(1f, density);
-        final int cols = widthDp >= 620f ? 4 : 3;
-        final int horizPad = a.dp(16);
-        final int gapPx = a.dp(11);
+        final int maxWallPx = a.dp(MobileLargeScreenPolicy.CURATED_WALL_MAX_DP);
+        final int effectiveWallW = Math.min(screenW, maxWallPx);
+        final float effectiveWallDp = effectiveWallW / Math.max(1f, density);
+        final int cols = MobileLargeScreenPolicy.curatedWallColumns(effectiveWallDp);
+        final int baseHorizPad =
+                a.dp(MobileLargeScreenPolicy.curatedHorizontalPaddingDp(widthDp));
+        final int extraSide = Math.max(0, (screenW - maxWallPx) / 2);
+        final int horizPad = Math.max(baseHorizPad, extraSide);
+        final int gapPx = a.dp(widthDp >= 700f ? 14 : 11);
         final int gridTopPad = topPad + a.dp(72);
         final int availW = Math.max(a.dp(220), screenW - horizPad * 2 - gapPx * (cols - 1));
         final int cellW = availW / cols;

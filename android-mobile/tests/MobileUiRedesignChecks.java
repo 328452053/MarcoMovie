@@ -4176,7 +4176,7 @@ public final class MobileUiRedesignChecks {
                         && mobileKeySet.contains(Prefs.DETAIL_RATING_RT),
                 "Wave16 Ratings: Prefs.KEYS remains 46 and all 4 detail rating toggles live in MOBILE_KEYS");
 
-        // 2. MDBList score + Rotten Tomatoes + audience + IMDb/Trakt/TMDB/Metacritic parsing
+        // 2. MDBList v1 + legacy score, Rotten Tomatoes, Popcorn audience, nested ids & extras
         TrackingRatingService.MultiRating mr = new TrackingRatingService.MultiRating();
         String mdbPayload =
                 "{\"score\":84,\"tmdbid\":303745,\"imdbid\":\"tt31193180\","
@@ -4201,25 +4201,56 @@ public final class MobileUiRedesignChecks {
                         && "tt31193180".equals(mr.imdbId),
                 "Wave16 Ratings: TrackingRatingService.parseMdblistResponse parses MDBList score + RT + extras");
 
-        // 3. MDBList search fallback (when TMDB API is not configured)
+        TrackingRatingService.MultiRating mrV1 = new TrackingRatingService.MultiRating();
+        String mdbV1Payload =
+                "{\"score_average\":86.4,\"ids\":{\"tmdb\":550,\"imdb\":\"tt0137523\"},"
+                        + "\"ratings\":["
+                        + "{\"source\":\"imdb\",\"value\":8.8,\"score\":88},"
+                        + "{\"source\":\"tomatoes\",\"value\":null,\"score\":79},"
+                        + "{\"source\":\"popcorn\",\"value\":96,\"score\":96},"
+                        + "{\"source\":\"tmdb\",\"value\":84,\"score\":84}"
+                        + "]}";
+        TrackingRatingService.parseMdblistResponse(mdbV1Payload, mrV1);
+        check(
+                mrV1.mdblistScore == 86
+                        && mrV1.rottenTomatoes == 79
+                        && mrV1.rtAudience == 96
+                        && Math.abs(mrV1.imdb - 8.8) < 0.01
+                        && Math.abs(mrV1.tmdb - 8.4) < 0.01
+                        && mrV1.resolvedTmdbId == 550
+                        && "tt0137523".equals(mrV1.imdbId),
+                "Wave16 Ratings: parseMdblistResponse handles MDBList v1 ids, score_average, null value fallback, and popcorn source");
+
+        // 3. MDBList v1 REST search fallback (when TMDB API is not configured)
         String searchUrl =
                 TrackingRatingService.buildMdblistSearchUrl(
                         "https://api.mdblist.com/", "dummy_key", "My Guilty Person", "2026", true);
         check(
-                searchUrl.contains("s=My+Guilty+Person")
-                        && searchUrl.contains("y=2026")
-                        && searchUrl.contains("m=show"),
-                "Wave16 Ratings: buildMdblistSearchUrl builds query/year/type search URL");
+                searchUrl.startsWith("https://api.mdblist.com/search/show?")
+                        && searchUrl.contains("query=My+Guilty+Person")
+                        && searchUrl.contains("year=2026")
+                        && searchUrl.contains("apikey=dummy_key"),
+                "Wave16 Ratings: buildMdblistSearchUrl builds official v1 /search/{type}?query=&year=&apikey= URL");
+        String imdbUrl =
+                TrackingRatingService.buildMdblistImdbUrl(
+                        "https://api.mdblist.com/", "dummy_key", "tt0137523");
+        check(
+                "https://api.mdblist.com/imdb/any/tt0137523?apikey=dummy_key".equals(imdbUrl),
+                "Wave16 Ratings: buildMdblistImdbUrl builds official v1 /imdb/any/{imdbId}?apikey= URL");
         String searchJson =
                 "{\"search\":["
-                        + "{\"tmdbid\":100,\"imdbid\":\"tt0001\",\"year\":2021,\"mediatype\":\"movie\",\"score\":65},"
-                        + "{\"tmdbid\":303745,\"imdbid\":\"tt31193180\",\"year\":2026,\"mediatype\":\"show\",\"score\":84}"
+                        + "{\"ids\":{\"tmdb\":100,\"imdb\":\"tt0001\"},\"year\":2021,\"type\":\"movie\",\"score\":65},"
+                        + "{\"ids\":{\"tmdb\":303745,\"imdb\":\"tt31193180\"},\"year\":2026,\"type\":\"show\",\"score\":84}"
                         + "]}";
         TrackingRatingService.MdblistSearchHit hit =
                 TrackingRatingService.parseMdblistSearchFirst(searchJson, "2026", true);
         check(
-                hit != null && hit.tmdbId == 303745 && hit.score == 84,
-                "Wave16 Ratings: parseMdblistSearchFirst ranks matching media type and release year first");
+                hit != null
+                        && hit.tmdbId == 303745
+                        && "tt31193180".equals(hit.imdbId)
+                        && hit.score == 84
+                        && "show".equals(hit.mediaType),
+                "Wave16 Ratings: parseMdblistSearchFirst parses v1 ids/type and ranks matching media type + release year first");
 
         // 4. Badge formatting + Settings index discovery
         check(

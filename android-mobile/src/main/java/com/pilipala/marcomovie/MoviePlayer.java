@@ -1182,8 +1182,11 @@ public class MoviePlayer {
                     address != null
                             && "file".equalsIgnoreCase(address.getScheme())
                             && address.toString().toLowerCase(Locale.ROOT).endsWith(".ts");
+            androidx.media3.extractor.text.SubtitleParser.Factory subtitleParsers =
+                    MultiObjectPgsParser.createSubtitleParserFactory();
             androidx.media3.extractor.DefaultExtractorsFactory extractors =
                     new androidx.media3.extractor.DefaultExtractorsFactory()
+                            .setSubtitleParserFactory(subtitleParsers)
                             .setConstantBitrateSeekingEnabled(true)
                             .setTsExtractorTimestampSearchBytes(
                                     ((ijkMode || localTsFile) ? 3600 : 1500) * 188);
@@ -1200,6 +1203,7 @@ public class MoviePlayer {
             }
             mediaSourceFactory =
                     new DefaultMediaSourceFactory(data, wrapDisguisedMp3Extractors(extractors))
+                            .setSubtitleParserFactory(subtitleParsers)
                             .setLoadErrorHandlingPolicy(
                                     new ResilientLoadErrorPolicy(
                                             options.optBoolean("live", false), startupState));
@@ -1290,6 +1294,20 @@ public class MoviePlayer {
     static androidx.media3.extractor.ExtractorsFactory wrapDisguisedMp3Extractors(
             final androidx.media3.extractor.DefaultExtractorsFactory base) {
         return new androidx.media3.extractor.ExtractorsFactory() {
+            @Override
+            public androidx.media3.extractor.ExtractorsFactory
+                    experimentalSetTextTrackTranscodingEnabled(boolean enabled) {
+                base.experimentalSetTextTrackTranscodingEnabled(enabled);
+                return this;
+            }
+
+            @Override
+            public androidx.media3.extractor.ExtractorsFactory setSubtitleParserFactory(
+                    androidx.media3.extractor.text.SubtitleParser.Factory subtitleParserFactory) {
+                base.setSubtitleParserFactory(subtitleParserFactory);
+                return this;
+            }
+
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors() {
                 return reorderDisguisedMp3Extractors(base.createExtractors());

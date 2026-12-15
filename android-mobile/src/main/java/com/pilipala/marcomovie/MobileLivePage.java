@@ -650,10 +650,11 @@ final class MobileLivePage {
         }
 
         // 2. 16:9 Inline Live Stage (cinema dark video box in both Day & Night)
+        int liveStageHostW = shell.getContentStageWidthPx();
         int stageW =
                 twoPaneStudio
-                        ? Math.max(a.dp(240), Math.round((a.windowWidth() - padH * 2 - a.dp(14)) * 0.53f))
-                        : Math.max(a.dp(240), a.windowWidth() - padH * 2);
+                        ? Math.max(a.dp(240), Math.round((liveStageHostW - padH * 2 - a.dp(14)) * 0.53f))
+                        : Math.max(a.dp(240), liveStageHostW - padH * 2);
         int stageH = Math.round(stageW * 9f / 16f);
         if (twoPaneStudio) {
             int maxStudioH = Math.max(a.dp(180), a.windowHeight() - shell.getPersistentTopBarHeightPx() - a.navigationBarHeight() - a.dp(156));
