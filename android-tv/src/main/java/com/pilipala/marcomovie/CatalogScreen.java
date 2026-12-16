@@ -1652,6 +1652,11 @@ final class CatalogScreen {
                     new Thread(
                             () -> {
                                 try {
+                                    android.os.Process.setThreadPriority(
+                                            android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                                } catch (Throwable ignored) {
+                                }
+                                try {
                                     Class.forName(RecyclerView.class.getName());
                                     Class.forName(GridLayoutManager.class.getName());
                                     Class.forName(TvHistoryPageHost.class.getName());
@@ -1720,6 +1725,13 @@ final class CatalogScreen {
                                                             }
                                                             return;
                                                         }
+                                                        if (HomeScreen.isHomeNavigating(a)
+                                                                || a.isRecentlyInteracting(3000L)) {
+                                                            if (tries[0]++ < 10) {
+                                                                a.ui.postDelayed(this, 600L);
+                                                            }
+                                                            return;
+                                                        }
                                                         try {
                                                             final TvHistoryPageHost shell =
                                                                     obtainOrCreateTvHistoryHost(
@@ -1749,6 +1761,13 @@ final class CatalogScreen {
                                                                             if (shell.grid
                                                                                             .getChildCount()
                                                                                     > 0) {
+                                                                                return;
+                                                                            }
+                                                                            if (HomeScreen.isHomeNavigating(a)
+                                                                                    || a.isRecentlyInteracting(
+                                                                                            3000L)) {
+                                                                                a.ui.postDelayed(
+                                                                                        this, 600L);
                                                                                 return;
                                                                             }
                                                                             int cur =
@@ -1795,7 +1814,7 @@ final class CatalogScreen {
                             },
                             "tv-history-prewarm");
             t.setDaemon(true);
-            t.setPriority(Thread.NORM_PRIORITY - 1);
+            t.setPriority(Thread.MIN_PRIORITY);
             t.start();
         } catch (Throwable ignored) {
         }
@@ -2067,6 +2086,7 @@ final class CatalogScreen {
         }
         final int homeGen = a.generation;
         final boolean[] readyAfterSplash = {false};
+        final int[] deferCount = {0};
         final Runnable kickoff =
                 new Runnable() {
                     @Override
@@ -2086,13 +2106,25 @@ final class CatalogScreen {
                         }
                         if (!readyAfterSplash[0]) {
                             readyAfterSplash[0] = true;
-                            a.ui.postDelayed(this, 3600L);
+                            a.ui.postDelayed(this, 11000L);
                             return;
                         }
-                        if (a.current.retainedHome != null && a.current.retainedHome.busy) {
-                            a.ui.postDelayed(this, 900L);
+                        if ((a.current.retainedHome != null && a.current.retainedHome.busy)
+                                || MainActivity.shouldDeferColdStartupTask(
+                                        a.layoutReady,
+                                        a.isOwnModalDialogShowing(),
+                                        HomeScreen.isHomeNavigating(a),
+                                        android.os.SystemClock.uptimeMillis(),
+                                        a.lastUserInteractionUptimeMs,
+                                        MainActivity.TV_STARTUP_QUIET_WINDOW_MS,
+                                        deferCount[0],
+                                        8)) {
+                            deferCount[0]++;
+                            a.logHomePerfBg("history_idle_prewarm", "defer", -1L);
+                            a.ui.postDelayed(this, 3500L);
                             return;
                         }
+                        a.logHomePerfBg("history_idle_prewarm", "start", -1L);
                         try {
                             final int columns = historyColumns(a);
                             final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
@@ -2135,6 +2167,11 @@ final class CatalogScreen {
                                                     || !a.current.home) {
                                                 return;
                                             }
+                                            if (HomeScreen.isHomeNavigating(a)
+                                                    || a.isRecentlyInteracting(3000L)) {
+                                                a.ui.postDelayed(this, 1000L);
+                                                return;
+                                            }
                                             int now = pool.getRecycledViewCount(0);
                                             int add = Math.min(3, Math.max(0, target - now));
                                             for (int k = 0; k < add; k++) {
@@ -2163,7 +2200,9 @@ final class CatalogScreen {
                                                                 || a.player != null
                                                                 || a.sourceDialog != null
                                                                 || a.current == null
-                                                                || !a.current.home) {
+                                                                || !a.current.home
+                                                                || HomeScreen.isHomeNavigating(a)
+                                                                || a.isRecentlyInteracting(2500L)) {
                                                             return;
                                                         }
                                                         try {

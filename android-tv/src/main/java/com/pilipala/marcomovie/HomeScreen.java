@@ -42,6 +42,13 @@ final class HomeScreen {
     private boolean pendingAutoLoadMoreOnSettle;
     private int autoLoadMoreThresholdPx;
     private int perfKeySeq;
+    private int lastPerfKeySeq;
+    private long lastPerfKeyEntryNs;
+    private int pendingPresentSeq;
+    private String pendingPresentPrefix = "key";
+    private long pendingPresentEntryNs;
+    private Object frameMetricsHook;
+    private Runnable pendingSilentRefresh;
     static final float[] BOTTOM_FEATHER_POSITIONS = HeroBackdropStageView.BOTTOM_FEATHER_POSITIONS;
     static final float[] BOTTOM_FEATHER_ALPHAS = HeroBackdropStageView.BOTTOM_FEATHER_ALPHAS;
     final MainActivity a;
@@ -376,6 +383,41 @@ final class HomeScreen {
         }
     }
 
+    private void triggerFocusedPosterOnFocus(final View card, final ImageView art) {
+        if (card == null || art == null || !posterNeedsLoad(art)) return;
+        if (a.isTvDevice()
+                && navigationBusy
+                && !(art instanceof AmbientPoster && ((AmbientPoster) art).curatedItem != null)
+                && art.getTag() instanceof String) {
+            String addr = (String) art.getTag();
+            int w = art.getWidth();
+            int h = art.getHeight();
+            if (w <= 0 || h <= 0) {
+                android.view.ViewGroup.LayoutParams lp = art.getLayoutParams();
+                if (lp != null) {
+                    if (w <= 0 && lp.width > 0) w = lp.width;
+                    if (h <= 0 && lp.height > 0) h = lp.height;
+                }
+            }
+            android.graphics.Bitmap memHit = ImageLoader.peekMemoryCachedPoster(a, addr, w, h);
+            if (memHit != null && !memHit.isRecycled()) {
+                art.setImageBitmap(memHit);
+                TvV17PosterCard.onPosterBitmapBound(art, memHit);
+                return;
+            }
+            backfillState.markViewportChanged();
+            viewportPostersDeferred = true;
+            a.ui.post(
+                    () -> {
+                        if (active() && card.hasFocus() && posterNeedsLoad(art)) {
+                            triggerPosterLoad(art);
+                        }
+                    });
+            return;
+        }
+        triggerPosterLoad(art);
+    }
+
     private void enqueueMissingPoster(ImageView image) {
         if (image == null || !posterNeedsLoad(image)) return;
         if (backfillQueuedSet.add(image)) {
@@ -424,12 +466,9 @@ final class HomeScreen {
                 break;
             }
         }
-        if (dispatched > 0 && android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+        if (dispatched > 0 && MainActivity.isHomePerfLogEnabled()) {
             long nowNs = System.nanoTime();
-            long relMs =
-                    a.perfHomeShowNs > 0L
-                            ? Math.max(0L, (nowNs - a.perfHomeShowNs) / 1_000_000L)
-                            : -1L;
+            long relMs = a.perfHomeElapsedMs(nowNs);
             android.util.Log.d(
                     "MarcoHomePerf",
                     "backfill_pump t_ms="
@@ -533,8 +572,7 @@ final class HomeScreen {
                     if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this)
                         return;
 
-                    final boolean tracePerf =
-                            android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
+                    final boolean tracePerf = MainActivity.isHomePerfLogEnabled();
                     final long t0 = tracePerf ? System.nanoTime() : 0L;
 
                     int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
@@ -596,10 +634,7 @@ final class HomeScreen {
 
                     if (tracePerf) {
                         final long t3 = System.nanoTime();
-                        long relMs =
-                                a.perfHomeShowNs > 0L
-                                        ? Math.max(0L, (t3 - a.perfHomeShowNs) / 1_000_000L)
-                                        : -1L;
+                        long relMs = a.perfHomeElapsedMs(t3);
                         android.util.Log.i(
                                 "MarcoHomePerf",
                                 "settle t_ms="
@@ -698,9 +733,12 @@ final class HomeScreen {
 
     void show() {
         final StartupCache startupCache = a.startupHomeCache;
-        if (android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
-            a.perfHomeShowNs = System.nanoTime();
+        // Always stamp perfHomeShowNs unconditionally (~30ns) so enabling MarcoHomePerf DEBUG
+        // after startup never produces t_ms=-1.
+        a.perfHomeShowNs = System.nanoTime();
+        if (MainActivity.isHomePerfLogEnabled()) {
             android.util.Log.d("MarcoHomePerf", "home_show t_ms=0 site=" + (site == null ? "" : site.key));
+            ensureFrameMetricsHook();
         }
         autoLoadMoreThresholdPx = a.dp(260);
         if (a.isTvDevice()) {
@@ -770,6 +808,13 @@ final class HomeScreen {
                 (a.isTvDevice() && a.scroll instanceof TvScrollView)
                         ? (TvScrollView) a.scroll
                         : null;
+        if (tvScroller != null) {
+            tvScroller.onMotionSettled =
+                    () -> {
+                        if (!MainActivity.isHomePerfLogEnabled() || !active()) return;
+                        logScrollSettled();
+                    };
+        }
         if (a.isTvDevice() && !a.privateMode) {
             curatedHost =
                     tvScroller != null
@@ -814,7 +859,10 @@ final class HomeScreen {
                                                                 || hasModalDialogOpen()) {
                                                             return;
                                                         }
-                                                        if ((busy || navigationBusy)
+                                                        if ((busy
+                                                                        || navigationBusy
+                                                                        || a.isRecentlyInteracting(
+                                                                                1200L))
                                                                 && a.isTvDevice()) {
                                                             a.ui.postDelayed(this, 220L);
                                                             return;
@@ -1104,6 +1152,14 @@ final class HomeScreen {
                     @Override
                     public void onViewDetachedFromWindow(View v) {
                         a.ui.removeCallbacks(settleNavigation);
+                        if (pendingSilentRefresh != null) {
+                            a.ui.removeCallbacks(pendingSilentRefresh);
+                            pendingSilentRefresh = null;
+                        }
+                        if (v instanceof TvScrollView) {
+                            ((TvScrollView) v).onMotionSettled = null;
+                        }
+                        detachFrameMetricsHook();
                         postNavigationUiTasks.clear();
                         cancelPosterBackfill(false);
                         backfillState.reset();
@@ -1188,6 +1244,7 @@ final class HomeScreen {
                 renderSnapshot(!deferred);
                 if (needsLibraryRefresh(disk, a.isTvDevice())) {
                     if (deferred) offerSourceLibrary();
+                    else if (a.isTvDevice()) scheduleSilentHomeRefresh();
                     else refreshHomeSilently();
                 }
                 return;
@@ -1516,6 +1573,50 @@ final class HomeScreen {
         return new Cms.Listing();
     }
 
+    private void scheduleSilentHomeRefresh() {
+        if (pendingSilentRefresh != null) {
+            a.ui.removeCallbacks(pendingSilentRefresh);
+            pendingSilentRefresh = null;
+        }
+        final int scheduledTicket = ticket;
+        final int scheduledRequest = request;
+        final Cms.Site scheduledSite = site;
+        final Runnable task =
+                new Runnable() {
+                    private int deferCount;
+
+                    @Override
+                    public void run() {
+                        if (!active()
+                                || scheduledTicket != ticket
+                                || scheduledRequest != request
+                                || scheduledSite != site) {
+                            if (pendingSilentRefresh == this) pendingSilentRefresh = null;
+                            return;
+                        }
+                        if (MainActivity.shouldDeferColdStartupTask(
+                                a.layoutReady,
+                                hasModalDialogOpen() || a.isOwnModalDialogShowing(),
+                                navigationBusy || busy,
+                                android.os.SystemClock.uptimeMillis(),
+                                a.lastUserInteractionUptimeMs,
+                                3000L,
+                                deferCount,
+                                6)) {
+                            deferCount++;
+                            a.logHomePerfBg("silent_refresh", "defer", -1L);
+                            a.ui.postDelayed(this, 3000L);
+                            return;
+                        }
+                        if (pendingSilentRefresh == this) pendingSilentRefresh = null;
+                        a.logHomePerfBg("silent_refresh", "start", -1L);
+                        refreshHomeSilently();
+                    }
+                };
+        pendingSilentRefresh = task;
+        a.ui.postDelayed(task, 6000L);
+    }
+
     void refreshHomeSilently() {
         final int token = request;
         final Cms.Site reqSite = site;
@@ -1573,34 +1674,45 @@ final class HomeScreen {
                         writeDiskSnapshot(a, reqSite.key, fresh);
                         a.ui.post(
                                 () -> {
-                                    a.homeData.put(reqSite.key, fresh);
-                                    if (!active() || snapshot == null || reqSite != site) return;
-                                    boolean onDefaultTab =
-                                            !busy
-                                                    && token == request
-                                                    && state != null
-                                                    && (state.category == null
-                                                            || state.category.isEmpty())
-                                                    && state.page == 1;
-                                    if (onDefaultTab) {
-                                        boolean changed = !sameSnapshotContent(snapshot, fresh);
-                                        snapshot = fresh;
-                                        state.snapshot = fresh;
-                                        if (changed) {
-                                            state.ready = false;
-                                            renderSnapshot();
-                                        } else if (inlineFilters != null) {
-                                            inlineFilters.render();
-                                            updateFilterToggle();
-                                            wireNavigation();
-                                        }
+                                    final Runnable applySilentRefresh =
+                                            () -> {
+                                                a.homeData.put(reqSite.key, fresh);
+                                                if (!active()
+                                                        || snapshot == null
+                                                        || reqSite != site) return;
+                                                boolean onDefaultTab =
+                                                        !busy
+                                                                && token == request
+                                                                && state != null
+                                                                && (state.category == null
+                                                                        || state.category.isEmpty())
+                                                                && state.page == 1;
+                                                if (onDefaultTab) {
+                                                    boolean changed =
+                                                            !sameSnapshotContent(snapshot, fresh);
+                                                    snapshot = fresh;
+                                                    state.snapshot = fresh;
+                                                    if (changed) {
+                                                        state.ready = false;
+                                                        renderSnapshot();
+                                                    } else if (inlineFilters != null) {
+                                                        inlineFilters.render();
+                                                        updateFilterToggle();
+                                                        wireNavigation();
+                                                    }
+                                                } else {
+                                                    snapshot.filterSchema = fresh.filterSchema;
+                                                    if (inlineFilters != null) {
+                                                        inlineFilters.render();
+                                                        updateFilterToggle();
+                                                        wireNavigation();
+                                                    }
+                                                }
+                                            };
+                                    if (a.isTvDevice() && navigationBusy) {
+                                        enqueuePostNavigationUi(applySilentRefresh);
                                     } else {
-                                        snapshot.filterSchema = fresh.filterSchema;
-                                        if (inlineFilters != null) {
-                                            inlineFilters.render();
-                                            updateFilterToggle();
-                                            wireNavigation();
-                                        }
+                                        applySilentRefresh.run();
                                     }
                                 });
                     } catch (Throwable ignored) {
@@ -3268,8 +3380,14 @@ final class HomeScreen {
             heroBackdropStage.setTranslationY(parallaxY);
         if (heroBackdropStage.getAlpha() != alpha) heroBackdropStage.setAlpha(alpha);
         int desiredVis = alpha <= 0.005f ? View.INVISIBLE : View.VISIBLE;
+        if (desiredVis == View.VISIBLE) {
+            heroBackdropStage.setOffscreenLayerActive(true);
+        }
         if (heroBackdropStage.getVisibility() != desiredVis) {
             heroBackdropStage.setVisibility(desiredVis);
+        }
+        if (desiredVis == View.INVISIBLE) {
+            heroBackdropStage.setOffscreenLayerActive(false);
         }
         if (deferredHeroDisplay != null
                 && !navigationBusy
@@ -5903,12 +6021,9 @@ final class HomeScreen {
             end = index + 1;
             if (!forceGridRowAppend && System.nanoTime() - batchStarted >= budgetNs) break;
         }
-        if (android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+        if (MainActivity.isHomePerfLogEnabled()) {
             long nowNs = System.nanoTime();
-            long relMs =
-                    a.perfHomeShowNs > 0L
-                            ? Math.max(0L, (nowNs - a.perfHomeShowNs) / 1_000_000L)
-                            : -1L;
+            long relMs = a.perfHomeElapsedMs(nowNs);
             android.util.Log.d(
                     "MarcoHomePerf",
                     "grid_batch t_ms="
@@ -6036,7 +6151,7 @@ final class HomeScreen {
                     }
                     if (f) {
                         if (posterNeedsLoad(art)) {
-                            triggerPosterLoad(art);
+                            triggerFocusedPosterOnFocus(v, art);
                         }
                         maybeFollowCardAmbient(art);
                         collapseFiltersForBrowsing();
@@ -6737,8 +6852,7 @@ final class HomeScreen {
         CuratedShelfViewport to = shelfViewport(target);
         if (to != null && to.holdPosition != null) to.holdPosition.run();
         crossShelfTarget = target;
-        final boolean tracePerf =
-                android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
+        final boolean tracePerf = MainActivity.isHomePerfLogEnabled();
         final long beforeFocusNs = tracePerf ? System.nanoTime() : 0L;
         final long entryNs =
                 tracePerf
@@ -6773,10 +6887,201 @@ final class HomeScreen {
         }
     }
 
+    static boolean isTargetRectInViewport(int top, int bottom, int viewportHeight) {
+        if (viewportHeight <= 0 || bottom <= top) return false;
+        return bottom > 0 && top < viewportHeight;
+    }
+
+    private void ensureFrameMetricsHook() {
+        if (frameMetricsHook != null || android.os.Build.VERSION.SDK_INT < 24) return;
+        if (!MainActivity.isHomePerfLogEnabled() || a.getWindow() == null) return;
+        try {
+            frameMetricsHook = Api24FrameMetricsHook.attach(a, this);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void detachFrameMetricsHook() {
+        if (frameMetricsHook == null) return;
+        Object hook = frameMetricsHook;
+        frameMetricsHook = null;
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            try {
+                Api24FrameMetricsHook.detach(a, hook);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void logScrollSettled() {
+        long nowNs = System.nanoTime();
+        long relMs = a.perfHomeElapsedMs(nowNs);
+        long settleUs =
+                lastPerfKeyEntryNs > 0L
+                        ? Math.max(0L, (nowNs - lastPerfKeyEntryNs) / 1000L)
+                        : -1L;
+        int syNow = a.scroll != null ? a.scroll.getScrollY() : 0;
+        int goalY = a.scroll instanceof TvScrollView ? ((TvScrollView) a.scroll).goal : syNow;
+        View focused = a.getCurrentFocus();
+        String focusTag = focused == null ? "null" : String.valueOf(focused.getTag());
+        int[] loc = new int[2];
+        int w = 0, h = 0;
+        if (focused != null && focused.isAttachedToWindow()) {
+            focused.getLocationOnScreen(loc);
+            w = focused.getWidth();
+            h = focused.getHeight();
+        }
+        int screenH = a.windowHeight();
+        boolean inViewport = isTargetRectInViewport(loc[1], loc[1] + h, screenH);
+        android.util.Log.d(
+                "MarcoHomePerf",
+                "scroll_settle t_ms="
+                        + relMs
+                        + " key_seq="
+                        + lastPerfKeySeq
+                        + " settle_us="
+                        + settleUs
+                        + " sy="
+                        + syNow
+                        + " goal="
+                        + goalY
+                        + " focus="
+                        + focusTag
+                        + " rect=["
+                        + loc[0]
+                        + ","
+                        + loc[1]
+                        + ","
+                        + (loc[0] + w)
+                        + ","
+                        + (loc[1] + h)
+                        + "] in_viewport="
+                        + inViewport);
+    }
+
+    private static final class Api24FrameMetricsHook {
+        static Object attach(final MainActivity a, final HomeScreen home) {
+            if (a == null || a.getWindow() == null || home == null) return null;
+            android.view.Window.OnFrameMetricsAvailableListener listener =
+                    (window, frameMetrics, dropCountSinceLastInvocation) -> {
+                        if (!MainActivity.isHomePerfLogEnabled() || !home.active()) return;
+                        long nowNs = System.nanoTime();
+                        long relMs = a.perfHomeElapsedMs(nowNs);
+                        double totalMs =
+                                frameMetrics.getMetric(android.view.FrameMetrics.TOTAL_DURATION)
+                                        / 1_000_000.0;
+                        double inputMs =
+                                frameMetrics.getMetric(
+                                                android.view.FrameMetrics.INPUT_HANDLING_DURATION)
+                                        / 1_000_000.0;
+                        double animMs =
+                                frameMetrics.getMetric(
+                                                android.view.FrameMetrics.ANIMATION_DURATION)
+                                        / 1_000_000.0;
+                        double layoutMs =
+                                frameMetrics.getMetric(
+                                                android.view.FrameMetrics.LAYOUT_MEASURE_DURATION)
+                                        / 1_000_000.0;
+                        double drawMs =
+                                frameMetrics.getMetric(android.view.FrameMetrics.DRAW_DURATION)
+                                        / 1_000_000.0;
+                        double syncMs =
+                                frameMetrics.getMetric(android.view.FrameMetrics.SYNC_DURATION)
+                                        / 1_000_000.0;
+                        double cmdMs =
+                                frameMetrics.getMetric(
+                                                android.view.FrameMetrics.COMMAND_ISSUE_DURATION)
+                                        / 1_000_000.0;
+                        double swapMs =
+                                frameMetrics.getMetric(
+                                                android.view.FrameMetrics.SWAP_BUFFERS_DURATION)
+                                        / 1_000_000.0;
+                        double vsyncDelayMs = 0.0;
+                        if (android.os.Build.VERSION.SDK_INT >= 26) {
+                            long intended =
+                                    frameMetrics.getMetric(
+                                            android.view.FrameMetrics.INTENDED_VSYNC_TIMESTAMP);
+                            long actual =
+                                    frameMetrics.getMetric(
+                                            android.view.FrameMetrics.VSYNC_TIMESTAMP);
+                            if (intended > 0L && actual >= intended) {
+                                vsyncDelayMs = (actual - intended) / 1_000_000.0;
+                            }
+                        }
+                        long firstDraw =
+                                frameMetrics.getMetric(android.view.FrameMetrics.FIRST_DRAW_FRAME);
+                        if (home.pendingPresentSeq > 0) {
+                            int seq = home.pendingPresentSeq;
+                            String prefix = home.pendingPresentPrefix;
+                            long entryNs = home.pendingPresentEntryNs;
+                            home.pendingPresentSeq = 0;
+                            long presentUs =
+                                    entryNs > 0L ? Math.max(0L, (nowNs - entryNs) / 1000L) : -1L;
+                            android.util.Log.d(
+                                    "MarcoHomePerf",
+                                    String.format(
+                                            java.util.Locale.US,
+                                            "%s_present#%d t_ms=%d present_us=%d total_ms=%.2f"
+                                                    + " vsync_delay_ms=%.2f input_ms=%.2f"
+                                                    + " anim_ms=%.2f layout_ms=%.2f draw_ms=%.2f"
+                                                    + " sync_ms=%.2f cmd_ms=%.2f swap_ms=%.2f"
+                                                    + " first_draw=%d drops=%d",
+                                            prefix,
+                                            seq,
+                                            relMs,
+                                            presentUs,
+                                            totalMs,
+                                            vsyncDelayMs,
+                                            inputMs,
+                                            animMs,
+                                            layoutMs,
+                                            drawMs,
+                                            syncMs,
+                                            cmdMs,
+                                            swapMs,
+                                            firstDraw,
+                                            dropCountSinceLastInvocation));
+                        } else if (totalMs >= 16.0) {
+                            double uiMs = inputMs + animMs + layoutMs + drawMs;
+                            android.util.Log.d(
+                                    "MarcoHomePerf",
+                                    String.format(
+                                            java.util.Locale.US,
+                                            "frame_slow t_ms=%d total_ms=%.2f vsync_delay_ms=%.2f"
+                                                    + " ui_ms=%.2f sync_ms=%.2f cmd_ms=%.2f"
+                                                    + " swap_ms=%.2f nav=%s drops=%d",
+                                            relMs,
+                                            totalMs,
+                                            vsyncDelayMs,
+                                            uiMs,
+                                            syncMs,
+                                            cmdMs,
+                                            swapMs,
+                                            home.navigationBusy,
+                                            dropCountSinceLastInvocation));
+                        }
+                    };
+            a.getWindow().addOnFrameMetricsAvailableListener(listener, a.ui);
+            return listener;
+        }
+
+        static void detach(MainActivity a, Object listenerObj) {
+            if (a == null
+                    || a.getWindow() == null
+                    || !(listenerObj instanceof android.view.Window.OnFrameMetricsAvailableListener)) {
+                return;
+            }
+            a.getWindow()
+                    .removeOnFrameMetricsAvailableListener(
+                            (android.view.Window.OnFrameMetricsAvailableListener) listenerObj);
+        }
+    }
+
     /**
      * Records per-key timing from {@link MainActivity#dispatchKeyEvent} entry through focus
-     * transfer and observes the actual {@link android.view.ViewTreeObserver.OnDrawListener} pass
-     * on the focused target view (rather than {@code postOnAnimation}).
+     * transfer, observes the actual {@link android.view.ViewTreeObserver.OnDrawListener} pass on
+     * the focused target view, and arms API 24+ {@link android.view.FrameMetrics} presentation
+     * reporting.
      */
     private static void logKeyAndObserveTargetDraw(
             final MainActivity a,
@@ -6791,15 +7096,15 @@ final class HomeScreen {
             final long entryNs,
             final long beforeFocusNs,
             final long afterFocusNs) {
+        perfHome.ensureFrameMetricsHook();
+        perfHome.lastPerfKeySeq = seq;
+        perfHome.lastPerfKeyEntryNs = entryNs;
         final int[] loc = new int[2];
         movedTarget.getLocationOnScreen(loc);
         final int syNow = a.scroll != null ? a.scroll.getScrollY() : 0;
         final int goalY =
                 a.scroll instanceof TvScrollView ? ((TvScrollView) a.scroll).goal : syNow;
-        final long relMs =
-                a.perfHomeShowNs > 0L
-                        ? Math.max(0L, (entryNs - a.perfHomeShowNs) / 1_000_000L)
-                        : -1L;
+        final long relMs = a.perfHomeElapsedMs(entryNs);
         final long preUs = Math.max(0L, (beforeFocusNs - entryNs) / 1000L);
         final long focusUs = Math.max(0L, (afterFocusNs - beforeFocusNs) / 1000L);
         final long handleUs = Math.max(0L, (afterFocusNs - entryNs) / 1000L);
@@ -6850,15 +7155,27 @@ final class HomeScreen {
                             public void onDraw() {
                                 if (done[0]) return;
                                 done[0] = true;
-                                long drawUs = Math.max(0L, (System.nanoTime() - entryNs) / 1000L);
+                                long drawNowNs = System.nanoTime();
+                                long drawRelMs = a.perfHomeElapsedMs(drawNowNs);
+                                long drawUs = Math.max(0L, (drawNowNs - entryNs) / 1000L);
                                 int[] drawLoc = new int[2];
                                 movedTarget.getLocationOnScreen(drawLoc);
                                 int drawSy = a.scroll != null ? a.scroll.getScrollY() : 0;
+                                boolean inViewport =
+                                        isTargetRectInViewport(
+                                                drawLoc[1],
+                                                drawLoc[1] + movedTarget.getHeight(),
+                                                a.windowHeight());
+                                perfHome.pendingPresentSeq = seq;
+                                perfHome.pendingPresentPrefix = prefix;
+                                perfHome.pendingPresentEntryNs = entryNs;
                                 android.util.Log.d(
                                         "MarcoHomePerf",
                                         prefix
                                                 + "#"
                                                 + seq
+                                                + " t_ms="
+                                                + drawRelMs
                                                 + " draw_us="
                                                 + drawUs
                                                 + " draw_sy="
@@ -6871,7 +7188,8 @@ final class HomeScreen {
                                                 + (drawLoc[0] + movedTarget.getWidth())
                                                 + ","
                                                 + (drawLoc[1] + movedTarget.getHeight())
-                                                + "]");
+                                                + "] in_viewport="
+                                                + inViewport);
                                 final android.view.ViewTreeObserver.OnDrawListener self = this;
                                 movedTarget.post(
                                         () -> {
@@ -6946,8 +7264,7 @@ final class HomeScreen {
                 home.maybeAutoLoadMore();
             }
         }
-        final boolean tracePerf =
-                android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
+        final boolean tracePerf = MainActivity.isHomePerfLogEnabled();
         final long beforeFocusNs = tracePerf ? System.nanoTime() : 0L;
         final long entryNs =
                 tracePerf
@@ -7072,15 +7389,22 @@ final class HomeScreen {
             }
         }
 
+        void setOffscreenLayerActive(boolean active) {
+            if (!enableBottomFeatherMask) return;
+            int targetLayer =
+                    (active && isHardwareAccelerated())
+                            ? View.LAYER_TYPE_HARDWARE
+                            : View.LAYER_TYPE_NONE;
+            if (getLayerType() != targetLayer) {
+                setLayerType(targetLayer, null);
+            }
+        }
+
         @Override
         protected void onAttachedToWindow() {
             super.onAttachedToWindow();
             if (enableBottomFeatherMask) {
-                int targetLayer =
-                        isHardwareAccelerated() ? View.LAYER_TYPE_HARDWARE : View.LAYER_TYPE_NONE;
-                if (getLayerType() != targetLayer) {
-                    setLayerType(targetLayer, null);
-                }
+                setOffscreenLayerActive(getVisibility() == View.VISIBLE);
             }
         }
 

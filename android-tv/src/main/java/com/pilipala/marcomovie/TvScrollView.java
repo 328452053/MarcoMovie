@@ -187,6 +187,7 @@ final class TvScrollView extends ScrollView {
     final TvFocusFrame focusFrame;
     private final ArrayList<ViewportLinearLayout> cullingGroups = new ArrayList<>();
     MotionLoop.Step motion;
+    Runnable onMotionSettled;
     boolean focusing, layingOut;
     boolean readingMode;
     View readingFooter;
@@ -281,6 +282,8 @@ final class TvScrollView extends ScrollView {
                     if (next != getScrollY()) TvScrollView.super.scrollTo(0, next);
                     if (!moving) {
                         motion = null;
+                        Runnable settled = onMotionSettled;
+                        if (settled != null) settled.run();
                         return false;
                     }
                     return true;

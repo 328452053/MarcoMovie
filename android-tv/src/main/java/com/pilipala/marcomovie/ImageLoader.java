@@ -1249,11 +1249,10 @@ final class ImageLoader {
         if (!tv) {
             com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
         }
-        if (tv && android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+        if (tv && MainActivity.isHomePerfLogEnabled()) {
             long nowNs = System.nanoTime();
             long waitMs = Math.max(0L, (nowNs / 1_000_000L) - c.queuedAtMs);
-            long relMs =
-                    a.perfHomeShowNs > 0L ? Math.max(0L, (nowNs - a.perfHomeShowNs) / 1_000_000L) : -1L;
+            long relMs = a.perfHomeElapsedMs(nowNs);
             boolean first = firstPosterLoggedGeneration != a.generation;
             if (first) firstPosterLoggedGeneration = a.generation;
             if (first || waitMs >= 16L) {
@@ -1777,16 +1776,24 @@ final class ImageLoader {
         a.artworkRequests.add(request);
     }
 
-    private static String diskCacheKeyName(String url) {
+    private static final char[] HEX_CHARS = "0123456789abcdef".toCharArray();
+
+    static String diskCacheKeyName(String url) {
+        if (url == null || url.isEmpty()) return null;
         try {
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
             byte[] d = md.digest(url.getBytes("UTF-8"));
-            StringBuilder sb = new StringBuilder(36);
+            char[] out = new char[36];
             for (int i = 0; i < 16; i++) {
-                sb.append(String.format(java.util.Locale.ROOT, "%02x", d[i] & 255));
+                int v = d[i] & 0xFF;
+                out[i * 2] = HEX_CHARS[v >>> 4];
+                out[i * 2 + 1] = HEX_CHARS[v & 0x0F];
             }
-            sb.append(".img");
-            return sb.toString();
+            out[32] = '.';
+            out[33] = 'i';
+            out[34] = 'm';
+            out[35] = 'g';
+            return new String(out);
         } catch (Exception e) {
             return null;
         }
@@ -1833,6 +1840,18 @@ final class ImageLoader {
         return false;
     }
 
+    static boolean shouldAllowSyncDiskStatOnLookup(boolean indexReady, boolean isMainThread) {
+        return !indexReady && !isMainThread;
+    }
+
+    private static boolean isOnMainThread() {
+        try {
+            return android.os.Looper.myLooper() == android.os.Looper.getMainLooper();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static boolean isUrlDiskFresh(MainActivity a, String url) {
         if (url == null || url.isEmpty()) return false;
         if (posterDiskIndexReady) {
@@ -1844,6 +1863,9 @@ final class ImageLoader {
                 return true;
             }
             POSTER_DISK_INDEX.remove(keyName, mod);
+            return false;
+        }
+        if (!shouldAllowSyncDiskStatOnLookup(false, isOnMainThread())) {
             return false;
         }
         return isDiskFileFresh(diskCacheFile(a, url));

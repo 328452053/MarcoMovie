@@ -491,6 +491,64 @@ public final class TvP0FluencyChecks {
                         && searchSrc.contains("trimOccludedMemory("),
                 "MainActivity and GlobalSearchScreen wire unified memory budget and occluded-page hygiene");
 
+        // 8. Round 6 cold-launch first-scroll & diagnostics behavioral tests
+        check(
+                MainActivity.shouldDeferColdStartupTask(false, false, false, 10_000L, 0L, 4000L, 0, 8)
+                        && MainActivity.shouldDeferColdStartupTask(true, true, false, 10_000L, 0L, 4000L, 0, 8)
+                        && MainActivity.shouldDeferColdStartupTask(true, false, true, 10_000L, 0L, 4000L, 0, 8)
+                        && MainActivity.shouldDeferColdStartupTask(true, false, false, 10_000L, 8_000L, 4000L, 0, 8)
+                        && !MainActivity.shouldDeferColdStartupTask(true, false, false, 15_000L, 8_000L, 4000L, 0, 8)
+                        && !MainActivity.shouldDeferColdStartupTask(true, false, true, 10_000L, 9_500L, 4000L, 8, 8)
+                        && MainActivity.TV_BG_SERVICES_INITIAL_DELAY_MS >= 8000L
+                        && MainActivity.TV_MAINTENANCE_INITIAL_DELAY_MS >= 12000L
+                        && MainActivity.TV_PHONETIC_INITIAL_DELAY_MS >= 15000L,
+                "Round6 shouldDeferColdStartupTask gates TV cold-start jobs while layout/modal/navigating/interacting and caps retries");
+
+        check(
+                MainActivity.computePerfElapsedMs(2_500_000_000L, 1_000_000_000L, 500_000_000L)
+                                == 1500L
+                        && MainActivity.computePerfElapsedMs(2_500_000_000L, 0L, 500_000_000L)
+                                == 2000L
+                        && MainActivity.computePerfElapsedMs(500_000_000L, 1_000_000_000L, 0L)
+                                == 0L
+                        && HomeScreen.isTargetRectInViewport(200, 700, 1080)
+                        && HomeScreen.isTargetRectInViewport(-100, 50, 1080)
+                        && !HomeScreen.isTargetRectInViewport(1080, 1400, 1080)
+                        && !HomeScreen.isTargetRectInViewport(-400, 0, 1080),
+                "Round6 perfHomeElapsedMs never returns -1 and isTargetRectInViewport classifies visible vs offscreen cards");
+
+        String hexSample = ImageLoader.diskCacheKeyName("https://example.invalid/poster.jpg");
+        byte[] refHash =
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest("https://example.invalid/poster.jpg".getBytes(StandardCharsets.UTF_8));
+        StringBuilder expectedKey = new StringBuilder(36);
+        for (int i = 0; i < 16; i++) {
+            expectedKey.append(String.format(java.util.Locale.ROOT, "%02x", refHash[i] & 255));
+        }
+        expectedKey.append(".img");
+        check(
+                expectedKey.toString().equals(hexSample)
+                        && !ImageLoader.shouldAllowSyncDiskStatOnLookup(false, true)
+                        && ImageLoader.shouldAllowSyncDiskStatOnLookup(false, false)
+                        && !ImageLoader.shouldAllowSyncDiskStatOnLookup(true, false)
+                        && DoubanScoreRepository.shouldDeferDiskSave(5000L, 2000L, false)
+                        && !DoubanScoreRepository.shouldDeferDiskSave(8000L, 2000L, false)
+                        && DoubanScoreRepository.shouldDeferDiskSave(9000L, 2000L, true),
+                "Round6 ImageLoader fast hex matches SHA-256 reference, blocks UI-thread disk stat before index ready, and DoubanScoreRepository debounces burst disk writes");
+
+        check(
+                homeSrc.contains("Api24FrameMetricsHook")
+                        && homeSrc.contains("_present#%d")
+                        && homeSrc.contains("scroll_settle t_ms=")
+                        && homeSrc.contains("in_viewport=")
+                        && homeSrc.contains("setOffscreenLayerActive(")
+                        && homeSrc.contains("triggerFocusedPosterOnFocus(")
+                        && homeSrc.contains("scheduleSilentHomeRefresh()")
+                        && doubanSrc.contains("DISK_LOAD_LATCH")
+                        && doubanSrc.contains("prewarmDiskCacheAsync(")
+                        && scrollSrc.contains("onMotionSettled"),
+                "Round6 wires FrameMetrics presentation & scroll_settle traces, releases offscreen Hero hardware FBO, avoids focus-path sync poster decode, and prewarms Douban disk cache before cold fetches");
+
         System.out.println("OK " + checks + " TV P0 fluency checks passed");
     }
 }

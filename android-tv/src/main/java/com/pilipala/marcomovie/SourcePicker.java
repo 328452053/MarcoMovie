@@ -1598,47 +1598,70 @@ final class SourcePicker {
     static void prewarmForHomeIdle(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.config == null) return;
         final int homeGen = a.generation;
-        a.ui.postDelayed(
-                () -> {
-                    if (a.isFinishing()
-                            || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
-                            || a.generation != homeGen
-                            || a.config == null
-                            || a.player != null
-                            || a.sourceDialog != null
-                            || a.current == null
-                            || !a.current.home) {
-                        return;
-                    }
-                    warmSnapshotAsync(a);
-                    try {
-                        PickerShell shell = ensureCachedShellForActivity(a);
-                        if (shell != null) {
-                            shell.schedulePoolPrewarm(8);
-                            a.ui.postDelayed(
-                                    () -> {
-                                        if (a.isFinishing()
-                                                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
-                                                || a.generation != homeGen
-                                                || a.config == null
-                                                || a.player != null
-                                                || a.sourceDialog != null
-                                                || a.current == null
-                                                || !a.current.home
-                                                || cachedPickerShell != shell) {
-                                            return;
-                                        }
-                                        try {
-                                            shell.prebindForIdle(a);
-                                        } catch (Throwable ignored) {
-                                        }
-                                    },
-                                    180L);
+        final Runnable task =
+                new Runnable() {
+                    private int deferCount;
+
+                    @Override
+                    public void run() {
+                        if (a.isFinishing()
+                                || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
+                                || a.generation != homeGen
+                                || a.config == null
+                                || a.player != null
+                                || a.sourceDialog != null
+                                || a.current == null
+                                || !a.current.home) {
+                            return;
                         }
-                    } catch (Throwable ignored) {
+                        if (MainActivity.shouldDeferColdStartupTask(
+                                a.layoutReady,
+                                a.isOwnModalDialogShowing(),
+                                HomeScreen.isHomeNavigating(a),
+                                android.os.SystemClock.uptimeMillis(),
+                                a.lastUserInteractionUptimeMs,
+                                MainActivity.TV_STARTUP_QUIET_WINDOW_MS,
+                                deferCount,
+                                8)) {
+                            deferCount++;
+                            a.logHomePerfBg("source_picker_prewarm", "defer", -1L);
+                            a.ui.postDelayed(this, 3500L);
+                            return;
+                        }
+                        a.logHomePerfBg("source_picker_prewarm", "start", -1L);
+                        warmSnapshotAsync(a);
+                        try {
+                            PickerShell shell = ensureCachedShellForActivity(a);
+                            if (shell != null) {
+                                shell.schedulePoolPrewarm(8);
+                                a.ui.postDelayed(
+                                        () -> {
+                                            if (a.isFinishing()
+                                                    || (Build.VERSION.SDK_INT >= 17
+                                                            && a.isDestroyed())
+                                                    || a.generation != homeGen
+                                                    || a.config == null
+                                                    || a.player != null
+                                                    || a.sourceDialog != null
+                                                    || a.current == null
+                                                    || !a.current.home
+                                                    || cachedPickerShell != shell
+                                                    || HomeScreen.isHomeNavigating(a)
+                                                    || a.isRecentlyInteracting(2500L)) {
+                                                return;
+                                            }
+                                            try {
+                                                shell.prebindForIdle(a);
+                                            } catch (Throwable ignored) {
+                                            }
+                                        },
+                                        180L);
+                            }
+                        } catch (Throwable ignored) {
+                        }
                     }
-                },
-                4500L);
+                };
+        a.ui.postDelayed(task, 10000L);
     }
 
     private static void applyFastTextProps(TextView tv) {

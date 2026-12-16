@@ -71,20 +71,59 @@ public final class MainActivity extends Activity {
         SourceController.learnPendingTitles(this);
     }
 
+    static final long TV_BG_SERVICES_INITIAL_DELAY_MS = 8000L;
+    static final long TV_AUTO_UPDATE_INITIAL_DELAY_MS = 12000L;
+    static final long TV_MAINTENANCE_INITIAL_DELAY_MS = 14000L;
+    static final long TV_PHONETIC_INITIAL_DELAY_MS = 18000L;
+    static final long TV_STARTUP_QUIET_WINDOW_MS = 4000L;
+
+    /**
+     * Pure-JVM policy gating non-urgent cold-start background tasks on TV so heavy disk walks,
+     * local server startups, and 1.3 MB pinyin YAML parsing never contend with the first browse or
+     * vertical scroll burst while still running automatically once the user pauses.
+     */
+    static boolean shouldDeferColdStartupTask(
+            boolean layoutReady,
+            boolean modalShowing,
+            boolean homeNavigating,
+            long nowUptimeMs,
+            long lastInteractionUptimeMs,
+            long quietWindowMs,
+            int deferCount,
+            int maxDefers) {
+        if (!layoutReady || modalShowing) return true;
+        if (deferCount >= maxDefers) return false;
+        if (homeNavigating) return true;
+        if (lastInteractionUptimeMs > 0L) {
+            long delta = nowUptimeMs - lastInteractionUptimeMs;
+            if (delta >= 0L && delta < quietWindowMs) return true;
+        }
+        return false;
+    }
+
     UpdateScreen updateScreen;
+    private int autoUpdateDeferCount;
     final Runnable automaticUpdate =
             new Runnable() {
                 public void run() {
                     if (!foreground) return;
-                    if (!layoutReady
-                            || isOwnModalDialogShowing()
-                            || (lastUserInteractionUptimeMs > 0L
-                                    && SystemClock.uptimeMillis() - lastUserInteractionUptimeMs
-                                            < 3500L)) {
-                        ui.postDelayed(this, 4000);
+                    if (shouldDeferColdStartupTask(
+                            layoutReady,
+                            isOwnModalDialogShowing(),
+                            HomeScreen.isHomeNavigating(MainActivity.this),
+                            SystemClock.uptimeMillis(),
+                            lastUserInteractionUptimeMs,
+                            TV_STARTUP_QUIET_WINDOW_MS,
+                            autoUpdateDeferCount,
+                            8)) {
+                        autoUpdateDeferCount++;
+                        logHomePerfBg("auto_update", "defer", -1L);
+                        ui.postDelayed(this, 4000L);
                         return;
                     }
+                    autoUpdateDeferCount = 0;
                     if (current != null && current.home && appDialog == null) {
+                        logHomePerfBg("auto_update", "start", -1L);
                         UpdateManager updates = UpdateManager.get(MainActivity.this);
                         updates.automatic();
                         if (updates.consumeNotice()) toast("发现新版，可在设置 → 软件更新查看");
@@ -1280,6 +1319,7 @@ public final class MainActivity extends Activity {
     public void onCreate(Bundle b) {
         setTheme(R.style.AppTheme);
         super.onCreate(b);
+        perfProcessCreateNs = System.nanoTime();
         startupCreatedAt = SystemClock.elapsedRealtime();
         if (getWindow() != null) {
             getWindow().setFormat(android.graphics.PixelFormat.RGBA_8888);
@@ -1308,8 +1348,12 @@ public final class MainActivity extends Activity {
         // Phone / tablet only: restore the offline download queue (never started on TV).
         if (!isTvDevice()) DownloadManager.get(this);
         if (isTvDevice()) {
+            if (!privateMode) {
+                DoubanScoreRepository.prewarmDiskCacheAsync(this);
+            }
             // Defer heavy cold-start pinyin/YAML parsing past initial TV navigation and any open
             // modal picker so worker & GC never starve the UI/RenderThread during cold opens.
+            // Opening Search triggers ensurePhoneticInitialized() immediately on demand.
             final Runnable deferredPhonetic =
                     new Runnable() {
                         private int deferCount;
@@ -1319,16 +1363,24 @@ public final class MainActivity extends Activity {
                             if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
                                 return;
                             }
-                            if (isOwnModalDialogShowing()
-                                    || (isRecentlyInteracting(3500L) && deferCount < 6)) {
+                            if (shouldDeferColdStartupTask(
+                                    layoutReady,
+                                    isOwnModalDialogShowing(),
+                                    HomeScreen.isHomeNavigating(MainActivity.this),
+                                    SystemClock.uptimeMillis(),
+                                    lastUserInteractionUptimeMs,
+                                    4500L,
+                                    deferCount,
+                                    8)) {
                                 deferCount++;
-                                ui.postDelayed(this, 2500L);
+                                logHomePerfBg("phonetic", "defer", -1L);
+                                ui.postDelayed(this, 4000L);
                                 return;
                             }
                             ensurePhoneticInitialized();
                         }
                     };
-            ui.postDelayed(deferredPhonetic, 5500L);
+            ui.postDelayed(deferredPhonetic, TV_PHONETIC_INITIAL_DELAY_MS);
         } else {
             ensurePhoneticInitialized();
         }
@@ -1631,6 +1683,9 @@ public final class MainActivity extends Activity {
             if (isTvDevice()) {
                 ImageLoader.prewarmDiskIndexAsync(this);
                 ImmersivePoster.prewarmDiskIndexAsync(this);
+                if (!privateMode) {
+                    DoubanScoreRepository.prewarmDiskCacheAsync(this);
+                }
             }
         } catch (Exception ignored) {
         }
@@ -1677,20 +1732,51 @@ public final class MainActivity extends Activity {
         ui.postDelayed(
                 () -> {
                     if (isFinishing() || isDestroyed()) return;
-                    worker.execute(() -> MagnetStream.cleanStaleSessions(MainActivity.this));
-                    TvCacheManager.runStartupAutoCleanAsync(MainActivity.this);
-                    if (isTvDevice() && !privateMode) {
-                        CatalogScreen.prewarmTvHistoryThemeAsync(MainActivity.this);
-                    }
                     if (!privateMode) {
-                        CloudSyncDialog.pullOnStartup(MainActivity.this);
                         CrashReportDialog.maybePromptOnStartup(MainActivity.this);
-                        if (priorBootCrashes < 2) {
-                            SourceController.runDailyAutoUpdateIfNeeded(MainActivity.this, false);
-                        }
                     }
                 },
                 4200L);
+        final Runnable deferredStartupMaintenance =
+                new Runnable() {
+                    private int deferCount;
+
+                    @Override
+                    public void run() {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (isTvDevice()
+                                && shouldDeferColdStartupTask(
+                                        layoutReady,
+                                        isOwnModalDialogShowing(),
+                                        HomeScreen.isHomeNavigating(MainActivity.this),
+                                        SystemClock.uptimeMillis(),
+                                        lastUserInteractionUptimeMs,
+                                        TV_STARTUP_QUIET_WINDOW_MS,
+                                        deferCount,
+                                        8)) {
+                            deferCount++;
+                            logHomePerfBg("startup_maint", "defer", -1L);
+                            ui.postDelayed(this, 4000L);
+                            return;
+                        }
+                        logHomePerfBg("startup_maint", "start", -1L);
+                        worker.execute(() -> MagnetStream.cleanStaleSessions(MainActivity.this));
+                        TvCacheManager.runStartupAutoCleanAsync(MainActivity.this);
+                        if (isTvDevice() && !privateMode) {
+                            CatalogScreen.prewarmTvHistoryThemeAsync(MainActivity.this);
+                        }
+                        if (!privateMode) {
+                            CloudSyncDialog.pullOnStartup(MainActivity.this);
+                            if (priorBootCrashes < 2) {
+                                SourceController.runDailyAutoUpdateIfNeeded(
+                                        MainActivity.this, false);
+                            }
+                        }
+                    }
+                };
+        ui.postDelayed(
+                deferredStartupMaintenance,
+                isTvDevice() ? TV_MAINTENANCE_INITIAL_DELAY_MS : 4200L);
         if (recoveredFromCrash) {
             toast("上次加载该片源时异常退出，已自动重置片源选择");
         } else if (priorBootCrashes >= 2) {
@@ -3730,6 +3816,8 @@ public final class MainActivity extends Activity {
         final SharedPreferences target = prefs;
         phoneticWork.execute(
                 () -> {
+                    final long phoneticStartNs = System.nanoTime();
+                    logHomePerfBg("phonetic", "start", -1L);
                     try {
                         if (!PinyinKeyboardModel.hasWarmSharedDictionary()) {
                             PinyinKeyboardModel.warmSharedDictionary(
@@ -3763,6 +3851,10 @@ public final class MainActivity extends Activity {
                                     index.learn(saved.optString(i));
                             } catch (Exception ignored) {
                             }
+                        logHomePerfBg(
+                                "phonetic",
+                                "done",
+                                Math.max(0L, (System.nanoTime() - phoneticStartNs) / 1_000_000L));
                         ui.post(
                                 () -> {
                                     try {
@@ -4824,6 +4916,26 @@ public final class MainActivity extends Activity {
         }
     }
 
+    static long computePerfElapsedMs(long nowNs, long homeShowNs, long processCreateNs) {
+        long base = homeShowNs > 0L ? homeShowNs : processCreateNs;
+        return base > 0L ? Math.max(0L, (nowNs - base) / 1_000_000L) : 0L;
+    }
+
+    long perfHomeElapsedMs(long nowNs) {
+        return computePerfElapsedMs(nowNs, perfHomeShowNs, perfProcessCreateNs);
+    }
+
+    void logHomePerfBg(String task, String state, long costMs) {
+        if (!isHomePerfLogEnabled()) return;
+        long tMs = perfHomeElapsedMs(System.nanoTime());
+        String msg = "startup_bg t_ms=" + tMs + " task=" + task + " state=" + state;
+        if (costMs >= 0L) msg += " cost_ms=" + costMs;
+        try {
+            android.util.Log.d("MarcoHomePerf", msg);
+        } catch (Throwable ignored) {
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (event != null
@@ -4986,7 +5098,8 @@ public final class MainActivity extends Activity {
 
     volatile long lastUserInteractionUptimeMs;
     long perfKeyEntryNs;
-    long perfHomeShowNs;
+    volatile long perfHomeShowNs;
+    volatile long perfProcessCreateNs;
     private int tvBackgroundServiceDeferCount;
 
     private final Runnable deferredTvBackgroundServices =
@@ -4995,20 +5108,22 @@ public final class MainActivity extends Activity {
                 public void run() {
                     if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
                     if (!foreground) return;
-                    if (!layoutReady || isOwnModalDialogShowing()) {
-                        ui.postDelayed(this, 1500L);
-                        return;
-                    }
-                    long sinceKeyMs = SystemClock.uptimeMillis() - lastUserInteractionUptimeMs;
-                    if (lastUserInteractionUptimeMs > 0L
-                            && sinceKeyMs >= 0L
-                            && sinceKeyMs < 3500L
-                            && tvBackgroundServiceDeferCount < 6) {
+                    if (shouldDeferColdStartupTask(
+                            layoutReady,
+                            isOwnModalDialogShowing(),
+                            HomeScreen.isHomeNavigating(MainActivity.this),
+                            SystemClock.uptimeMillis(),
+                            lastUserInteractionUptimeMs,
+                            TV_STARTUP_QUIET_WINDOW_MS,
+                            tvBackgroundServiceDeferCount,
+                            8)) {
                         tvBackgroundServiceDeferCount++;
-                        ui.postDelayed(this, 3000L);
+                        logHomePerfBg("bg_services", "defer", -1L);
+                        ui.postDelayed(this, 3500L);
                         return;
                     }
                     tvBackgroundServiceDeferCount = 0;
+                    logHomePerfBg("bg_services", "start", -1L);
                     syncCastService();
                     syncSpiderGateway();
                     if (marcoRemote != null && marcoRemote.isEnabled()) {
@@ -5032,7 +5147,7 @@ public final class MainActivity extends Activity {
         if (isTvDevice() && !layoutReady) {
             tvBackgroundServiceDeferCount = 0;
             ui.removeCallbacks(deferredTvBackgroundServices);
-            ui.postDelayed(deferredTvBackgroundServices, 5000L);
+            ui.postDelayed(deferredTvBackgroundServices, TV_BG_SERVICES_INITIAL_DELAY_MS);
         } else {
             syncCastService();
             syncSpiderGateway();
@@ -5055,7 +5170,10 @@ public final class MainActivity extends Activity {
                                 toast("发现新版，可在设置 → 软件更新查看");
                         });
         ui.removeCallbacks(automaticUpdate);
-        ui.postDelayed(automaticUpdate, 4000);
+        autoUpdateDeferCount = 0;
+        ui.postDelayed(
+                automaticUpdate,
+                isTvDevice() ? TV_AUTO_UPDATE_INITIAL_DELAY_MS : 4000L);
     }
 
     @Override
@@ -5073,7 +5191,7 @@ public final class MainActivity extends Activity {
         if (isTvDevice() && !layoutReady) {
             tvBackgroundServiceDeferCount = 0;
             ui.removeCallbacks(deferredTvBackgroundServices);
-            ui.postDelayed(deferredTvBackgroundServices, 5000L);
+            ui.postDelayed(deferredTvBackgroundServices, TV_BG_SERVICES_INITIAL_DELAY_MS);
         } else {
             syncCastService();
             syncSpiderGateway();
