@@ -84,12 +84,67 @@ final class MobilePlayerOverlay {
         }
     }
 
+    /**
+     * Pure-JVM deterministic slot geometry for the 5 independent playback telemetry fields
+     * (Progress, Net Speed, Resolution, Battery, Clock). Each enabled field owns a fixed horizontal
+     * box sized to its worst-case formatted sample so value updates never shift sibling positions.
+     */
+    static final class TelemetrySlotBounds {
+        final int totalWidthPx;
+        final int progressLeftPx;
+        final int progressWidthPx;
+        final int netSpeedLeftPx;
+        final int netSpeedWidthPx;
+        final int resolutionLeftPx;
+        final int resolutionWidthPx;
+        final int batteryLeftPx;
+        final int batteryWidthPx;
+        final int clockLeftPx;
+        final int clockWidthPx;
+
+        TelemetrySlotBounds(
+                int totalWidthPx,
+                int progressLeftPx,
+                int progressWidthPx,
+                int netSpeedLeftPx,
+                int netSpeedWidthPx,
+                int resolutionLeftPx,
+                int resolutionWidthPx,
+                int batteryLeftPx,
+                int batteryWidthPx,
+                int clockLeftPx,
+                int clockWidthPx) {
+            this.totalWidthPx = totalWidthPx;
+            this.progressLeftPx = progressLeftPx;
+            this.progressWidthPx = progressWidthPx;
+            this.netSpeedLeftPx = netSpeedLeftPx;
+            this.netSpeedWidthPx = netSpeedWidthPx;
+            this.resolutionLeftPx = resolutionLeftPx;
+            this.resolutionWidthPx = resolutionWidthPx;
+            this.batteryLeftPx = batteryLeftPx;
+            this.batteryWidthPx = batteryWidthPx;
+            this.clockLeftPx = clockLeftPx;
+            this.clockWidthPx = clockWidthPx;
+        }
+    }
+
+    static final String SAMPLE_PROGRESS_SHORT = "88:88/88:88";
+    static final String SAMPLE_PROGRESS_LONG = "8:88:88/8:88:88";
+    static final String SAMPLE_NET_SPEED_MB = "999.9 MB/s";
+    static final String SAMPLE_NET_SPEED_KB = "1023 KB/s";
+    static final String SAMPLE_RESOLUTION = "1080P";
+    static final String SAMPLE_BATTERY = "100%";
+    static final String SAMPLE_CLOCK = "23:59";
+
     private final MainActivity a;
     private final LinearLayout hudCapsule;
     private final TextView hudProgressText;
     private final View hudProgressSep;
-    private final TextView hudPrefixText;
-    private final View hudBatterySep;
+    private final TextView hudNetSpeedText;
+    private final View hudNetSep;
+    private final TextView hudResolutionText;
+    private final View hudResSep;
+    private final LinearLayout hudBatterySlot;
     private final MobileIcons.IconView hudBatteryIcon;
     private final TextView hudBatteryText;
     private final View hudClockSep;
@@ -112,6 +167,8 @@ final class MobilePlayerOverlay {
     private boolean adjustingPosition;
     private boolean pipMode;
     private float appliedPipScale = 1.0f;
+    private boolean appliedLongProgressSlot;
+    private boolean slotWidthsInitialized;
     private String lastHudProgressKey = "";
     private long lastRxBytes = -1;
     private long lastRxTimeMs = 0;
@@ -215,6 +272,173 @@ final class MobilePlayerOverlay {
         }
         if (customPosition) return true;
         return !controlsVisible;
+    }
+
+    static boolean isKeepVisibleAfterHudHide(boolean followControlsHide) {
+        return !followControlsHide;
+    }
+
+    static int computeFixedSlotWidthPx(int measuredWorstCasePx, int padPx, int minPx) {
+        return Math.max(Math.max(1, minPx), Math.max(0, measuredWorstCasePx) + Math.max(0, padPx));
+    }
+
+    static TelemetrySlotBounds computeIndependentSlotBounds(
+            int cornerMask,
+            boolean isLive,
+            int progressWidthPx,
+            int netSpeedWidthPx,
+            int resolutionWidthPx,
+            int batteryWidthPx,
+            int clockWidthPx,
+            int sepSlotWidthPx) {
+        boolean showProg = !isLive && (cornerMask & Prefs.HUD_PROGRESS) != 0;
+        boolean showNet = (cornerMask & Prefs.HUD_NET_SPEED) != 0;
+        boolean showRes = (cornerMask & Prefs.HUD_RESOLUTION) != 0;
+        boolean showBat = (cornerMask & Prefs.HUD_BATTERY) != 0;
+        boolean showClk = (cornerMask & Prefs.HUD_CLOCK) != 0;
+        int sep = Math.max(0, sepSlotWidthPx);
+        int cursor = 0;
+        int progL = -1, progW = 0;
+        int netL = -1, netW = 0;
+        int resL = -1, resW = 0;
+        int batL = -1, batW = 0;
+        int clkL = -1, clkW = 0;
+
+        if (showProg) {
+            progL = cursor;
+            progW = Math.max(1, progressWidthPx);
+            cursor += progW;
+            if (showNet || showRes || showBat || showClk) cursor += sep;
+        }
+        if (showNet) {
+            netL = cursor;
+            netW = Math.max(1, netSpeedWidthPx);
+            cursor += netW;
+            if (showRes || showBat || showClk) cursor += sep;
+        }
+        if (showRes) {
+            resL = cursor;
+            resW = Math.max(1, resolutionWidthPx);
+            cursor += resW;
+            if (showBat || showClk) cursor += sep;
+        }
+        if (showBat) {
+            batL = cursor;
+            batW = Math.max(1, batteryWidthPx);
+            cursor += batW;
+            if (showClk) cursor += sep;
+        }
+        if (showClk) {
+            clkL = cursor;
+            clkW = Math.max(1, clockWidthPx);
+            cursor += clkW;
+        }
+        return new TelemetrySlotBounds(
+                cursor, progL, progW, netL, netW, resL, resW, batL, batW, clkL, clkW);
+    }
+
+    static String formatCompactResolution(String rawRes) {
+        if (rawRes == null) return "";
+        String trimmed = rawRes.trim();
+        if (trimmed.isEmpty() || trimmed.contains("未知") || trimmed.contains("读取中")) return "";
+        String upper = trimmed.toUpperCase(Locale.ROOT);
+        if (upper.startsWith("8K") || upper.contains("7680")) return "8K";
+        if (upper.startsWith("4K") || upper.contains("3840") || upper.contains("2160")) return "4K";
+        if (upper.startsWith("2K") || upper.contains("2560") || upper.contains("1440")) return "2K";
+        if (upper.startsWith("1080") || upper.contains("1920")) return "1080P";
+        if (upper.startsWith("720") || upper.contains("1280")) return "720P";
+        if (upper.contains("480")) return "480P";
+        int space = trimmed.indexOf(' ');
+        String token = space > 0 ? trimmed.substring(0, space) : trimmed;
+        return token.length() > 6 ? token.substring(0, 6) : token;
+    }
+
+    static int computeWatermarkTopOffsetForPinnedBadges(
+            int watermarkPos, boolean pinnedBadgesVisible, int pinnedBadgesBottomPx, int gapPx) {
+        if (clampWatermarkPos(watermarkPos) != WATERMARK_POS_TOP_LEFT
+                || !pinnedBadgesVisible
+                || pinnedBadgesBottomPx <= 0) {
+            return 0;
+        }
+        return pinnedBadgesBottomPx + Math.max(0, gapPx);
+    }
+
+    static void applyFixedTelemetrySlotWidths(
+            MainActivity a,
+            TextView progressTv,
+            TextView netSpeedTv,
+            TextView resolutionTv,
+            View batterySlot,
+            View batteryIcon,
+            TextView batteryTv,
+            TextView clockTv,
+            boolean longDuration) {
+        int pad = Math.max(2, a.dp(2.5f));
+        if (progressTv != null) {
+            Paint p = progressTv.getPaint();
+            String sample = longDuration ? SAMPLE_PROGRESS_LONG : SAMPLE_PROGRESS_SHORT;
+            int slashExtra = (int) Math.ceil(p.measureText("0") * 0.7f);
+            int w =
+                    computeFixedSlotWidthPx(
+                            (int) Math.ceil(p.measureText(sample)) + slashExtra, pad, a.dp(56));
+            applyFixedWidth(progressTv, w);
+        }
+        if (netSpeedTv != null) {
+            Paint p = netSpeedTv.getPaint();
+            int rawW =
+                    (int)
+                            Math.ceil(
+                                    Math.max(
+                                            p.measureText(SAMPLE_NET_SPEED_MB),
+                                            p.measureText(SAMPLE_NET_SPEED_KB)));
+            int w = computeFixedSlotWidthPx(rawW, pad, a.dp(56));
+            applyFixedWidth(netSpeedTv, w);
+        }
+        if (resolutionTv != null) {
+            Paint p = resolutionTv.getPaint();
+            int w =
+                    computeFixedSlotWidthPx(
+                            (int) Math.ceil(p.measureText(SAMPLE_RESOLUTION)), pad, a.dp(34));
+            applyFixedWidth(resolutionTv, w);
+        }
+        if (batteryTv != null) {
+            Paint p = batteryTv.getPaint();
+            int txtW =
+                    computeFixedSlotWidthPx(
+                            (int) Math.ceil(p.measureText(SAMPLE_BATTERY)), pad, a.dp(28));
+            applyFixedWidth(batteryTv, txtW);
+            if (batterySlot != null) {
+                int iconW = 0;
+                int iconGap = 0;
+                if (batteryIcon != null
+                        && batteryIcon.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+                    LinearLayout.LayoutParams ilp =
+                            (LinearLayout.LayoutParams) batteryIcon.getLayoutParams();
+                    iconW = Math.max(0, ilp.width);
+                    iconGap = Math.max(0, ilp.rightMargin);
+                }
+                applyFixedWidth(batterySlot, iconW + iconGap + txtW);
+            }
+        }
+        if (clockTv != null) {
+            Paint p = clockTv.getPaint();
+            int colonExtra = (int) Math.ceil(p.measureText(":") * 0.25f);
+            int w =
+                    computeFixedSlotWidthPx(
+                            (int) Math.ceil(p.measureText(SAMPLE_CLOCK)) + colonExtra,
+                            pad,
+                            a.dp(36));
+            applyFixedWidth(clockTv, w);
+        }
+    }
+
+    private static void applyFixedWidth(View v, int widthPx) {
+        if (v == null || v.getLayoutParams() == null) return;
+        ViewGroup.LayoutParams lp = v.getLayoutParams();
+        if (lp.width != widthPx) {
+            lp.width = widthPx;
+            v.setLayoutParams(lp);
+        }
     }
 
     static int toggleCornerHudMasterMask(int currentMask, int savedMask, boolean enable) {
@@ -576,7 +800,9 @@ final class MobilePlayerOverlay {
         this.activeEpisode = ep;
         this.lastControlsVisibleForWatermark = activity.controlsVisible;
         this.pipMode =
-                Build.VERSION.SDK_INT >= 24 && activity != null && activity.isInPictureInPictureMode();
+                Build.VERSION.SDK_INT >= 24
+                        && activity != null
+                        && activity.isInPictureInPictureMode();
 
         // 1. Optional letterbox ambient glow behind VideoOutput
         if (a.mobilePrefs().getBoolean(Prefs.LETTERBOX_BLUR, false) && a.playbackLayer != null) {
@@ -604,8 +830,9 @@ final class MobilePlayerOverlay {
             a.playbackLayer.addView(letterboxGlow, 0, new FrameLayout.LayoutParams(-1, -1));
         }
 
-        // 2. Frameless TV-matched floating status typography (no floating pill box;
-        // subtle outline appears ONLY while actively dragging to adjust position)
+        // 2. Frameless TV-matched floating status typography with independent fixed-width
+        // spatial slots (Progress | Net Speed | Resolution | Battery | Clock) so changing
+        // network speed or any telemetry value never shifts another field's position.
         hudCapsule = a.row();
         hudCapsule.setTag("mobile-corner-hud");
         hudCapsule.setGravity(Gravity.CENTER_VERTICAL);
@@ -615,6 +842,8 @@ final class MobilePlayerOverlay {
         hudCapsule.setBackground(null);
 
         hudProgressText = makeTelemetryText(HUD_META_SIZE_SP, HUD_PROGRESS_COLOR_IDLE, false);
+        hudProgressText.setTag("mobile-hud-slot-progress");
+        hudProgressText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         hudProgressText.setVisibility(View.GONE);
         hudCapsule.addView(hudProgressText, new LinearLayout.LayoutParams(-2, -2));
 
@@ -622,26 +851,53 @@ final class MobilePlayerOverlay {
         hudProgressSep.setVisibility(View.GONE);
         hudCapsule.addView(hudProgressSep);
 
-        hudPrefixText = makeTelemetryText(HUD_META_SIZE_SP, HUD_META_COLOR_IDLE, false);
-        hudCapsule.addView(hudPrefixText, new LinearLayout.LayoutParams(-2, -2));
+        hudNetSpeedText = makeTelemetryText(HUD_META_SIZE_SP, HUD_META_COLOR_IDLE, false);
+        hudNetSpeedText.setTag("mobile-hud-slot-netspeed");
+        hudNetSpeedText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        hudNetSpeedText.setVisibility(View.GONE);
+        hudCapsule.addView(hudNetSpeedText, new LinearLayout.LayoutParams(-2, -2));
 
-        hudBatterySep = PlayerChrome.createHudHairlineDivider(a, 12f);
-        hudCapsule.addView(hudBatterySep);
+        hudNetSep = PlayerChrome.createHudHairlineDivider(a, 12f);
+        hudNetSep.setVisibility(View.GONE);
+        hudCapsule.addView(hudNetSep);
+
+        hudResolutionText = makeTelemetryText(HUD_META_SIZE_SP, HUD_META_COLOR_IDLE, false);
+        hudResolutionText.setTag("mobile-hud-slot-resolution");
+        hudResolutionText.setGravity(Gravity.CENTER);
+        hudResolutionText.setVisibility(View.GONE);
+        hudCapsule.addView(hudResolutionText, new LinearLayout.LayoutParams(-2, -2));
+
+        hudResSep = PlayerChrome.createHudHairlineDivider(a, 12f);
+        hudResSep.setVisibility(View.GONE);
+        hudCapsule.addView(hudResSep);
+
+        hudBatterySlot = a.row();
+        hudBatterySlot.setTag("mobile-hud-slot-battery");
+        hudBatterySlot.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        hudBatterySlot.setVisibility(View.GONE);
 
         hudBatteryIcon = MobileIcons.create(a, MobileIcons.IC_BATTERY, 15.5f, HUD_META_COLOR_IDLE);
         hudBatteryIcon.setStrokeWidthUnits(1.5f);
-        LinearLayout.LayoutParams batIconLp = new LinearLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f));
+        LinearLayout.LayoutParams batIconLp =
+                new LinearLayout.LayoutParams(a.dp(15.5f), a.dp(15.5f));
         batIconLp.rightMargin = a.dp(4);
-        hudCapsule.addView(hudBatteryIcon, batIconLp);
+        hudBatterySlot.addView(hudBatteryIcon, batIconLp);
 
         hudBatteryText = makeTelemetryText(HUD_META_SIZE_SP, HUD_META_COLOR_IDLE, false);
-        hudCapsule.addView(hudBatteryText, new LinearLayout.LayoutParams(-2, -2));
+        hudBatteryText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        hudBatterySlot.addView(hudBatteryText, new LinearLayout.LayoutParams(-2, -2));
+        hudCapsule.addView(hudBatterySlot, new LinearLayout.LayoutParams(-2, -2));
 
         hudClockSep = PlayerChrome.createHudHairlineDivider(a, 12f);
+        hudClockSep.setVisibility(View.GONE);
         hudCapsule.addView(hudClockSep);
 
         hudClockText = makeTelemetryText(HUD_CLOCK_SIZE_SP, HUD_CLOCK_COLOR_IDLE, true);
+        hudClockText.setTag("mobile-hud-slot-clock");
+        hudClockText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        hudClockText.setVisibility(View.GONE);
         hudCapsule.addView(hudClockText, new LinearLayout.LayoutParams(-2, -2));
+        refreshSlotWidthsIfNeeded(false, true);
 
         hudCapsule.setVisibility(View.GONE);
         FrameLayout.LayoutParams hudLp =
@@ -859,7 +1115,8 @@ final class MobilePlayerOverlay {
         float metaSp = pipMode ? Math.max(7.5f, HUD_META_SIZE_SP * nextScale) : HUD_META_SIZE_SP;
         hudClockText.setTextSize(clockSp);
         hudProgressText.setTextSize(metaSp);
-        hudPrefixText.setTextSize(metaSp);
+        hudNetSpeedText.setTextSize(metaSp);
+        hudResolutionText.setTextSize(metaSp);
         hudBatteryText.setTextSize(metaSp);
 
         int batSizePx = a.dp(pipMode ? Math.max(9f, 15.5f * nextScale) : 15.5f);
@@ -874,8 +1131,10 @@ final class MobilePlayerOverlay {
         int sepH = a.dp(pipMode ? Math.max(7f, 12f * nextScale) : 12f);
         int sepGap = a.dp(pipMode ? Math.max(3f, 7f * nextScale) : 7f);
         updateDividerScale(hudProgressSep, sepH, sepGap);
-        updateDividerScale(hudBatterySep, sepH, sepGap);
+        updateDividerScale(hudNetSep, sepH, sepGap);
+        updateDividerScale(hudResSep, sepH, sepGap);
         updateDividerScale(hudClockSep, sepH, sepGap);
+        refreshSlotWidthsIfNeeded(appliedLongProgressSlot, true);
 
         int scale =
                 clampWatermarkScale(
@@ -1134,8 +1393,7 @@ final class MobilePlayerOverlay {
         float pipScale = appliedPipScale > 0f ? appliedPipScale : 1.0f;
         int padHPx = pipMode ? Math.max(a.dp(5), Math.round(a.dp(14) * pipScale)) : a.dp(14);
         int padVPx = pipMode ? Math.max(a.dp(4), Math.round(a.dp(12) * pipScale)) : a.dp(12);
-        int bottomClearancePx =
-                isSlimBarEnabled() ? (pipMode ? a.dp(4) : a.dp(8)) : a.dp(2);
+        int bottomClearancePx = isSlimBarEnabled() ? (pipMode ? a.dp(4) : a.dp(8)) : a.dp(2);
 
         int containerW = a.playbackLayer != null ? a.playbackLayer.getWidth() : 0;
         int containerH = a.playbackLayer != null ? a.playbackLayer.getHeight() : 0;
@@ -1179,13 +1437,30 @@ final class MobilePlayerOverlay {
                         padHPx,
                         padVPx,
                         bottomClearancePx);
+        int wmTopPx = cp.topPx;
+        if (pos == WATERMARK_POS_TOP_LEFT
+                && a.playerChrome != null
+                && a.playerChrome.mobilePinnedBadgeRow != null
+                && a.playerChrome.mobilePinnedBadgeRow.getVisibility() == View.VISIBLE) {
+            int badgeBottom = a.playerChrome.mobilePinnedBadgeRow.getBottom();
+            if (badgeBottom <= 0
+                    && a.playerChrome.mobilePinnedBadgeRow.getLayoutParams()
+                            instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams blp =
+                        (FrameLayout.LayoutParams)
+                                a.playerChrome.mobilePinnedBadgeRow.getLayoutParams();
+                badgeBottom = blp.topMargin + a.dp(20);
+            }
+            int minTop = computeWatermarkTopOffsetForPinnedBadges(pos, true, badgeBottom, a.dp(6));
+            wmTopPx = Math.max(wmTopPx, Math.min(Math.max(0, containerH - wmH), minTop));
+        }
         if (lp.gravity != (Gravity.TOP | Gravity.LEFT)
                 || lp.leftMargin != cp.leftPx
-                || lp.topMargin != cp.topPx
+                || lp.topMargin != wmTopPx
                 || lp.rightMargin != 0
                 || lp.bottomMargin != 0) {
             lp.gravity = Gravity.TOP | Gravity.LEFT;
-            lp.setMargins(cp.leftPx, cp.topPx, 0, 0);
+            lp.setMargins(cp.leftPx, wmTopPx, 0, 0);
             watermarkView.setLayoutParams(lp);
         }
     }
@@ -1399,12 +1674,39 @@ final class MobilePlayerOverlay {
         }
     }
 
+    private void refreshSlotWidthsIfNeeded(boolean longDuration, boolean force) {
+        if (!force && slotWidthsInitialized && appliedLongProgressSlot == longDuration) return;
+        slotWidthsInitialized = true;
+        appliedLongProgressSlot = longDuration;
+        applyFixedTelemetrySlotWidths(
+                a,
+                hudProgressText,
+                hudNetSpeedText,
+                hudResolutionText,
+                hudBatterySlot,
+                hudBatteryIcon,
+                hudBatteryText,
+                hudClockText,
+                longDuration);
+    }
+
+    private String queryCompactResolution() {
+        if (a.player == null || !a.prepared) return "";
+        try {
+            return formatCompactResolution(a.player.videoResolution());
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private void renderIdleCornerCapsule(
             int mask, String netSpeed, int bat, boolean charging, String nowClock) {
         int anchor = clampAnchor(a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_ANCHOR, 0));
         int offX = clampOffsetXDp(a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_OFFSET_X, 0));
         int offY = clampOffsetYDp(a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 0));
         boolean customPos = hasCustomCornerHudPosition(anchor, offX, offY);
+        boolean followControlsHide =
+                a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false);
         if (a.miniMode
                 || (a.foldableTabletop != null && a.foldableTabletop.isTabletopActive())
                 || !shouldShowCornerHud(
@@ -1413,35 +1715,38 @@ final class MobilePlayerOverlay {
                         a.playerLocked,
                         customPos,
                         adjustingPosition,
-                        false)) {
+                        followControlsHide)) {
             setIdleCapsuleVisible(false);
             return;
         }
         applyPipAdaptiveScalingNow();
-        updateCapsuleSafeMargins();
 
-        boolean showProgress = false;
-        String progressElapsed = "";
-        String progressTotal = "";
-        if ((mask & Prefs.HUD_PROGRESS) != 0 && !a.isLive() && a.prepared && a.player != null) {
+        boolean showProgress = (mask & Prefs.HUD_PROGRESS) != 0 && !a.isLive();
+        boolean longDuration = false;
+        String progressElapsed = "--:--";
+        String progressTotal = "--:--";
+        if (showProgress && a.prepared && a.player != null) {
             try {
                 int dur = a.player.getDuration();
                 int pos = Math.max(0, a.player.getCurrentPosition());
                 if (dur > 0) {
+                    longDuration = dur >= 3600_000;
                     progressElapsed = PlaybackController.formatTime(Math.min(pos, dur));
                     progressTotal = PlaybackController.formatTime(dur);
-                    showProgress = true;
                 }
             } catch (Throwable ignored) {
             }
         }
-        String prefixLine =
-                formatCornerStatusLine(mask & Prefs.HUD_NET_SPEED, netSpeed, "", -1, "");
-        boolean showPrefix = !prefixLine.isEmpty();
+        boolean showNet = (mask & Prefs.HUD_NET_SPEED) != 0;
+        String cleanNet = netSpeed == null ? "" : netSpeed.trim();
+        String displayNet = cleanNet.isEmpty() ? "0 KB/s" : cleanNet;
+        boolean showRes = (mask & Prefs.HUD_RESOLUTION) != 0;
+        String compactRes = showRes ? queryCompactResolution() : "";
+        String displayRes = compactRes.isEmpty() ? "--" : compactRes;
         boolean showBattery = (mask & Prefs.HUD_BATTERY) != 0 && bat >= 0;
         boolean showClock = (mask & Prefs.HUD_CLOCK) != 0 && !nowClock.isEmpty();
 
-        if (!showProgress && !showPrefix && !showBattery && !showClock) {
+        if (!showProgress && !showNet && !showRes && !showBattery && !showClock) {
             if (!adjustingPosition) {
                 setIdleCapsuleVisible(false);
                 return;
@@ -1449,6 +1754,8 @@ final class MobilePlayerOverlay {
             showClock = true;
             nowClock = clockFmt.format(new Date());
         }
+
+        refreshSlotWidthsIfNeeded(longDuration, false);
 
         hudProgressText.setVisibility(showProgress ? View.VISIBLE : View.GONE);
         if (showProgress) {
@@ -1459,28 +1766,41 @@ final class MobilePlayerOverlay {
                         PlayerChrome.formatMobileHudProgress(progressElapsed, progressTotal));
             }
         }
-        hudProgressSep.setVisibility(showProgress && showPrefix ? View.VISIBLE : View.GONE);
+        hudProgressSep.setVisibility(
+                showProgress && (showNet || showRes || showBattery || showClock)
+                        ? View.VISIBLE
+                        : View.GONE);
 
-        hudPrefixText.setVisibility(showPrefix ? View.VISIBLE : View.GONE);
-        if (showPrefix) hudPrefixText.setText(prefixLine);
+        hudNetSpeedText.setVisibility(showNet ? View.VISIBLE : View.GONE);
+        if (showNet && !displayNet.contentEquals(hudNetSpeedText.getText())) {
+            hudNetSpeedText.setText(displayNet);
+        }
+        hudNetSep.setVisibility(
+                showNet && (showRes || showBattery || showClock) ? View.VISIBLE : View.GONE);
 
-        hudBatterySep.setVisibility(
-                (showProgress || showPrefix) && showBattery ? View.VISIBLE : View.GONE);
-        hudBatteryIcon.setVisibility(showBattery ? View.VISIBLE : View.GONE);
-        hudBatteryText.setVisibility(showBattery ? View.VISIBLE : View.GONE);
+        hudResolutionText.setVisibility(showRes ? View.VISIBLE : View.GONE);
+        if (showRes && !displayRes.contentEquals(hudResolutionText.getText())) {
+            hudResolutionText.setText(displayRes);
+        }
+        hudResSep.setVisibility(showRes && (showBattery || showClock) ? View.VISIBLE : View.GONE);
+
+        hudBatterySlot.setVisibility(showBattery ? View.VISIBLE : View.GONE);
         if (showBattery) {
             int clampedBat = Math.min(100, bat);
             hudBatteryIcon.setLevel(clampedBat, charging);
-            hudBatteryText.setText(clampedBat + "%");
+            String batLabel = clampedBat + "%";
+            if (!batLabel.contentEquals(hudBatteryText.getText())) {
+                hudBatteryText.setText(batLabel);
+            }
         }
 
-        hudClockSep.setVisibility(
-                (showProgress || showPrefix || showBattery) && showClock
-                        ? View.VISIBLE
-                        : View.GONE);
+        hudClockSep.setVisibility(showBattery && showClock ? View.VISIBLE : View.GONE);
         hudClockText.setVisibility(showClock ? View.VISIBLE : View.GONE);
-        if (showClock) hudClockText.setText(PlayerChrome.styledWallTime(nowClock));
+        if (showClock && !nowClock.contentEquals(hudClockText.getText())) {
+            hudClockText.setText(PlayerChrome.styledWallTime(nowClock));
+        }
 
+        updateCapsuleSafeMargins();
         setIdleCapsuleVisible(true);
     }
 

@@ -50,6 +50,7 @@ public final class MobileDetailOverhaulChecks {
         test1_StreamingMultiSourceAndCascadingRoutePicker(srcRoot);
         test2_BorderlessRatingsAndCompleteMetadata(srcRoot);
         test3_CeramicTopBarAndSmoothInlineTransition(srcRoot);
+        test4_IndependentHudSlotsToggleAndSearchResilience(srcRoot);
         System.out.println(
                 "MobileDetailOverhaulChecks summary: passed=" + passed + " failed=" + failed);
         if (failed > 0) System.exit(1);
@@ -362,5 +363,131 @@ public final class MobileDetailOverhaulChecks {
                         && detailSrc.contains(
                                 "inlineSheetRef[0].open(lowerBody, enteringInline && !reduced);"),
                 "#3C wiring: Detail <-> Inline Mini-Player uses choreographed GPU entrance & exit transitions");
+    }
+
+    private static void test4_IndependentHudSlotsToggleAndSearchResilience(File srcRoot)
+            throws Exception {
+        // 4A. Fixed independent HUD slot geometry: each telemetry field has its own locked box
+        int allMask =
+                Prefs.HUD_PROGRESS
+                        | Prefs.HUD_NET_SPEED
+                        | Prefs.HUD_RESOLUTION
+                        | Prefs.HUD_BATTERY
+                        | Prefs.HUD_CLOCK;
+        MobilePlayerOverlay.TelemetrySlotBounds vodBounds =
+                MobilePlayerOverlay.computeIndependentSlotBounds(
+                        allMask, false, 180, 140, 80, 96, 88, 16);
+        MobilePlayerOverlay.TelemetrySlotBounds vodBoundsAfterSpeedSpike =
+                MobilePlayerOverlay.computeIndependentSlotBounds(
+                        allMask, false, 180, 140, 80, 96, 88, 16);
+        check(
+                vodBounds.progressLeftPx == 0
+                        && vodBounds.progressWidthPx == 180
+                        && vodBounds.netSpeedLeftPx == 196
+                        && vodBounds.resolutionLeftPx == 352
+                        && vodBounds.batteryLeftPx == 448
+                        && vodBounds.clockLeftPx == 560
+                        && vodBounds.totalWidthPx == 648
+                        && vodBounds.clockLeftPx == vodBoundsAfterSpeedSpike.clockLeftPx
+                        && vodBounds.batteryLeftPx == vodBoundsAfterSpeedSpike.batteryLeftPx
+                        && vodBounds.totalWidthPx == vodBoundsAfterSpeedSpike.totalWidthPx,
+                "#4A: Independent telemetry slot bounds keep non-overlapping fixed coordinates for all 5 fields");
+
+        MobilePlayerOverlay.TelemetrySlotBounds liveBounds =
+                MobilePlayerOverlay.computeIndependentSlotBounds(
+                        allMask, true, 180, 140, 80, 96, 88, 16);
+        check(
+                liveBounds.progressLeftPx == -1
+                        && liveBounds.netSpeedLeftPx == 0
+                        && liveBounds.resolutionLeftPx == 156
+                        && liveBounds.batteryLeftPx == 252
+                        && liveBounds.clockLeftPx == 364,
+                "#4A: Live playback omits progress slot cleanly while keeping remaining slots independent");
+
+        check(
+                "4K".equals(MobilePlayerOverlay.formatCompactResolution("4K 3840 × 2160"))
+                        && "2K".equals(MobilePlayerOverlay.formatCompactResolution("2560x1440"))
+                        && "1080P"
+                                .equals(
+                                        MobilePlayerOverlay.formatCompactResolution(
+                                                "1080P 1920 × 1080"))
+                        && "720P".equals(MobilePlayerOverlay.formatCompactResolution("1280 × 720"))
+                        && "".equals(MobilePlayerOverlay.formatCompactResolution("分辨率未知"))
+                        && MobilePlayerOverlay.computeWatermarkTopOffsetForPinnedBadges(
+                                        MobilePlayerOverlay.WATERMARK_POS_TOP_LEFT, true, 48, 6)
+                                == 54
+                        && MobilePlayerOverlay.computeWatermarkTopOffsetForPinnedBadges(
+                                        MobilePlayerOverlay.WATERMARK_POS_BOTTOM_LEFT, true, 48, 6)
+                                == 0,
+                "#4A: Compact resolution formatter and pinned-badge watermark clearance verified");
+
+        // 4B. Independent toggle for showing floating telemetry after HUD hides + Prefs bitmask 63
+        check(
+                MobilePlayerOverlay.isKeepVisibleAfterHudHide(false)
+                        && !MobilePlayerOverlay.isKeepVisibleAfterHudHide(true)
+                        && !MobilePlayerOverlay.shouldShowCornerHud(
+                                false, allMask, false, false, false, true)
+                        && !MobilePlayerOverlay.shouldShowCornerHud(
+                                false, allMask, false, true, false, true)
+                        && MobilePlayerOverlay.shouldShowCornerHud(
+                                true, allMask, false, true, false, true)
+                        && MobilePlayerOverlay.shouldShowCornerHud(
+                                false, allMask, false, false, false, false)
+                        && Integer.valueOf(63)
+                                .equals(Prefs.sanitizeMobileSetting(Prefs.PLAYER_CORNER_HUD, 63))
+                        && Integer.valueOf(63)
+                                .equals(
+                                        Prefs.sanitizeMobileSetting(
+                                                Prefs.PLAYER_CORNER_HUD_SAVED_MASK, 63)),
+                "#4B: HUD-hidden persistence switch & Prefs bitmask range [0..63] (with HUD_PROGRESS=32) verified");
+
+        String overlaySrc = readUtf8(new File(srcRoot, "MobilePlayerOverlay.java"));
+        String chromeSrc = readUtf8(new File(srcRoot, "PlayerChrome.java"));
+        String controlsSrc = readUtf8(new File(srcRoot, "PlaybackControls.java"));
+        String settingsSrc = readUtf8(new File(srcRoot, "MobileSettingsScreen.java"));
+        String indexSrc = readUtf8(new File(srcRoot, "MobileSettingsIndex.java"));
+        check(
+                overlaySrc.contains("applyFixedTelemetrySlotWidths(")
+                        && overlaySrc.contains("Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS")
+                        && !overlaySrc.contains(
+                                "adjustingPosition,\n                        false))")
+                        && chromeSrc.contains("mobileNarrowStatusHost")
+                        && chromeSrc.contains("mobileResolutionView")
+                        && chromeSrc.contains("mobileBatterySlot")
+                        && chromeSrc.contains("&& !followControlsHide")
+                        && controlsSrc.contains("\"HUD 隐藏后保持显示\"")
+                        && settingsSrc.contains("\"HUD 隐藏后保持显示\"")
+                        && indexSrc.contains("hud隐藏后"),
+                "#4B wiring: Fixed HUD slots, narrow-screen HUD docking, persistentClock gating, and HUD-hidden toggle wired across Player & Settings");
+
+        // 4C. Search reliability: no negative empty-result caching, honor SEARCH_TIMEOUT, empty
+        // JSON list detection, and searchFast UA/DoH resilience
+        List<Cms.Video> oneHit = Collections.singletonList(makePlayable("v1", "泥面人", "高速线路"));
+        check(
+                !MobileSearchPage.shouldCacheSiteSearchResult(null)
+                        && !MobileSearchPage.shouldCacheSiteSearchResult(Collections.emptyList())
+                        && MobileSearchPage.shouldCacheSiteSearchResult(oneHit)
+                        && MobileSearchPage.computePerSourceTimeoutMs(12, 80) == 12_000L
+                        && MobileSearchPage.computePerSourceTimeoutMs(25, 80) == 25_000L
+                        && MobileSearchPage.computePerSourceTimeoutMs(5, 80) == 10_000L,
+                "#4C: MobileSearchPage skips negative empty-result caching and honors configured SEARCH_TIMEOUT");
+
+        check(
+                CspEngine.isBlankOrEmptyPayload(null)
+                        && CspEngine.isBlankOrEmptyPayload("")
+                        && CspEngine.isBlankOrEmptyPayload("   ")
+                        && CspEngine.isBlankOrEmptyPayload("{\"list\":[]}")
+                        && CspEngine.isBlankOrEmptyPayload("{\"code\":1,\"list\":[]}")
+                        && !CspEngine.isBlankOrEmptyPayload(
+                                "{\"list\":[{\"vod_id\":\"1\",\"vod_name\":\"泥面人\"}]}"),
+                "#4C: CspEngine.isBlankOrEmptyPayload treats empty JSON list payloads as empty so !quick / 3-arg fallback executes");
+
+        String cmsSrc = readUtf8(new File(srcRoot, "Cms.java"));
+        String searchSrc = readUtf8(new File(srcRoot, "MobileSearchPage.java"));
+        check(
+                cmsSrc.contains("new String[] {MOBILE_USER_AGENT, TVBOX_USER_AGENT}")
+                        && cmsSrc.contains("RequestScope.boundedTimeoutMs(9000, 2000)")
+                        && searchSrc.contains("if (shouldCacheSiteSearchResult(immutable))"),
+                "#4C wiring: Cms searchFast preserves TVBOX_USER_AGENT & 9s read budget, MobileSearchPage guards SITE_SEARCH_CACHE");
     }
 }

@@ -23,9 +23,11 @@ public final class CspEngine implements SourceEngine {
     static final Map<String, DexClassLoader> LOADERS =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final Set<String> NATIVE_LIB_SHAS =
-            Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+            Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static final Set<String> OBSERVED_PLUGIN_DBS =
-            Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
+            Collections.newSetFromMap(
+                    new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static final Object LOADER_LOCK = new Object();
     static final Set<ClassLoader> ALL_PLUGIN_LOADERS =
             Collections.synchronizedSet(new LinkedHashSet<>());
@@ -562,7 +564,9 @@ public final class CspEngine implements SourceEngine {
                                                     panClass.getDeclaredConstructor().newInstance();
                                             if (panHelper instanceof Spider) {
                                                 ((Spider) panHelper)
-                                                        .init(spiderScopedApp, panOnlyExt.toString());
+                                                        .init(
+                                                                spiderScopedApp,
+                                                                panOnlyExt.toString());
                                             }
                                         } catch (Throwable ignored) {
                                         }
@@ -1961,8 +1965,8 @@ public final class CspEngine implements SourceEngine {
                         if (isBlankOrEmptyPayload(raw)
                                 && !isSearchAbortError(lastError)
                                 && (!fastSearch
-                                        || (call1Ms < 1500L
-                                                && RequestScope.remainingBudgetMs() >= 2500))) {
+                                        || (call1Ms < 2500L
+                                                && RequestScope.remainingBudgetMs() >= 2000))) {
                             long call2Start = System.nanoTime();
                             try {
                                 String alt = spider.searchContent(keyword, !quick);
@@ -1980,9 +1984,9 @@ public final class CspEngine implements SourceEngine {
                         if (isBlankOrEmptyPayload(raw)
                                 && !isSearchAbortError(lastError)
                                 && (!fastSearch
-                                        || (call1Ms < 150L
-                                                && call2Ms < 150L
-                                                && RequestScope.remainingBudgetMs() >= 2500))) {
+                                        || (call1Ms < 300L
+                                                && call2Ms < 300L
+                                                && RequestScope.remainingBudgetMs() >= 2000))) {
                             try {
                                 String paged = spider.searchContent(keyword, quick, "1");
                                 if (!isBlankOrEmptyPayload(paged)) {
@@ -2022,8 +2026,15 @@ public final class CspEngine implements SourceEngine {
                 });
     }
 
-    private static boolean isBlankOrEmptyPayload(String raw) {
-        return raw == null || raw.trim().isEmpty();
+    static boolean isBlankOrEmptyPayload(String raw) {
+        if (raw == null) return true;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return true;
+        try {
+            return Cms.listing(trimmed).videos.isEmpty();
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     private static boolean isSearchAbortError(Throwable err) {
@@ -2038,8 +2049,7 @@ public final class CspEngine implements SourceEngine {
 
     private void prepareUcDrive() {
         MainActivity activity = MainActivity.activeActivity;
-        if (activity == null || activity.privateMode || site == null || site.api == null)
-            return;
+        if (activity == null || activity.privateMode || site == null || site.api == null) return;
         Application context = unwrapApplication(app);
         String granted = NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("uc");
         if (granted == null) return;
@@ -2407,8 +2417,7 @@ public final class CspEngine implements SourceEngine {
                     boolean isUcLine =
                             "uc".equals(NetdiskStore.detectDriveKeyFromLineName(flag))
                                     || "uc".equals(NetdiskStore.detectDriveKeyFromEpisodeUrl(id));
-                    if (isUcLine)
-                        prepareUcDrive();
+                    if (isUcLine) prepareUcDrive();
                     // Guard delegates can replace their drive account after initialization or a
                     // line switch.
                     boolean isQuarkLine =

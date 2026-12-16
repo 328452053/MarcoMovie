@@ -2732,11 +2732,11 @@ public final class Cms {
         final boolean[] bodyWritten = {false};
         final boolean searchFast = RequestScope.isSearchFastFail();
         final int directConnectTimeout =
-                searchFast ? RequestScope.boundedTimeoutMs(4500, 1500) : 12000;
+                searchFast ? RequestScope.boundedTimeoutMs(5500, 1500) : 12000;
         final int directReadTimeout =
                 directReadTimeoutMsOverride > 0
                         ? directReadTimeoutMsOverride
-                        : (searchFast ? RequestScope.boundedTimeoutMs(6500, 2000) : 18000);
+                        : (searchFast ? RequestScope.boundedTimeoutMs(9000, 2000) : 18000);
         try {
             String directRes =
                     fetchOnce(
@@ -2789,11 +2789,11 @@ public final class Cms {
                                         && !(firstFailure instanceof SocketTimeoutException)));
         String[] fallbackUas =
                 searchFast
-                        ? new String[] {MOBILE_USER_AGENT}
+                        ? new String[] {MOBILE_USER_AGENT, TVBOX_USER_AGENT}
                         : new String[] {
                             MOBILE_USER_AGENT, TVBOX_USER_AGENT, SAFARI_USER_AGENT, USER_AGENT
                         };
-        if (tryUaFallback && (!searchFast || RequestScope.remainingBudgetMs() > 2500)) {
+        if (tryUaFallback && (!searchFast || RequestScope.remainingBudgetMs() > 1800)) {
             for (String candidateUa : fallbackUas) {
                 if (candidateUa.equals(primaryUa)) continue;
                 RequestScope.checkCurrent();
@@ -2844,7 +2844,7 @@ public final class Cms {
         // Phase B: DoH resolution fallback against DNS pollution / blackhole / edge resets.
         // GET requests race up to 4 IPs concurrently; POST requests stay strictly single-write.
         boolean allowDohRetry =
-                !bodyWritten[0] && (!searchFast || RequestScope.remainingBudgetMs() > 2500);
+                !bodyWritten[0] && (!searchFast || RequestScope.remainingBudgetMs() > 1800);
         List<InetAddress> dohAddrs =
                 allowDohRetry ? resolveViaDoh(initialUrl.getHost()) : Collections.emptyList();
         if (!dohAddrs.isEmpty()) {

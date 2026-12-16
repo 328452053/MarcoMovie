@@ -628,8 +628,7 @@ final class PlaybackControls {
                             }
                         });
         danmaku.setTag("danmaku-view");
-        danmaku.setPipMode(
-                android.os.Build.VERSION.SDK_INT >= 24 && a.isInPictureInPictureMode());
+        danmaku.setPipMode(android.os.Build.VERSION.SDK_INT >= 24 && a.isInPictureInPictureMode());
         subtitle = new SubtitleOverlayView(a);
         subtitle.setUserDefaultStyle();
         subtitle.setPadding(a.dp(40), 0, a.dp(40), a.dp(12));
@@ -4135,6 +4134,9 @@ final class PlaybackControls {
 
         final int[] hudMaskHolder = {a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)};
         boolean masterHudOn = (hudMaskHolder[0] & MobilePlayerOverlay.REAL_CORNER_HUD_MASK) != 0;
+        boolean keepAfterHudHideOn =
+                MobilePlayerOverlay.isKeepVisibleAfterHudHide(
+                        a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false));
         boolean clockOn = (hudMaskHolder[0] & Prefs.HUD_CLOCK) != 0;
         boolean progressOn = (hudMaskHolder[0] & Prefs.HUD_PROGRESS) != 0;
         boolean batteryOn = (hudMaskHolder[0] & Prefs.HUD_BATTERY) != 0;
@@ -4156,6 +4158,9 @@ final class PlaybackControls {
         final Runnable applyCornerMaskAndSync =
                 () -> {
                     int m = hudMaskHolder[0] & MobilePlayerOverlay.REAL_CORNER_HUD_MASK;
+                    boolean followHide =
+                            a.mobilePrefs()
+                                    .getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false);
                     android.content.SharedPreferences.Editor ed =
                             a.mobilePrefs().edit().putInt(Prefs.PLAYER_CORNER_HUD, m);
                     if (m != 0) {
@@ -4164,7 +4169,9 @@ final class PlaybackControls {
                     ed.apply();
                     a.prefs
                             .edit()
-                            .putBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, (m & Prefs.HUD_CLOCK) != 0)
+                            .putBoolean(
+                                    Prefs.PLAYER_ALWAYS_SHOW_CLOCK,
+                                    !followHide && (m & Prefs.HUD_CLOCK) != 0)
                             .apply();
                     boolean animate = !MobileMotion.isReduced(a);
                     if (masterSwRef[0] != null && masterSwRef[0].isChecked() != (m != 0)) {
@@ -4205,6 +4212,20 @@ final class PlaybackControls {
                         });
         masterSwRef[0] = MobileSectionGroup.findSwitch(masterHudRow);
         statusRows.add(masterHudRow);
+
+        View keepAfterHudHideRow =
+                buildMobileMoreToggleRow(
+                        MobileIcons.IC_SLIDERS,
+                        "HUD 隐藏后保持显示",
+                        keepAfterHudHideOn,
+                        on -> {
+                            a.mobilePrefs()
+                                    .edit()
+                                    .putBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, !on)
+                                    .apply();
+                            applyCornerMaskAndSync.run();
+                        });
+        statusRows.add(keepAfterHudHideRow);
 
         View clockRow =
                 buildMobileMoreToggleRow(

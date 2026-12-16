@@ -53,10 +53,14 @@ final class PlayerChrome {
     final Button backBtn;
     final FrameLayout mobileBackBtn;
     final LinearLayout mobileTopStatusRow;
+    final FrameLayout mobileNarrowStatusHost;
     final TextView mobileTopProgressView;
     final View mobileStatusSep0;
     final TextView mobileNetSpeedView;
+    final View mobileStatusSepNet;
+    final TextView mobileResolutionView;
     final View mobileStatusSep1;
+    final LinearLayout mobileBatterySlot;
     final MobileIcons.IconView mobileBatteryIcon;
     final TextView mobileBatteryText;
     final View mobileStatusSep2;
@@ -94,6 +98,9 @@ final class PlayerChrome {
     private boolean loadingPillShown = true;
     private int mobileHudAnimGen = 0;
     private boolean portraitRailShown = false;
+    private boolean mobileTopSlotsInitialized = false;
+    private boolean mobileTopLongProgressSlot = false;
+    private boolean mobileStatusDockedNarrow = false;
     final Rect windowInsets = new Rect();
     boolean layoutPending;
     String lastBadgeSignature = "";
@@ -658,8 +665,8 @@ final class PlayerChrome {
             titleCol.addView(metaSubRow, subRowLp);
             topActions.addView(titleCol, colLp);
 
-            // Frameless TV-matched telemetry strip (net speed | battery | TV-style clock);
-            // tapping directly enters manual drag positioning mode.
+            // Frameless TV-matched telemetry strip with independent fixed-width slots
+            // (Progress | Net Speed | Resolution | Battery | Clock); tapping enters drag mode.
             mobileTopStatusRow = a.row();
             mobileTopStatusRow.setTag("player-mobile-top-status");
             mobileTopStatusRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -673,6 +680,8 @@ final class PlayerChrome {
                     });
 
             mobileTopProgressView = a.text("", 12f, 0xB4DCE5F2);
+            mobileTopProgressView.setTag("player-mobile-slot-progress");
+            mobileTopProgressView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             mobileTopProgressView.setTypeface(
                     Typeface.create(HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
             mobileTopProgressView.setSingleLine(true);
@@ -683,13 +692,16 @@ final class PlayerChrome {
             }
             mobileTopProgressView.setShadowLayer(a.dp(2.2f), 0, a.dp(0.9f), 0x9A000000);
             mobileTopProgressView.setVisibility(View.GONE);
-            mobileTopStatusRow.addView(mobileTopProgressView, new LinearLayout.LayoutParams(-2, -2));
+            mobileTopStatusRow.addView(
+                    mobileTopProgressView, new LinearLayout.LayoutParams(-2, -2));
 
             mobileStatusSep0 = createHudHairlineDivider(a, 11.5f);
             mobileStatusSep0.setVisibility(View.GONE);
             mobileTopStatusRow.addView(mobileStatusSep0);
 
             mobileNetSpeedView = a.text("", 12f, 0xB4DCE5F2);
+            mobileNetSpeedView.setTag("player-mobile-slot-netspeed");
+            mobileNetSpeedView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             mobileNetSpeedView.setTypeface(
                     Typeface.create(HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
             mobileNetSpeedView.setSingleLine(true);
@@ -702,18 +714,42 @@ final class PlayerChrome {
             mobileNetSpeedView.setVisibility(View.GONE);
             mobileTopStatusRow.addView(mobileNetSpeedView, new LinearLayout.LayoutParams(-2, -2));
 
+            mobileStatusSepNet = createHudHairlineDivider(a, 11.5f);
+            mobileStatusSepNet.setVisibility(View.GONE);
+            mobileTopStatusRow.addView(mobileStatusSepNet);
+
+            mobileResolutionView = a.text("", 12f, 0xB4DCE5F2);
+            mobileResolutionView.setTag("player-mobile-slot-resolution");
+            mobileResolutionView.setGravity(Gravity.CENTER);
+            mobileResolutionView.setTypeface(
+                    Typeface.create(HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
+            mobileResolutionView.setSingleLine(true);
+            mobileResolutionView.setIncludeFontPadding(false);
+            mobileResolutionView.setFontFeatureSettings("tnum");
+            if (android.os.Build.VERSION.SDK_INT >= 21) {
+                mobileResolutionView.setLetterSpacing(0.02f);
+            }
+            mobileResolutionView.setShadowLayer(a.dp(2.2f), 0, a.dp(0.9f), 0x9A000000);
+            mobileResolutionView.setVisibility(View.GONE);
+            mobileTopStatusRow.addView(mobileResolutionView, new LinearLayout.LayoutParams(-2, -2));
+
             mobileStatusSep1 = createHudHairlineDivider(a, 11.5f);
             mobileStatusSep1.setVisibility(View.GONE);
             mobileTopStatusRow.addView(mobileStatusSep1);
 
+            mobileBatterySlot = a.row();
+            mobileBatterySlot.setTag("player-mobile-slot-battery");
+            mobileBatterySlot.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            mobileBatterySlot.setVisibility(View.GONE);
+
             mobileBatteryIcon = MobileIcons.create(a, MobileIcons.IC_BATTERY, 15f, 0xB8E2EAF5);
             mobileBatteryIcon.setStrokeWidthUnits(1.5f);
-            mobileBatteryIcon.setVisibility(View.GONE);
             LinearLayout.LayoutParams batLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
             batLp.rightMargin = a.dp(3.5f);
-            mobileTopStatusRow.addView(mobileBatteryIcon, batLp);
+            mobileBatterySlot.addView(mobileBatteryIcon, batLp);
 
             mobileBatteryText = a.text("", 12f, 0xB8E2EAF5);
+            mobileBatteryText.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             mobileBatteryText.setTypeface(
                     Typeface.create(HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
             mobileBatteryText.setSingleLine(true);
@@ -723,8 +759,8 @@ final class PlayerChrome {
                 mobileBatteryText.setLetterSpacing(0.02f);
             }
             mobileBatteryText.setShadowLayer(a.dp(2.2f), 0, a.dp(0.9f), 0x9A000000);
-            mobileBatteryText.setVisibility(View.GONE);
-            mobileTopStatusRow.addView(mobileBatteryText, new LinearLayout.LayoutParams(-2, -2));
+            mobileBatterySlot.addView(mobileBatteryText, new LinearLayout.LayoutParams(-2, -2));
+            mobileTopStatusRow.addView(mobileBatterySlot, new LinearLayout.LayoutParams(-2, -2));
 
             mobileStatusSep2 = createHudHairlineDivider(a, 11.5f);
             mobileStatusSep2.setVisibility(View.GONE);
@@ -732,6 +768,8 @@ final class PlayerChrome {
 
             lastWallClock = formatWallTime();
             mobileTopClockView = a.text("", 16.5f, 0xCCE8EEF6);
+            mobileTopClockView.setTag("player-mobile-slot-clock");
+            mobileTopClockView.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
             mobileTopClockView.setTypeface(Typeface.create(HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
             mobileTopClockView.setSingleLine(true);
             mobileTopClockView.setIncludeFontPadding(false);
@@ -742,6 +780,7 @@ final class PlayerChrome {
             mobileTopClockView.setShadowLayer(a.dp(2.6f), 0, a.dp(1.0f), 0xA6000000);
             mobileTopClockView.setText(styledWallTime(lastWallClock));
             mobileTopStatusRow.addView(mobileTopClockView, new LinearLayout.LayoutParams(-2, -2));
+            refreshMobileTopSlotWidthsIfNeeded(false, true);
 
             LinearLayout.LayoutParams statusRowLp = new LinearLayout.LayoutParams(-2, -2);
             statusRowLp.rightMargin = a.dp(8);
@@ -829,6 +868,13 @@ final class PlayerChrome {
 
             heading.addView(topActions, new LinearLayout.LayoutParams(-1, -2));
 
+            mobileNarrowStatusHost = new FrameLayout(a);
+            mobileNarrowStatusHost.setTag("player-mobile-narrow-status-host");
+            mobileNarrowStatusHost.setVisibility(View.GONE);
+            LinearLayout.LayoutParams narrowHostLp = new LinearLayout.LayoutParams(-1, -2);
+            narrowHostLp.topMargin = a.dp(4);
+            heading.addView(mobileNarrowStatusHost, narrowHostLp);
+
             a.playStatus = a.text("正在加载所选剧集…", 11.5f, 0xFFD8E0EC);
             a.playStatus.setPadding(a.dp(46), a.dp(3), 0, 0);
             a.playStatus.setSingleLine(true);
@@ -841,10 +887,14 @@ final class PlayerChrome {
             mobileSpecBadgeRow = null;
             shortDramaBadge = null;
             mobileTopStatusRow = null;
+            mobileNarrowStatusHost = null;
             mobileTopProgressView = null;
             mobileStatusSep0 = null;
             mobileNetSpeedView = null;
+            mobileStatusSepNet = null;
+            mobileResolutionView = null;
             mobileStatusSep1 = null;
+            mobileBatterySlot = null;
             mobileBatteryIcon = null;
             mobileBatteryText = null;
             mobileStatusSep2 = null;
@@ -1793,6 +1843,54 @@ final class PlayerChrome {
         return btn;
     }
 
+    private void refreshMobileTopSlotWidthsIfNeeded(boolean longDuration, boolean force) {
+        if (mobileTopStatusRow == null) return;
+        if (!force && mobileTopSlotsInitialized && mobileTopLongProgressSlot == longDuration) {
+            return;
+        }
+        mobileTopSlotsInitialized = true;
+        mobileTopLongProgressSlot = longDuration;
+        MobilePlayerOverlay.applyFixedTelemetrySlotWidths(
+                a,
+                mobileTopProgressView,
+                mobileNetSpeedView,
+                mobileResolutionView,
+                mobileBatterySlot,
+                mobileBatteryIcon,
+                mobileBatteryText,
+                mobileTopClockView,
+                longDuration);
+    }
+
+    private void syncMobileStatusRowDocking(boolean dockNarrow) {
+        if (mobileTopStatusRow == null || topActions == null || mobileNarrowStatusHost == null) {
+            return;
+        }
+        if (mobileStatusDockedNarrow == dockNarrow
+                && mobileTopStatusRow.getParent()
+                        == (dockNarrow ? mobileNarrowStatusHost : topActions)) {
+            return;
+        }
+        mobileStatusDockedNarrow = dockNarrow;
+        if (mobileTopStatusRow.getParent() instanceof ViewGroup) {
+            ((ViewGroup) mobileTopStatusRow.getParent()).removeView(mobileTopStatusRow);
+        }
+        if (dockNarrow) {
+            FrameLayout.LayoutParams flp =
+                    new FrameLayout.LayoutParams(-2, -2, Gravity.END | Gravity.CENTER_VERTICAL);
+            mobileNarrowStatusHost.addView(mobileTopStatusRow, flp);
+        } else {
+            LinearLayout.LayoutParams statusRowLp = new LinearLayout.LayoutParams(-2, -2);
+            statusRowLp.rightMargin = a.dp(8);
+            int pipIdx = mobilePipBtn != null ? topActions.indexOfChild(mobilePipBtn) : -1;
+            if (pipIdx >= 0) {
+                topActions.addView(mobileTopStatusRow, pipIdx, statusRowLp);
+            } else {
+                topActions.addView(mobileTopStatusRow, statusRowLp);
+            }
+        }
+    }
+
     void updateMobileTopStatus(
             String clockText, int batteryPercent, boolean charging, String netSpeed) {
         if (mobileTopStatusRow == null) return;
@@ -1803,33 +1901,44 @@ final class PlayerChrome {
                         a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 0));
         if (customPos) {
             mobileTopStatusRow.setVisibility(View.GONE);
+            if (mobileNarrowStatusHost != null) mobileNarrowStatusHost.setVisibility(View.GONE);
             return;
         }
         int mask = a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7);
-        boolean hasProgress = false;
-        String progElapsed = "";
-        String progTotal = "";
-        if ((mask & Prefs.HUD_PROGRESS) != 0 && !a.isLive() && a.prepared && a.player != null) {
+        boolean hasProgress = (mask & Prefs.HUD_PROGRESS) != 0 && !a.isLive();
+        boolean longDuration = false;
+        String progElapsed = "--:--";
+        String progTotal = "--:--";
+        if (hasProgress && a.prepared && a.player != null) {
             try {
                 int dur = a.player.getDuration();
                 int pos = Math.max(0, a.player.getCurrentPosition());
                 if (dur > 0) {
+                    longDuration = dur >= 3600_000;
                     progElapsed = PlaybackController.formatTime(Math.min(pos, dur));
                     progTotal = PlaybackController.formatTime(dur);
-                    hasProgress = true;
                 }
             } catch (Throwable ignored) {
             }
         }
-        boolean netPrefOn = (mask & Prefs.HUD_NET_SPEED) != 0;
+        boolean hasNet = (mask & Prefs.HUD_NET_SPEED) != 0;
         String cleanNet = netSpeed == null ? "" : netSpeed.trim();
-        boolean hadNetVisible =
-                mobileNetSpeedView != null && mobileNetSpeedView.getVisibility() == View.VISIBLE;
-        boolean hasNet = netPrefOn && (!cleanNet.isEmpty() || hadNetVisible);
         String displayNet = cleanNet.isEmpty() ? "0 KB/s" : cleanNet;
+        boolean hasRes = (mask & Prefs.HUD_RESOLUTION) != 0;
+        String compactRes = "";
+        if (hasRes && a.prepared && a.player != null) {
+            try {
+                compactRes =
+                        MobilePlayerOverlay.formatCompactResolution(a.player.videoResolution());
+            } catch (Throwable ignored) {
+            }
+        }
+        String displayRes = compactRes.isEmpty() ? "--" : compactRes;
         boolean hasBat = (mask & Prefs.HUD_BATTERY) != 0 && batteryPercent >= 0;
         boolean hasClock =
                 (mask & Prefs.HUD_CLOCK) != 0 && clockText != null && !clockText.trim().isEmpty();
+
+        refreshMobileTopSlotWidthsIfNeeded(longDuration, false);
 
         if (mobileTopProgressView != null) {
             int pVis = hasProgress ? View.VISIBLE : View.GONE;
@@ -1845,7 +1954,10 @@ final class PlayerChrome {
             }
         }
         if (mobileStatusSep0 != null) {
-            int sep0Vis = hasProgress && hasNet ? View.VISIBLE : View.GONE;
+            int sep0Vis =
+                    hasProgress && (hasNet || hasRes || hasBat || hasClock)
+                            ? View.VISIBLE
+                            : View.GONE;
             if (mobileStatusSep0.getVisibility() != sep0Vis) {
                 mobileStatusSep0.setVisibility(sep0Vis);
             }
@@ -1859,19 +1971,31 @@ final class PlayerChrome {
                 mobileNetSpeedView.setText(displayNet);
             }
         }
+        if (mobileStatusSepNet != null) {
+            int sepNetVis = hasNet && (hasRes || hasBat || hasClock) ? View.VISIBLE : View.GONE;
+            if (mobileStatusSepNet.getVisibility() != sepNetVis) {
+                mobileStatusSepNet.setVisibility(sepNetVis);
+            }
+        }
+        if (mobileResolutionView != null) {
+            int resVis = hasRes ? View.VISIBLE : View.GONE;
+            if (mobileResolutionView.getVisibility() != resVis) {
+                mobileResolutionView.setVisibility(resVis);
+            }
+            if (hasRes && !displayRes.contentEquals(mobileResolutionView.getText())) {
+                mobileResolutionView.setText(displayRes);
+            }
+        }
         if (mobileStatusSep1 != null) {
-            int sep1Vis = (hasProgress || hasNet) && hasBat ? View.VISIBLE : View.GONE;
+            int sep1Vis = hasRes && (hasBat || hasClock) ? View.VISIBLE : View.GONE;
             if (mobileStatusSep1.getVisibility() != sep1Vis) {
                 mobileStatusSep1.setVisibility(sep1Vis);
             }
         }
-        if (mobileBatteryIcon != null && mobileBatteryText != null) {
+        if (mobileBatterySlot != null && mobileBatteryIcon != null && mobileBatteryText != null) {
             int batVis = hasBat ? View.VISIBLE : View.GONE;
-            if (mobileBatteryIcon.getVisibility() != batVis) {
-                mobileBatteryIcon.setVisibility(batVis);
-            }
-            if (mobileBatteryText.getVisibility() != batVis) {
-                mobileBatteryText.setVisibility(batVis);
+            if (mobileBatterySlot.getVisibility() != batVis) {
+                mobileBatterySlot.setVisibility(batVis);
             }
             if (hasBat) {
                 int clamped = Math.min(100, batteryPercent);
@@ -1883,7 +2007,7 @@ final class PlayerChrome {
             }
         }
         if (mobileStatusSep2 != null) {
-            int sep2Vis = (hasProgress || hasNet || hasBat) && hasClock ? View.VISIBLE : View.GONE;
+            int sep2Vis = hasBat && hasClock ? View.VISIBLE : View.GONE;
             if (mobileStatusSep2.getVisibility() != sep2Vis) {
                 mobileStatusSep2.setVisibility(sep2Vis);
             }
@@ -1897,14 +2021,22 @@ final class PlayerChrome {
                 mobileTopClockView.setText(styledWallTime(clockText));
             }
         }
-        boolean wideEnough =
-                overlay == null || overlay.getWidth() <= 0 || overlay.getWidth() >= a.dp(460);
-        int rowVis =
-                wideEnough && (hasProgress || hasNet || hasBat || hasClock)
-                        ? View.VISIBLE
-                        : View.GONE;
+        int contentWidth =
+                overlay != null && overlay.getWidth() > 0
+                        ? overlay.getWidth() - overlay.getPaddingLeft() - overlay.getPaddingRight()
+                        : 0;
+        boolean dockNarrow = contentWidth > 0 && contentWidth < a.dp(460);
+        syncMobileStatusRowDocking(dockNarrow);
+        boolean anySlot = hasProgress || hasNet || hasRes || hasBat || hasClock;
+        int rowVis = anySlot ? View.VISIBLE : View.GONE;
         if (mobileTopStatusRow.getVisibility() != rowVis) {
             mobileTopStatusRow.setVisibility(rowVis);
+        }
+        if (mobileNarrowStatusHost != null) {
+            int hostVis = dockNarrow && anySlot ? View.VISIBLE : View.GONE;
+            if (mobileNarrowStatusHost.getVisibility() != hostVis) {
+                mobileNarrowStatusHost.setVisibility(hostVis);
+            }
         }
     }
 
@@ -1967,6 +2099,18 @@ final class PlayerChrome {
                 || overlay.getPaddingRight() != nextPadR
                 || overlay.getPaddingBottom() != nextPadB) {
             overlay.setPadding(safe.left, safe.top, nextPadR, nextPadB);
+        }
+        if (mobilePinnedBadgeRow != null
+                && mobilePinnedBadgeRow.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+            FrameLayout.LayoutParams pbLp =
+                    (FrameLayout.LayoutParams) mobilePinnedBadgeRow.getLayoutParams();
+            int nextTop = Math.max(a.dp(12), safe.top + a.dp(10));
+            int nextLeft = Math.max(a.dp(14), safe.left + a.dp(14));
+            if (pbLp.topMargin != nextTop || pbLp.leftMargin != nextLeft) {
+                pbLp.topMargin = nextTop;
+                pbLp.leftMargin = nextLeft;
+                mobilePinnedBadgeRow.setLayoutParams(pbLp);
+            }
         }
         if (persistentClock != null
                 && persistentClock.getLayoutParams() instanceof FrameLayout.LayoutParams) {
@@ -2058,8 +2202,14 @@ final class PlayerChrome {
                     (a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7)
                                     & MobilePlayerOverlay.REAL_CORNER_HUD_MASK)
                             != 0;
-            mobileTopStatusRow.setVisibility(
-                    !customPos && anyHudEnabled && width >= a.dp(460) ? View.VISIBLE : View.GONE);
+            boolean dockNarrow = width < a.dp(460);
+            syncMobileStatusRowDocking(dockNarrow);
+            boolean showStatus = !customPos && anyHudEnabled;
+            mobileTopStatusRow.setVisibility(showStatus ? View.VISIBLE : View.GONE);
+            if (mobileNarrowStatusHost != null) {
+                mobileNarrowStatusHost.setVisibility(
+                        showStatus && dockNarrow ? View.VISIBLE : View.GONE);
+            }
         }
         if (mobileRotateIcon != null && mobileRotateBtn != null) {
             mobileRotateIcon.setIcon(
@@ -3134,23 +3284,35 @@ final class PlayerChrome {
                 && (timeChanged || mobileTopClockView.getText().length() == 0)) {
             mobileTopClockView.setText(styledWallTime(now));
         }
+        boolean followControlsHide =
+                a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false);
         boolean alwaysShow =
                 !a.miniMode
                         && !a.controlsVisible
                         && !a.playerLocked
+                        && !followControlsHide
                         && a.prefs.getBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, false);
         int cornerMask = a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD, 7);
+        boolean customPos =
+                MobilePlayerOverlay.hasCustomCornerHudPosition(
+                        a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_ANCHOR, 0),
+                        a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_OFFSET_X, 0),
+                        a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 0));
         boolean overlayShowsClock =
                 a.mobilePlayerOverlay != null
-                        && MobilePlayerOverlay.shouldShowIdleCornerHud(
-                                a.controlsVisible, cornerMask, a.playerLocked)
+                        && MobilePlayerOverlay.shouldShowCornerHud(
+                                a.controlsVisible,
+                                cornerMask,
+                                a.playerLocked,
+                                customPos,
+                                false,
+                                followControlsHide)
                         && (cornerMask & Prefs.HUD_CLOCK) != 0;
         if (persistentClock != null) {
             if (timeChanged || persistentClock.getText().length() == 0) {
                 persistentClock.setText(styledWallTime(now));
             }
-            boolean inPip =
-                    android.os.Build.VERSION.SDK_INT >= 24 && a.isInPictureInPictureMode();
+            boolean inPip = android.os.Build.VERSION.SDK_INT >= 24 && a.isInPictureInPictureMode();
             float pScale =
                     MobilePlayerOverlay.computePipAdaptiveScale(
                             inPip,

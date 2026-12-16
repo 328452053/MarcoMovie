@@ -636,6 +636,15 @@ final class MobileSearchPage {
         return filtered;
     }
 
+    static boolean shouldCacheSiteSearchResult(List<Cms.Video> videos) {
+        return videos != null && !videos.isEmpty();
+    }
+
+    static long computePerSourceTimeoutMs(int configuredTimeoutSec, int searchableCount) {
+        int clampedSec = Prefs.clampSearchTimeoutSeconds(configuredTimeoutSec);
+        return clampedSec * 1000L;
+    }
+
     private static int siteSearchTier(
             Cms.Site s, String preferredSiteKey, Set<String> warmSiteKeys, long now) {
         SiteSearchStats st = s.key == null ? null : SITE_STATS.get(s.key);
@@ -1916,9 +1925,7 @@ final class MobileSearchPage {
                             Prefs.clampSearchTimeoutSeconds(
                                     a.prefs.getInt(Prefs.SEARCH_TIMEOUT, 12));
                     final long perSourceTimeoutMs =
-                            searchable.size() >= 30
-                                    ? Math.min(timeoutSec * 1000L, 8000L)
-                                    : Math.min(timeoutSec * 1000L, 10000L);
+                            computePerSourceTimeoutMs(timeoutSec, searchable.size());
                     final long sessionTimeoutMs =
                             SearchCoordinator.computeSessionTimeoutMs(
                                     searchable.size(), perSourceTimeoutMs, poolCap);
@@ -1972,14 +1979,16 @@ final class MobileSearchPage {
                                                             ? Collections.<Cms.Video>emptyList()
                                                             : Collections.unmodifiableList(
                                                                     new ArrayList<>(vids));
-                                            synchronized (SESSION_LOCK) {
-                                                if (session == activeSession
-                                                        && session.isActive()) {
-                                                    SITE_SEARCH_CACHE.put(
-                                                            cacheKey,
-                                                            new CachedSiteVideos(
-                                                                    System.currentTimeMillis(),
-                                                                    immutable));
+                                            if (shouldCacheSiteSearchResult(immutable)) {
+                                                synchronized (SESSION_LOCK) {
+                                                    if (session == activeSession
+                                                            && session.isActive()) {
+                                                        SITE_SEARCH_CACHE.put(
+                                                                cacheKey,
+                                                                new CachedSiteVideos(
+                                                                        System.currentTimeMillis(),
+                                                                        immutable));
+                                                    }
                                                 }
                                             }
                                             return immutable;

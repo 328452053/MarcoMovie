@@ -81,7 +81,12 @@ final class MobileSettingsIndex {
                 "片源与直播",
                 "片源与线路管理",
                 "片源管理 线路管理 删除线路 批量删除 恢复线路 分组 排序 编辑线路 站点");
-        add(SUB_SOURCES, "ms-saved-configs", "片源与直播", "订阅源与多仓管理", "多仓 子仓 删除子仓 恢复子仓 批量删除 仓库 订阅 历史配置 合并");
+        add(
+                SUB_SOURCES,
+                "ms-saved-configs",
+                "片源与直播",
+                "订阅源与多仓管理",
+                "多仓 子仓 删除子仓 恢复子仓 批量删除 仓库 订阅 历史配置 合并");
         add(SUB_SOURCES, "ms-sub-auto", "片源与直播", "每日自动更新订阅", "自动更新 刷新 订阅 静默");
         add(SUB_SOURCES, "ms-sub-refresh-now", "片源与直播", "立即刷新订阅源", "刷新 拉取 更新 订阅");
         add(SUB_SOURCES, "ms-live-import", "片源与直播", "电视直播源管理", "直播 频道 iptv m3u txt json");
@@ -133,7 +138,7 @@ final class MobileSettingsIndex {
                 "ms-corner-hud",
                 "播放与触控手势",
                 "播放状态与角落信息",
-                "网速 电量 时间 播放进度 时间进度 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭");
+                "网速 电量 时间 播放进度 时间进度 分辨率 hud 角标 位置 偏移 拖动 角落 左上 右上 右下 左下 一键关闭 hud隐藏后 保持显示 常显 随hud 独立位置");
         add(
                 SUB_PLAYBACK,
                 "ms-artistic-watermark",

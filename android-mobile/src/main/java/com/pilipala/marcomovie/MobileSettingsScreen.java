@@ -100,10 +100,7 @@ final class MobileSettingsScreen {
             padH = Math.max(padH, extraSide);
         }
         body.setPadding(
-                padH,
-                a.statusBarHeight() + a.dp(12),
-                padH,
-                a.navigationBarHeight() + a.dp(116));
+                padH, a.statusBarHeight() + a.dp(12), padH, a.navigationBarHeight() + a.dp(116));
         sv.addView(body, new ScrollView.LayoutParams(-1, -2));
         container.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
@@ -701,8 +698,7 @@ final class MobileSettingsScreen {
                 (a.config != null && a.config.depots != null) ? a.config.depots.length() : 0;
         int removedDepots = a.config != null ? SourcePicker.countRemovedDepots(a, a.config) : 0;
         boolean hasMultiDepots = activeDepots > 1 || (activeDepots > 0 && removedDepots > 0);
-        int activeSites =
-                (a.config != null && a.config.sites != null) ? a.config.sites.size() : 0;
+        int activeSites = (a.config != null && a.config.sites != null) ? a.config.sites.size() : 0;
         int removedSites = a.config != null ? SourcePicker.countRemovedSites(a, a.config) : 0;
         String routesSummary =
                 a.config == null
@@ -1079,7 +1075,12 @@ final class MobileSettingsScreen {
         int hudOffY =
                 MobilePlayerOverlay.clampOffsetYDp(
                         a.mobilePrefs().getInt(Prefs.PLAYER_CORNER_HUD_OFFSET_Y, 0));
+        boolean hudFollowHide =
+                a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false);
         String hudSummary = describeHudMaskCompact(hudMask);
+        if ((hudMask & MobilePlayerOverlay.REAL_CORNER_HUD_MASK) != 0 && hudFollowHide) {
+            hudSummary = hudSummary + " · 仅随HUD";
+        }
         if (MobilePlayerOverlay.hasCustomCornerHudPosition(hudAnchor, hudOffX, hudOffY)) {
             hudSummary =
                     hudSummary
@@ -3620,10 +3621,7 @@ final class MobileSettingsScreen {
         };
         final int[] tints = {TINT_BLUE, TINT_VIOLET, TINT_GREEN, TINT_TEAL};
         final String[] names = {
-            "电视同款时间 (HH:mm)",
-            "播放时间进度 (00:00 / 00:00)",
-            "实时电池电量 (%)",
-            "实时网速 (KB/s · MB/s)"
+            "电视同款时间 (HH:mm)", "播放时间进度 (00:00 / 00:00)", "实时电池电量 (%)", "实时网速 (KB/s · MB/s)"
         };
 
         final UiWidgets.IosSwitchView[] masterSwRef = new UiWidgets.IosSwitchView[1];
@@ -3633,6 +3631,7 @@ final class MobileSettingsScreen {
         final View[] previewSep0Ref = new View[1];
         final TextView[] previewSpeedRef = new TextView[1];
         final View[] previewSep1Ref = new View[1];
+        final View[] previewBatSlotRef = new View[1];
         final MobileIcons.IconView[] previewBatIcRef = new MobileIcons.IconView[1];
         final TextView[] previewBatTvRef = new TextView[1];
         final View[] previewSep2Ref = new View[1];
@@ -3649,29 +3648,33 @@ final class MobileSettingsScreen {
                     boolean any = showProg || showNet || showBat || showClk;
                     previewEmptyRef[0].setVisibility(any ? View.GONE : View.VISIBLE);
                     previewProgressRef[0].setVisibility(showProg ? View.VISIBLE : View.GONE);
-                    previewSep0Ref[0].setVisibility(showProg && showNet ? View.VISIBLE : View.GONE);
+                    previewSep0Ref[0].setVisibility(
+                            showProg && (showNet || showBat || showClk) ? View.VISIBLE : View.GONE);
                     previewSpeedRef[0].setVisibility(showNet ? View.VISIBLE : View.GONE);
                     previewSep1Ref[0].setVisibility(
-                            (showProg || showNet) && showBat ? View.VISIBLE : View.GONE);
+                            showNet && (showBat || showClk) ? View.VISIBLE : View.GONE);
+                    if (previewBatSlotRef[0] != null) {
+                        previewBatSlotRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
+                    }
                     previewBatIcRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
                     previewBatTvRef[0].setVisibility(showBat ? View.VISIBLE : View.GONE);
-                    previewSep2Ref[0].setVisibility(
-                            (showProg || showNet || showBat) && showClk
-                                    ? View.VISIBLE
-                                    : View.GONE);
+                    previewSep2Ref[0].setVisibility(showBat && showClk ? View.VISIBLE : View.GONE);
                     previewClockRef[0].setVisibility(showClk ? View.VISIBLE : View.GONE);
                 };
 
         final Runnable persistMaskAndSync =
                 () -> {
                     int m = mask[0] & MobilePlayerOverlay.REAL_CORNER_HUD_MASK;
+                    boolean followHide =
+                            a.mobilePrefs()
+                                    .getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false);
                     android.content.SharedPreferences.Editor ed =
                             a.mobilePrefs().edit().putInt(Prefs.PLAYER_CORNER_HUD, m);
                     if (m != 0) {
                         ed.putInt(Prefs.PLAYER_CORNER_HUD_SAVED_MASK, m);
                     }
                     ed.apply();
-                    boolean clockOn = (m & Prefs.HUD_CLOCK) != 0;
+                    boolean clockOn = !followHide && (m & Prefs.HUD_CLOCK) != 0;
                     a.prefs.edit().putBoolean(Prefs.PLAYER_ALWAYS_SHOW_CLOCK, clockOn).apply();
                     boolean animate = !MobileMotion.isReduced(a);
                     if (masterSwRef[0] != null && masterSwRef[0].isChecked() != (m != 0)) {
@@ -3718,6 +3721,24 @@ final class MobileSettingsScreen {
         masterSwRef[0] = MobileSectionGroup.findSwitch(masterRow);
         rows.add(masterRow);
 
+        boolean keepAfterHudHide =
+                MobilePlayerOverlay.isKeepVisibleAfterHudHide(
+                        a.mobilePrefs().getBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, false));
+        rows.add(
+                MobileSectionGroup.toggleRow(
+                        a,
+                        MobileIcons.IC_SLIDERS,
+                        TINT_BLUE,
+                        "HUD 隐藏后保持显示",
+                        keepAfterHudHide,
+                        checked -> {
+                            a.mobilePrefs()
+                                    .edit()
+                                    .putBoolean(Prefs.PLAYER_CORNER_HUD_FOLLOW_CONTROLS, !checked)
+                                    .apply();
+                            persistMaskAndSync.run();
+                        }));
+
         for (int i = 0; i < flags.length; i++) {
             final int bit = flags[i];
             boolean on = (mask[0] & bit) != 0;
@@ -3739,7 +3760,11 @@ final class MobileSettingsScreen {
 
         final MobileBottomSheet.SheetHandle[] handleRef = new MobileBottomSheet.SheetHandle[1];
         LinearLayout content = a.vertical();
-        TextView desc = a.text("开启总开关可一键切换全部状态项（含电量），下方可自定义显示角落与坐标偏移。", 12.5f, p.textSecondary);
+        TextView desc =
+                a.text(
+                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD 隐藏后保持显示」可在播放栏收起后自动隐藏。",
+                        12.5f,
+                        p.textSecondary);
         desc.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));
         content.addView(desc);
         content.addView(MobileSectionGroup.create(a, null, null, rows));
@@ -3763,7 +3788,8 @@ final class MobileSettingsScreen {
         posHeader.setPadding(a.dp(4), 0, a.dp(4), a.dp(8));
         content.addView(posHeader);
 
-        // Live scaled 16:9 mini preview stage with frameless TV-style typography (zero floating box)
+        // Live scaled 16:9 mini preview stage with frameless TV-style typography (zero floating
+        // box)
         final FrameLayout previewStage = new FrameLayout(a);
         previewStage.setBackground(a.bg(0xFF0C1018, 12));
         final LinearLayout previewPill = a.row();
@@ -3772,24 +3798,28 @@ final class MobileSettingsScreen {
         previewPill.setPadding(0, 0, 0, 0);
 
         TextView pvProg = a.text("", 10.5f, MobilePlayerOverlay.HUD_PROGRESS_COLOR_IDLE);
+        pvProg.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         pvProg.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
         pvProg.setFontFeatureSettings("tnum");
         pvProg.setShadowLayer(a.dp(1.8f), 0, a.dp(0.8f), 0x92000000);
         pvProg.setText(PlayerChrome.formatMobileHudProgress("12:34", "45:00"));
-        previewPill.addView(pvProg);
+        previewPill.addView(pvProg, new LinearLayout.LayoutParams(-2, -2));
 
         View pvSep0 = PlayerChrome.createHudHairlineDivider(a, 10f);
         previewPill.addView(pvSep0);
 
         TextView pvNet = a.text("12.4 MB/s", 10.5f, MobilePlayerOverlay.HUD_META_COLOR_IDLE);
+        pvNet.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         pvNet.setTypeface(Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
         pvNet.setFontFeatureSettings("tnum");
         pvNet.setShadowLayer(a.dp(1.8f), 0, a.dp(0.8f), 0x92000000);
-        previewPill.addView(pvNet);
+        previewPill.addView(pvNet, new LinearLayout.LayoutParams(-2, -2));
 
         View pvSep1 = PlayerChrome.createHudHairlineDivider(a, 10f);
         previewPill.addView(pvSep1);
 
+        LinearLayout pvBatSlot = a.row();
+        pvBatSlot.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         MobileIcons.IconView pvBatIc =
                 MobileIcons.create(
                         a, MobileIcons.IC_BATTERY, 13f, MobilePlayerOverlay.HUD_META_COLOR_IDLE);
@@ -3797,25 +3827,30 @@ final class MobileSettingsScreen {
         pvBatIc.setLevel(86, false);
         LinearLayout.LayoutParams pvBatLp = new LinearLayout.LayoutParams(a.dp(13f), a.dp(13f));
         pvBatLp.rightMargin = a.dp(3);
-        previewPill.addView(pvBatIc, pvBatLp);
+        pvBatSlot.addView(pvBatIc, pvBatLp);
 
         TextView pvBatTv = a.text("86%", 10.5f, MobilePlayerOverlay.HUD_META_COLOR_IDLE);
+        pvBatTv.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         pvBatTv.setTypeface(
                 Typeface.create(PlayerChrome.HUD_PROGRESS_FONT_FAMILY, Typeface.NORMAL));
         pvBatTv.setFontFeatureSettings("tnum");
         pvBatTv.setShadowLayer(a.dp(1.8f), 0, a.dp(0.8f), 0x92000000);
-        previewPill.addView(pvBatTv);
+        pvBatSlot.addView(pvBatTv, new LinearLayout.LayoutParams(-2, -2));
+        previewPill.addView(pvBatSlot, new LinearLayout.LayoutParams(-2, -2));
 
         View pvSep2 = PlayerChrome.createHudHairlineDivider(a, 10f);
         previewPill.addView(pvSep2);
 
         TextView pvClock = a.text("", 15f, MobilePlayerOverlay.HUD_CLOCK_COLOR_IDLE);
+        pvClock.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         pvClock.setTypeface(Typeface.create(PlayerChrome.HUD_CLOCK_FONT_FAMILY, Typeface.BOLD));
         pvClock.setFontFeatureSettings("tnum");
         if (Build.VERSION.SDK_INT >= 21) pvClock.setLetterSpacing(0.04f);
         pvClock.setShadowLayer(a.dp(2.2f), 0, a.dp(0.9f), 0x9A000000);
         pvClock.setText(PlayerChrome.styledWallTime("20:30"));
-        previewPill.addView(pvClock);
+        previewPill.addView(pvClock, new LinearLayout.LayoutParams(-2, -2));
+        MobilePlayerOverlay.applyFixedTelemetrySlotWidths(
+                a, pvProg, pvNet, null, pvBatSlot, pvBatIc, pvBatTv, pvClock, false);
 
         TextView pvEmpty = a.text("状态信息已关闭", 11f, 0x88FFFFFF);
         pvEmpty.setVisibility(View.GONE);
@@ -3826,6 +3861,7 @@ final class MobileSettingsScreen {
         previewSep0Ref[0] = pvSep0;
         previewSpeedRef[0] = pvNet;
         previewSep1Ref[0] = pvSep1;
+        previewBatSlotRef[0] = pvBatSlot;
         previewBatIcRef[0] = pvBatIc;
         previewBatTvRef[0] = pvBatTv;
         previewSep2Ref[0] = pvSep2;

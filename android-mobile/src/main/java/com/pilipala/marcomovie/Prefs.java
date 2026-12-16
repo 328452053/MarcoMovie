@@ -512,11 +512,11 @@ final class Prefs {
         mr.put(DETAIL_TAP_MODE, new int[] {0, 2});
         mr.put(EPISODE_CLEAN_MODE, new int[] {0, 2});
         mr.put(VERTICAL_SWIPE_EPISODE, new int[] {0, 2});
-        mr.put(PLAYER_CORNER_HUD, new int[] {0, 31});
+        mr.put(PLAYER_CORNER_HUD, new int[] {0, 63});
         mr.put(PLAYER_CORNER_HUD_ANCHOR, new int[] {0, 4});
         mr.put(PLAYER_CORNER_HUD_OFFSET_X, new int[] {-1000, 1000});
         mr.put(PLAYER_CORNER_HUD_OFFSET_Y, new int[] {-1000, 1000});
-        mr.put(PLAYER_CORNER_HUD_SAVED_MASK, new int[] {0, 31});
+        mr.put(PLAYER_CORNER_HUD_SAVED_MASK, new int[] {0, 63});
         mr.put(PLAYER_ARTISTIC_WATERMARK_MODE, new int[] {0, 2});
         mr.put(PLAYER_ARTISTIC_WATERMARK_POS, new int[] {0, 2});
         mr.put(PLAYER_ARTISTIC_WATERMARK_SCALE, new int[] {50, 180});
