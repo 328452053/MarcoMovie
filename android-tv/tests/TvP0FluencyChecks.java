@@ -349,25 +349,116 @@ public final class TvP0FluencyChecks {
                 homeData.size() == 1 && homeData.get("siteA") == activeSnap,
                 "trimNonActiveHomeSnapshots retains active site snapshot and sheds stale sites");
 
-        // 6. Source contract checks for non-blocking UI & rollback preservation
+        // 6. Round 4 vertical scroll fluency, Round-1 spike guards, and focus symmetry checks
+        ImageLoader.TvBitmapCommitPacer<String> pacer = new ImageLoader.TvBitmapCommitPacer<>();
+        pacer.enqueue("stale", false);
+        pacer.enqueue("n1", false);
+        pacer.enqueue("n2", false);
+        pacer.enqueue("focused", true);
+        pacer.enqueue("n3", false);
+        pacer.enqueue("n4", false);
+        List<String> frame1 = new ArrayList<>();
+        int c1 =
+                pacer.drainFrame(
+                        true,
+                        item -> {
+                            if ("stale".equals(item)) return false; // stale does not consume budget
+                            frame1.add(item);
+                            return true;
+                        });
+        List<String> frame2 = new ArrayList<>();
+        int c2 =
+                pacer.drainFrame(
+                        false,
+                        item -> {
+                            if ("stale".equals(item)) return false;
+                            frame2.add(item);
+                            return true;
+                        });
+        check(
+                c1 == ImageLoader.TvBitmapCommitPacer.MAX_COMMITS_NAVIGATING
+                        && frame1.equals(Arrays.asList("focused", "n1"))
+                        && c2 == ImageLoader.TvBitmapCommitPacer.MAX_COMMITS_IDLE
+                        && frame2.equals(Arrays.asList("n2", "n3", "n4"))
+                        && pacer.isEmpty()
+                        && ImageLoader.shouldSkipPosterFade(true, 28, true)
+                        && !ImageLoader.shouldSkipPosterFade(true, 28, false)
+                        && !ImageLoader.shouldSkipPosterFade(false, 28, true),
+                "Round4 TvBitmapCommitPacer paces 2/frame navigating & 3/frame idle, prioritizes focused card, skips stale free, and skips alpha fade only mid-scroll on TV API<=28");
+
+        check(
+                HomeScreen.canSuppressImageRelayout(
+                                true, 240, 360, 240, 360, android.widget.ImageView.ScaleType.CENTER_CROP)
+                        && HomeScreen.canSuppressImageRelayout(
+                                true,
+                                240,
+                                360,
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                                android.widget.ImageView.ScaleType.CENTER_CROP)
+                        && !HomeScreen.canSuppressImageRelayout(
+                                false, 240, 360, 240, 360, android.widget.ImageView.ScaleType.CENTER_CROP)
+                        && !HomeScreen.canSuppressImageRelayout(
+                                true,
+                                240,
+                                360,
+                                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                                360,
+                                android.widget.ImageView.ScaleType.CENTER_CROP)
+                        && !HomeScreen.canSuppressImageRelayout(
+                                true, 240, 360, 240, 360, android.widget.ImageView.ScaleType.FIT_CENTER),
+                "Round4 AmbientPoster suppresses full-tree requestLayout only when laid out with fixed/MATCH_PARENT CENTER_CROP bounds");
+
+        check(
+                !HomeScreen.shouldDeferGridCardPosterLoad(true, 0, false)
+                        && !HomeScreen.shouldDeferGridCardPosterLoad(true, 3, false)
+                        && HomeScreen.shouldDeferGridCardPosterLoad(true, 4, false)
+                        && HomeScreen.shouldDeferGridCardPosterLoad(true, 3, true)
+                        && !HomeScreen.shouldDeferGridCardPosterLoad(false, 10, true)
+                        && !HomeScreen.shouldPauseIncrementalGridAppend(true, true, 1, 4, 5)
+                        && HomeScreen.shouldPauseIncrementalGridAppend(true, true, 1, 5, 5)
+                        && !HomeScreen.shouldPauseIncrementalGridAppend(true, true, 3, 5, 5)
+                        && !HomeScreen.shouldPauseIncrementalGridAppend(true, false, 1, 8, 5)
+                        && HomeScreen.NAVIGATION_QUIET_MS >= 280L
+                        && TvScrollView.ViewportLinearLayout.VIEWPORT_OVERSCAN_DP >= 200,
+                "Round4 HomeScreen defers offscreen row decodes, pauses incremental grid builds with 2-row lookahead, holds 300ms quiet window, and keeps 1-row warm ViewportLinearLayout overscan");
+
+        // 7. Source contract checks for non-blocking UI & rollback preservation
         String homeSrc = readTvSrc("HomeScreen.java");
         String ambientSrc = readTvSrc("HomeAmbient.java");
         String mainSrc = readTvSrc("MainActivity.java");
         String searchSrc = readTvSrc("GlobalSearchScreen.java");
+        String cardSrc = readTvSrc("TvV17PosterCard.java");
+        String doubanSrc = readTvSrc("DoubanScoreRepository.java");
+        String loaderSrc = readTvSrc("ImageLoader.java");
+        String dockSrc = readTvSrc("HomeDock.java");
+        String scrollSrc = readTvSrc("TvScrollView.java");
         check(
                 homeSrc.contains("POSTER_BACKFILL_FRAME_BUDGET_NS")
                         && homeSrc.contains("pauseForOccludedPage()")
                         && homeSrc.contains("trimOccludedCaches(")
                         && homeSrc.contains("ImmersivePoster.peekBottomEdgeColors(")
                         && homeSrc.contains("HeroBackdropStageView")
-                        && homeSrc.contains("PorterDuff.Mode.DST_IN"),
-                "HomeScreen batches visible backfill, deduplicates Hero colors, pauses occluded work, and preserves Hero mask");
+                        && homeSrc.contains("PorterDuff.Mode.DST_IN")
+                        && homeSrc.contains("flushNextGridRowForFocus()")
+                        && homeSrc.contains("enqueuePostNavigationUi(")
+                        && homeSrc.contains("MarcoHomePerf"),
+                "HomeScreen batches visible backfill, deduplicates Hero colors, flushes grid row on DOWN, pauses occluded work, logs MarcoHomePerf, and preserves Hero mask");
         check(
                 ambientSrc.contains("asyncTvTextureEnabled")
                         && ambientSrc.contains("Bitmap.Config.ARGB_8888")
                         && ambientSrc.contains("TV_FIELD_POOL")
-                        && ambientSrc.contains("trimMemory(int level)"),
-                "HomeAmbient supports async ARGB_8888 exclusive rendering with sync fallback and memory trimming");
+                        && ambientSrc.contains("trimMemory(int level)")
+                        && ambientSrc.contains("public boolean isOpaque()"),
+                "HomeAmbient supports async ARGB_8888 exclusive rendering, opaque TV overdraw elimination, sync fallback, and memory trimming");
+        check(
+                cardSrc.contains("innerArt.setClipToOutline(false)")
+                        && doubanSrc.contains("HomeScreen.isHomeNavigating(host)")
+                        && loaderSrc.contains("TvBitmapCommitPacer")
+                        && loaderSrc.contains("poster_commit first=")
+                        && dockSrc.contains("nextCompact == topCompactTarget")
+                        && scrollSrc.contains("setVerticalScrollBarEnabled(false)"),
+                "Round4 eliminates double poster outline clips, defers mid-scroll Douban relayouts, paces TV bitmap commits, skips redundant HomeDock geometry, and disables TV vertical scrollbar");
         check(
                 mainSrc.contains("TvMemoryBudget.current(this)")
                         && mainSrc.contains("pauseForOccludedPage()")

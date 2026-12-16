@@ -1112,6 +1112,228 @@ final class ImageLoader {
     }
 
     /**
+     * Pure-JVM testable frame-budget pacer for async TV view bitmap commits. Prevents cold-cache
+     * bursts from uploading 10+ bitmaps to GPU on a single VSync while prioritizing the currently
+     * focused card first and skipping stale/unbound entries for free.
+     */
+    static final class TvBitmapCommitPacer<T> {
+        static final int MAX_COMMITS_NAVIGATING = 2;
+        static final int MAX_COMMITS_IDLE = 3;
+
+        interface EntryRunner<T> {
+            /** Returns true if an actual bitmap commit occurred, false if stale/skipped. */
+            boolean run(T entry);
+        }
+
+        private final java.util.ArrayDeque<T> priority = new java.util.ArrayDeque<>();
+        private final java.util.ArrayDeque<T> normal = new java.util.ArrayDeque<>();
+
+        void enqueue(T entry, boolean highPriority) {
+            if (entry == null) return;
+            if (highPriority) priority.addLast(entry);
+            else normal.addLast(entry);
+        }
+
+        int pendingCount() {
+            return priority.size() + normal.size();
+        }
+
+        boolean isEmpty() {
+            return priority.isEmpty() && normal.isEmpty();
+        }
+
+        int drainFrame(boolean navigating, EntryRunner<T> runner) {
+            int budget = navigating ? MAX_COMMITS_NAVIGATING : MAX_COMMITS_IDLE;
+            int committed = 0;
+            while (committed < budget) {
+                T next = !priority.isEmpty() ? priority.pollFirst() : normal.pollFirst();
+                if (next == null) break;
+                if (runner.run(next)) {
+                    committed++;
+                }
+            }
+            return committed;
+        }
+
+        void clear() {
+            priority.clear();
+            normal.clear();
+        }
+    }
+
+    private static final class PendingBitmapViewCommit {
+        final MainActivity activity;
+        final int expectedTicket;
+        final String address;
+        final Bitmap bitmap;
+        final Waiter waiter;
+        final long queuedAtMs;
+
+        PendingBitmapViewCommit(
+                MainActivity activity,
+                int expectedTicket,
+                String address,
+                Bitmap bitmap,
+                Waiter waiter,
+                long queuedAtMs) {
+            this.activity = activity;
+            this.expectedTicket = expectedTicket;
+            this.address = address;
+            this.bitmap = bitmap;
+            this.waiter = waiter;
+            this.queuedAtMs = queuedAtMs;
+        }
+    }
+
+    private static final TvBitmapCommitPacer<PendingBitmapViewCommit> TV_COMMIT_PACER =
+            new TvBitmapCommitPacer<>();
+    private static boolean tvCommitDrainScheduled = false;
+    private static volatile long firstPosterLoggedGeneration = -1L;
+
+    static boolean shouldSkipPosterFade(boolean tvDevice, int sdkInt, boolean navigating) {
+        return tvDevice && sdkInt <= 28 && navigating;
+    }
+
+    private static boolean isHomeNavigating(MainActivity a) {
+        return a != null
+                && a.current != null
+                && a.current.home
+                && a.current.retainedHome != null
+                && a.current.retainedHome.isNavigating();
+    }
+
+    private static boolean hasFocusedAncestor(View view) {
+        View cur = view;
+        int depth = 0;
+        while (cur != null && depth < 5) {
+            if (cur.hasFocus()) return true;
+            android.view.ViewParent parent = cur.getParent();
+            cur = parent instanceof View ? (View) parent : null;
+            depth++;
+        }
+        return false;
+    }
+
+    private static boolean applyBitmapToViewCommit(PendingBitmapViewCommit c) {
+        MainActivity a = c.activity;
+        if (a == null
+                || a.isFinishing()
+                || (c.expectedTicket != 0 && c.expectedTicket != a.generation)
+                || c.bitmap == null
+                || c.bitmap.isRecycled()) {
+            return false;
+        }
+        ImageView target = c.waiter.viewRef == null ? null : c.waiter.viewRef.get();
+        if (!isTargetStillBound(target, c.address, c.waiter)) {
+            return false;
+        }
+        boolean tv = a.isTvDevice();
+        boolean navigating = isHomeNavigating(a);
+        target.setImageBitmap(c.bitmap);
+        if (tv
+                && !a.reduced
+                && target.isAttachedToWindow()
+                && !shouldSkipPosterFade(tv, android.os.Build.VERSION.SDK_INT, navigating)) {
+            target.animate().cancel();
+            target.setAlpha(0f);
+            target.animate().alpha(1f).setDuration(160L).start();
+        } else if (target.getAlpha() != 1f) {
+            target.animate().cancel();
+            target.setAlpha(1f);
+        }
+        if (!tv) {
+            com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
+        }
+        if (tv && android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+            long waitMs = Math.max(0L, (System.nanoTime() / 1_000_000L) - c.queuedAtMs);
+            boolean first = firstPosterLoggedGeneration != a.generation;
+            if (first) firstPosterLoggedGeneration = a.generation;
+            if (first || waitMs >= 16L) {
+                android.util.Log.d(
+                        "MarcoHomePerf",
+                        "poster_commit first="
+                                + first
+                                + " ms="
+                                + waitMs
+                                + " nav="
+                                + navigating
+                                + " pending="
+                                + TV_COMMIT_PACER.pendingCount()
+                                + " size="
+                                + c.bitmap.getWidth()
+                                + "x"
+                                + c.bitmap.getHeight());
+            }
+        }
+        return true;
+    }
+
+    private static void scheduleTvCommitDrain(MainActivity a) {
+        if (tvCommitDrainScheduled || a == null || a.isFinishing()) return;
+        tvCommitDrainScheduled = true;
+        Runnable drain =
+                () -> {
+                    tvCommitDrainScheduled = false;
+                    boolean nav = isHomeNavigating(a);
+                    TV_COMMIT_PACER.drainFrame(nav, ImageLoader::applyBitmapToViewCommit);
+                    if (!TV_COMMIT_PACER.isEmpty() && !a.isFinishing()) {
+                        scheduleTvCommitDrain(a);
+                    }
+                };
+        if (a.root != null && a.root.isAttachedToWindow()) {
+            a.root.postOnAnimation(drain);
+        } else {
+            a.ui.post(drain);
+        }
+    }
+
+    private static void deliverDecodedBitmapOnUi(
+            MainActivity a,
+            int expectedTicket,
+            String address,
+            Bitmap bitmap,
+            java.util.List<Waiter> targets,
+            long queuedAtMs) {
+        if (a == null
+                || a.isFinishing()
+                || (expectedTicket != 0 && expectedTicket != a.generation)
+                || bitmap == null
+                || bitmap.isRecycled()) {
+            return;
+        }
+        boolean tv = a.isTvDevice();
+        boolean enqueuedTvView = false;
+        for (Waiter waiter : targets) {
+            if (waiter.callback != null) {
+                if (isBitmapWaiterStillValid(waiter, a.generation)) {
+                    waiter.callback.onBitmap(bitmap);
+                }
+            } else if (waiter.viewRef != null) {
+                ImageView target = waiter.viewRef.get();
+                if (!isTargetStillBound(target, address, waiter)) continue;
+                PendingBitmapViewCommit commit =
+                        new PendingBitmapViewCommit(
+                                a, expectedTicket, address, bitmap, waiter, queuedAtMs);
+                if (tv) {
+                    TV_COMMIT_PACER.enqueue(commit, hasFocusedAncestor(target));
+                    enqueuedTvView = true;
+                } else {
+                    applyBitmapToViewCommit(commit);
+                }
+            }
+        }
+        if (enqueuedTvView) {
+            scheduleTvCommitDrain(a);
+        }
+    }
+
+    static Bitmap peekMemoryCachedPoster(MainActivity a, String address, int width, int height) {
+        if (a == null || a.images == null || address == null || address.isEmpty()) return null;
+        String normalized = normalizeArtworkAddress(address);
+        return cachedPosterBitmap(a, normalized, width, height);
+    }
+
+    /**
      * Loads a transparent artwork bitmap (such as an official PNG ClearLogo) strictly with {@link
      * Bitmap.Config#ARGB_8888}, preserving alpha channel without RGB_565 downscaling, supporting
      * TMDB DoH, Emby {@code /Images/Primary} token headers, {@code posters_v2} disk/memory cache,
@@ -1504,44 +1726,14 @@ final class ImageLoader {
                                     }
                                     if (targets.isEmpty()) return;
                                     a.ui.post(
-                                            () -> {
-                                                if (ticket != a.generation || a.isFinishing())
-                                                    return;
-                                                if (bitmap.isRecycled()) return;
-                                                boolean tv = a.isTvDevice();
-                                                for (Waiter waiter : targets) {
-                                                    if (waiter.callback != null) {
-                                                        if (isBitmapWaiterStillValid(
-                                                                waiter, a.generation)) {
-                                                            waiter.callback.onBitmap(bitmap);
-                                                        }
-                                                    } else if (waiter.viewRef != null) {
-                                                        ImageView target = waiter.viewRef.get();
-                                                        if (isTargetStillBound(
-                                                                target, address, waiter)) {
-                                                            target.setImageBitmap(bitmap);
-                                                            if (tv
-                                                                    && !a.reduced
-                                                                    && target
-                                                                            .isAttachedToWindow()) {
-                                                                target.animate().cancel();
-                                                                target.setAlpha(0f);
-                                                                target.animate()
-                                                                        .alpha(1f)
-                                                                        .setDuration(160L)
-                                                                        .start();
-                                                            } else if (target.getAlpha() != 1f) {
-                                                                target.animate().cancel();
-                                                                target.setAlpha(1f);
-                                                            }
-                                                            if (!tv) {
-                                                                com.pilipala.glass.GlassworkSurface
-                                                                        .invalidateBackdrop(target);
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            });
+                                            () ->
+                                                    deliverDecodedBitmapOnUi(
+                                                            a,
+                                                            ticket,
+                                                            address,
+                                                            bitmap,
+                                                            targets,
+                                                            queuedAtMs));
                                 }
                             } catch (Throwable ignored) {
                             } finally {

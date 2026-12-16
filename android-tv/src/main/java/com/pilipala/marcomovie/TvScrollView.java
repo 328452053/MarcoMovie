@@ -20,11 +20,15 @@ final class TvScrollView extends ScrollView {
         private int lastLast = Integer.MIN_VALUE;
         private int previousBottom, firstBottom, lastTop, nextTop;
 
+        static final int VIEWPORT_OVERSCAN_DP = 240;
+
         ViewportLinearLayout(MainActivity host, TvScrollView viewport) {
             super(host);
             setOrientation(VERTICAL);
             this.viewport = viewport;
-            this.overscanPx = host != null ? host.dp(48) : 96;
+            // Keep ~1 adjacent poster row warm in HWUI RenderNodes so vertical hops translate
+            // pre-built rows instead of cold-recording & uploading 5 new cards on the scroll frame.
+            this.overscanPx = host != null ? host.dp(VIEWPORT_OVERSCAN_DP) : 480;
         }
 
         private int computeOffsetYInViewport() {
@@ -199,6 +203,9 @@ final class TvScrollView extends ScrollView {
         this.animateFocusScroll = animateFocusScroll;
         a = host;
         focusFrame = (host != null && host.isTvDevice()) ? new TvFocusFrame(host, this) : null;
+        if (host != null && host.isTvDevice()) {
+            setVerticalScrollBarEnabled(false);
+        }
         setOverScrollMode(OVER_SCROLL_NEVER);
         setSmoothScrollingEnabled(false);
         UiCompat.setDefaultFocusHighlightEnabled(this, false);

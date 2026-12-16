@@ -1106,6 +1106,19 @@ final class HomeAmbient extends View {
     }
 
     @Override
+    public boolean isOpaque() {
+        if (a != null
+                && a.isTvDevice()
+                && getVisibility() == View.VISIBLE
+                && getAlpha() >= 0.999f
+                && cachedCurrBitmap != null
+                && !cachedCurrBitmap.isRecycled()) {
+            return true;
+        }
+        return super.isOpaque();
+    }
+
+    @Override
     public boolean hasOverlappingRendering() {
         if (a != null && a.isTvDevice()) {
             return morphProgress < 1f && cachedPrevBitmap != null && !cachedPrevBitmap.isRecycled();

@@ -47,6 +47,16 @@ final class DoubanScoreRepository {
     private static final int TAG_BIND_TOKEN = 0x5f444254; // "DBT"
     private static final int TAG_SCOPE_TOKEN = 0x5f444255; // "DBU"
     private static final AtomicInteger NEXT_BIND_TOKEN = new AtomicInteger(1);
+    private static volatile android.os.Handler mainHandler;
+
+    private static android.os.Handler uiHandler() {
+        android.os.Handler h = mainHandler;
+        if (h == null) {
+            h = new android.os.Handler(android.os.Looper.getMainLooper());
+            mainHandler = h;
+        }
+        return h;
+    }
 
     private static final Pattern YEAR_PATTERN = Pattern.compile("(19[4-9]\\d|20[0-3]\\d)");
     private static final Pattern NUMERIC_ID_PATTERN = Pattern.compile("^\\d{5,12}$");
@@ -400,8 +410,6 @@ final class DoubanScoreRepository {
             return;
         }
 
-        final android.os.Handler mainHandler =
-                new android.os.Handler(android.os.Looper.getMainLooper());
         final FetchTask task =
                 new FetchTask(
                         key,
@@ -433,40 +441,13 @@ final class DoubanScoreRepository {
                                 }
                                 if (finalScore >= 2.0 && targets != null && !targets.isEmpty()) {
                                     final String label = formatBadgeText(finalScore);
-                                    mainHandler.post(
-                                            () -> {
-                                                for (BadgeWaiter target : targets) {
-                                                    MainActivity host = target.hostRef.get();
-                                                    TextView tv = target.badgeRef.get();
-                                                    if (host == null || tv == null) continue;
-                                                    boolean scopeCancelled =
-                                                            ImageLoader.isScopeCancelled(
-                                                                    target.scopeToken);
-                                                    if (!shouldDeliverToWaiter(
-                                                            host.isFinishing(),
-                                                            host.privateMode,
-                                                            host.generation,
-                                                            target.activityGeneration,
-                                                            target.bindToken,
-                                                            target.scopeToken,
-                                                            scopeCancelled,
-                                                            tv.isAttachedToWindow(),
-                                                            tv.getTag(TAG_LOOKUP_KEY),
-                                                            key,
-                                                            tv.getTag(TAG_BIND_TOKEN))) {
-                                                        continue;
-                                                    }
-                                                    tv.setText(label);
-                                                    if (tv.getVisibility() != View.VISIBLE) {
-                                                        tv.setAlpha(0f);
-                                                        tv.setVisibility(View.VISIBLE);
-                                                        tv.animate()
-                                                                .alpha(1f)
-                                                                .setDuration(150)
-                                                                .start();
-                                                    }
-                                                }
-                                            });
+                                    uiHandler()
+                                            .post(
+                                                    () -> {
+                                                        for (BadgeWaiter target : targets) {
+                                                            applyBadgeWaiterOnUi(target, key, label);
+                                                        }
+                                                    });
                                 }
                             }
                         });
@@ -475,6 +456,45 @@ final class DoubanScoreRepository {
             return;
         }
         FETCH_POOL.execute(task);
+    }
+
+    private static void applyBadgeWaiterOnUi(
+            final BadgeWaiter target, final String key, final String label) {
+        MainActivity host = target.hostRef.get();
+        TextView tv = target.badgeRef.get();
+        if (host == null || tv == null) return;
+        boolean scopeCancelled = ImageLoader.isScopeCancelled(target.scopeToken);
+        if (!shouldDeliverToWaiter(
+                host.isFinishing(),
+                host.privateMode,
+                host.generation,
+                target.activityGeneration,
+                target.bindToken,
+                target.scopeToken,
+                scopeCancelled,
+                tv.isAttachedToWindow(),
+                tv.getTag(TAG_LOOKUP_KEY),
+                key,
+                tv.getTag(TAG_BIND_TOKEN))) {
+            return;
+        }
+        // Avoid mid-scroll full-window requestLayout passes from async Douban badge arrivals on TV.
+        if (host.isTvDevice() && HomeScreen.isHomeNavigating(host)) {
+            host.current.retainedHome.enqueuePostNavigationUi(
+                    () -> applyBadgeWaiterOnUi(target, key, label));
+            return;
+        }
+        tv.setText(label);
+        if (tv.getVisibility() != View.VISIBLE) {
+            if (host.isTvDevice() && host.reduced) {
+                tv.setAlpha(1f);
+                tv.setVisibility(View.VISIBLE);
+            } else {
+                tv.setAlpha(0f);
+                tv.setVisibility(View.VISIBLE);
+                tv.animate().alpha(1f).setDuration(150).start();
+            }
+        }
     }
 
     private static double fetchRemoteDoubanScore(String cleanTitle, String year, String doubanId) {

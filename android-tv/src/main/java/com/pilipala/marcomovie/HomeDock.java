@@ -897,8 +897,13 @@ final class HomeDock {
                         a.dp(TOP_COLLAPSE_THRESHOLD_DP),
                         a.dp(TOP_EXPAND_THRESHOLD_DP),
                         topFocused);
-        topCompactTarget = nextCompact;
         final float target = nextCompact ? 1f : 0f;
+        if (nextCompact == topCompactTarget
+                && topTransitionAnimator == null
+                && Math.abs(displayedTopProgress - target) < 0.001f) {
+            return;
+        }
+        topCompactTarget = nextCompact;
         if (Math.abs(displayedTopProgress - target) < 0.001f) {
             cancelTopTransition();
             displayedTopProgress = target;
