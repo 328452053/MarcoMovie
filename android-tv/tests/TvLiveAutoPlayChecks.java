@@ -326,6 +326,198 @@ public final class TvLiveAutoPlayChecks {
                                 false)
                         == 1,
                 "L5 editing a live source URL migrates LastSuccessRecord source scope cleanly");
+
+        // Item 1: Strict stable-ID conflict rejection & cross-group name-only refusal
+        String m3uHead = "#EXTM3U\n";
+        LiveCatalog.Source idSrc = mkSource("身份测试源", "https://example.invalid/id-feed");
+        LiveCatalog.Catalog origN1Cat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel origN1 = origN1Cat.groups.get(0).channels.get(0);
+        LiveLineMemory.LastSuccessRecord recN1 =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(), "A", origN1, origN1.streams.get(0), "", true, 1000L);
+        String[][] conflictingCases = {
+            {"A", "N2", "n2"},
+            {"B", "N2", "n2"},
+            {"A", "N2", "n1"} // same URL, different stable ID!
+        };
+        for (String[] tc : conflictingCases) {
+            LiveCatalog.Catalog repCat =
+                    LiveQualityPolicy.deriveSingleSourceCatalog(
+                            LiveCatalog.parse(
+                                    m3uHead
+                                            + "#EXTINF:-1 group-title=\""
+                                            + tc[0]
+                                            + "\" tvg-id=\""
+                                            + tc[1]
+                                            + "\",新闻\nhttps://example.invalid/"
+                                            + tc[2]
+                                            + "\n",
+                                    idSrc.url,
+                                    Collections.emptyMap()),
+                            idSrc.name,
+                            idSrc.selectionKey(),
+                            "",
+                            false,
+                            Collections.emptyMap(),
+                            true,
+                            true);
+            LiveAutoPlayPolicy.ResolvedTarget wrongHit =
+                    LiveAutoPlayPolicy.resolveTargetChannel(
+                            idSrc, 0, new LiveSession(idSrc, repCat), Collections.emptySet(), recN1, "", u -> u);
+            check(
+                    wrongHit == null,
+                    "L5 stable ID conflict (" + tc[0] + "/" + tc[1] + "/" + tc[2] + ") strictly refuses auto-play");
+        }
+        // Legitimate group rename with matching stable ID still resolves uniquely
+        LiveCatalog.Catalog movedN1Cat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A改名\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1_new\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveAutoPlayPolicy.ResolvedTarget movedN1Hit =
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                        idSrc, 0, new LiveSession(idSrc, movedN1Cat), Collections.emptySet(), recN1, "", u -> u);
+        check(
+                movedN1Hit != null && "N1".equals(movedN1Hit.channel.id) && "A改名".equals(movedN1Hit.groupName),
+                "L5 moved group with identical stable ID resolves uniquely");
+
+        // Deleted group A with ID-less channel MUST NOT match unrelated group B with same display name and different URL
+        LiveCatalog.Catalog noIdA =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel noIdCh = noIdA.groups.get(0).channels.get(0);
+        LiveLineMemory.LastSuccessRecord noIdRec =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(), "A", noIdCh, noIdCh.streams.get(0), "", true, 1000L);
+        LiveCatalog.Catalog unrelatedB =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"B\" tvg-id=\"\",新闻\nhttps://example.invalid/other\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Catalog movedSameStreamB =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"B\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        check(
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                                idSrc, 0, new LiveSession(idSrc, unrelatedB), Collections.emptySet(), noIdRec, "", u -> u)
+                        == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc,
+                                        0,
+                                        new LiveSession(idSrc, movedSameStreamB),
+                                        Collections.emptySet(),
+                                        noIdRec,
+                                        "",
+                                        u -> u)
+                                != null,
+                "L5 deleted group refuses name-only cross-group guess when URL differs, and allows only verified stream match");
+
+        // Item 4: Production manual line preference resolver distinguishes same-URL different Referer / playerType
+        String twoHeadersM3u =
+                m3uHead
+                        + "#EXTINF:-1 group-title=\"A\",新闻\n"
+                        + "#EXTVLCOPT:http-referrer=https://one.example.invalid/\n"
+                        + "https://example.invalid/n1\n"
+                        + "#EXTINF:-1 group-title=\"A\",新闻\n"
+                        + "#EXTVLCOPT:http-referrer=https://two.example.invalid/\n"
+                        + "https://example.invalid/n1\n";
+        LiveCatalog.Catalog hdrCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(twoHeadersM3u, idSrc.url, Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel hdrCh = hdrCat.groups.get(0).channels.get(0);
+        LiveCatalog.Stream hdrSecond = hdrCh.streams.get(1);
+        List<LiveQualityPolicy.QualityLine> hdrLines =
+                LiveQualityPolicy.selectableLines(hdrCh.streams, "", u -> u);
+        LiveLineMemory.LastSuccessRecord hdrRec =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(), "A", hdrCh, hdrSecond, "", true, 1000L);
+        Map<String, String> prefMap = new HashMap<>();
+        LiveLineMemory prefMem =
+                new LiveLineMemory(
+                        new LiveLineMemory.Store() {
+                            @Override
+                            public String read(String k) {
+                                return prefMap.getOrDefault(k, "");
+                            }
+
+                            @Override
+                            public void write(String k, String v) {
+                                prefMap.put(k, v);
+                            }
+                        });
+        // Legacy URL-only preference on same-URL lines must NOT blindly return wrong line 0
+        prefMem.rememberStream(hdrRec.channelKey, hdrRec.streamMetricKey);
+        LiveCatalog.Stream legacyAmbiguous =
+                prefMem.resolvePreferredStream(idSrc.selectionKey(), "A", hdrCh, hdrLines, "");
+        // Scoped full-line manual preference MUST restore exact line 2 (Referer two) for ordinary play
+        prefMem.rememberPreferredStream(
+                idSrc.selectionKey(), "A", hdrRec.channelKey, hdrRec.lineDigest);
+        LiveCatalog.Stream resolvedManual =
+                prefMem.resolvePreferredStream(idSrc.selectionKey(), "A", hdrCh, hdrLines, "");
+        // Group B must NOT inherit group A's scoped manual preference
+        LiveCatalog.Stream resolvedOtherGroup =
+                prefMem.resolvePreferredStream(idSrc.selectionKey(), "B", hdrCh, hdrLines, "");
+        check(
+                legacyAmbiguous == null
+                        && resolvedManual == hdrSecond
+                        && "https://two.example.invalid/".equals(resolvedManual.headers.get("Referer"))
+                        && resolvedOtherGroup == null,
+                "L5 production LiveLineMemory.resolvePreferredStream restores exact same-URL Referer line independently per source+group");
     }
 
     private static void testL6IntentLifecycleAndContracts() throws Exception {
@@ -368,6 +560,26 @@ public final class TvLiveAutoPlayChecks {
                 "L6 return focus restores exact source, group, and channel on first Back from player");
         TvLiveReturnFocus.clearReturnFocus();
 
+        // 3b. Item 6: PrePlayerRecovery single-shot generation+attempt guarded recovery for WebView/Emby pre-player failures
+        final int[] restoreCount = {0};
+        LiveAutoPlayPolicy.PrePlayerRecovery recOk =
+                new LiveAutoPlayPolicy.PrePlayerRecovery(42, 7, () -> restoreCount[0]++);
+        check(
+                !recOk.trigger(41, 7)
+                        && !recOk.trigger(42, 8)
+                        && restoreCount[0] == 0
+                        && recOk.trigger(42, 7)
+                        && restoreCount[0] == 1
+                        && !recOk.trigger(42, 7)
+                        && restoreCount[0] == 1,
+                "L6 PrePlayerRecovery rejects stale generation/attempt and restores channel list exactly once");
+        LiveAutoPlayPolicy.PrePlayerRecovery recCancelled =
+                new LiveAutoPlayPolicy.PrePlayerRecovery(42, 9, () -> restoreCount[0]++);
+        recCancelled.cancel();
+        check(
+                !recCancelled.trigger(42, 9) && restoreCount[0] == 1,
+                "L6 cancelled PrePlayerRecovery (after player opens or Back) never restores late");
+
         // 4. Source contracts across HomeDock, WelcomeHome, MainActivity, LiveController, PlaybackController, TvV17LiveScreen
         String dockSrc = readTvSrc("HomeDock.java");
         String welcomeSrc = readTvSrc("TvV17WelcomeHomeScreen.java");
@@ -394,9 +606,15 @@ public final class TvLiveAutoPlayChecks {
         check(
                 liveScreenSrc.contains("loadAutoPlayTargetSource()")
                         && liveScreenSrc.contains("finishAutoPlayTargetLoad(")
+                        && liveScreenSrc.contains("recoverListAfterAutoPlayFailure(")
+                        && liveScreenSrc.contains("setLiveAutoPlayRecovery(")
                         && liveScreenSrc.contains("正在直达上次频道")
                         && liveScreenSrc.contains("cancelAutoPlayIntent()")
+                        && liveCtrlSrc.contains("rememberPreferredStream(")
+                        && liveCtrlSrc.contains("resolvePreferredStream(")
+                        && liveCtrlSrc.contains("CatalogCache")
+                        && playCtrlSrc.contains("a.pendingLiveAttempt = null;")
                         && !liveScreenSrc.contains("if (initial && !returning && last != null && LiveController.lineMemory(a).autoPlayLastChannel())"),
-                "L6 TvV17LiveScreen resolves auto-play target before full list binding and never re-triggers from acceptCatalog/return/refresh/settings/EPG");
+                "L6 TvV17LiveScreen, LiveController, and PlaybackController wire pre-player failure recovery, scoped manual preference, versioned cache, and exit reference release");
     }
 }

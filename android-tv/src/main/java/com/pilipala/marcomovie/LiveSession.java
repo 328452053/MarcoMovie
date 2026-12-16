@@ -104,18 +104,8 @@ final class LiveSession {
 
     static String channelExactFavoriteKey(LiveCatalog.Channel channel) {
         if (channel == null) return "";
-        String base = channelFavoriteKey(channel.name);
-        if (channel.hasIdConflict) {
-            String sid = LiveQualityPolicy.extractStableChannelIdForMerge(channel);
-            if (!sid.isEmpty()) return base + "|id:" + sid;
-            if (channel.streams != null && !channel.streams.isEmpty()) {
-                LiveCatalog.Stream first = channel.streams.get(0);
-                if (first != null && first.url != null && !first.url.trim().isEmpty()) {
-                    return base + "|s:" + LiveQualityPolicy.metricKey(first.url);
-                }
-            }
-        }
-        return base;
+        return LiveQualityPolicy.exactRowFavoriteKey(
+                channel, channel.sourceGroup, channel.hasIdConflict, channel.hasDuplicateRawRow);
     }
 
     static String channelFavoriteKey(String channelName) {
@@ -123,33 +113,32 @@ final class LiveSession {
     }
 
     static boolean isFavorite(Set<String> favorites, LiveCatalog.Channel channel) {
-        if (favorites == null || favorites.isEmpty() || channel == null) return false;
-        String exact = channelExactFavoriteKey(channel);
-        if (!exact.isEmpty() && favorites.contains(exact)) return true;
-        if (!channel.hasIdConflict) {
-            String base = channelFavoriteKey(channel.name);
-            if (!base.isEmpty() && favorites.contains(base)) return true;
-            for (String rawFav : channel.mergedRawFavoriteKeys) {
-                if (rawFav != null && !rawFav.isEmpty() && favorites.contains(rawFav)) {
-                    return true;
-                }
-            }
-        }
-        return false;
+        return !matchedFavoriteKey(favorites, channel).isEmpty();
     }
 
     static String matchedFavoriteKey(Set<String> favorites, LiveCatalog.Channel channel) {
         if (favorites == null || favorites.isEmpty() || channel == null) return "";
         String exact = channelExactFavoriteKey(channel);
         if (!exact.isEmpty() && favorites.contains(exact)) return exact;
+        for (String rawFav : channel.mergedRawFavoriteKeys) {
+            if (rawFav != null && !rawFav.isEmpty() && favorites.contains(rawFav)) {
+                return rawFav;
+            }
+        }
         if (!channel.hasIdConflict) {
             String base = channelFavoriteKey(channel.name);
-            if (!base.isEmpty() && favorites.contains(base)) return base;
-            for (String rawFav : channel.mergedRawFavoriteKeys) {
-                if (rawFav != null && !rawFav.isEmpty() && favorites.contains(rawFav)) {
-                    return rawFav;
-                }
+            String sid = LiveQualityPolicy.extractStableChannelIdForMerge(channel);
+            String grp =
+                    channel.sourceGroup == null
+                            ? ""
+                            : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
+            // Merged -> unmerged continuity for ID-less channels within the same group only
+            if (sid.isEmpty() && !base.isEmpty() && !grp.isEmpty()) {
+                String groupKey = base + "|g:" + grp;
+                if (favorites.contains(groupKey)) return groupKey;
             }
+            // Legacy bare-name saved favorites (upgraded users who stored plain canonical names)
+            if (!base.isEmpty() && favorites.contains(base)) return base;
         }
         return "";
     }
@@ -261,7 +250,9 @@ final class LiveSession {
                 if (g == null || g.channels == null) continue;
                 String gName = g.name == null ? "" : g.name.trim();
                 if (!gName.isEmpty() && blockedSet.contains(gName)) continue;
-                for (LiveCatalog.Channel ch : g.channels) {
+                List<String> orderKeys = assignGroupChannelKeys(g.channels);
+                for (int i = 0; i < g.channels.size(); i++) {
+                    LiveCatalog.Channel ch = g.channels.get(i);
                     if (ch == null || ch.name == null) continue;
                     LiveEpgService.Program programme = guide == null ? null
                             : guide.currentProgram(ch.id, ch.options.get("tvg-name"), ch.name, now);
@@ -280,21 +271,14 @@ final class LiveSession {
                     boolean matchEpg = epg != null && epg.toLowerCase(Locale.ROOT).contains(q);
                     if (matchName || matchEpg) {
                         if (seenObj.containsKey(ch)) continue;
-                        String idPart = ch.id == null ? "" : ch.id.trim().toLowerCase(Locale.ROOT);
-                        String extraDisambig = "";
-                        if (ch.hasIdConflict && idPart.isEmpty() && !ch.streams.isEmpty() && ch.streams.get(0) != null) {
-                            extraDisambig = LiveQualityPolicy.metricKey(ch.streams.get(0).url);
-                        }
+                        String orderKey =
+                                i < orderKeys.size() ? orderKeys.get(i) : Integer.toString(i);
                         String key =
                                 gName
                                         + "\u0000"
-                                        + channelExactFavoriteKey(ch)
+                                        + orderKey
                                         + "\u0000"
-                                        + ch.name
-                                        + "\u0000"
-                                        + idPart
-                                        + "\u0000"
-                                        + extraDisambig;
+                                        + channelExactFavoriteKey(ch);
                         if (seen.add(key)) {
                             seenObj.put(ch, Boolean.TRUE);
                             searchGroup.channels.add(ch);

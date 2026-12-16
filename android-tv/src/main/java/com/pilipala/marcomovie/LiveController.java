@@ -16,22 +16,137 @@ import java.util.List;
  */
 final class LiveController {
     private static final long CATALOG_CACHE_TTL_MS = 15L * 60L * 1000L;
-    private static final java.util.Map<String, CachedCatalog> CATALOG_CACHE =
-            new java.util.LinkedHashMap<String, CachedCatalog>(8, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(
-                        java.util.Map.Entry<String, CachedCatalog> eldest) {
-                    return size() > 6;
+
+    /**
+     * Thread-safe versioned live catalog cache preventing late-arriving older loads from
+     * overwriting fresher raw/derived entries or evicting a newer mode's cache snapshot.
+     */
+    static final class CatalogCache {
+        private final long ttlMs;
+        private final java.util.Map<String, CachedCatalog> derived =
+                new java.util.LinkedHashMap<String, CachedCatalog>(8, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(
+                            java.util.Map.Entry<String, CachedCatalog> eldest) {
+                        return size() > 6;
+                    }
+                };
+        private final java.util.Map<String, CachedRawCatalog> rawSingle =
+                new java.util.LinkedHashMap<String, CachedRawCatalog>(2, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(
+                            java.util.Map.Entry<String, CachedRawCatalog> eldest) {
+                        return size() > 1;
+                    }
+                };
+        private final java.util.Map<String, Long> sourceVersions = new java.util.HashMap<>();
+        private long globalEpoch = 1L;
+
+        CatalogCache(long ttlMs) {
+            this.ttlMs = ttlMs;
+        }
+
+        static final class LoadToken {
+            final long epoch;
+            final String sourceKey;
+            final long version;
+
+            LoadToken(long epoch, String sourceKey, long version) {
+                this.epoch = epoch;
+                this.sourceKey = sourceKey == null ? "" : sourceKey;
+                this.version = version;
+            }
+        }
+
+        synchronized LoadToken beginLoad(String sourceKey) {
+            String key = sourceKey == null ? "" : sourceKey;
+            Long prev = sourceVersions.get(key);
+            long next = (prev == null ? 0L : prev.longValue()) + 1L;
+            sourceVersions.put(key, next);
+            return new LoadToken(globalEpoch, key, next);
+        }
+
+        private boolean isTokenCurrentLocked(LoadToken token) {
+            if (token == null || token.epoch != globalEpoch) return false;
+            Long cur = sourceVersions.get(token.sourceKey);
+            return cur != null && token.version == cur.longValue();
+        }
+
+        synchronized LiveCatalog.Catalog peekRaw(String rawKey, long nowMs) {
+            CachedRawCatalog hit = rawSingle.get(rawKey);
+            if (hit != null && (nowMs - hit.loadedAtMs) <= ttlMs) {
+                return hit.raw;
+            }
+            return null;
+        }
+
+        synchronized boolean commitRaw(
+                LoadToken token, String rawKey, LiveCatalog.Catalog raw, long nowMs) {
+            if (!isTokenCurrentLocked(token) || rawKey == null || raw == null) return false;
+            rawSingle.put(rawKey, new CachedRawCatalog(raw, nowMs));
+            return true;
+        }
+
+        synchronized boolean commitDerived(
+                LoadToken token,
+                String key,
+                LiveCatalog.Catalog catalog,
+                LiveEpgService.Guide guide,
+                long nowMs) {
+            if (!isTokenCurrentLocked(token) || key == null || catalog == null) return false;
+            String sourceKey = token.sourceKey;
+            if (!sourceKey.isEmpty()) {
+                java.util.Iterator<java.util.Map.Entry<String, CachedCatalog>> it =
+                        derived.entrySet().iterator();
+                while (it.hasNext()) {
+                    java.util.Map.Entry<String, CachedCatalog> e = it.next();
+                    if (!key.equals(e.getKey())
+                            && e.getValue() != null
+                            && sourceKey.equals(e.getValue().sourceKey)) {
+                        it.remove();
+                    }
                 }
-            };
-    private static final java.util.Map<String, CachedRawCatalog> RAW_SINGLE_CACHE =
-            new java.util.LinkedHashMap<String, CachedRawCatalog>(2, 0.75f, true) {
-                @Override
-                protected boolean removeEldestEntry(
-                        java.util.Map.Entry<String, CachedRawCatalog> eldest) {
-                    return size() > 1;
-                }
-            };
+            }
+            derived.put(key, new CachedCatalog(sourceKey, catalog, guide, nowMs));
+            return true;
+        }
+
+        synchronized LiveCatalog.Catalog peekDerived(String key, long nowMs) {
+            CachedCatalog entry = derived.get(key);
+            if (entry != null && (nowMs - entry.loadedAtMs) <= ttlMs) {
+                return entry.catalog;
+            }
+            return null;
+        }
+
+        synchronized LiveEpgService.Guide peekGuide(String key, long nowMs) {
+            CachedCatalog entry = derived.get(key);
+            if (entry != null && (nowMs - entry.loadedAtMs) <= ttlMs) {
+                return entry.guide;
+            }
+            return null;
+        }
+
+        synchronized void updateGuideIfSameCatalog(
+                String key, LiveCatalog.Catalog expectedCatalog, LiveEpgService.Guide guide) {
+            CachedCatalog cached = derived.get(key);
+            if (cached != null && cached.catalog == expectedCatalog) {
+                derived.put(
+                        key,
+                        new CachedCatalog(
+                                cached.sourceKey, cached.catalog, guide, cached.loadedAtMs));
+            }
+        }
+
+        synchronized void clear() {
+            globalEpoch++;
+            sourceVersions.clear();
+            derived.clear();
+            rawSingle.clear();
+        }
+    }
+
+    private static final CatalogCache LIVE_CACHE = new CatalogCache(CATALOG_CACHE_TTL_MS);
 
     private static final class CachedCatalog {
         final String sourceKey;
@@ -172,12 +287,7 @@ final class LiveController {
     private LiveController() {}
 
     static void clearCatalogCache() {
-        synchronized (CATALOG_CACHE) {
-            CATALOG_CACHE.clear();
-        }
-        synchronized (RAW_SINGLE_CACHE) {
-            RAW_SINGLE_CACHE.clear();
-        }
+        LIVE_CACHE.clear();
     }
 
     private static String subscriptionRevision(MainActivity a) {
@@ -217,28 +327,6 @@ final class LiveController {
         return snapshotConfig(a, source).cacheKey();
     }
 
-    private static void putCatalogCacheEntry(
-            String key, String sourceKey, LiveCatalog.Catalog catalog, LiveEpgService.Guide guide) {
-        synchronized (CATALOG_CACHE) {
-            // Keep at most one derived snapshot per sourceKey so toggling merge mode never holds
-            // two full derived copies of a large playlist simultaneously.
-            if (sourceKey != null && !sourceKey.isEmpty()) {
-                java.util.Iterator<java.util.Map.Entry<String, CachedCatalog>> it =
-                        CATALOG_CACHE.entrySet().iterator();
-                while (it.hasNext()) {
-                    java.util.Map.Entry<String, CachedCatalog> e = it.next();
-                    if (!key.equals(e.getKey())
-                            && e.getValue() != null
-                            && sourceKey.equals(e.getValue().sourceKey)) {
-                        it.remove();
-                    }
-                }
-            }
-            CATALOG_CACHE.put(
-                    key, new CachedCatalog(sourceKey, catalog, guide, System.currentTimeMillis()));
-        }
-    }
-
     static LiveCatalog.Catalog peekCachedCatalog(MainActivity a, LiveCatalog.Source source) {
         if (source == null) return null;
         return peekCachedCatalog(snapshotConfig(a, source));
@@ -246,28 +334,12 @@ final class LiveController {
 
     static LiveCatalog.Catalog peekCachedCatalog(CatalogConfigSnapshot snap) {
         if (snap == null) return null;
-        String key = snap.cacheKey();
-        synchronized (CATALOG_CACHE) {
-            CachedCatalog entry = CATALOG_CACHE.get(key);
-            if (entry != null
-                    && (System.currentTimeMillis() - entry.loadedAtMs) <= CATALOG_CACHE_TTL_MS) {
-                return entry.catalog;
-            }
-        }
-        return null;
+        return LIVE_CACHE.peekDerived(snap.cacheKey(), System.currentTimeMillis());
     }
 
     static LiveEpgService.Guide peekCachedGuide(MainActivity a, LiveCatalog.Source source) {
         if (source == null) return null;
-        String key = catalogCacheKey(a, source);
-        synchronized (CATALOG_CACHE) {
-            CachedCatalog entry = CATALOG_CACHE.get(key);
-            if (entry != null
-                    && (System.currentTimeMillis() - entry.loadedAtMs) <= CATALOG_CACHE_TTL_MS) {
-                return entry.guide;
-            }
-        }
-        return null;
+        return LIVE_CACHE.peekGuide(catalogCacheKey(a, source), System.currentTimeMillis());
     }
 
     static void invalidateFeedCache() {
@@ -539,6 +611,7 @@ final class LiveController {
             LiveCatalog.Catalog cached = peekCachedCatalog(frozen);
             if (cached != null) return cached;
         }
+        final CatalogCache.LoadToken loadToken = LIVE_CACHE.beginLoad(frozen.sourceKey);
         String udpxy = frozen.udpxy;
         boolean preferHq = frozen.preferHq;
         boolean hasIpv6 = LiveQualityPolicy.hasGlobalIpv6Connectivity();
@@ -594,25 +667,16 @@ final class LiveController {
             }
             LiveCatalog.Catalog merged =
                     LiveQualityPolicy.mergeCatalogs(loaded, udpxy, hasIpv6, metrics, preferHq);
-            putCatalogCacheEntry(frozen.cacheKey(), frozen.sourceKey, merged, null);
+            LIVE_CACHE.commitDerived(
+                    loadToken, frozen.cacheKey(), merged, null, System.currentTimeMillis());
             return merged;
         }
         String rawKey = frozen.rawKey();
-        LiveCatalog.Catalog raw = null;
-        if (!forceRefresh) {
-            synchronized (RAW_SINGLE_CACHE) {
-                CachedRawCatalog hit = RAW_SINGLE_CACHE.get(rawKey);
-                if (hit != null
-                        && (System.currentTimeMillis() - hit.loadedAtMs) <= CATALOG_CACHE_TTL_MS) {
-                    raw = hit.raw;
-                }
-            }
-        }
+        LiveCatalog.Catalog raw =
+                forceRefresh ? null : LIVE_CACHE.peekRaw(rawKey, System.currentTimeMillis());
         if (raw == null) {
             raw = loadSingleCatalog(a, source);
-            synchronized (RAW_SINGLE_CACHE) {
-                RAW_SINGLE_CACHE.put(rawKey, new CachedRawCatalog(raw, System.currentTimeMillis()));
-            }
+            LIVE_CACHE.commitRaw(loadToken, rawKey, raw, System.currentTimeMillis());
         }
         LiveCatalog.Catalog derived =
                 LiveQualityPolicy.deriveSingleSourceCatalog(
@@ -624,7 +688,8 @@ final class LiveController {
                         metrics,
                         preferHq,
                         frozen.mergeSameName);
-        putCatalogCacheEntry(frozen.cacheKey(), frozen.sourceKey, derived, null);
+        LIVE_CACHE.commitDerived(
+                loadToken, frozen.cacheKey(), derived, null, System.currentTimeMillis());
         return derived;
     }
 
@@ -662,15 +727,7 @@ final class LiveController {
             session.epgLoading = false;
             session.epgLoadFailed = false;
             session.epgCheckedAt = System.currentTimeMillis();
-            synchronized (CATALOG_CACHE) {
-                CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
-                if (cached != null && cached.catalog == session.catalog) {
-                    CATALOG_CACHE.put(
-                            cacheKey,
-                            new CachedCatalog(
-                                    cached.sourceKey, cached.catalog, guide, cached.loadedAtMs));
-                }
-            }
+            LIVE_CACHE.updateGuideIfSameCatalog(cacheKey, session.catalog, guide);
             if (onLoaded != null) onLoaded.receive(guide, LiveSession.EpgUpdate.COMPLETE);
             return;
         }
@@ -685,18 +742,7 @@ final class LiveController {
                 session.epgLoading = false;
                 session.epgLoadFailed = false;
                 session.epgCheckedAt = now;
-                synchronized (CATALOG_CACHE) {
-                    CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
-                    if (cached != null && cached.catalog == session.catalog) {
-                        CATALOG_CACHE.put(
-                                cacheKey,
-                                new CachedCatalog(
-                                        cached.sourceKey,
-                                        cached.catalog,
-                                        memHit,
-                                        cached.loadedAtMs));
-                    }
-                }
+                LIVE_CACHE.updateGuideIfSameCatalog(cacheKey, session.catalog, memHit);
                 if (onLoaded != null) onLoaded.receive(memHit, LiveSession.EpgUpdate.COMPLETE);
                 return;
             }
@@ -821,15 +867,7 @@ final class LiveController {
         }
         if (guide != null && (!guide.isEmpty() || guide.truncated() || guide.isPerChannelOnDemand())) {
             session.epgGuide = guide;
-            synchronized (CATALOG_CACHE) {
-                CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
-                if (cached != null && cached.catalog == session.catalog) {
-                    CATALOG_CACHE.put(
-                            cacheKey,
-                            new CachedCatalog(
-                                    cached.sourceKey, cached.catalog, guide, cached.loadedAtMs));
-                }
-            }
+            LIVE_CACHE.updateGuideIfSameCatalog(cacheKey, session.catalog, guide);
         }
         if (complete) session.completeEpgRequest(guide, System.currentTimeMillis());
         else session.notifyEpgListeners(session.epgGuide, LiveSession.EpgUpdate.SNAPSHOT);
@@ -980,19 +1018,16 @@ final class LiveController {
 
     private static int resolveLivePlayerType(
             LiveCatalog.Source source, LiveCatalog.Channel channel, LiveCatalog.Stream stream) {
-        String[] candidates =
-                new String[] {
-                    stream != null ? stream.options.get("playerType") : null,
-                    stream != null ? stream.channelOptions.get("playerType") : null,
-                    channel != null ? channel.options.get("playerType") : null,
-                    source != null ? source.options.get("playerType") : null
-                };
-        for (String val : candidates) {
-            if (val != null && !val.trim().isEmpty()) {
-                try {
-                    return Integer.parseInt(val.trim());
-                } catch (NumberFormatException ignored) {
-                }
+        String eff =
+                LiveQualityPolicy.effectiveStreamOption(
+                        stream, channel != null ? channel.options : null, "playerType");
+        if (eff.isEmpty() && source != null) {
+            eff = LiveEpgService.optionIgnoreCase(source.options, "playerType");
+        }
+        if (!eff.isEmpty()) {
+            try {
+                return Integer.parseInt(eff);
+            } catch (NumberFormatException ignored) {
             }
         }
         return 0;
@@ -1079,11 +1114,9 @@ final class LiveController {
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
         boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
         LiveLineMemory memory = lineMemory(a);
-        String channelKey = LiveLineMemory.channelKey(channel);
-        String preferred =
-                !manual && !autoPlayLaunch && qualityIdx < 0 && !a.privateMode
-                        ? memory.preferredStream(channelKey)
-                        : "";
+        String sourceScopeKey = source != null ? source.selectionKey() : "";
+        String resolvedGroupName =
+                resolveRealGroupNameForChannel(a.liveSession, channel, explicitGroupName);
         a.restoredLiveLine = null;
         if (a.config != null) {
             try {
@@ -1094,14 +1127,13 @@ final class LiveController {
         List<LiveQualityPolicy.QualityLine> qualityLines =
                 LiveQualityPolicy.selectableLines(channel.streams, udpxy, LocalProxy::rewrite);
         int requested = LiveQualityPolicy.qualityIndex(qualityLines, qualityIdx, stream);
-        if (!preferred.isEmpty()) {
-            for (LiveQualityPolicy.QualityLine line : qualityLines) {
-                String origin = LiveQualityPolicy.rewriteMulticastUrl(line.stream.url, udpxy);
-                if (preferred.equals(LiveQualityPolicy.metricKey(origin))) {
-                    stream = line.stream;
-                    a.restoredLiveLine = a.liveSession;
-                    break;
-                }
+        if (!manual && !autoPlayLaunch && qualityIdx < 0 && !a.privateMode) {
+            LiveCatalog.Stream preferredHit =
+                    memory.resolvePreferredStream(
+                            sourceScopeKey, resolvedGroupName, channel, qualityLines, udpxy);
+            if (preferredHit != null) {
+                stream = preferredHit;
+                a.restoredLiveLine = a.liveSession;
             }
         }
         LiveCatalog.Stream chosen =
@@ -1158,8 +1190,6 @@ final class LiveController {
         if (a.liveWatchdog != null) a.liveWatchdog.stop();
         a.playbackResolveSerial++;
         int attemptId = ++a.livePlaybackAttemptSeq;
-        String resolvedGroupName =
-                resolveRealGroupNameForChannel(a.liveSession, channel, explicitGroupName);
         boolean mergedMode =
                 a.liveSession != null
                         && a.liveSession.catalog != null
@@ -1168,7 +1198,7 @@ final class LiveController {
                 new LivePlaybackAttempt(
                         attemptId,
                         a.liveSession,
-                        source != null ? source.selectionKey() : "",
+                        sourceScopeKey,
                         resolvedGroupName,
                         channel,
                         qualityLines,
@@ -1208,9 +1238,13 @@ final class LiveController {
             if (playerType > 0) {
                 ep.media.put("playerType", playerType);
             }
-            String kodiMime = LiveQualityPolicy.mimeFromKodiProps(chosen.options);
+            String chosenClick = LiveQualityPolicy.effectiveStreamOption(chosen, channel.options, "click");
+            if (!chosenClick.isEmpty()) {
+                ep.media.put("click", chosenClick);
+            }
+            String kodiMime = LiveQualityPolicy.effectiveMime(chosen, channel.options);
             if (!kodiMime.isEmpty()) ep.media.put("mimeType", kodiMime);
-            org.json.JSONObject kodiDrm = LiveQualityPolicy.buildDrmFromKodiProps(chosen.options);
+            org.json.JSONObject kodiDrm = LiveQualityPolicy.effectiveDrm(chosen, channel.options);
             if (kodiDrm != null) ep.media.put("drm", kodiDrm);
             if (!qualityLines.isEmpty()) {
                 java.util.Map<String, LiveQualityPolicy.Metrics> metrics = LiveQualityPolicy.parseMetrics(
@@ -1227,10 +1261,15 @@ final class LiveController {
                     if (!cand.headers.isEmpty()) {
                         qObj.put("headers", new org.json.JSONObject(cand.headers));
                     }
-                    String cMime = LiveQualityPolicy.mimeFromKodiProps(cand.options);
+                    int candPlayerType = resolveLivePlayerType(source, channel, cand);
+                    if (candPlayerType > 0) qObj.put("playerType", candPlayerType);
+                    String candClick =
+                            LiveQualityPolicy.effectiveStreamOption(cand, channel.options, "click");
+                    if (!candClick.isEmpty()) qObj.put("click", candClick);
+                    String cMime = LiveQualityPolicy.effectiveMime(cand, channel.options);
                     if (!cMime.isEmpty()) qObj.put("mimeType", cMime);
                     org.json.JSONObject cDrm =
-                            LiveQualityPolicy.buildDrmFromKodiProps(cand.options);
+                            LiveQualityPolicy.effectiveDrm(cand, channel.options);
                     if (cDrm != null) qObj.put("drm", cDrm);
                     qualities.put(qObj);
                 }
@@ -1334,8 +1373,17 @@ final class LiveController {
         LiveLineMemory memory = lineMemory(a);
         memory.recordLastSuccess(record);
         memory.rememberChannel(attempt.sourceScopeKey, record.channelKey);
-        if (attempt.manualSelection && !record.streamMetricKey.isEmpty()) {
-            memory.rememberStream(record.channelKey, record.streamMetricKey);
+        if (attempt.manualSelection) {
+            if (!record.lineDigest.isEmpty()) {
+                memory.rememberPreferredStream(
+                        attempt.sourceScopeKey,
+                        attempt.groupName,
+                        record.channelKey,
+                        record.lineDigest);
+            }
+            if (!record.streamMetricKey.isEmpty()) {
+                memory.rememberStream(record.channelKey, record.streamMetricKey);
+            }
         }
         return true;
     }
@@ -1350,8 +1398,14 @@ final class LiveController {
         }
         ep.media.remove("_liveAutoPlayLaunch");
         a.invalidateLiveAutoPlayIntents();
+        int attemptId = ep.media.optInt("_liveAttemptId", 0);
+        LiveAutoPlayPolicy.PrePlayerRecovery recovery = a.activeLiveAutoPlayRecovery;
+        a.activeLiveAutoPlayRecovery = null;
         if (a.current != null && a.current.player) {
+            if (recovery != null) recovery.cancel();
             a.leavePlayback();
+        } else if (recovery != null) {
+            recovery.trigger(a.generation, attemptId);
         }
         a.toast("上次观看的频道当前无法播放，已返回频道列表");
         return true;
@@ -1374,6 +1428,7 @@ final class LiveController {
 
     static void openLivePlayerScreen(
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep) {
+        a.clearLiveAutoPlayRecovery();
         if (ep.media.optBoolean("live", false)) {
             TvLiveChannelDrawer.prepareRows(a);
             LiveSession session = a.liveSession;
@@ -1403,6 +1458,11 @@ final class LiveController {
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep, String embyLiveUrl) {
         final String acct = com.pilipala.emby.EmbyLibrary.parseLiveAccount(embyLiveUrl);
         if (acct.isEmpty()) {
+            if (PlaybackController.tryAdvanceQualityOrLiveStream(
+                    a, a.generation, site, video, ep)) {
+                return;
+            }
+            if (handleAutoPlayTerminalFailure(a, ep)) return;
             a.toast("Emby 直播频道账户无效");
             return;
         }
@@ -1418,7 +1478,7 @@ final class LiveController {
         }
         if (a.playStatus != null && a.current != null && a.current.player) {
             a.playStatus.setText("正在打开 Emby 直播流…");
-        } else {
+        } else if (!ep.media.optBoolean("_liveAutoPlayLaunch", false)) {
             a.toast("正在打开 Emby 直播流…");
         }
         a.worker.execute(
@@ -1483,7 +1543,9 @@ final class LiveController {
                                         failLiveResolve(a, ticket, resolveSerial, site, video, ep, "Emby 直播打开失败");
                                     } else if (!PlaybackController.tryAdvanceQualityOrLiveStream(
                                             a, ticket, site, video, ep)) {
-                                        a.toast("Emby 直播打开失败：" + a.message(ex));
+                                        if (!handleAutoPlayTerminalFailure(a, ep)) {
+                                            a.toast("Emby 直播打开失败：" + a.message(ex));
+                                        }
                                     }
                                 });
                     }
@@ -1663,20 +1725,32 @@ final class LiveController {
         if (channel == null || channel.streams.isEmpty() || program == null) return;
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
         int preferredStreamIdx = -1;
-        if (a.playbackControls != null && a.playbackControls.resolved != null) {
+        if (a.pendingLiveAttempt != null
+                && a.pendingLiveAttempt.channel == channel
+                && a.pendingLiveAttempt.activeStream != null) {
+            int exactIdx = channel.streams.indexOf(a.pendingLiveAttempt.activeStream);
+            if (exactIdx >= 0) preferredStreamIdx = exactIdx;
+        }
+        if (preferredStreamIdx < 0
+                && a.playbackControls != null
+                && a.playbackControls.resolved != null) {
             org.json.JSONArray qs = a.playbackControls.resolved.media.optJSONArray("qualities");
             int qIdx = LiveQualityPolicy.checkedQualityIndex(
                     a.playbackControls.resolved.media, qs == null ? 0 : qs.length());
             org.json.JSONObject activeQ = qs != null && qIdx >= 0 ? qs.optJSONObject(qIdx) : null;
             String activeUrl = activeQ == null ? "" : activeQ.optString("url", "");
+            org.json.JSONObject activeHdrs = activeQ == null ? null : activeQ.optJSONObject("headers");
             if (!activeUrl.isEmpty()) {
                 for (int i = 0; i < channel.streams.size(); i++) {
                     LiveCatalog.Stream st = channel.streams.get(i);
                     if (st == null || st.url == null) continue;
                     String rw = LocalProxy.rewrite(LiveQualityPolicy.rewriteMulticastUrl(st.url, udpxy));
                     if (activeUrl.equals(rw) || activeUrl.equals(st.url)) {
-                        preferredStreamIdx = i;
-                        break;
+                        if (preferredStreamIdx < 0) preferredStreamIdx = i;
+                        if (headersMatchJson(st.headers, activeHdrs)) {
+                            preferredStreamIdx = i;
+                            break;
+                        }
                     }
                 }
             }
@@ -1707,6 +1781,19 @@ final class LiveController {
         }
         a.resumeAt = 0;
         openLivePlayerScreen(a, site, video, ep);
+    }
+
+    private static boolean headersMatchJson(
+            java.util.Map<String, String> streamHeaders, org.json.JSONObject jsonHeaders) {
+        int mapCount = streamHeaders == null ? 0 : streamHeaders.size();
+        int jsonCount = jsonHeaders == null ? 0 : jsonHeaders.length();
+        if (mapCount == 0 && jsonCount == 0) return true;
+        if (mapCount != jsonCount || streamHeaders == null || jsonHeaders == null) return false;
+        for (java.util.Map.Entry<String, String> e : streamHeaders.entrySet()) {
+            String v = jsonHeaders.optString(e.getKey(), null);
+            if (v == null || !v.equals(e.getValue())) return false;
+        }
+        return true;
     }
 
     static void clearLiveNumber(MainActivity a) {

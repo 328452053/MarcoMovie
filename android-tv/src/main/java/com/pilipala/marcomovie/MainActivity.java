@@ -125,6 +125,7 @@ public final class MainActivity extends Activity {
     TvLiveWatchdog liveWatchdog;
     LiveAutoPlayPolicy.AutoPlayIntent pendingLiveAutoPlayIntent;
     LiveAutoPlayPolicy.AutoPlayIntent activeLiveAutoPlayIntent;
+    LiveAutoPlayPolicy.PrePlayerRecovery activeLiveAutoPlayRecovery;
     long liveAutoPlayNonce;
     int livePlaybackAttemptSeq;
     LiveController.LivePlaybackAttempt pendingLiveAttempt;
@@ -2877,6 +2878,9 @@ public final class MainActivity extends Activity {
         if (s == null || !s.liveScreen) {
             invalidateLiveAutoPlayIntents();
         }
+        if (s == null || (!s.liveScreen && !s.player)) {
+            clearLiveTransientRefs();
+        }
         if (layoutReady && history && current != null && current.home) {
             clearStartupBootGuard(getCacheDir());
         }
@@ -4027,6 +4031,28 @@ public final class MainActivity extends Activity {
             activeLiveAutoPlayIntent.invalidate();
             activeLiveAutoPlayIntent = null;
         }
+    }
+
+    void setLiveAutoPlayRecovery(LiveAutoPlayPolicy.PrePlayerRecovery recovery) {
+        if (activeLiveAutoPlayRecovery != null && activeLiveAutoPlayRecovery != recovery) {
+            activeLiveAutoPlayRecovery.cancel();
+        }
+        activeLiveAutoPlayRecovery = recovery;
+    }
+
+    void clearLiveAutoPlayRecovery() {
+        if (activeLiveAutoPlayRecovery != null) {
+            activeLiveAutoPlayRecovery.cancel();
+            activeLiveAutoPlayRecovery = null;
+        }
+    }
+
+    void clearLiveTransientRefs() {
+        clearLiveAutoPlayRecovery();
+        pendingLiveAttempt = null;
+        restoredLiveLine = null;
+        preparedLiveDrawer = null;
+        liveSession = null;
     }
 
     void liveSources() {

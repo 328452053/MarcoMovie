@@ -471,13 +471,128 @@ public final class TvLiveMergeChecks {
         long t0 = 1_700_000_000_000L;
         long t1 = t0 + 1_800_000L;
         LiveEpgService.CatchupCandidate cand =
-                LiveEpgService.resolveCatchupStream(mergedCuCh, "", 0, t0, t1, TimeZone.getTimeZone("UTC"));
+                LiveEpgService.resolveCatchupStream(
+                        mergedCuCh, "", 0, t0, t1, TimeZone.getTimeZone("UTC"), t1 + 3_600_000L);
         check(
                 LiveEpgService.supportsCatchup(mergedCuCh)
                         && cand != null
                         && cand.url.startsWith("http://example.invalid/live_cu.m3u8?start=1700000000")
                         && "https://cu.example.invalid".equals(cand.headers.get("Referer")),
                 "L3 catchup picks the matching catchup-capable line with its own template and headers (never mixing headers from line 0)");
+
+        // Per-line catchup-days window validation (Item 5): line 0 = 1 day, line 1 = 7 days
+        LiveCatalog.Channel multiDaysCh = new LiveCatalog.Channel();
+        multiDaysCh.name = "回看窗口测试";
+        LiveCatalog.Stream day1 = new LiveCatalog.Stream();
+        day1.url = "https://example.invalid/day1.m3u8";
+        day1.headers.put("Referer", "https://r1.example.invalid/");
+        day1.channelOptions.put("catchup", "append");
+        day1.channelOptions.put("catchup-source", "?start={utc}&end={utcend}");
+        day1.channelOptions.put("catchup-days", "1");
+        LiveCatalog.Stream day7 = new LiveCatalog.Stream();
+        day7.url = "https://example.invalid/day7.m3u8";
+        day7.headers.put("Referer", "https://r7.example.invalid/");
+        day7.channelOptions.put("catchup", "append");
+        day7.channelOptions.put("catchup-source", "?s={utc}&e={utcend}");
+        day7.channelOptions.put("catchup-days", "7");
+        multiDaysCh.streams.add(day1);
+        multiDaysCh.streams.add(day7);
+        long nowMs = System.currentTimeMillis();
+        long sixHoursAgo = nowMs - 6L * 3600_000L;
+        long threeDaysAgo = nowMs - 3L * 86_400_000L;
+        long tenDaysAgo = nowMs - 10L * 86_400_000L;
+        LiveEpgService.CatchupCandidate hitRecent =
+                LiveEpgService.resolveCatchupStream(
+                        multiDaysCh, "", 0, sixHoursAgo, sixHoursAgo + 3600_000L, null, nowMs);
+        LiveEpgService.CatchupCandidate hit3d =
+                LiveEpgService.resolveCatchupStream(
+                        multiDaysCh, "", 0, threeDaysAgo, threeDaysAgo + 3600_000L, null, nowMs);
+        LiveEpgService.CatchupCandidate hit10d =
+                LiveEpgService.resolveCatchupStream(
+                        multiDaysCh, "", 0, tenDaysAgo, tenDaysAgo + 3600_000L, null, nowMs);
+        LiveEpgService.CatchupCandidate hitFuture =
+                LiveEpgService.resolveCatchupStream(
+                        multiDaysCh, "", 0, nowMs + 3600_000L, nowMs + 7200_000L, null, nowMs);
+        check(
+                LiveEpgService.catchupDays(multiDaysCh) == 7
+                        && hitRecent != null
+                        && hitRecent.stream == day1
+                        && "https://r1.example.invalid/".equals(hitRecent.headers.get("Referer"))
+                        && hit3d != null
+                        && hit3d.stream == day7
+                        && "https://r7.example.invalid/".equals(hit3d.headers.get("Referer"))
+                        && hit3d.url.startsWith("https://example.invalid/day7.m3u8?s=")
+                        && hit10d == null
+                        && hitFuture == null,
+                "L3 catchup validates per-line catchup-days window (6h uses 1-day preferred, 3d switches to 7-day line with its own template+headers, 10d and future return null)");
+
+        // Same URL with different channel-level playerType MUST NOT dedup (Item 3)
+        String ptJson =
+                "[{\"name\":\"News\",\"playerType\":1,\"url\":\"https://example.invalid/live\"},"
+                        + "{\"name\":\"News\",\"playerType\":2,\"url\":\"https://example.invalid/live\"}]";
+        LiveCatalog.Catalog ptRaw =
+                LiveCatalog.parse(ptJson, "https://example.invalid/pt.json", Collections.emptyMap());
+        LiveCatalog.Catalog ptUnmerged = derive(ptRaw, false);
+        LiveCatalog.Catalog ptMerged = derive(ptRaw, true);
+        LiveCatalog.Catalog ptCross =
+                LiveQualityPolicy.mergeCatalogs(
+                        Collections.singletonList(new LiveQualityPolicy.NamedCatalog("S1", ptRaw)),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true);
+        check(
+                "1".equals(ptUnmerged.groups.get(0).channels.get(0).streams.get(0).channelOptions.get("playerType"))
+                        && "2".equals(ptUnmerged.groups.get(0).channels.get(1).streams.get(0).channelOptions.get("playerType"))
+                        && ptMerged.streamCount() == 2
+                        && ptCross.streamCount() == 2,
+                "L3 same URL with different channel playerType values preserves both lines in single-source and cross-source merge");
+
+        // Unmerged search preserves distinct same-name ID-less rows & cross-group favorites stay isolated (Item 2)
+        String splitM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n2\n";
+        LiveCatalog.Catalog splitRaw =
+                LiveCatalog.parse(splitM3u, "https://example.invalid/split.m3u", Collections.emptyMap());
+        LiveCatalog.Catalog splitUnmerged = derive(splitRaw, false);
+        LiveCatalog.Catalog splitMerged = derive(splitRaw, true);
+        List<LiveCatalog.Group> unmergedSearch =
+                LiveSession.buildDisplayGroups(splitUnmerged, null, null, "新闻", null);
+        LiveCatalog.Channel splitRow0 = splitUnmerged.groups.get(0).channels.get(0);
+        LiveCatalog.Channel splitRow1 = splitUnmerged.groups.get(0).channels.get(1);
+        Set<String> favRow0 = LivePreferences.toggleFavoriteChannel(Collections.emptySet(), splitRow0);
+        check(
+                unmergedSearch.size() == 1
+                        && unmergedSearch.get(0).channels.size() == 2
+                        && LiveSession.isFavorite(favRow0, splitRow0)
+                        && !LiveSession.isFavorite(favRow0, splitRow1)
+                        && LiveSession.isFavorite(favRow0, splitMerged.groups.get(0).channels.get(0)),
+                "L2 unmerged search preserves both distinct ID-less rows and isolates row favorites while carrying over into merged mode");
+
+        String crossGroupM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n"
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N2\",新闻\nhttps://example.invalid/n2\n"
+                        + "#EXTINF:-1 group-title=\"A\",地方台\nhttps://example.invalid/l1\n"
+                        + "#EXTINF:-1 group-title=\"B\",地方台\nhttps://example.invalid/l2\n";
+        LiveCatalog.Catalog cgCat =
+                derive(
+                        LiveCatalog.parse(
+                                crossGroupM3u, "https://example.invalid/cg.m3u", Collections.emptyMap()),
+                        true);
+        LiveCatalog.Channel aN1 = cgCat.groups.get(0).channels.get(0);
+        LiveCatalog.Channel bN2 = cgCat.groups.get(1).channels.get(0);
+        LiveCatalog.Channel aLocal = cgCat.groups.get(0).channels.get(1);
+        LiveCatalog.Channel bLocal = cgCat.groups.get(1).channels.get(1);
+        Set<String> favAN1 = Collections.singleton(LiveSession.channelFavoriteKey(aN1));
+        Set<String> favALocal = Collections.singleton(LiveSession.channelFavoriteKey(aLocal));
+        check(
+                LiveSession.isFavorite(favAN1, aN1)
+                        && !LiveSession.isFavorite(favAN1, bN2)
+                        && LiveSession.isFavorite(favALocal, aLocal)
+                        && !LiveSession.isFavorite(favALocal, bLocal),
+                "L2 cross-group same-name channels (both with distinct IDs and without IDs) never collide on favorites");
     }
 
     private static void testL4OrderingScaleAndContracts() throws Exception {
@@ -587,6 +702,59 @@ public final class TvLiveMergeChecks {
                 "L4 12,000-row catalog derives 3,000 merged channels / 9,000 deduped lines without mutating raw ("
                         + elapsedMs
                         + " ms)");
+
+        // Worst-case 4,000 identical name + identical ID rows: assignGroupChannelKeys must stay linear (Item 8)
+        List<LiveCatalog.Channel> dupGroup = new ArrayList<>(4000);
+        for (int i = 0; i < 4000; i++) {
+            LiveCatalog.Channel dch = new LiveCatalog.Channel();
+            dch.name = "dup";
+            dch.id = "same";
+            dupGroup.add(dch);
+        }
+        // Warm up JIT once before measuring 4,000-row pathological group
+        LiveQualityPolicy.assignGroupChannelKeys(dupGroup.subList(0, 200));
+        long keyStart = System.nanoTime();
+        List<String> dupKeys = LiveQualityPolicy.assignGroupChannelKeys(dupGroup);
+        long keyElapsedMs = (System.nanoTime() - keyStart) / 1_000_000L;
+        check(
+                dupKeys.size() == 4000
+                        && "dup|same".equals(dupKeys.get(0))
+                        && "dup|same#2".equals(dupKeys.get(1))
+                        && "dup|same#4000".equals(dupKeys.get(3999))
+                        && keyElapsedMs < 50L,
+                "L4 assignGroupChannelKeys handles 4,000 same-name same-ID rows linearly ("
+                        + keyElapsedMs
+                        + " ms)");
+
+        // Versioned CatalogCache stale-request protection (Item 11)
+        LiveController.CatalogCache cache = new LiveController.CatalogCache(60_000L);
+        LiveController.CatalogCache.LoadToken slowTok = cache.beginLoad("src-a");
+        LiveController.CatalogCache.LoadToken freshTok = cache.beginLoad("src-a");
+        LiveCatalog.Catalog oldRaw = new LiveCatalog.Catalog();
+        LiveCatalog.Catalog newRaw = new LiveCatalog.Catalog();
+        LiveCatalog.Catalog oldDerived = new LiveCatalog.Catalog();
+        LiveCatalog.Catalog newDerived = new LiveCatalog.Catalog();
+        boolean committedFreshRaw = cache.commitRaw(freshTok, "raw-a", newRaw, 1000L);
+        boolean committedFreshDerived =
+                cache.commitDerived(freshTok, "der-a-off", newDerived, null, 1000L);
+        boolean committedStaleRaw = cache.commitRaw(slowTok, "raw-a", oldRaw, 1005L);
+        boolean committedStaleDerived =
+                cache.commitDerived(slowTok, "der-a-on", oldDerived, null, 1005L);
+        check(
+                committedFreshRaw
+                        && committedFreshDerived
+                        && !committedStaleRaw
+                        && !committedStaleDerived
+                        && cache.peekRaw("raw-a", 1010L) == newRaw
+                        && cache.peekDerived("der-a-off", 1010L) == newDerived
+                        && cache.peekDerived("der-a-on", 1010L) == null,
+                "L4 versioned CatalogCache rejects late stale raw/derived writes and never evicts newer mode snapshot");
+        cache.clear();
+        check(
+                !cache.commitRaw(freshTok, "raw-a", newRaw, 1020L)
+                        && !cache.commitDerived(freshTok, "der-a-off", newDerived, null, 1020L)
+                        && cache.peekDerived("der-a-off", 1020L) == null,
+                "L4 CatalogCache.clear bumps epoch so pre-clear in-flight requests cannot resurrect stale entries");
 
         // Dual settings entries, TvSettingsRegistry tags, and invariant 46-key Prefs.KEYS contract
         String liveScreenSrc = readTvSrc("TvV17LiveScreen.java");

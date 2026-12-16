@@ -5823,11 +5823,17 @@ final class PlaybackController {
         }
         String mime = qObj.optString("mimeType", "").trim();
         JSONObject drm = qObj.optJSONObject("drm");
+        int candPlayerType = qObj.optInt("playerType", 0);
+        String candClick = qObj.optString("click", "").trim();
         try {
             if (!mime.isEmpty()) ep.media.put("mimeType", mime);
             else ep.media.remove("mimeType");
             if (drm != null) ep.media.put("drm", new JSONObject(drm.toString()));
             else ep.media.remove("drm");
+            if (candPlayerType > 0) ep.media.put("playerType", candPlayerType);
+            else if (s != null && "live".equals(s.key)) ep.media.remove("playerType");
+            if (!candClick.isEmpty()) ep.media.put("click", candClick);
+            else if (s != null && "live".equals(s.key)) ep.media.remove("click");
         } catch (Exception ignored) {
         }
     }
@@ -6002,6 +6008,9 @@ final class PlaybackController {
             a.activeDanmuContext = null;
             a.activeLine = null;
             a.activeEpisode = null;
+            a.pendingLiveAttempt = null;
+            a.restoredLiveLine = null;
+            a.clearLiveAutoPlayRecovery();
         }
         if (a.markerHost != null) a.markerHost.abort();
         a.seekGestureSerial++;

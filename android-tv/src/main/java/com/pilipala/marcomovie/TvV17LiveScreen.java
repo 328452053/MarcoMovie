@@ -635,6 +635,13 @@ final class TvV17LiveScreen {
                     target.groupName,
                     target.channelOrderKey,
                     target.channel);
+            final int launchGen = a.generation;
+            final int expectedAttemptId = a.livePlaybackAttemptSeq + 1;
+            a.setLiveAutoPlayRecovery(
+                    new LiveAutoPlayPolicy.PrePlayerRecovery(
+                            launchGen,
+                            expectedAttemptId,
+                            () -> recoverListAfterAutoPlayFailure(source, catalog, target)));
             boolean launched =
                     LiveController.playFromCatalog(
                             a,
@@ -649,8 +656,25 @@ final class TvV17LiveScreen {
             if (launched) {
                 return;
             }
+            a.clearLiveAutoPlayRecovery();
         }
         cancelAutoPlayIntent();
+        acceptCatalog(source, catalog);
+    }
+
+    private void recoverListAfterAutoPlayFailure(
+            LiveCatalog.Source source,
+            LiveCatalog.Catalog catalog,
+            LiveAutoPlayPolicy.ResolvedTarget target) {
+        if (!active() || (a.current != null && a.current.player)) return;
+        cancelAutoPlayIntent();
+        if (target != null) {
+            activeGroupName = target.groupName;
+            pendingFocusChannelKey = target.channelOrderKey;
+            if (target.channel != null && !target.channel.mergedRawOrderKeys.isEmpty()) {
+                pendingFocusRawKeys = new ArrayList<>(target.channel.mergedRawOrderKeys);
+            }
+        }
         acceptCatalog(source, catalog);
     }
 
@@ -1505,6 +1529,19 @@ final class TvV17LiveScreen {
         @Override
         protected void onDetachedFromWindow() {
             cancelAutoPlayIntent();
+            boolean leavingLive =
+                    a.current == null || (!a.current.player && !a.current.liveScreen);
+            if (leavingLive) {
+                a.playbackResolveSerial++;
+                PlaybackController.stopWeb(a);
+                a.clearLiveAutoPlayRecovery();
+                if (a.liveSession == session) a.liveSession = null;
+                if (a.restoredLiveLine == session) a.restoredLiveLine = null;
+                if (a.pendingLiveAttempt != null && a.pendingLiveAttempt.liveSession == session) {
+                    a.pendingLiveAttempt = null;
+                }
+                a.preparedLiveDrawer = null;
+            }
             a.ui.removeCallbacks(bindInspector);
             if (adapter != null) {
                 adapter.flushOrder();

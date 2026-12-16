@@ -31,6 +31,7 @@ final class LiveLineMemory {
         final String groupName;
         final String channelStableDigest;
         final String channelKey;
+        final String stableChannelId;
         final String mergeKey;
         final String lineDigest;
         final String streamMetricKey;
@@ -48,11 +49,38 @@ final class LiveLineMemory {
                 String streamMetricKey,
                 boolean wasMergedMode,
                 long confirmedAtMs) {
+            this(
+                    version,
+                    sourceScopeDigest,
+                    groupName,
+                    channelStableDigest,
+                    channelKey,
+                    "",
+                    mergeKey,
+                    lineDigest,
+                    streamMetricKey,
+                    wasMergedMode,
+                    confirmedAtMs);
+        }
+
+        LastSuccessRecord(
+                int version,
+                String sourceScopeDigest,
+                String groupName,
+                String channelStableDigest,
+                String channelKey,
+                String stableChannelId,
+                String mergeKey,
+                String lineDigest,
+                String streamMetricKey,
+                boolean wasMergedMode,
+                long confirmedAtMs) {
             this.version = version;
             this.sourceScopeDigest = safe(sourceScopeDigest);
             this.groupName = safe(groupName);
             this.channelStableDigest = safe(channelStableDigest);
             this.channelKey = safe(channelKey);
+            this.stableChannelId = safe(stableChannelId).toLowerCase(java.util.Locale.ROOT);
             this.mergeKey = safe(mergeKey);
             this.lineDigest = safe(lineDigest);
             this.streamMetricKey = safe(streamMetricKey);
@@ -77,6 +105,7 @@ final class LiveLineMemory {
                     groupName,
                     nextChannelDigest,
                     channelKey,
+                    stableChannelId,
                     mergeKey,
                     "",
                     streamMetricKey,
@@ -92,6 +121,7 @@ final class LiveLineMemory {
                 obj.put("g", groupName);
                 obj.put("cd", channelStableDigest);
                 obj.put("ck", channelKey);
+                if (!stableChannelId.isEmpty()) obj.put("cid", stableChannelId);
                 obj.put("mk", mergeKey);
                 obj.put("ld", lineDigest);
                 obj.put("sm", streamMetricKey);
@@ -115,6 +145,7 @@ final class LiveLineMemory {
                                 obj.optString("g", ""),
                                 obj.optString("cd", ""),
                                 obj.optString("ck", ""),
+                                obj.optString("cid", ""),
                                 obj.optString("mk", ""),
                                 obj.optString("ld", ""),
                                 obj.optString("sm", ""),
@@ -147,6 +178,58 @@ final class LiveLineMemory {
 
     void rememberStream(String channelKey, String metricKey) {
         if (!channelKey.isEmpty() && !metricKey.isEmpty()) store.write(key("stream", channelKey), metricKey);
+    }
+
+    private static String scopedPreferredStreamKey(
+            String sourceSelectionKey, String groupName, String channelKey) {
+        return sourceScopeDigest(sourceSelectionKey)
+                + "\n"
+                + safe(groupName)
+                + "\n"
+                + safe(channelKey);
+    }
+
+    String preferredStreamDigest(
+            String sourceSelectionKey, String groupName, String channelKey) {
+        String ck = safe(channelKey);
+        if (ck.isEmpty()) return "";
+        String exact = store.read(key("stream_v2", scopedPreferredStreamKey(sourceSelectionKey, groupName, ck)));
+        if (exact != null && !exact.trim().isEmpty()) return exact.trim();
+        if (!safe(groupName).isEmpty()) {
+            String fallback =
+                    store.read(key("stream_v2", scopedPreferredStreamKey(sourceSelectionKey, "", ck)));
+            if (fallback != null && !fallback.trim().isEmpty()) return fallback.trim();
+        }
+        return "";
+    }
+
+    void rememberPreferredStream(
+            String sourceSelectionKey, String groupName, String channelKey, String lineDigest) {
+        String ck = safe(channelKey);
+        String ld = safe(lineDigest);
+        if (ck.isEmpty() || ld.isEmpty()) return;
+        store.write(key("stream_v2", scopedPreferredStreamKey(sourceSelectionKey, groupName, ck)), ld);
+    }
+
+    /**
+     * Production manual-preference resolver used by {@link LiveController#playLive}. Resolves by
+     * exact source-scoped {@link #streamLineDigest} first (preserving same-URL lines with distinct
+     * Referer / headers / playerType / DRM), falling back to legacy URL-only {@link
+     * #preferredStream} only when unambiguous.
+     */
+    LiveCatalog.Stream resolvePreferredStream(
+            String sourceSelectionKey,
+            String groupName,
+            LiveCatalog.Channel channel,
+            java.util.List<LiveQualityPolicy.QualityLine> qualityLines,
+            String udpxyBase) {
+        if (channel == null || qualityLines == null || qualityLines.isEmpty()) return null;
+        String scopeDigest = sourceScopeDigest(sourceSelectionKey);
+        String chKey = channelKey(channel);
+        String digest = preferredStreamDigest(sourceSelectionKey, groupName, chKey);
+        String legacy = digest.isEmpty() ? preferredStream(chKey) : "";
+        return LiveQualityPolicy.resolvePreferredStream(
+                qualityLines, scopeDigest, channel.options, digest, legacy, udpxyBase);
     }
 
     LastSuccessRecord lastSuccessRecord() {
@@ -239,35 +322,21 @@ final class LiveLineMemory {
 
     /**
      * Source-scoped non-secret line digest combining stable URL metric key, normalized header
-     * signature, DRM/MIME marker, and web-compatible flag. Survives volatile query token rotation
-     * while distinguishing same-URL streams with different headers.
+     * signature, effective playerType, DRM/MIME marker, and web-compatible flag. Survives volatile
+     * query token rotation while distinguishing same-URL streams with different headers or options.
      */
     static String streamLineDigest(
             String sourceScopeDigest, LiveCatalog.Stream stream, String udpxyBase) {
-        if (stream == null || stream.url == null || stream.url.trim().isEmpty()) return "";
-        String effective = LiveQualityPolicy.rewriteMulticastUrl(stream.url.trim(), udpxyBase);
-        String metric = LiveQualityPolicy.metricKey(effective);
-        StringBuilder sb = new StringBuilder(128);
-        sb.append("ln:").append(safe(sourceScopeDigest)).append('\n');
-        sb.append("m=").append(metric).append('\n');
-        sb.append("w=").append(LiveQualityPolicy.isWebLiveUrl(effective) ? "1" : "0").append('\n');
-        if (!stream.headers.isEmpty()) {
-            TreeMap<String, String> sorted = new TreeMap<>();
-            for (Map.Entry<String, String> e : stream.headers.entrySet()) {
-                if (e.getKey() == null) continue;
-                String hk = e.getKey().trim().toLowerCase(java.util.Locale.ROOT);
-                String hv = e.getValue() == null ? "" : e.getValue().trim();
-                if (!hk.isEmpty() && !hv.isEmpty()) sorted.put(hk, hv);
-            }
-            for (Map.Entry<String, String> e : sorted.entrySet()) {
-                sb.append("h:").append(e.getKey()).append('=').append(e.getValue()).append('\n');
-            }
-        }
-        String mime = LiveQualityPolicy.mimeFromKodiProps(stream.options);
-        if (!mime.isEmpty()) sb.append("mime=").append(mime).append('\n');
-        JSONObject drm = LiveQualityPolicy.buildDrmFromKodiProps(stream.options);
-        if (drm != null) sb.append("drm=").append(drm.toString()).append('\n');
-        return LiveQualityPolicy.sha256Hex(sb.toString());
+        return LiveQualityPolicy.streamLineDigest(sourceScopeDigest, stream, null, udpxyBase);
+    }
+
+    static String streamLineDigest(
+            String sourceScopeDigest,
+            LiveCatalog.Stream stream,
+            Map<String, String> fallbackChannelOptions,
+            String udpxyBase) {
+        return LiveQualityPolicy.streamLineDigest(
+                sourceScopeDigest, stream, fallbackChannelOptions, udpxyBase);
     }
 
     static LastSuccessRecord buildRecord(
@@ -286,19 +355,21 @@ final class LiveLineMemory {
         if (scopeDigest.isEmpty() || chKey.isEmpty()) return null;
         String cleanGroup = safe(groupName);
         String chDigest = channelStableDigest(scopeDigest, cleanGroup, chKey);
+        String stableId = LiveQualityPolicy.extractStableChannelIdForMerge(channel);
         String mKey =
                 channel.mergeKey != null && !channel.mergeKey.trim().isEmpty()
                         ? channel.mergeKey.trim()
                         : LiveQualityPolicy.singleSourceMergeKey(channel.name);
         String effective = LiveQualityPolicy.rewriteMulticastUrl(stream.url.trim(), udpxyBase);
         String smKey = LiveQualityPolicy.metricKey(effective);
-        String lnDigest = streamLineDigest(scopeDigest, stream, udpxyBase);
+        String lnDigest = streamLineDigest(scopeDigest, stream, channel.options, udpxyBase);
         return new LastSuccessRecord(
                 LAST_SUCCESS_VERSION,
                 scopeDigest,
                 cleanGroup,
                 chDigest,
                 chKey,
+                stableId,
                 mKey,
                 lnDigest,
                 smKey,

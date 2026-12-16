@@ -1138,7 +1138,16 @@ public final class LiveQualityPolicy {
     }
 
     private static final String[] STREAM_CHANNEL_META_KEYS = {
-        "catchup", "catchup-source", "catchup-days", "tvg-name", "epg", "playerType"
+        "catchup",
+        "catchup-source",
+        "catchup-days",
+        "tvg-name",
+        "epg",
+        "playerType",
+        "click",
+        "inputstream.adaptive.manifest_type",
+        "inputstream.adaptive.license_type",
+        "inputstream.adaptive.license_key"
     };
 
     private static void copyPerStreamChannelMetadata(
@@ -1150,6 +1159,124 @@ public final class LiveQualityPolicy {
                 targetStream.channelOptions.put(key, val);
             }
         }
+    }
+
+    static String effectiveStreamOption(
+            LiveCatalog.Stream stream, Map<String, String> fallbackChannelOptions, String key) {
+        if (stream != null) {
+            String v = optionIgnoreCase(stream.options, key);
+            if (!v.isEmpty()) return v;
+            v = optionIgnoreCase(stream.channelOptions, key);
+            if (!v.isEmpty()) return v;
+        }
+        return optionIgnoreCase(fallbackChannelOptions, key);
+    }
+
+    static String effectiveMime(
+            LiveCatalog.Stream stream, Map<String, String> fallbackChannelOptions) {
+        if (stream != null) {
+            String m = mimeFromKodiProps(stream.options);
+            if (!m.isEmpty()) return m;
+            m = mimeFromKodiProps(stream.channelOptions);
+            if (!m.isEmpty()) return m;
+        }
+        return mimeFromKodiProps(fallbackChannelOptions);
+    }
+
+    static JSONObject effectiveDrm(
+            LiveCatalog.Stream stream, Map<String, String> fallbackChannelOptions) {
+        if (stream != null) {
+            JSONObject d = buildDrmFromKodiProps(stream.options);
+            if (d != null) return d;
+            d = buildDrmFromKodiProps(stream.channelOptions);
+            if (d != null) return d;
+        }
+        return buildDrmFromKodiProps(fallbackChannelOptions);
+    }
+
+    /**
+     * Source-scoped non-secret line digest combining stable URL metric key, normalized full
+     * headers, effective {@code playerType}, DRM/MIME/click config, and web-compatible flag.
+     * Survives volatile query token rotation while distinguishing same-URL streams with different
+     * headers or playback options.
+     */
+    static String streamLineDigest(
+            String sourceScopeDigest,
+            LiveCatalog.Stream stream,
+            Map<String, String> fallbackChannelOptions,
+            String udpxyBase) {
+        if (stream == null || stream.url == null || stream.url.trim().isEmpty()) return "";
+        String effective = rewriteMulticastUrl(stream.url.trim(), udpxyBase);
+        String metric = metricKey(effective);
+        StringBuilder sb = new StringBuilder(160);
+        sb.append("ln:").append(sourceScopeDigest == null ? "" : sourceScopeDigest.trim()).append('\n');
+        sb.append("m=").append(metric).append('\n');
+        sb.append("w=").append(isWebLiveUrl(effective) ? "1" : "0").append('\n');
+        if (!stream.headers.isEmpty()) {
+            Map<String, String> sorted = new java.util.TreeMap<>();
+            for (Map.Entry<String, String> e : stream.headers.entrySet()) {
+                if (e.getKey() == null) continue;
+                String hk = e.getKey().trim().toLowerCase(Locale.ROOT);
+                String hv = e.getValue() == null ? "" : e.getValue().trim();
+                if (!hk.isEmpty() && !hv.isEmpty()) sorted.put(hk, hv);
+            }
+            for (Map.Entry<String, String> e : sorted.entrySet()) {
+                sb.append("h:").append(e.getKey()).append('=').append(e.getValue()).append('\n');
+            }
+        }
+        String playerType = effectiveStreamOption(stream, fallbackChannelOptions, "playerType");
+        if (!playerType.isEmpty()) sb.append("pt=").append(playerType).append('\n');
+        String click = effectiveStreamOption(stream, fallbackChannelOptions, "click");
+        if (!click.isEmpty()) sb.append("click=").append(click).append('\n');
+        String mime = effectiveMime(stream, fallbackChannelOptions);
+        if (!mime.isEmpty()) sb.append("mime=").append(mime).append('\n');
+        JSONObject drm = effectiveDrm(stream, fallbackChannelOptions);
+        if (drm != null) sb.append("drm=").append(drm.toString()).append('\n');
+        return sha256Hex(sb.toString());
+    }
+
+    /**
+     * Production preference resolver shared by ordinary channel playback and auto-play. Matches
+     * exact source-scoped {@link #streamLineDigest} first (distinguishing same-URL streams with
+     * different headers or playerType), and falls back to legacy URL-only {@code metricKey} ONLY
+     * when that metricKey uniquely identifies a single selectable line.
+     */
+    static LiveCatalog.Stream resolvePreferredStream(
+            List<QualityLine> qualityLines,
+            String sourceScopeDigest,
+            Map<String, String> fallbackChannelOptions,
+            String preferredLineDigest,
+            String legacyMetricKey,
+            String udpxyBase) {
+        if (qualityLines == null || qualityLines.isEmpty()) return null;
+        String digest = preferredLineDigest == null ? "" : preferredLineDigest.trim();
+        if (!digest.isEmpty()) {
+            for (QualityLine line : qualityLines) {
+                if (line == null || line.stream == null) continue;
+                if (digest.equals(
+                        streamLineDigest(
+                                sourceScopeDigest,
+                                line.stream,
+                                fallbackChannelOptions,
+                                udpxyBase))) {
+                    return line.stream;
+                }
+            }
+        }
+        String legacy = legacyMetricKey == null ? "" : legacyMetricKey.trim();
+        if (!legacy.isEmpty()) {
+            LiveCatalog.Stream uniqueHit = null;
+            for (QualityLine line : qualityLines) {
+                if (line == null || line.stream == null || line.stream.url == null) continue;
+                String origin = rewriteMulticastUrl(line.stream.url.trim(), udpxyBase);
+                if (legacy.equals(metricKey(origin))) {
+                    if (uniqueHit != null) return null; // Ambiguous same-URL lines -> refuse legacy fallback
+                    uniqueHit = line.stream;
+                }
+            }
+            return uniqueHit;
+        }
+        return null;
     }
 
     private static String optionIgnoreCase(Map<String, String> options, String wantedKey) {
@@ -1225,10 +1352,14 @@ public final class LiveQualityPolicy {
             }
         }
 
-        // Explicit DRM / MIME
-        String mime = mimeFromKodiProps(stream.options);
+        // Effective playerType / click / DRM / MIME (stream.options -> stream.channelOptions -> fallbackChannelOptions)
+        String effPlayerType = effectiveStreamOption(stream, fallbackChannelOptions, "playerType");
+        if (!effPlayerType.isEmpty()) payload.append("pt=").append(effPlayerType).append('\n');
+        String effClick = effectiveStreamOption(stream, fallbackChannelOptions, "click");
+        if (!effClick.isEmpty()) payload.append("ck=").append(effClick).append('\n');
+        String mime = effectiveMime(stream, fallbackChannelOptions);
         if (!mime.isEmpty()) payload.append("m=").append(mime).append('\n');
-        JSONObject drm = buildDrmFromKodiProps(stream.options);
+        JSONObject drm = effectiveDrm(stream, fallbackChannelOptions);
         if (drm != null) payload.append("d=").append(drm.toString()).append('\n');
 
         // Proxy / account context
@@ -1242,15 +1373,15 @@ public final class LiveQualityPolicy {
             payload.append("emby=1\n");
         }
 
-        // Catchup template config (prefer stream's own provenance over channel fallback)
-        Map<String, String> catchupMeta =
-                !stream.channelOptions.isEmpty() ? stream.channelOptions : fallbackChannelOptions;
-        if (catchupMeta != null && !catchupMeta.isEmpty()) {
-            for (String ck : new String[] {"catchup", "catchup-source", "catchup-days"}) {
-                String cv = optionIgnoreCase(catchupMeta, ck);
-                if (!cv.isEmpty()) {
-                    payload.append("cu:").append(ck).append('=').append(cv).append('\n');
-                }
+        // Catchup template config (prefer stream's own provenance -> stream.options -> channel fallback)
+        for (String ck : new String[] {"catchup", "catchup-source", "catchup-days"}) {
+            String cv = optionIgnoreCase(stream.channelOptions, ck);
+            if (cv.isEmpty()) cv = optionIgnoreCase(stream.options, ck);
+            if (cv.isEmpty() && stream.channelOptions.isEmpty()) {
+                cv = optionIgnoreCase(fallbackChannelOptions, ck);
+            }
+            if (!cv.isEmpty()) {
+                payload.append("cu:").append(ck).append('=').append(cv).append('\n');
             }
         }
         return sha256Hex(payload.toString());
@@ -1474,17 +1605,21 @@ public final class LiveQualityPolicy {
 
     static List<String> assignGroupChannelKeys(List<LiveCatalog.Channel> channels) {
         if (channels == null || channels.isEmpty()) return Collections.emptyList();
-        Map<String, Integer> counts = new java.util.HashMap<>();
-        for (LiveCatalog.Channel ch : channels) {
-            String base = channelOrderBaseKey(ch);
+        int n = channels.size();
+        String[] bases = new String[n];
+        Map<String, Integer> counts = new java.util.HashMap<>(Math.max(16, n * 2));
+        for (int i = 0; i < n; i++) {
+            String base = channelOrderBaseKey(channels.get(i));
+            bases[i] = base;
             Integer prev = counts.get(base);
             counts.put(base, prev == null ? 1 : prev + 1);
         }
-        List<String> keys = new ArrayList<>(channels.size());
-        Set<String> used = new java.util.LinkedHashSet<>();
-        for (int i = 0; i < channels.size(); i++) {
+        List<String> keys = new ArrayList<>(n);
+        Set<String> used = new HashSet<>(Math.max(16, n * 2));
+        Map<String, Integer> nextSeq = new java.util.HashMap<>(Math.max(16, counts.size() * 2));
+        for (int i = 0; i < n; i++) {
             LiveCatalog.Channel ch = channels.get(i);
-            String base = channelOrderBaseKey(ch);
+            String base = bases[i];
             Integer count = counts.get(base);
             String candidate = base;
             if (count != null && count > 1) {
@@ -1502,13 +1637,53 @@ public final class LiveQualityPolicy {
                 }
             }
             String unique = candidate;
-            int seq = 1;
-            while (!used.add(unique)) {
-                unique = candidate + "#" + (++seq);
+            if (!used.add(unique)) {
+                Integer saved = nextSeq.get(candidate);
+                int seq = saved == null ? 2 : saved.intValue();
+                do {
+                    unique = candidate + "#" + seq;
+                    seq++;
+                } while (!used.add(unique));
+                nextSeq.put(candidate, seq);
             }
             keys.add(unique);
         }
         return keys;
+    }
+
+    static String exactRowFavoriteKey(
+            LiveCatalog.Channel ch, String groupName, boolean hasIdConflict, boolean hasDupRow) {
+        if (ch == null) return "";
+        String base = channelFavoriteBaseKey(ch.name);
+        if (base.isEmpty()) return "";
+        String sid = extractStableChannelIdForMerge(ch);
+        if (!sid.isEmpty()) return base + "|id:" + sid;
+        String grp = groupName == null ? "" : groupName.trim().toLowerCase(Locale.ROOT);
+        String streamPart = "";
+        if ((hasIdConflict || hasDupRow) && ch.streams != null && !ch.streams.isEmpty()) {
+            LiveCatalog.Stream first = ch.streams.get(0);
+            if (first != null && first.url != null && !first.url.trim().isEmpty()) {
+                streamPart = metricKey(first.url);
+            }
+        }
+        if (!grp.isEmpty()) {
+            return streamPart.isEmpty()
+                    ? base + "|g:" + grp
+                    : base + "|g:" + grp + "|s:" + streamPart;
+        }
+        return streamPart.isEmpty() ? base : base + "|s:" + streamPart;
+    }
+
+    private static final class SingleMergeBucket {
+        final LiveCatalog.Channel channel;
+        final Set<String> seenStreams = new HashSet<>(4);
+        final Set<String> seenRawOrderKeys = new HashSet<>(4);
+        final Set<String> seenRawFavKeys = new HashSet<>(4);
+        final Set<String> seenRawIds = new HashSet<>(2);
+
+        SingleMergeBucket(LiveCatalog.Channel channel) {
+            this.channel = channel;
+        }
     }
 
     /**
@@ -1546,8 +1721,10 @@ public final class LiveQualityPolicy {
             List<String> rawOrderKeys = assignGroupChannelKeys(srcGroup.channels);
 
             if (!mergeSameName) {
-                // Pre-scan same-name conflicting IDs even in unmerged mode so search/favorites stay accurate
+                // Pre-scan same-name conflicting IDs and duplicate raw rows in this group so
+                // search and favorites stay accurate and isolated when merge is OFF.
                 Map<String, Set<String>> unmergedIdsByName = new java.util.HashMap<>();
+                Map<String, Integer> unmergedFavBaseCounts = new java.util.HashMap<>();
                 for (LiveCatalog.Channel srcCh : srcGroup.channels) {
                     if (srcCh == null || srcCh.streams.isEmpty()) continue;
                     String mKey = singleSourceMergeKey(srcCh.name);
@@ -1560,23 +1737,34 @@ public final class LiveQualityPolicy {
                         }
                         ids.add(sid);
                     }
+                    String fb = channelFavoriteBaseKey(srcCh.name);
+                    if (!fb.isEmpty()) {
+                        Integer prev = unmergedFavBaseCounts.get(fb);
+                        unmergedFavBaseCounts.put(fb, prev == null ? 1 : prev + 1);
+                    }
                 }
+                String gName = srcGroup.name == null ? "" : srcGroup.name;
                 for (int i = 0; i < srcGroup.channels.size(); i++) {
                     LiveCatalog.Channel srcCh = srcGroup.channels.get(i);
                     if (srcCh == null || srcCh.streams.isEmpty()) continue;
                     String mKey = singleSourceMergeKey(srcCh.name);
                     Set<String> ids = mKey.isEmpty() ? null : unmergedIdsByName.get(mKey);
+                    String fb = channelFavoriteBaseKey(srcCh.name);
+                    Integer fbCount = fb.isEmpty() ? null : unmergedFavBaseCounts.get(fb);
                     LiveCatalog.Channel copy = new LiveCatalog.Channel();
                     copy.name = srcCh.name;
                     copy.id = srcCh.id;
                     copy.logo = srcCh.logo;
                     copy.mergeKey = mKey;
-                    copy.sourceGroup = srcGroup.name == null ? "" : srcGroup.name;
+                    copy.sourceGroup = gName;
                     copy.hasIdConflict = ids != null && ids.size() > 1;
+                    copy.hasDuplicateRawRow = fbCount != null && fbCount > 1;
                     copy.options.putAll(srcCh.options);
                     if (i < rawOrderKeys.size()) copy.mergedRawOrderKeys.add(rawOrderKeys.get(i));
-                    String favBase = channelFavoriteBaseKey(srcCh.name);
-                    if (!favBase.isEmpty()) copy.mergedRawFavoriteKeys.add(favBase);
+                    String rowFavKey =
+                            exactRowFavoriteKey(
+                                    srcCh, gName, copy.hasIdConflict, copy.hasDuplicateRawRow);
+                    if (!rowFavKey.isEmpty()) copy.mergedRawFavoriteKeys.add(rowFavKey);
                     if (srcCh.id != null && !srcCh.id.trim().isEmpty()) {
                         copy.mergedRawIds.add(srcCh.id.trim());
                     }
@@ -1611,27 +1799,34 @@ public final class LiveQualityPolicy {
                 continue;
             }
 
-            // Pass 1: Pre-scan distinct non-empty stable IDs per merge key within this group so
-            // ID-less middle rows NEVER bridge two conflicting stable IDs.
+            // Pass 1: Pre-scan distinct non-empty stable IDs and raw favorite base counts per group
+            // so ID-less middle rows NEVER bridge conflicting stable IDs and unmerged favorites map cleanly.
             Map<String, Set<String>> stableIdsByKey = new java.util.HashMap<>();
+            Map<String, Integer> rawFavBaseCounts = new java.util.HashMap<>();
             for (LiveCatalog.Channel srcCh : srcGroup.channels) {
                 if (srcCh == null || srcCh.streams.isEmpty()) continue;
                 String mKey = singleSourceMergeKey(srcCh.name);
-                if (mKey.isEmpty()) continue;
-                String sid = extractStableChannelIdForMerge(srcCh);
-                if (!sid.isEmpty()) {
-                    Set<String> set = stableIdsByKey.get(mKey);
-                    if (set == null) {
-                        set = new HashSet<>(2);
-                        stableIdsByKey.put(mKey, set);
+                if (!mKey.isEmpty()) {
+                    String sid = extractStableChannelIdForMerge(srcCh);
+                    if (!sid.isEmpty()) {
+                        Set<String> set = stableIdsByKey.get(mKey);
+                        if (set == null) {
+                            set = new HashSet<>(2);
+                            stableIdsByKey.put(mKey, set);
+                        }
+                        set.add(sid);
                     }
-                    set.add(sid);
+                }
+                String fb = channelFavoriteBaseKey(srcCh.name);
+                if (!fb.isEmpty()) {
+                    Integer prev = rawFavBaseCounts.get(fb);
+                    rawFavBaseCounts.put(fb, prev == null ? 1 : prev + 1);
                 }
             }
 
             // Pass 2: Single ordered map merge preserving first row display name, position & group
-            Map<String, LiveCatalog.Channel> buckets = new LinkedHashMap<>();
-            Map<String, Set<String>> seenStreamsByBucket = new java.util.HashMap<>();
+            String gName = srcGroup.name == null ? "" : srcGroup.name;
+            Map<String, SingleMergeBucket> buckets = new LinkedHashMap<>();
             for (int i = 0; i < srcGroup.channels.size(); i++) {
                 LiveCatalog.Channel srcCh = srcGroup.channels.get(i);
                 if (srcCh == null || srcCh.streams.isEmpty()) continue;
@@ -1653,22 +1848,22 @@ public final class LiveQualityPolicy {
                     bucketKey = mKey;
                 }
 
-                LiveCatalog.Channel target = buckets.get(bucketKey);
-                Set<String> seenStreams = seenStreamsByBucket.get(bucketKey);
-                if (target == null) {
+                SingleMergeBucket bucket = buckets.get(bucketKey);
+                LiveCatalog.Channel target;
+                if (bucket == null) {
                     target = new LiveCatalog.Channel();
                     target.name = srcCh.name;
                     target.id = srcCh.id;
                     target.logo = srcCh.logo;
                     target.mergeKey = mKey;
-                    target.sourceGroup = srcGroup.name == null ? "" : srcGroup.name;
+                    target.sourceGroup = gName;
                     target.hasIdConflict = conflict;
                     target.options.putAll(srcCh.options);
-                    buckets.put(bucketKey, target);
-                    seenStreams = new HashSet<>(4);
-                    seenStreamsByBucket.put(bucketKey, seenStreams);
+                    bucket = new SingleMergeBucket(target);
+                    buckets.put(bucketKey, bucket);
                     dstGroup.channels.add(target);
                 } else {
+                    target = bucket.channel;
                     if (target.logo.isEmpty() && srcCh.logo != null && !srcCh.logo.trim().isEmpty()) {
                         target.logo = srcCh.logo;
                     }
@@ -1687,25 +1882,29 @@ public final class LiveQualityPolicy {
 
                 if (i < rawOrderKeys.size()) {
                     String rawKey = rawOrderKeys.get(i);
-                    if (!rawKey.isEmpty() && !target.mergedRawOrderKeys.contains(rawKey)) {
+                    if (!rawKey.isEmpty() && bucket.seenRawOrderKeys.add(rawKey)) {
                         target.mergedRawOrderKeys.add(rawKey);
                     }
                 }
-                String favBase = channelFavoriteBaseKey(srcCh.name);
-                if (!favBase.isEmpty() && !target.mergedRawFavoriteKeys.contains(favBase)) {
-                    target.mergedRawFavoriteKeys.add(favBase);
+                String fb = channelFavoriteBaseKey(srcCh.name);
+                Integer fbCount = fb.isEmpty() ? null : rawFavBaseCounts.get(fb);
+                boolean dupRow = fbCount != null && fbCount.intValue() > 1;
+                String exactRowFav = exactRowFavoriteKey(srcCh, gName, conflict, dupRow);
+                if (!exactRowFav.isEmpty() && bucket.seenRawFavKeys.add(exactRowFav)) {
+                    target.mergedRawFavoriteKeys.add(exactRowFav);
                 }
-                if (srcCh.id != null
-                        && !srcCh.id.trim().isEmpty()
-                        && !target.mergedRawIds.contains(srcCh.id.trim())) {
-                    target.mergedRawIds.add(srcCh.id.trim());
+                if (srcCh.id != null && !srcCh.id.trim().isEmpty()) {
+                    String cleanId = srcCh.id.trim();
+                    if (bucket.seenRawIds.add(cleanId)) {
+                        target.mergedRawIds.add(cleanId);
+                    }
                 }
 
                 String rawQualityHint = extractStaticQualityTag(srcCh.name, "");
                 for (LiveCatalog.Stream s : srcCh.streams) {
                     if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
                     String dedupKey = streamDedupKey(s, srcCh.options, udpxyBase, scopeCtx);
-                    if (!seenStreams.add(dedupKey)) continue;
+                    if (!bucket.seenStreams.add(dedupKey)) continue;
                     LiveCatalog.Stream copy = new LiveCatalog.Stream();
                     copy.url = s.url;
                     copy.sourceName =

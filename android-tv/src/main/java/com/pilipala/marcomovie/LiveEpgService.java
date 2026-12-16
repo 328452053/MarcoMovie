@@ -1924,16 +1924,52 @@ public final class LiveEpgService {
 
     public static int catchupDays(LiveCatalog.Channel channel) {
         if (channel == null) return 7;
-        int best = parseCatchupDays(optionIgnoreCase(channel.options, "catchup-days"));
-        if (channel.streams != null) {
+        boolean anyOwn = hasAnyStreamProvenance(channel);
+        int best = 0;
+        if (channel.streams != null && !channel.streams.isEmpty()) {
             for (LiveCatalog.Stream s : channel.streams) {
                 if (s == null) continue;
-                int sd = parseCatchupDays(optionIgnoreCase(s.channelOptions, "catchup-days"));
-                if (sd <= 0) sd = parseCatchupDays(optionIgnoreCase(s.options, "catchup-days"));
+                int sd = streamCatchupDaysIfCapable(channel, s, anyOwn);
                 if (sd > best) best = sd;
             }
         }
-        return best > 0 ? best : 7;
+        if (best > 0) return best;
+        int fallback = parseCatchupDays(optionIgnoreCase(channel.options, "catchup-days"));
+        return fallback > 0 ? fallback : 7;
+    }
+
+    private static boolean hasAnyStreamProvenance(LiveCatalog.Channel channel) {
+        if (channel == null || channel.streams == null) return false;
+        for (LiveCatalog.Stream s : channel.streams) {
+            if (s != null
+                    && (!s.channelOptions.isEmpty()
+                            || (s.rawChannelName != null && !s.rawChannelName.isEmpty()))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int streamCatchupDaysIfCapable(
+            LiveCatalog.Channel channel, LiveCatalog.Stream stream, boolean anyStreamHasOwnProvenance) {
+        if (stream == null) return 0;
+        String mode = optionIgnoreCase(stream.channelOptions, "catchup");
+        String src = optionIgnoreCase(stream.channelOptions, "catchup-source");
+        int days = parseCatchupDays(optionIgnoreCase(stream.channelOptions, "catchup-days"));
+        if (mode.isEmpty() && src.isEmpty()) {
+            mode = optionIgnoreCase(stream.options, "catchup");
+            src = optionIgnoreCase(stream.options, "catchup-source");
+            if (days <= 0) days = parseCatchupDays(optionIgnoreCase(stream.options, "catchup-days"));
+        } else if (days <= 0) {
+            days = parseCatchupDays(optionIgnoreCase(stream.options, "catchup-days"));
+        }
+        if (mode.isEmpty() && src.isEmpty() && !anyStreamHasOwnProvenance && channel != null) {
+            mode = optionIgnoreCase(channel.options, "catchup");
+            src = optionIgnoreCase(channel.options, "catchup-source");
+            if (days <= 0) days = parseCatchupDays(optionIgnoreCase(channel.options, "catchup-days"));
+        }
+        if (mode.isEmpty() && src.isEmpty()) return 0;
+        return days > 0 ? days : 7;
     }
 
     private static int parseCatchupDays(String raw) {
@@ -1961,9 +1997,10 @@ public final class LiveEpgService {
 
     /**
      * Selects the matching stream in {@code channel} that actually supports catchup for {@code
-     * [startMs, stopMs]} along with that exact stream's own template and headers. Prefers {@code
-     * preferredStreamIndex} if it supports catchup; never cross-applies one merged row's catchup
-     * template onto another row's stream or mixes headers across streams.
+     * [startMs, stopMs]} along with that exact stream's own template, catchup-days window, and
+     * headers. Prefers {@code preferredStreamIndex} only if that stream covers the program's time
+     * window and builds a valid catchup URL; never cross-applies one merged row's catchup
+     * template/days/headers onto another row's stream.
      */
     public static CatchupCandidate resolveCatchupStream(
             LiveCatalog.Channel channel,
@@ -1972,18 +2009,32 @@ public final class LiveEpgService {
             long startMs,
             long stopMs,
             TimeZone tz) {
+        return resolveCatchupStream(
+                channel,
+                udpxyBase,
+                preferredStreamIndex,
+                startMs,
+                stopMs,
+                tz,
+                System.currentTimeMillis());
+    }
+
+    public static CatchupCandidate resolveCatchupStream(
+            LiveCatalog.Channel channel,
+            String udpxyBase,
+            int preferredStreamIndex,
+            long startMs,
+            long stopMs,
+            TimeZone tz,
+            long nowMs) {
         if (channel == null || channel.streams == null || channel.streams.isEmpty()) return null;
-        int n = channel.streams.size();
-        boolean anyStreamHasOwnProvenance = false;
-        for (int i = 0; i < n; i++) {
-            LiveCatalog.Stream s = channel.streams.get(i);
-            if (s != null
-                    && (!s.channelOptions.isEmpty()
-                            || (s.rawChannelName != null && !s.rawChannelName.isEmpty()))) {
-                anyStreamHasOwnProvenance = true;
-                break;
-            }
+        if (startMs <= 0L) return null;
+        if (nowMs > 0L) {
+            if (startMs > nowMs) return null;
+            if (stopMs > 0L && stopMs > nowMs) return null;
         }
+        int n = channel.streams.size();
+        boolean anyStreamHasOwnProvenance = hasAnyStreamProvenance(channel);
         List<Integer> order = new ArrayList<>(n);
         if (preferredStreamIndex >= 0 && preferredStreamIndex < n) {
             order.add(preferredStreamIndex);
@@ -2003,15 +2054,29 @@ public final class LiveEpgService {
             }
             String mode = optionIgnoreCase(stream.channelOptions, "catchup");
             String src = optionIgnoreCase(stream.channelOptions, "catchup-source");
+            int days = parseCatchupDays(optionIgnoreCase(stream.channelOptions, "catchup-days"));
             if (mode.isEmpty() && src.isEmpty()) {
                 mode = optionIgnoreCase(stream.options, "catchup");
                 src = optionIgnoreCase(stream.options, "catchup-source");
+                if (days <= 0) {
+                    days = parseCatchupDays(optionIgnoreCase(stream.options, "catchup-days"));
+                }
+            } else if (days <= 0) {
+                days = parseCatchupDays(optionIgnoreCase(stream.options, "catchup-days"));
             }
             if (mode.isEmpty() && src.isEmpty() && !anyStreamHasOwnProvenance) {
                 mode = optionIgnoreCase(channel.options, "catchup");
                 src = optionIgnoreCase(channel.options, "catchup-source");
+                if (days <= 0) {
+                    days = parseCatchupDays(optionIgnoreCase(channel.options, "catchup-days"));
+                }
             }
             if (mode.isEmpty() && src.isEmpty()) continue;
+            int effectiveDays = days > 0 ? days : 7;
+            if (nowMs > 0L) {
+                long windowMs = effectiveDays * 24L * 3600L * 1000L;
+                if (nowMs - startMs > windowMs) continue;
+            }
             String catchupUrl = buildCatchupUrl(baseUrl, mode, src, startMs, stopMs, tz);
             if (!catchupUrl.isEmpty()) {
                 Map<String, String> hdrs = new LinkedHashMap<>(stream.headers);
