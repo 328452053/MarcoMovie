@@ -130,6 +130,13 @@ final class LiveSession {
         if (!scopedMerged.isEmpty() && favorites.contains(scopedMerged)) {
             return scopedMerged;
         }
+        // Historical single-first-stream key for multi-stream rows (only retained on channels
+        // whose catalog-wide ownership of that single stream key is strictly unique).
+        for (String legacyLineFav : channel.legacySingleLineFavoriteKeys) {
+            if (legacyLineFav != null && !legacyLineFav.isEmpty() && favorites.contains(legacyLineFav)) {
+                return legacyLineFav;
+            }
+        }
         // Prior-candidate (5b82d6c3: base|id:<sid> and base|g:<grp>) and older bare-name legacy
         // favorites: match ONLY when uniquely identified inside the catalog (never cross-attaching
         // ambiguous entries or guessing across feeds).

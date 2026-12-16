@@ -1991,11 +1991,55 @@ public final class LiveQualityPolicy {
         return sb.toString();
     }
 
+    /**
+     * Collects historical per-stream {@code |s:<singleLineDigest24>} favorite keys ONLY for raw
+     * multi-stream rows (where {@link #rowStreamsFingerprint24} hashes 2+ distinct lines).
+     * {@link #markCatalogLegacyFavoriteAmbiguity} subsequently prunes any key owned by more than
+     * one channel so partial-overlap rows or sibling single-stream rows can never cross-match.
+     */
+    private static void collectMultiStreamLegacySingleLineKeys(
+            LiveCatalog.Channel ch,
+            String groupName,
+            String sourceScopeDigest,
+            Set<String> seen,
+            List<String> out) {
+        if (ch == null || ch.streams == null || ch.streams.size() <= 1 || out == null) return;
+        String base = channelFavoriteBaseKey(ch.name);
+        if (base.isEmpty()) return;
+        java.util.LinkedHashSet<String> distinct24 = new java.util.LinkedHashSet<>();
+        for (LiveCatalog.Stream s : ch.streams) {
+            if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+            String lineDig = streamLineDigest("", s, ch.options, "");
+            if (!lineDig.isEmpty()) {
+                distinct24.add(lineDig.length() > 24 ? lineDig.substring(0, 24) : lineDig);
+            }
+        }
+        if (distinct24.size() <= 1) return;
+        String src = sourceScopeDigest == null ? "" : sourceScopeDigest.trim();
+        String grp = groupName == null ? "" : groupName.trim().toLowerCase(Locale.ROOT);
+        String sid = extractStableChannelIdForMerge(ch);
+        String mk = effectiveMergeKeyForFavorite(ch);
+        StringBuilder prefix = new StringBuilder(base.length() + 48);
+        prefix.append(base);
+        if (!src.isEmpty()) prefix.append("|src:").append(src);
+        if (!sid.isEmpty()) prefix.append("|id:").append(sid);
+        if (!grp.isEmpty()) prefix.append("|g:").append(grp);
+        if (!mk.isEmpty() && !mk.equals(base)) prefix.append("|mk:").append(mk);
+        String head = prefix.toString();
+        for (String d24 : distinct24) {
+            String key = head + "|s:" + d24;
+            if (seen == null || seen.add(key)) {
+                out.add(key);
+            }
+        }
+    }
+
     private static void markCatalogLegacyFavoriteAmbiguity(LiveCatalog.Catalog catalog) {
         if (catalog == null || catalog.groups.isEmpty()) return;
         Map<String, Integer> nameCounts = new java.util.HashMap<>();
         Map<String, Integer> idCounts = new java.util.HashMap<>();
         Map<String, Integer> groupCounts = new java.util.HashMap<>();
+        Map<String, Integer> singleLineKeyOwners = new java.util.HashMap<>();
         for (LiveCatalog.Group g : catalog.groups) {
             if (g == null || g.channels == null) continue;
             for (LiveCatalog.Channel ch : g.channels) {
@@ -2018,6 +2062,21 @@ public final class LiveQualityPolicy {
                     String gKey = fb + "|g:" + grp;
                     Integer prevGrp = groupCounts.get(gKey);
                     groupCounts.put(gKey, prevGrp == null ? 1 : prevGrp + 1);
+                }
+                Set<String> ownedLineKeys = new HashSet<>(4);
+                String ownExact =
+                        exactRowFavoriteKey(
+                                ch, ch.sourceGroup, ch.hasIdConflict, ch.hasDuplicateRawRow);
+                if (ownExact.contains("|s:")) ownedLineKeys.add(ownExact);
+                for (String rawFav : ch.mergedRawFavoriteKeys) {
+                    if (rawFav != null && rawFav.contains("|s:")) ownedLineKeys.add(rawFav);
+                }
+                for (String legFav : ch.legacySingleLineFavoriteKeys) {
+                    if (legFav != null && legFav.contains("|s:")) ownedLineKeys.add(legFav);
+                }
+                for (String lk : ownedLineKeys) {
+                    Integer prevOwner = singleLineKeyOwners.get(lk);
+                    singleLineKeyOwners.put(lk, prevOwner == null ? 1 : prevOwner + 1);
                 }
             }
         }
@@ -2048,6 +2107,15 @@ public final class LiveQualityPolicy {
                         ch.hasLegacyGroupAmbiguity = true;
                     }
                 }
+                if (!ch.legacySingleLineFavoriteKeys.isEmpty()) {
+                    for (int i = ch.legacySingleLineFavoriteKeys.size() - 1; i >= 0; i--) {
+                        String lk = ch.legacySingleLineFavoriteKeys.get(i);
+                        Integer owners = singleLineKeyOwners.get(lk);
+                        if (owners == null || owners.intValue() > 1) {
+                            ch.legacySingleLineFavoriteKeys.remove(i);
+                        }
+                    }
+                }
             }
         }
     }
@@ -2059,6 +2127,7 @@ public final class LiveQualityPolicy {
         final Set<String> seenStreams = new HashSet<>(4);
         final Set<String> seenRawOrderKeys = new HashSet<>(4);
         final Set<String> seenRawFavKeys = new HashSet<>(4);
+        final Set<String> seenLegacySingleLineFavKeys = new HashSet<>(4);
         final Set<String> seenRawIds = new HashSet<>(2);
 
         SingleMergeBucket(LiveCatalog.Channel channel, String firstRawName) {
@@ -2184,6 +2253,8 @@ public final class LiveQualityPolicy {
                                     copy.hasIdConflict,
                                     true);
                     if (!rowFavKey.isEmpty()) copy.mergedRawFavoriteKeys.add(rowFavKey);
+                    collectMultiStreamLegacySingleLineKeys(
+                            copy, gName, scopeDigest16, null, copy.legacySingleLineFavoriteKeys);
                     if (!copy.streams.isEmpty()) dstGroup.channels.add(copy);
                 }
                 if (!dstGroup.channels.isEmpty()) out.groups.add(dstGroup);
@@ -2292,6 +2363,12 @@ public final class LiveQualityPolicy {
                 if (!exactRowFav.isEmpty() && bucket.seenRawFavKeys.add(exactRowFav)) {
                     target.mergedRawFavoriteKeys.add(exactRowFav);
                 }
+                collectMultiStreamLegacySingleLineKeys(
+                        srcCh,
+                        gName,
+                        scopeDigest16,
+                        bucket.seenLegacySingleLineFavKeys,
+                        target.legacySingleLineFavoriteKeys);
                 if (srcCh.id != null && !srcCh.id.trim().isEmpty()) {
                     String cleanId = srcCh.id.trim();
                     if (bucket.seenRawIds.add(cleanId)) {

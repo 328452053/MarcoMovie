@@ -175,6 +175,7 @@ public final class LiveCatalog {
         public final Map<String, String> options = new LinkedHashMap<>();
         public final List<String> mergedRawOrderKeys = new ArrayList<>(0);
         public final List<String> mergedRawFavoriteKeys = new ArrayList<>(0);
+        public final List<String> legacySingleLineFavoriteKeys = new ArrayList<>(0);
         public final List<String> mergedRawIds = new ArrayList<>(0);
     }
 

@@ -411,6 +411,9 @@ final class LivePreferences {
             for (String rawFav : channel.mergedRawFavoriteKeys) {
                 if (rawFav != null && !rawFav.isEmpty()) next.remove(rawFav);
             }
+            for (String legacyLineFav : channel.legacySingleLineFavoriteKeys) {
+                if (legacyLineFav != null && !legacyLineFav.isEmpty()) next.remove(legacyLineFav);
+            }
             String scopedMerged = LiveQualityPolicy.scopedMergedFavoriteKey(channel);
             if (!scopedMerged.isEmpty()) next.remove(scopedMerged);
             for (int guard = 0; guard < 8; guard++) {

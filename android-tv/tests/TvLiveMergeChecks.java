@@ -1096,6 +1096,39 @@ public final class TvLiveMergeChecks {
                         && !LiveSession.isFavorite(favMulti, otherSrcCh)
                         && unfavMultiMerged.isEmpty(),
                 "L2 Round6 reordered multi-stream row keeps favorite across OFF/ON while partial overlap and other sources stay isolated");
+
+        // Historical single-first-stream key (from older candidates) migrates ONLY when uniquely owned
+        LiveCatalog.Catalog singleLine1Cat =
+                derive(
+                        LiveCatalog.parse(
+                                "新闻,https://example.invalid/1\n",
+                                "https://example.invalid/multi.txt",
+                                Collections.emptyMap()),
+                        false);
+        String legacyFirstLineKey =
+                LiveSession.channelFavoriteKey(singleLine1Cat.groups.get(0).channels.get(0));
+        Set<String> legacyFirstFav = Collections.singleton(legacyFirstLineKey);
+        LiveCatalog.Catalog sharedWithSingle =
+                derive(
+                        LiveCatalog.parse(
+                                "新闻,https://example.invalid/1#https://example.invalid/2\n"
+                                        + "新闻,https://example.invalid/1\n",
+                                "https://example.invalid/multi.txt",
+                                Collections.emptyMap()),
+                        false);
+        LiveCatalog.Channel sharedMultiRow = sharedWithSingle.groups.get(0).channels.get(0);
+        LiveCatalog.Channel sharedSingleRow = sharedWithSingle.groups.get(0).channels.get(1);
+        Set<String> unfavLegacyMulti =
+                LivePreferences.toggleFavoriteChannel(legacyFirstFav, mrChNext);
+        check(
+                LiveSession.isFavorite(legacyFirstFav, mrChOrig)
+                        && LiveSession.isFavorite(legacyFirstFav, mrChNext)
+                        && LiveSession.isFavorite(legacyFirstFav, mrChMerged)
+                        && unfavLegacyMulti.isEmpty()
+                        && !LiveSession.isFavorite(legacyFirstFav, sharedMultiRow)
+                        && LiveSession.isFavorite(legacyFirstFav, sharedSingleRow)
+                        && !LiveSession.isFavorite(legacyFirstFav, mrOverlapB),
+                "L2 Round6 legacy first-stream favorite key migrates uniquely on multi-stream rows without cross-matching shared streams");
     }
 
     private static void testL4OrderingScaleAndContracts() throws Exception {
