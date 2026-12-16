@@ -27,6 +27,32 @@ public final class TvFeedbackChecks {
 
     public static void main(String[] args) throws Exception {
         Path assets = Paths.get(args[0], "android-tv/src/main/assets/search");
+        check(TvSearchSourceGrid.pages(16) == 1 && TvSearchSourceGrid.pages(214) == 14
+                        && TvSearchSourceGrid.turn(0, 214, -1) == 208
+                        && TvSearchSourceGrid.turn(211, 214, 1) == 3,
+                "source picker wraps from the first page to the last and back");
+        check(TvSearchSourceGrid.move(3, 40, 1) == 19
+                        && TvSearchSourceGrid.move(16, 40, -1) == 0
+                        && TvSearchSourceGrid.move(15, 17, 4) == 16
+                        && TvSearchSourceGrid.move(3, 6, 4) == 5,
+                "source picker handles page edges and partial rows");
+        for (int count = 1; count <= 214; count++) {
+            BitSet seen = new BitSet(count);
+            ArrayDeque<Integer> queue = new ArrayDeque<>();
+            queue.add(0);
+            while (!queue.isEmpty()) {
+                int index = queue.remove();
+                if (seen.get(index)) continue;
+                seen.set(index);
+                for (int step : new int[] {-4, -1, 1, 4}) {
+                    int next = TvSearchSourceGrid.move(index, count, step);
+                    if (next < 0 || next >= count) throw new AssertionError("empty source slot");
+                    if (!seen.get(next)) queue.add(next);
+                }
+            }
+            if (seen.cardinality() != count) throw new AssertionError("inaccessible source " + count);
+        }
+        check(true, "D-pad can reach every result source for each list size 1 to 214");
         PhoneticSearchIndex index =
                 new PhoneticSearchIndex(
                         Files.newInputStream(assets.resolve("pinyin-characters.tsv")),
@@ -66,6 +92,40 @@ public final class TvFeedbackChecks {
         check(
                 !privateSession.suggestTitles("ymrj", 8).contains("隐秘热剧测试"),
                 "private search session never ingests trending hot titles");
+        PhoneticSearchIndex ranked = index.newSession(true);
+        check(ranked.suggestTitles("ZL2", 8, true).get(0).equals("战狼2")
+                        && ranked.suggestTitles("ZL", 5, true).contains("战狼"),
+                "offline initials support numbered sequels and the base title");
+        ranked.learnHotTitles(Arrays.asList("追龙2", "战狼2", "战狼", "镇魂街", "折腰"));
+        check(ranked.suggestTitles("Z", 5, true).get(0).equals("追龙2"),
+                "one initial follows chart rank, not length or dictionary order");
+        check(ranked.suggestTitles("ZL", 5, true).get(0).equals("追龙2")
+                        && ranked.suggestTitles("ZL2", 5, true).get(0).equals("追龙2")
+                        && ranked.expand("ZL2").get(0).equals("追龙2"),
+                "chart order breaks ties for base initials, sequels and query expansion");
+        check(ranked.suggestTitles("ZH", 5, true).get(0).equals("镇魂街"),
+                "matched initials outrank an incomplete syllable");
+        check(ranked.suggestTitles("ZL2", 5, true, Arrays.asList("战狼2", "战狼200"))
+                        .get(0).equals("战狼2") && !ranked.titles.containsKey("战狼200")
+                        && ranked.suggestTitles("ZL2", 5, true).get(0).equals("追龙2"),
+                "public recency reranks matches without importing history or changing the index");
+        ranked.learnHotTitles(Arrays.asList("战狼2", "追龙2", "追龙", "战栗黑洞"));
+        check(ranked.suggestTitles("ZL2", 5, true).get(0).equals("战狼2")
+                        && !ranked.hotTitles.containsKey("折腰"),
+                "new chart order replaces stale popularity");
+        List<String> matches = ranked.suggestTitles("ZL", 8, true);
+        check(matches.contains("战狼") && matches.contains("战栗黑洞")
+                        && matches.indexOf("战狼") < matches.indexOf("战栗黑洞")
+                        && ranked.suggestTitles("ZL", 5, true).contains("战狼"),
+                "exact initials beat longer popular prefixes");
+        check(privateSession.suggestTitles("ZL2", 5, true, Collections.singletonList("追龙2"))
+                        .equals(privateSession.suggestTitles("ZL2", 5, true)),
+                "private session ignores public recency");
+        PhoneticSearchIndex busy = index.newSession(true);
+        for (int i = 0; i < 2050; i++) busy.learn("电影" + i);
+        check(busy.titles.size() == 2000 && busy.suggestTitles("ZL2", 5).contains("战狼2")
+                        && !busy.titles.containsKey("电影0") && busy.titles.containsKey("电影2049"),
+                "large learned catalogs evict old learned rows but keep offline suggestions");
         check(
                 TvReadingScrollPolicy.step(600, 24, 48) == 552,
                 "prose keeps two lines of reading context");

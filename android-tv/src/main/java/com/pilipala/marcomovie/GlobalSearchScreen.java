@@ -1683,26 +1683,16 @@ public final class GlobalSearchScreen implements AutoCloseable {
         resultScroll = null;
 
         if (!a.privateMode) {
-            HotTitleCatalog.ensureLoadedAsync(
-                    a,
-                    () -> {
-                        if (current() && !a.privateMode) {
-                            boolean blank =
-                                    keyboard == null
-                                            || TvSearchMatcher.isBlankQuery(keyboard.query());
-                            if (blank && focusedTag(tvLeftSuggestions) != null) return;
-                            suggestedQuery = null;
-                            updateTitleSuggestions();
-                        }
-                    });
+            HotTitleCatalog.ensureLoadedAsync(a);
             TvCuratedHome.loadAsync(
                     a,
                     catalog -> {
                         if (current()
                                 && !a.privateMode
                                 && catalog != null
-                                && catalog.live
-                                && submitted.isEmpty()) {
+                                && catalog.live) {
+                            HotTitleCatalog.applyToIndex(a, catalog);
+                            if (!submitted.isEmpty()) return;
                             if (tvRecentContainer != null
                                     && tvRecentContainer.getVisibility() == View.VISIBLE
                                     && focusedTag(tvRecentContainer) == null) {
@@ -2923,6 +2913,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         sourceFocus.clear();
         filterButtons.clear();
         filterBgs.clear();
+        filterSprings.clear();
         filterNames.clear();
         renderedFilterLabels.clear();
         renderedFilterStates.clear();
@@ -3989,6 +3980,15 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
+    void onHotTitlesReady() {
+        if (!current() || a.privateMode || keyboard == null || imeDraft.composing()) return;
+        if (userMovedRightPaneFocus && !submitted.isEmpty()) return;
+        // Keep the focused chip stable while the user is about to confirm it.
+        if (focusedTag(tvLeftSuggestions) != null || focusedTag(titleSuggestions) != null) return;
+        suggestedQuery = null;
+        updateTitleSuggestions();
+    }
+
     void updateTitleSuggestions() {
         if (suggestionScroll == null || !current() || keyboard == null) return;
         if (a.privateMode || imeDraft.composing()) {
@@ -4022,6 +4022,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         final int ticket = suggestionSerial;
         final boolean pinyinInput = a.isTvDevice() && !keyboard.composition().isEmpty();
+        final List<String> recentTitles = history();
         try {
             suggestionWork =
                     a.phoneticWork.submit(
@@ -4039,7 +4040,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                 final List<String> values =
                                         index == null
                                                 ? Collections.emptyList()
-                                                : index.suggestTitles(query, 8, pinyinInput);
+                                                : index.suggestTitles(query, 8, pinyinInput, recentTitles);
                                 a.ui.post(
                                         () -> {
                                             if (!acceptsTitleSuggestions(ticket, query)) return;
@@ -4454,7 +4455,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     void scheduleSearch() {
         if (!current() || keyboard == null || imeDraft.composing()) return;
-        final String rawQuery = effectiveSearchTerm();
+        // One initial can match hundreds of titles. Keep completion local until a second
+        // character arrives or the viewer explicitly presses Search / chooses a title.
+        String typed = keyboard.query().trim();
+        boolean initialsOnly = a.isTvDevice() && typed.length() == 1
+                && ((typed.charAt(0) >= 'a' && typed.charAt(0) <= 'z')
+                        || (typed.charAt(0) >= 'A' && typed.charAt(0) <= 'Z'));
+        final String rawQuery = initialsOnly ? "" : effectiveSearchTerm();
         String query = TvSearchMatcher.isBlankQuery(rawQuery) ? "" : rawQuery.trim();
         if (query.equals(edited)) return;
         edited = query;
@@ -4478,6 +4485,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             displayedItems.clear();
             filterButtons.clear();
             filterBgs.clear();
+            filterSprings.clear();
             filterNames.clear();
             renderedFilterLabels.clear();
             renderedFilterStates.clear();
@@ -4497,6 +4505,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             displayedItems.clear();
             filterButtons.clear();
             filterBgs.clear();
+            filterSprings.clear();
             filterNames.clear();
             renderedFilterLabels.clear();
             renderedFilterStates.clear();
@@ -4509,7 +4518,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             resultGrid = null;
             updateResultHeader();
             if (status != null) {
-                status.setText("输入关键词，搜索已启用的片源");
+                status.setText(initialsOnly ? "选择候选片名，或继续输入首字母" : "输入关键词，搜索已启用的片源");
             }
             showHistory();
             if (tvLeftCollapsed) expandLeftPanel(true);
@@ -4936,6 +4945,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         finished = failed = timedOut = busy = matched = 0;
         filterButtons.clear();
         filterBgs.clear();
+        filterSprings.clear();
         filterNames.clear();
         renderedFilterLabels.clear();
         renderedFilterStates.clear();
@@ -5849,6 +5859,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     void cancelWork() {
+        if (sourceDialog != null) sourceDialog.dismiss();
         pageRequests.cancel();
         pageFailureSource = pageFailureReason = "";
         if (activeBatchHandoff != null) {
@@ -5954,69 +5965,239 @@ public final class GlobalSearchScreen implements AutoCloseable {
         else a.ui.postDelayed(pendingRender, coalesceMs);
     }
 
-    private int visibleSourceLimit = 25;
-    private Button moreSourcesButton;
+    private Button sourcePicker;
+    private AppDialog sourceDialog;
+    private String pinnedSource = "";
 
     void renderFilters() {
         if (sourceFilters == null) return;
-        if (!filterButtons.containsKey("")) addFilter("全部", "");
-        if (filterButtons.size() == 1) visibleSourceLimit = 25;
-        int addedNow = 0;
-        final int maxPerPass = a.isTvDevice() ? 16 : Integer.MAX_VALUE;
-        boolean moreFiltersPending = false;
+        boolean tv = a.isTvDevice();
+        if (!filterButtons.containsKey("")) {
+            addFilter("全部", "");
+            pinnedSource = "";
+            if (tv) {
+                sourcePicker =
+                        makeTvActionPill("选源", "search-filter-more", true, this::showSources);
+                sourcePicker.setTextSize(12);
+                sourcePicker.setMinimumWidth(a.dp(72));
+                sourcePicker.setMinWidth(a.dp(72));
+                sourcePicker.setPadding(a.dp(10), 0, a.dp(10), 0);
+                sourcePicker.setVisibility(View.GONE);
+                sourcePicker.setOnKeyListener(
+                        (v, code, event) -> {
+                            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+                            if (code == KeyEvent.KEYCODE_DPAD_DOWN) {
+                                focusSelectedResults();
+                                return true;
+                            }
+                            if (code == KeyEvent.KEYCODE_DPAD_UP && groupScopeBtn != null) {
+                                return groupScopeBtn.requestFocus();
+                            }
+                            return false;
+                        });
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, a.dp(32));
+                lp.setMargins(a.dp(2), 0, a.dp(7), 0);
+                sourceFilters.addView(sourcePicker, lp);
+            }
+        }
+        int count = 0;
+        for (SourceResult result : results.values()) {
+            if (result.videos == null || result.videos.isEmpty()) continue;
+            count++;
+            if (tv && filterButtons.size() >= 3) continue;
+            if (!filterButtons.containsKey(result.site.key)) {
+                addFilter(sourceLabel(result.site), result.site.key);
+            }
+        }
+        if (tv) {
+            if (count == 0) sourcePicker.setVisibility(View.GONE);
+            if (count > 0) {
+                String label = "选源 " + count + " ▾";
+                if (!label.contentEquals(sourcePicker.getText())) {
+                    sourcePicker.setText(label);
+                    sourcePicker.setContentDescription("选择来源，共 " + count + " 个");
+                }
+                sourcePicker.setVisibility(View.VISIBLE);
+            }
+            // Pin a selected source outside the shortcuts, without growing the strip over time.
+            if (!pinnedSource.isEmpty() && !pinnedSource.equals(activeFilter)) {
+                sourceFilters.removeView(filterButtons.remove(pinnedSource));
+                filterBgs.remove(pinnedSource);
+                filterSprings.remove(pinnedSource);
+                filterNames.remove(pinnedSource);
+                renderedFilterLabels.remove(pinnedSource);
+                renderedFilterStates.remove(pinnedSource);
+                pinnedSource = "";
+            }
+        }
         if (!activeFilter.isEmpty() && !filterButtons.containsKey(activeFilter)) {
             for (Cms.Site site : searchSites) {
                 if (activeFilter.equals(site.key)) {
-                    addFilter(clean(site.name), site.key);
+                    addFilter(sourceLabel(site), site.key);
+                    pinnedSource = site.key;
+                    if (tv) {
+                        Button pinned = filterButtons.get(activeFilter);
+                        sourceFilters.removeView(pinned);
+                        sourceFilters.addView(pinned, 2);
+                    }
                     break;
                 }
-            }
-        }
-        for (SourceResult source : results.values()) {
-            if (source.videos == null || source.videos.isEmpty()) continue;
-            if (!filterButtons.containsKey(source.site.key)) {
-                if (addedNow >= maxPerPass
-                        || (a.isTvDevice() && filterButtons.size() >= visibleSourceLimit)) {
-                    moreFiltersPending = true;
-                    break;
-                }
-                addFilter(clean(source.site.name), source.site.key);
-                addedNow++;
             }
         }
         updateFilterLabels();
-        boolean atLimit =
-                a.isTvDevice() && moreFiltersPending && filterButtons.size() >= visibleSourceLimit;
-        if (atLimit) {
-            if (moreSourcesButton == null || moreSourcesButton.getParent() != sourceFilters) {
-                moreSourcesButton =
-                        a.button(
-                                "更多来源",
-                                "search-filter-more",
-                                () -> {
-                                    int firstNew = filterButtons.size();
-                                    visibleSourceLimit += 24;
-                                    renderFilters();
-                                    if (sourceFilters.getChildCount() > firstNew)
-                                        sourceFilters.getChildAt(firstNew).requestFocus();
-                                });
-                sourceFilters.addView(moreSourcesButton, new LinearLayout.LayoutParams(-2, -1));
-            }
-        } else if (moreSourcesButton != null && moreSourcesButton.getParent() == sourceFilters) {
-            sourceFilters.removeView(moreSourcesButton);
-            moreSourcesButton = null;
+    }
+
+    private void showSources() {
+        if (!current() || sourceDialog != null) return;
+        // New hits only enter the next snapshot. Never reorder the tile under the remote.
+        List<SourceResult> choices = new ArrayList<>();
+        int selected = 0;
+        for (SourceResult r : results.values()) {
+            if (r.videos == null || r.videos.isEmpty()) continue;
+            if (activeFilter.equals(r.site.key)) selected = choices.size();
+            choices.add(r);
         }
-        if (moreFiltersPending && !atLimit && pendingRender == null) {
-            final int serial = searchSerial;
-            pendingRender =
-                    () -> {
-                        pendingRender = null;
-                        if (current() && serial == searchSerial) {
-                            renderFilters();
-                            renderResults();
-                        }
-                    };
-            a.ui.postDelayed(pendingRender, 16);
+        if (!choices.isEmpty()) new SourcePickerPanel(choices).show(selected);
+    }
+
+    private final class SourcePickerPanel {
+        final List<SourceResult> choices;
+        final int serial = searchSerial;
+        final LinearLayout body = a.vertical();
+        final TextView fullName = a.text("", 14, TEXT_PRIMARY);
+        final TextView page = a.text("", 12, TEXT_SECONDARY);
+        final TextView[] cells = new TextView[TvSearchSourceGrid.PAGE];
+        final int cols = TvSearchSourceGrid.COLUMNS;
+        int start;
+
+        SourcePickerPanel(List<SourceResult> choices) {
+            this.choices = choices;
+        }
+
+        void show(int selected) {
+            LinearLayout header = a.row();
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            fullName.setSingleLine(true);
+            fullName.setEllipsize(TextUtils.TruncateAt.END);
+            header.addView(fullName, new LinearLayout.LayoutParams(0, -2, 1));
+            header.addView(page);
+            body.addView(header, new LinearLayout.LayoutParams(-1, a.dp(34)));
+            for (int row = 0; row < cells.length && row < choices.size(); row += cols) {
+                LinearLayout line = a.row();
+                for (int col = 0; col < cols; col++) {
+                    final int slot = row + col;
+                    TextView cell = a.text("", 13, TEXT_PRIMARY);
+                    cells[slot] = cell;
+                    cell.setTag("search-source-slot:" + slot);
+                    cell.setGravity(Gravity.CENTER);
+                    cell.setSingleLine(true);
+                    cell.setEllipsize(TextUtils.TruncateAt.END);
+                    cell.setPadding(a.dp(8), 0, a.dp(8), 0);
+                    cell.setFocusable(true);
+                    cell.setFocusableInTouchMode(true);
+                    UiCompat.setDefaultFocusHighlightEnabled(cell, false);
+                    cell.setOnFocusChangeListener((v, focused) -> style(slot));
+                    cell.setOnClickListener(v -> choose(slot));
+                    cell.setOnKeyListener((v, key, event) -> navigate(slot, key, event));
+                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, a.dp(42), 1);
+                    lp.setMargins(a.dp(3), a.dp(3), a.dp(3), a.dp(3));
+                    line.addView(cell, lp);
+                }
+                body.addView(line, new LinearLayout.LayoutParams(-1, -2));
+            }
+            if (choices.size() > cells.length) {
+                TextView hint = a.text("左右移到边缘继续按可翻页，返回关闭", 12, TEXT_SECONDARY);
+                hint.setGravity(Gravity.CENTER);
+                body.addView(hint, new LinearLayout.LayoutParams(-1, a.dp(30)));
+            }
+            bind(selected);
+            sourceDialog =
+                    new AppDialog.Builder(a)
+                            .setWide(true)
+                            .setTitle("选择来源  ·  " + choices.size())
+                            .setView(body)
+                            .create();
+            sourceDialog.setOnDismissListener(
+                    d -> {
+                        if (sourceDialog == d) sourceDialog = null;
+                    });
+            sourceDialog.show();
+            cells[selected % cells.length].requestFocus();
+        }
+
+        void bind(int index) {
+            start = index / cells.length * cells.length;
+            page.setText(
+                    (start / cells.length + 1) + " / " + TvSearchSourceGrid.pages(choices.size()));
+            for (int i = 0; i < cells.length && cells[i] != null; i++) {
+                TextView cell = cells[i];
+                if (start + i >= choices.size()) {
+                    cell.setVisibility(View.INVISIBLE);
+                    continue;
+                }
+                cell.setVisibility(View.VISIBLE);
+                SourceResult result = choices.get(start + i);
+                cell.setSelected(activeFilter.equals(result.site.key));
+                cell.setText((cell.isSelected() ? "✓ " : "") + sourceLabel(result.site));
+                style(i);
+            }
+        }
+
+        void style(int slot) {
+            if (start + slot >= choices.size()) return;
+            TextView cell = cells[slot];
+            boolean focus = cell.hasFocus();
+            GradientDrawable bg = new GradientDrawable();
+            bg.setCornerRadius(a.dp(10));
+            bg.setColor(focus ? TvV17Theme.FOCUS : cell.isSelected() ? 0xff284d59 : 0x18ffffff);
+            cell.setBackground(bg);
+            cell.setTextColor(
+                    focus ? TEXT_ON_LIGHT : cell.isSelected() ? 0xff9debe1 : TEXT_PRIMARY);
+            if (focus) {
+                SourceResult result = choices.get(start + slot);
+                fullName.setText(sourceLabel(result.site) + "  ·  " + result.videos.size() + " 项");
+            }
+        }
+
+        boolean navigate(int slot, int key, KeyEvent event) {
+            if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
+            int index = start + slot;
+            int count = choices.size();
+            int next;
+            switch (key) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    next = TvSearchSourceGrid.move(index, count, -1);
+                    break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    next = TvSearchSourceGrid.move(index, count, 1);
+                    break;
+                case KeyEvent.KEYCODE_DPAD_UP:
+                    next = TvSearchSourceGrid.move(index, count, -cols);
+                    break;
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                    next = TvSearchSourceGrid.move(index, count, cols);
+                    break;
+                case KeyEvent.KEYCODE_PAGE_UP:
+                    next = TvSearchSourceGrid.turn(index, count, -1);
+                    break;
+                case KeyEvent.KEYCODE_PAGE_DOWN:
+                    next = TvSearchSourceGrid.turn(index, count, 1);
+                    break;
+                default:
+                    return false;
+            }
+            if (next / cells.length != start / cells.length) bind(next);
+            cells[next % cells.length].requestFocus();
+            return true;
+        }
+
+        void choose(int slot) {
+            if (sourceDialog == null || start + slot >= choices.size()) return;
+            String key = choices.get(start + slot).site.key;
+            sourceDialog.dismiss();
+            if (!current() || serial != searchSerial || !results.containsKey(key)) return;
+            userMovedRightPaneFocus = true;
+            selectFilter(key);
         }
     }
 
@@ -6136,9 +6317,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-2, a.dp(32));
         size.setMargins(a.dp(2), 0, a.dp(7), 0);
-        int beforeMore =
-                moreSourcesButton == null ? -1 : sourceFilters.indexOfChild(moreSourcesButton);
-        sourceFilters.addView(b, beforeMore, size);
+        if (a.isTvDevice()) {
+            b.setMaxWidth(a.dp(150));
+            b.setEllipsize(TextUtils.TruncateAt.END);
+        }
+        sourceFilters.addView(b, size);
         filterButtons.put(key, b);
         filterNames.put(key, label);
         styleFilter(b, key, false);
@@ -6178,7 +6361,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         filterSwitchSerial++;
         activeFilter = key;
         shownLimit = sourceLimits.containsKey(key) ? sourceLimits.get(key) : 24;
-        updateFilterLabels();
+        renderFilters();
         updateResultHeader();
         if (a.isTvDevice()) {
             renderResults();
@@ -6873,15 +7056,37 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
     }
 
+    private String sourceLabel(Cms.Site site) {
+        String label = clean(site == null ? "" : site.name);
+        return label.isEmpty() || label.contains("://") ? "未命名来源" : label;
+    }
+
+    private static String firstLineName(Cms.Video video) {
+        if (video == null || video.lines.isEmpty() || video.lines.get(0) == null) return "";
+        return video.lines.get(0).name;
+    }
+
     private String formatCardMeta(Cms.Video video, Cms.Site site) {
-        String sourceName = clean(site == null ? "" : site.name);
         String year = video == null || video.year == null ? "" : video.year.trim();
         String rawRemarks = video == null || video.remarks == null ? "" : video.remarks.trim();
         String remarks =
                 rawRemarks.replaceFirst(
                         "^(\\d{4}-\\d{2}-\\d{2})\\s+\\d{2}:\\d{2}(?::\\d{2})?$", "$1");
         StringBuilder sb = new StringBuilder();
-        if (!remarks.isEmpty()) sb.append(remarks);
+        if (a.isTvDevice() && video != null && !video.lines.isEmpty()) {
+            String line = TvSeriesScraper.cleanLineDisplayName(firstLineName(video));
+            if (!line.isEmpty() && !line.contains("://") && !line.equals(sourceLabel(site))) {
+                sb.append(line);
+            }
+            if (video.lines.size() > 1) {
+                if (sb.length() > 0) sb.append(" · ");
+                sb.append(video.lines.size()).append("条线路");
+            }
+        }
+        if (!remarks.isEmpty()) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(remarks);
+        }
         if (site != null && site.isNetdiskSite() && video != null) {
             String lowerRemarks = remarks.toLowerCase(Locale.ROOT);
             String combined =
@@ -6916,9 +7121,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (sb.length() > 0) sb.append(" · ");
             sb.append(year);
         }
-        if (!sourceName.isEmpty()) {
+        if (!a.isTvDevice()) {
             if (sb.length() > 0) sb.append(" · ");
-            sb.append(sourceName);
+            sb.append(sourceLabel(site));
         }
         return sb.toString();
     }
@@ -6976,6 +7181,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         final Paint focusRimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         final Paint badgeBgPaint = new Paint();
         final Paint badgeTextPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        final android.text.TextPaint sourcePaint = new android.text.TextPaint(Paint.ANTI_ALIAS_FLAG);
         final float badgePadH, badgePadV, badgeMargin, badgeBoxH, badgeBaseline;
         final float artCornerRadiusPx;
         final Bitmap normalCornerAtlas;
@@ -7008,6 +7214,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
             badgeBgPaint.setColor(0xd010141c);
 
             float scaledDensity = a.getResources().getDisplayMetrics().scaledDensity;
+            sourcePaint.setColor(0xffc5fff3);
+            sourcePaint.setTypeface(Typeface.DEFAULT_BOLD);
+            sourcePaint.setTextSize(11f * scaledDensity);
             badgeTextPaint.setColor(0xfffbbf24);
             badgeTextPaint.setTypeface(Typeface.DEFAULT_BOLD);
             badgeTextPaint.setTextSize(10.5f * scaledDensity);
@@ -7060,6 +7269,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         boolean hasSrcRect;
         float focusProgress;
         String badgeText = "";
+        final RectF sourceRect = new RectF();
+        String sourceName = "", sourceText = "";
 
         TvSearchPosterArtView(MainActivity a, TvSearchArtTheme theme) {
             super(a);
@@ -7071,6 +7282,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
         private void applyThemeBounds(TvSearchArtTheme theme) {
             this.t = theme;
+            measureSource();
             dstRect.set(0f, 0f, t.artW, t.artH);
             float hs = t.strokePx * 0.5f;
             rimRect.set(hs, hs, t.artW - hs, t.artH - hs);
@@ -7126,7 +7338,24 @@ public final class GlobalSearchScreen implements AutoCloseable {
             posterBitmap = null;
             hasSrcRect = false;
             badgeText = "";
+            sourceText = sourceName = "";
             focusProgress = 0f;
+        }
+
+        void setSourceName(String name) {
+            if (name.equals(sourceName)) return;
+            sourceName = name;
+            measureSource();
+            invalidate();
+        }
+
+        private void measureSource() {
+            float width = Math.max(0f, t.artW - 2f * (t.badgeMargin + t.badgePadH));
+            sourceText = TextUtils.ellipsize(sourceName, t.sourcePaint, width,
+                    TextUtils.TruncateAt.MIDDLE).toString();
+            float bottom = t.artH - t.badgeMargin;
+            sourceRect.set(t.badgeMargin, bottom - t.badgeBoxH,
+                    t.badgeMargin + t.badgePadH * 2 + t.sourcePaint.measureText(sourceText), bottom);
         }
 
         void setBadgeText(String text) {
@@ -7202,6 +7431,11 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         badgeRect.left + t.badgePadH,
                         badgeRect.top + t.badgePadV + t.badgeBaseline,
                         t.badgeTextPaint);
+            }
+            if (!sourceText.isEmpty()) {
+                canvas.drawRoundRect(sourceRect, t.badgePadH, t.badgePadH, t.badgeBgPaint);
+                canvas.drawText(sourceText, sourceRect.left + t.badgePadH,
+                        sourceRect.top + t.badgePadV + t.badgeBaseline, t.sourcePaint);
             }
             Bitmap corners = t.normalCornerAtlas;
             if (corners != null && !corners.isRecycled()) {
@@ -7322,6 +7556,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                             && TextUtils.equals(o.video.remarks, n.video.remarks)
                                             && TextUtils.equals(o.video.tag, n.video.tag)
                                             && TextUtils.equals(o.video.poster, n.video.poster)
+                                            && o.video.lines.size() == n.video.lines.size()
+                                            && TextUtils.equals(
+                                                    firstLineName(o.video), firstLineName(n.video))
                                             && TextUtils.equals(o.site.name, n.site.name);
                                 }
                             },
@@ -7481,12 +7718,15 @@ public final class GlobalSearchScreen implements AutoCloseable {
             final int seq = ++holder.bindSeq;
             holder.itemView.setTag(cardTag);
             holder.title.setText(video.title == null ? "" : video.title);
-            holder.meta.setText(formatCardMeta(video, site));
+            String origin = sourceLabel(site);
+            String metadata = formatCardMeta(video, site);
+            holder.posterArt.setSourceName(origin);
+            holder.meta.setText(metadata);
             if (holder.specs != null) {
                 holder.specs.setText(formatNetdiskSpecLine(video));
             }
             holder.itemView.setContentDescription(
-                    (video.title == null ? "" : video.title) + " " + formatCardMeta(video, site));
+                    (video.title == null ? "" : video.title) + " 来源 " + origin + " " + metadata);
 
             final int artW = holder.isWide ? ensureNetdiskThumbTheme().artW : tvCardPosterWidthPx;
             final int artH = holder.isWide ? ensureNetdiskThumbTheme().artH : tvCardPosterHeightPx;

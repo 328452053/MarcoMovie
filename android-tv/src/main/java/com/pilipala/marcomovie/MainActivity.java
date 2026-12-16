@@ -3816,7 +3816,7 @@ public final class MainActivity extends Activity {
                                         Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L)));
             }
             if (!privateMode) {
-                HotTitleCatalog.ensureLoadedAsync(this, null);
+                HotTitleCatalog.ensureLoadedAsync(this);
             }
         }
     }
