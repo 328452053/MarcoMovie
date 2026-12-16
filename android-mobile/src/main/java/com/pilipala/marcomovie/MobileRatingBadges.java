@@ -29,6 +29,7 @@ final class MobileRatingBadges {
     static final int KIND_MDBLIST = 3;
     static final int KIND_RT_FRESH = 4;
     static final int KIND_RT_ROTTEN = 5;
+    static final int KIND_IMDB = 6;
 
     static final class State {
         double doubanScore;
@@ -126,9 +127,7 @@ final class MobileRatingBadges {
     }
 
     static boolean isTmdbConfigured(MainActivity a) {
-        return a != null
-                && a.mobilePrefs().getBoolean(Prefs.TMDB_ENABLED, true)
-                && hasTmdbKey(a);
+        return a != null && a.mobilePrefs().getBoolean(Prefs.TMDB_ENABLED, true) && hasTmdbKey(a);
     }
 
     static String formatDoubanScore(double score) {
@@ -147,8 +146,29 @@ final class MobileRatingBadges {
         return (pct >= 1 && pct <= 100) ? ("烂番茄 " + pct + "%") : "";
     }
 
+    static String formatCompactDoubanScore(double score) {
+        return (score >= 2.0 && score <= 9.9) ? String.format(Locale.US, "%.1f", score) : "";
+    }
+
+    static String formatCompactTmdbScore(double score) {
+        return (score > 0.0 && score <= 10.0) ? String.format(Locale.US, "%.1f", score) : "";
+    }
+
+    static String formatCompactMdblistScore(int score) {
+        return (score >= 1 && score <= 100) ? String.valueOf(score) : "";
+    }
+
+    static String formatCompactRtScore(int pct) {
+        return (pct >= 1 && pct <= 100) ? (pct + "%") : "";
+    }
+
+    static String formatCompactImdbScore(double score) {
+        return (score > 0.0 && score <= 10.0) ? String.format(Locale.US, "%.1f", score) : "";
+    }
+
     /**
-     * Renders the enabled rating badges (scores or API configuration guides) into {@code host}.
+     * Renders the enabled borderless rating emblems (icon + numeric score, zero frame/box) into
+     * {@code host}.
      */
     static void renderDetailBar(
             final MainActivity a,
@@ -176,7 +196,7 @@ final class MobileRatingBadges {
                                 onOpenMdblistApi,
                                 onSettingsChanged);
 
-        // 1. 豆瓣评分 (Keyless)
+        // 1. 豆瓣评分 (Keyless, borderless custom icon + numeric score)
         if (isDoubanEnabled(a)) {
             double db = st.effectiveDouban(video);
             if (db >= 2.0 && db <= 9.9) {
@@ -185,10 +205,11 @@ final class MobileRatingBadges {
                                 a,
                                 p,
                                 KIND_DOUBAN,
-                                formatDoubanScore(db),
+                                formatCompactDoubanScore(db),
                                 false,
                                 openBreakdown);
                 badge.setTag("detail-douban-rating");
+                badge.setContentDescription(formatDoubanScore(db));
                 addBadgeWithGap(a, host, badge);
             }
         }
@@ -201,10 +222,11 @@ final class MobileRatingBadges {
                                 a,
                                 p,
                                 KIND_TMDB,
-                                formatTmdbScore(st.tmdbScore),
+                                formatCompactTmdbScore(st.tmdbScore),
                                 false,
                                 openBreakdown);
                 badge.setTag("detail-tmdb-rating");
+                badge.setContentDescription(formatTmdbScore(st.tmdbScore));
                 addBadgeWithGap(a, host, badge);
             } else if (!isTmdbConfigured(a) && !TrackingRatingService.hasMdblistKey(a)) {
                 View guide =
@@ -212,7 +234,7 @@ final class MobileRatingBadges {
                                 a,
                                 p,
                                 KIND_TMDB,
-                                "TMDB · 配置API",
+                                "TMDB·配置",
                                 true,
                                 () -> {
                                     if (onOpenTmdbApi != null) onOpenTmdbApi.run();
@@ -222,7 +244,22 @@ final class MobileRatingBadges {
             }
         }
 
-        // 3. MDBList 评分 (Requires free MDBList API Key)
+        // 3. IMDb 评分 (Auto-surfaced inline when MDBList returns IMDb score)
+        if (st.imdbScore > 0.0 && st.imdbScore <= 10.0) {
+            View badge =
+                    createBadgePill(
+                            a,
+                            p,
+                            KIND_IMDB,
+                            formatCompactImdbScore(st.imdbScore),
+                            false,
+                            openBreakdown);
+            badge.setTag("detail-imdb-rating");
+            badge.setContentDescription(String.format(Locale.US, "IMDb %.1f", st.imdbScore));
+            addBadgeWithGap(a, host, badge);
+        }
+
+        // 4. MDBList 评分 (Requires free MDBList API Key)
         if (isMdblistEnabled(a)) {
             if (st.mdblistScore >= 1 && st.mdblistScore <= 100) {
                 View badge =
@@ -230,10 +267,11 @@ final class MobileRatingBadges {
                                 a,
                                 p,
                                 KIND_MDBLIST,
-                                formatMdblistScore(st.mdblistScore),
+                                formatCompactMdblistScore(st.mdblistScore),
                                 false,
                                 openBreakdown);
                 badge.setTag("detail-mdblist-rating");
+                badge.setContentDescription(formatMdblistScore(st.mdblistScore));
                 addBadgeWithGap(a, host, badge);
             } else if (!TrackingRatingService.hasMdblistKey(a)) {
                 View guide =
@@ -241,7 +279,7 @@ final class MobileRatingBadges {
                                 a,
                                 p,
                                 KIND_MDBLIST,
-                                "MDBList · 配置API",
+                                "MDB·配置",
                                 true,
                                 () -> {
                                     if (onOpenMdblistApi != null) onOpenMdblistApi.run();
@@ -251,15 +289,16 @@ final class MobileRatingBadges {
             }
         }
 
-        // 4. 烂番茄指数 (Keyless best-effort + official boost via MDBList API)
+        // 5. 烂番茄指数 (Keyless best-effort + official boost via MDBList API)
         if (isRtEnabled(a)) {
             int rt = st.effectiveRtPercent(video);
             if (rt >= 1 && rt <= 100) {
                 int rtKind = rt >= 60 ? KIND_RT_FRESH : KIND_RT_ROTTEN;
                 View badge =
                         createBadgePill(
-                                a, p, rtKind, formatRtScore(rt), false, openBreakdown);
+                                a, p, rtKind, formatCompactRtScore(rt), false, openBreakdown);
                 badge.setTag("detail-rt-rating");
+                badge.setContentDescription(formatRtScore(rt));
                 addBadgeWithGap(a, host, badge);
             } else if (!TrackingRatingService.hasMdblistKey(a)) {
                 View guide =
@@ -267,7 +306,7 @@ final class MobileRatingBadges {
                                 a,
                                 p,
                                 KIND_RT_FRESH,
-                                "烂番茄 · 配置API",
+                                "烂番茄·配置",
                                 true,
                                 () -> {
                                     if (onOpenMdblistApi != null) onOpenMdblistApi.run();
@@ -280,11 +319,14 @@ final class MobileRatingBadges {
 
     private static void addBadgeWithGap(MainActivity a, LinearLayout host, View badge) {
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
-        lp.rightMargin = a.dp(7);
+        lp.rightMargin = a.dp(14);
         host.addView(badge, lp);
     }
 
-    /** Creates one custom-icon branded rating badge pill (Day/Night adaptive). */
+    /**
+     * Creates one borderless inline rating item: original custom vector emblem + clean bold score
+     * directly on the detail surface (zero box border, zero pill fill).
+     */
     static LinearLayout createBadgePill(
             MainActivity a,
             MobileTheme.Palette p,
@@ -292,60 +334,58 @@ final class MobileRatingBadges {
             String label,
             boolean isGuidePill,
             Runnable onClick) {
-        int brandColor = brandTintForKind(kind);
-        int textColor = textColorForKind(kind, p.isDark);
-        int bgAlpha = isGuidePill ? (p.isDark ? 0x1A : 0x0F) : (p.isDark ? 0x2A : 0x16);
-        int strokeAlpha = isGuidePill ? (p.isDark ? 0x55 : 0x42) : (p.isDark ? 0x52 : 0x38);
+        LinearLayout item = a.row();
+        item.setGravity(Gravity.CENTER_VERTICAL);
+        item.setPadding(a.dp(1), a.dp(4), a.dp(1), a.dp(4));
+        item.setBackground(null);
 
-        LinearLayout pill = a.row();
-        pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setPadding(a.dp(7), a.dp(4), a.dp(9), a.dp(4));
-        pill.setBackground(
-                MobileTheme.outlinedBg(
-                        a,
-                        MobileTheme.withAlpha(brandColor, bgAlpha),
-                        MobileTheme.withAlpha(brandColor, strokeAlpha),
-                        999));
-
+        int iconSizeDp = isGuidePill ? 16 : 18;
         BadgeIconView icon = new BadgeIconView(a, kind);
-        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
+        if (isGuidePill) {
+            icon.setAlpha(0.74f);
+        }
+        LinearLayout.LayoutParams icLp =
+                new LinearLayout.LayoutParams(a.dp(iconSizeDp), a.dp(iconSizeDp));
         icLp.rightMargin = a.dp(5);
-        pill.addView(icon, icLp);
+        item.addView(icon, icLp);
 
-        TextView tv = a.text(label, 11.5f, isGuidePill ? textColor : textColor);
-        tv.setTypeface(null, Typeface.BOLD);
+        int inkColor = isGuidePill ? p.textSecondary : p.textPrimary;
+        TextView tv = a.text(label, isGuidePill ? 11.5f : 13.5f, inkColor);
+        tv.setTypeface(null, isGuidePill ? Typeface.NORMAL : Typeface.BOLD);
         tv.setSingleLine(true);
-        pill.addView(tv);
+        tv.setIncludeFontPadding(false);
+        item.addView(tv);
 
         if (isGuidePill) {
             MobileIcons.IconView chevron =
-                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 10.5f, textColor);
-            chevron.setAlpha(0.75f);
+                    MobileIcons.create(a, MobileIcons.IC_CHEVRON_RIGHT, 10f, p.textTertiary);
             LinearLayout.LayoutParams chLp = new LinearLayout.LayoutParams(a.dp(10), a.dp(10));
             chLp.leftMargin = a.dp(2);
-            pill.addView(chevron, chLp);
+            item.addView(chevron, chLp);
         }
 
         if (onClick != null) {
-            MobileMotion.bindPress(pill, 0.94f);
-            pill.setOnClickListener(v -> onClick.run());
+            MobileMotion.bindPress(item, 0.94f);
+            item.setOnClickListener(v -> onClick.run());
         }
-        return pill;
+        return item;
     }
 
     private static int brandTintForKind(int kind) {
         switch (kind) {
             case KIND_DOUBAN:
-                return 0xFF00B51D;
+                return 0xFF10B981;
             case KIND_TMDB:
-                return 0xFF01B4E4;
+                return 0xFF06B6D4;
             case KIND_MDBLIST:
                 return 0xFF6366F1;
+            case KIND_IMDB:
+                return 0xFFF59E0B;
             case KIND_RT_ROTTEN:
                 return 0xFF65A30D;
             case KIND_RT_FRESH:
             default:
-                return 0xFFFA320A;
+                return 0xFFF43F5E;
         }
     }
 
@@ -357,11 +397,13 @@ final class MobileRatingBadges {
                 return dark ? 0xFF38BDF8 : 0xFF0369A1;
             case KIND_MDBLIST:
                 return dark ? 0xFFA5B4FC : 0xFF4338CA;
+            case KIND_IMDB:
+                return dark ? 0xFFFCD34D : 0xFFB45309;
             case KIND_RT_ROTTEN:
                 return dark ? 0xFFBEF264 : 0xFF4D7C0F;
             case KIND_RT_FRESH:
             default:
-                return dark ? 0xFFFCA5A5 : 0xFFDC2626;
+                return dark ? 0xFFFDA4AF : 0xFFE11D48;
         }
     }
 
@@ -490,13 +532,7 @@ final class MobileRatingBadges {
 
         hRef[0] =
                 MobileBottomSheet.showHandle(
-                        a,
-                        title.isEmpty() ? "多平台评分" : title,
-                        "多平台评分明细",
-                        null,
-                        null,
-                        body,
-                        true);
+                        a, title.isEmpty() ? "多平台评分" : title, "多平台评分明细", null, null, body, true);
     }
 
     private static void addScoreDetailRow(
@@ -597,7 +633,7 @@ final class MobileRatingBadges {
                     prevRow.removeAllViews();
                     if (isDoubanEnabled(a)) {
                         addBadgeWithGap(
-                                a, prevRow, createBadgePill(a, p, KIND_DOUBAN, "豆瓣 8.9", false, null));
+                                a, prevRow, createBadgePill(a, p, KIND_DOUBAN, "8.9", false, null));
                     }
                     if (isTmdbEnabled(a)) {
                         addBadgeWithGap(
@@ -607,7 +643,7 @@ final class MobileRatingBadges {
                                         a,
                                         p,
                                         KIND_TMDB,
-                                        isTmdbConfigured(a) ? "TMDB 8.5" : "TMDB · 配置API",
+                                        isTmdbConfigured(a) ? "8.5" : "TMDB·配置",
                                         !isTmdbConfigured(a),
                                         null));
                     }
@@ -620,7 +656,7 @@ final class MobileRatingBadges {
                                         a,
                                         p,
                                         KIND_MDBLIST,
-                                        hasMdb ? "MDBList 84" : "MDBList · 配置API",
+                                        hasMdb ? "84" : "MDB·配置",
                                         !hasMdb,
                                         null));
                     }
@@ -628,7 +664,7 @@ final class MobileRatingBadges {
                         addBadgeWithGap(
                                 a,
                                 prevRow,
-                                createBadgePill(a, p, KIND_RT_FRESH, "烂番茄 93%", false, null));
+                                createBadgePill(a, p, KIND_RT_FRESH, "93%", false, null));
                     }
                     if (prevRow.getChildCount() == 0) {
                         prevRow.addView(a.text("当前已隐藏全部评分铭牌", 12f, p.textTertiary));
@@ -1012,13 +1048,7 @@ final class MobileRatingBadges {
 
         hRef[0] =
                 MobileBottomSheet.showHandle(
-                        a,
-                        "MDBList 评分 API",
-                        "解锁 MDBList 综合评分与官方烂番茄指数",
-                        "保存",
-                        onSave,
-                        box,
-                        true);
+                        a, "MDBList 评分 API", "解锁 MDBList 综合评分与官方烂番茄指数", "保存", onSave, box, true);
     }
 
     // =========================================================================
@@ -1063,6 +1093,9 @@ final class MobileRatingBadges {
                 case KIND_MDBLIST:
                     drawMdblistIcon(c);
                     break;
+                case KIND_IMDB:
+                    drawImdbIcon(c);
+                    break;
                 case KIND_RT_ROTTEN:
                     drawRottenSplatIcon(c);
                     break;
@@ -1074,137 +1107,236 @@ final class MobileRatingBadges {
             c.restore();
         }
 
-        /** Rounded Douban emerald emblem with crisp minimalist geometric "豆" strokes. */
+        /**
+         * Original jade botanical seed-seal emblem for Douban: organic rounded pebble silhouette
+         * with twin sprout arcs and warm inner glint.
+         */
         private void drawDoubanIcon(Canvas c) {
-            fillPaint.setColor(0xFF00B51D);
-            rect.set(1.5f, 1.5f, 22.5f, 22.5f);
-            c.drawRoundRect(rect, 5.5f, 5.5f, fillPaint);
+            // Sculpted emerald pebble body
+            fillPaint.setColor(0xFF059669);
+            c.drawCircle(12.0f, 12.0f, 10.6f, fillPaint);
+            fillPaint.setColor(0xFF10B981);
+            rect.set(2.2f, 1.8f, 21.8f, 20.6f);
+            c.drawOval(rect, fillPaint);
 
-            strokePaint.setColor(Color.WHITE);
-            strokePaint.setStrokeWidth(1.9f);
-            // Top bar of "豆"
-            c.drawLine(6.2f, 6.4f, 17.8f, 6.4f, strokePaint);
-            // Middle inner box
-            rect.set(7.2f, 9.4f, 16.8f, 14.0f);
-            c.drawRoundRect(rect, 1.3f, 1.3f, strokePaint);
-            // Two lower legs
-            c.drawLine(9.5f, 14.4f, 8.8f, 17.0f, strokePaint);
-            c.drawLine(14.5f, 14.4f, 15.2f, 17.0f, strokePaint);
-            // Bottom base line
-            c.drawLine(5.8f, 18.0f, 18.2f, 18.0f, strokePaint);
-        }
-
-        /** TMDB ocean-navy pill with signature cyan-mint dual-capsule & lens circle mark. */
-        private void drawTmdbIcon(Canvas c) {
-            fillPaint.setColor(0xFF0D253F);
-            rect.set(1.5f, 1.5f, 22.5f, 22.5f);
-            c.drawRoundRect(rect, 5.5f, 5.5f, fillPaint);
-
-            // Top signature TMDB mint-aqua capsule bar
-            fillPaint.setColor(0xFF90CEA1);
-            rect.set(4.5f, 6.2f, 15.5f, 10.6f);
-            c.drawRoundRect(rect, 2.2f, 2.2f, fillPaint);
-
-            // Top-right cyan lens dot
-            fillPaint.setColor(0xFF01B4E4);
-            c.drawCircle(18.1f, 8.4f, 2.2f, fillPaint);
-
-            // Bottom-left cyan dot
-            c.drawCircle(6.7f, 15.6f, 2.2f, fillPaint);
-
-            // Bottom-right cyan-blue capsule bar
-            fillPaint.setColor(0xFF01B4E4);
-            rect.set(10.2f, 13.4f, 19.5f, 17.8f);
-            c.drawRoundRect(rect, 2.2f, 2.2f, fillPaint);
-        }
-
-        /** MDBList indigo prism with 3-bar rating list and gold star sparkle. */
-        private void drawMdblistIcon(Canvas c) {
-            fillPaint.setColor(0xFF5B5CE6);
-            rect.set(1.5f, 1.5f, 22.5f, 22.5f);
-            c.drawRoundRect(rect, 5.5f, 5.5f, fillPaint);
-
-            // 3 crisp rating list bars
-            fillPaint.setColor(Color.WHITE);
-            rect.set(5.2f, 6.8f, 13.2f, 9.2f);
-            c.drawRoundRect(rect, 1.2f, 1.2f, fillPaint);
-            rect.set(5.2f, 11.2f, 16.5f, 13.6f);
-            c.drawRoundRect(rect, 1.2f, 1.2f, fillPaint);
-            rect.set(5.2f, 15.6f, 14.0f, 18.0f);
-            c.drawRoundRect(rect, 1.2f, 1.2f, fillPaint);
-
-            // Top-right 4-point rating star in warm amber-gold
-            fillPaint.setColor(0xFFFBBF24);
+            // Minimalist geometric sprout / twin-bean silhouette
+            strokePaint.setColor(0xFFF0FDF4);
+            strokePaint.setStrokeWidth(2.0f);
+            // Upper horizontal leaf bar
+            c.drawLine(6.6f, 7.6f, 17.4f, 7.6f, strokePaint);
+            // Twin curved seed pods meeting at center stem
             path.reset();
-            path.moveTo(17.6f, 4.4f);
-            path.lineTo(18.5f, 7.1f);
-            path.lineTo(21.1f, 8.0f);
-            path.lineTo(18.5f, 8.9f);
-            path.lineTo(17.6f, 11.6f);
-            path.lineTo(16.7f, 8.9f);
-            path.lineTo(14.1f, 8.0f);
-            path.lineTo(16.7f, 7.1f);
+            path.moveTo(7.4f, 11.4f);
+            path.quadTo(7.4f, 16.0f, 12.0f, 16.2f);
+            path.quadTo(16.6f, 16.0f, 16.6f, 11.4f);
+            path.close();
+            fillPaint.setColor(0xFFFFFFFF);
+            c.drawPath(path, fillPaint);
+            // Inner jade seed-vein cut
+            fillPaint.setColor(0xFF059669);
+            c.drawCircle(12.0f, 13.3f, 1.45f, fillPaint);
+            // Bottom grounding stroke
+            strokePaint.setColor(0xFFA7F3D0);
+            strokePaint.setStrokeWidth(1.6f);
+            c.drawLine(7.6f, 18.6f, 16.4f, 18.6f, strokePaint);
+        }
+
+        /**
+         * Original cinema aperture octa-lens emblem for TMDB: chamfered deep-ocean octagon framing
+         * an electric-cyan lens ring and mint-aqua shutter play wedge.
+         */
+        private void drawTmdbIcon(Canvas c) {
+            // Chamfered octagon base
+            fillPaint.setColor(0xFF0B2545);
+            path.reset();
+            path.moveTo(7.6f, 1.8f);
+            path.lineTo(16.4f, 1.8f);
+            path.lineTo(22.2f, 7.6f);
+            path.lineTo(22.2f, 16.4f);
+            path.lineTo(16.4f, 22.2f);
+            path.lineTo(7.6f, 22.2f);
+            path.lineTo(1.8f, 16.4f);
+            path.lineTo(1.8f, 7.6f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            // Outer cyan aperture ring
+            strokePaint.setColor(0xFF06B6D4);
+            strokePaint.setStrokeWidth(2.1f);
+            c.drawCircle(12.0f, 12.0f, 6.6f, strokePaint);
+
+            // Mint-aqua directional cinema wedge inside aperture
+            fillPaint.setColor(0xFF6EE7B7);
+            path.reset();
+            path.moveTo(10.0f, 8.6f);
+            path.lineTo(16.2f, 12.0f);
+            path.lineTo(10.0f, 15.4f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            // Subtle upper-right cyan lens glint
+            fillPaint.setColor(0xFF67E8F9);
+            c.drawCircle(17.6f, 6.4f, 1.35f, fillPaint);
+        }
+
+        /**
+         * Original indigo prism-shield ranker emblem for MDBList: sculpted diamond-shield with
+         * three ascending spectrum bars and a top amber starlight pip.
+         */
+        private void drawMdblistIcon(Canvas c) {
+            // Sculpted royal-indigo shield
+            fillPaint.setColor(0xFF4F46E5);
+            path.reset();
+            path.moveTo(12.0f, 1.6f);
+            path.lineTo(21.4f, 5.8f);
+            path.lineTo(20.0f, 16.8f);
+            path.lineTo(12.0f, 22.4f);
+            path.lineTo(4.0f, 16.8f);
+            path.lineTo(2.6f, 5.8f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            // Upper lavender sheen facet
+            fillPaint.setColor(0x36FFFFFF);
+            path.reset();
+            path.moveTo(12.0f, 1.6f);
+            path.lineTo(21.4f, 5.8f);
+            path.lineTo(12.0f, 10.6f);
+            path.lineTo(2.6f, 5.8f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            // 3 ascending crisp ivory spectrum columns
+            fillPaint.setColor(0xFFFFFFFF);
+            rect.set(6.4f, 12.4f, 8.9f, 17.6f);
+            c.drawRoundRect(rect, 1.2f, 1.2f, fillPaint);
+            rect.set(10.75f, 9.4f, 13.25f, 17.6f);
+            c.drawRoundRect(rect, 1.2f, 1.2f, fillPaint);
+            rect.set(15.1f, 11.0f, 17.6f, 17.6f);
+            c.drawRoundRect(rect, 1.2f, 1.2f, fillPaint);
+
+            // Top warm gold crown diamond
+            fillPaint.setColor(0xFFFCD34D);
+            path.reset();
+            path.moveTo(12.0f, 4.2f);
+            path.lineTo(13.8f, 6.2f);
+            path.lineTo(12.0f, 8.2f);
+            path.lineTo(10.2f, 6.2f);
             path.close();
             c.drawPath(path, fillPaint);
         }
 
-        /** Fresh Rotten Tomatoes emblem: vivid crimson tomato with glossy arc and green calyx. */
+        /**
+         * Original sculpted amber film-ticket emblem for IMDb: notched warm-gold cinema ticket
+         * with twin dark perforation stripes and luminous top spark.
+         */
+        private void drawImdbIcon(Canvas c) {
+            fillPaint.setColor(0xFFF59E0B);
+            path.reset();
+            path.moveTo(4.4f, 3.6f);
+            path.lineTo(19.6f, 3.6f);
+            path.quadTo(21.4f, 3.6f, 21.4f, 5.4f);
+            path.lineTo(21.4f, 9.6f);
+            path.quadTo(19.2f, 10.4f, 19.2f, 12.0f);
+            path.quadTo(19.2f, 13.6f, 21.4f, 14.4f);
+            path.lineTo(21.4f, 18.6f);
+            path.quadTo(21.4f, 20.4f, 19.6f, 20.4f);
+            path.lineTo(4.4f, 20.4f);
+            path.quadTo(2.6f, 20.4f, 2.6f, 18.6f);
+            path.lineTo(2.6f, 14.4f);
+            path.quadTo(4.8f, 13.6f, 4.8f, 12.0f);
+            path.quadTo(4.8f, 10.4f, 2.6f, 9.6f);
+            path.lineTo(2.6f, 5.4f);
+            path.quadTo(2.6f, 3.6f, 4.4f, 3.6f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            // Inner cinema frame aperture & subtle starlight diamond
+            fillPaint.setColor(0xFF1F2937);
+            rect.set(6.8f, 8.0f, 9.2f, 16.0f);
+            c.drawRoundRect(rect, 1.0f, 1.0f, fillPaint);
+            rect.set(10.8f, 8.0f, 17.2f, 10.5f);
+            c.drawRoundRect(rect, 1.0f, 1.0f, fillPaint);
+            rect.set(10.8f, 13.5f, 15.6f, 16.0f);
+            c.drawRoundRect(rect, 1.0f, 1.0f, fillPaint);
+        }
+
+        /**
+         * Original origami-faceted ruby berry crest for Fresh Rotten Tomatoes: modern coral-crimson
+         * faceted droplet with specular bevel and twin geometric emerald leaves.
+         */
         private void drawFreshTomatoIcon(Canvas c) {
-            // Plump tomato body
-            fillPaint.setColor(0xFFFA320A);
-            rect.set(2.4f, 6.0f, 21.6f, 22.2f);
-            c.drawOval(rect, fillPaint);
-
-            // Soft upper specular highlight
-            fillPaint.setColor(0x55FFFFFF);
-            rect.set(5.6f, 8.6f, 10.6f, 12.0f);
-            c.drawOval(rect, fillPaint);
-
-            // Crisp green leafy calyx crown + stem
-            fillPaint.setColor(0xFF22C55E);
+            // Faceted ruby berry body
+            fillPaint.setColor(0xFFE11D48);
             path.reset();
             path.moveTo(12.0f, 6.4f);
-            path.lineTo(8.2f, 4.6f);
-            path.lineTo(9.8f, 7.8f);
-            path.lineTo(6.2f, 8.8f);
-            path.lineTo(10.8f, 9.4f);
-            path.lineTo(12.0f, 11.2f);
-            path.lineTo(13.2f, 9.4f);
-            path.lineTo(17.8f, 8.8f);
-            path.lineTo(14.2f, 7.8f);
-            path.lineTo(15.8f, 4.6f);
+            path.lineTo(19.6f, 10.2f);
+            path.lineTo(20.6f, 16.4f);
+            path.lineTo(15.6f, 21.8f);
+            path.lineTo(8.4f, 21.8f);
+            path.lineTo(3.4f, 16.4f);
+            path.lineTo(4.4f, 10.2f);
             path.close();
             c.drawPath(path, fillPaint);
 
-            strokePaint.setColor(0xFF16A34A);
-            strokePaint.setStrokeWidth(1.8f);
-            c.drawLine(12.0f, 6.4f, 12.7f, 2.8f, strokePaint);
+            // Left coral specular facet
+            fillPaint.setColor(0xFFFB7185);
+            path.reset();
+            path.moveTo(12.0f, 6.4f);
+            path.lineTo(4.4f, 10.2f);
+            path.lineTo(8.6f, 14.8f);
+            path.lineTo(12.0f, 12.2f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            // Twin geometric mint-emerald crown leaves
+            fillPaint.setColor(0xFF34D399);
+            path.reset();
+            path.moveTo(12.0f, 7.6f);
+            path.lineTo(6.6f, 4.2f);
+            path.lineTo(10.4f, 3.0f);
+            path.lineTo(12.0f, 6.2f);
+            path.lineTo(13.6f, 3.0f);
+            path.lineTo(17.4f, 4.2f);
+            path.close();
+            c.drawPath(path, fillPaint);
         }
 
-        /** Rotten (<60%) green splat emblem. */
+        /**
+         * Original fractured olive-lime crystal emblem for Rotten (<60%): geometric split hexagon
+         * with chartreuse core glow.
+         */
         private void drawRottenSplatIcon(Canvas c) {
             fillPaint.setColor(0xFF65A30D);
             path.reset();
-            path.moveTo(12.0f, 2.6f);
-            path.lineTo(14.6f, 6.8f);
-            path.lineTo(19.6f, 5.2f);
-            path.lineTo(17.8f, 10.4f);
-            path.lineTo(22.0f, 13.6f);
-            path.lineTo(16.8f, 15.2f);
-            path.lineTo(18.0f, 20.6f);
-            path.lineTo(12.8f, 17.8f);
-            path.lineTo(9.2f, 21.8f);
-            path.lineTo(8.6f, 16.4f);
-            path.lineTo(3.0f, 16.0f);
-            path.lineTo(6.8f, 11.8f);
-            path.lineTo(3.6f, 6.8f);
-            path.lineTo(9.4f, 7.6f);
+            path.moveTo(12.0f, 2.2f);
+            path.lineTo(16.2f, 5.4f);
+            path.lineTo(21.2f, 6.8f);
+            path.lineTo(19.2f, 12.4f);
+            path.lineTo(21.6f, 17.6f);
+            path.lineTo(15.6f, 19.0f);
+            path.lineTo(12.0f, 22.4f);
+            path.lineTo(8.4f, 19.0f);
+            path.lineTo(2.4f, 17.6f);
+            path.lineTo(4.8f, 12.4f);
+            path.lineTo(2.8f, 6.8f);
+            path.lineTo(7.8f, 5.4f);
             path.close();
             c.drawPath(path, fillPaint);
 
-            // Inner lighter splat core
-            fillPaint.setColor(0xFFA3E635);
-            c.drawCircle(12.0f, 12.2f, 3.6f, fillPaint);
+            // Luminous inner diamond core + split line
+            fillPaint.setColor(0xFFBEF264);
+            path.reset();
+            path.moveTo(12.0f, 7.4f);
+            path.lineTo(16.2f, 12.0f);
+            path.lineTo(12.0f, 16.6f);
+            path.lineTo(7.8f, 12.0f);
+            path.close();
+            c.drawPath(path, fillPaint);
+
+            strokePaint.setColor(0xFF3F6212);
+            strokePaint.setStrokeWidth(1.5f);
+            c.drawLine(10.2f, 9.6f, 13.8f, 14.4f, strokePaint);
         }
     }
 }

@@ -2,8 +2,18 @@ package com.pilipala.marcomovie;
 
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.ColorFilter;
+import android.graphics.LinearGradient;
+import android.graphics.Outline;
+import android.graphics.Paint;
+import android.graphics.PixelFormat;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.Shader;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.view.View;
@@ -270,8 +280,7 @@ final class MobileTheme {
      * bottom Dynamic Pill, persistent top-right action capsules across Home / Live / Library, and
      * Detail screen floating controls — guaranteeing 100% material parity with zero fragmentation.
      */
-    static GradientDrawable unifiedChromeBg(
-            MainActivity a, boolean overDarkHero, float radiusDp) {
+    static GradientDrawable unifiedChromeBg(MainActivity a, boolean overDarkHero, float radiusDp) {
         Palette p = of(a);
         boolean reduced = a.isReducedTransparency();
         int topFill;
@@ -383,6 +392,201 @@ final class MobileTheme {
         d.setCornerRadius(a.dp(radiusDp));
         d.setStroke(Math.max(1, Math.round(a.dp(0.75f))), 0x40FFFFFF);
         return d;
+    }
+
+    /**
+     * Unified Ceramic (陶瓷) control surface matching {@link MobileDynamicPill}'s satin porcelain
+     * (Light) and brushed obsidian (Dark) tactile finish: soft 3-stop gradient + top catchlight
+     * sheen + top-lit bevel rim + real HWUI rounded elevation shadow.
+     */
+    static Drawable ceramicControlBg(MainActivity a, float radiusDp) {
+        Palette p = of(a);
+        return new CeramicChromeDrawable(p.isDark, false, a.dp(radiusDp), Math.max(1f, a.dp(1.0f)));
+    }
+
+    /** Elevated Ceramic popover / bubble card surface for detail route pickers &amp; floating menus. */
+    static Drawable ceramicCardBg(MainActivity a, float radiusDp) {
+        Palette p = of(a);
+        return new CeramicChromeDrawable(p.isDark, true, a.dp(radiusDp), Math.max(1f, a.dp(1.0f)));
+    }
+
+    /** Ceramic chip pill inside Ceramic popovers (accent glazed when selected, tactile ceramic otherwise). */
+    static GradientDrawable ceramicChipBg(MainActivity a, boolean selected, float radiusDp) {
+        Palette p = of(a);
+        GradientDrawable d = new GradientDrawable();
+        if (selected) {
+            d.setColor(p.isDark ? withAlpha(p.accent, 0x36) : withAlpha(p.accent, 0x1D));
+            d.setStroke(
+                    Math.max(1, Math.round(a.dp(1.0f))),
+                    p.isDark ? withAlpha(p.accent, 0x8C) : withAlpha(p.accent, 0x70));
+        } else {
+            d.setColor(p.isDark ? 0xFF212634 : 0xFFEEF2F8);
+            d.setStroke(Math.max(1, Math.round(a.dp(0.75f))), p.isDark ? 0x24FFFFFF : 0x180F172A);
+        }
+        d.setCornerRadius(a.dp(radiusDp));
+        return d;
+    }
+
+    /** Primary icon/text ink on {@link #ceramicControlBg(MainActivity, float)}. */
+    static int ceramicControlInk(Palette p) {
+        return (p != null && p.isDark) ? 0xFFF5F7FA : 0xFF111827;
+    }
+
+    /** Secondary chevron/subtitle ink on {@link #ceramicControlBg(MainActivity, float)}. */
+    static int ceramicControlSubInk(Palette p) {
+        return (p != null && p.isDark) ? 0xFFB8C0D0 : 0xFF4B5563;
+    }
+
+    /** Hairline divider inside a Ceramic dual-action capsule. */
+    static int ceramicControlDivider(Palette p) {
+        return (p != null && p.isDark) ? 0x30FFFFFF : 0x240F172A;
+    }
+
+    /** Real HWUI shadow elevation (dp) for floating Ceramic controls. */
+    static float ceramicControlElevationDp(Palette p) {
+        return (p != null && p.isDark) ? 6f : 4.5f;
+    }
+
+    /** Cached GPU shader Ceramic drawable (porcelain Light / obsidian Dark) with zero per-frame allocs. */
+    static final class CeramicChromeDrawable extends Drawable {
+        private final boolean isDark;
+        private final boolean isCardSurface;
+        private final float radiusPx;
+        private final float strokePx;
+        private final Paint basePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint sheenPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint rimPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final Paint catchPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF rect = new RectF();
+        private final RectF insetRect = new RectF();
+        private final RectF catchRect = new RectF();
+
+        CeramicChromeDrawable(
+                boolean isDark, boolean isCardSurface, float radiusPx, float strokePx) {
+            this.isDark = isDark;
+            this.isCardSurface = isCardSurface;
+            this.radiusPx = radiusPx;
+            this.strokePx = Math.max(1f, strokePx);
+            rimPaint.setStyle(Paint.Style.STROKE);
+            rimPaint.setStrokeWidth(this.strokePx);
+            catchPaint.setStyle(Paint.Style.STROKE);
+            catchPaint.setStrokeWidth(this.strokePx);
+        }
+
+        @Override
+        protected void onBoundsChange(Rect b) {
+            super.onBoundsChange(b);
+            if (b.width() <= 0 || b.height() <= 0) return;
+            rect.set(b.left, b.top, b.right, b.bottom);
+            float half = strokePx * 0.5f;
+            insetRect.set(b.left + half, b.top + half, b.right - half, b.bottom - half);
+            float inset2 = strokePx * 1.5f;
+            catchRect.set(b.left + inset2, b.top + inset2, b.right - inset2, b.bottom - inset2);
+
+            int[] baseColors;
+            if (isDark) {
+                baseColors =
+                        isCardSurface
+                                ? new int[] {0xFC242938, 0xFC1A1E2A, 0xFC131620}
+                                : new int[] {0xF4292F40, 0xF51C202D, 0xF8131620};
+            } else {
+                baseColors =
+                        isCardSurface
+                                ? new int[] {0xFDFFFFFF, 0xFDF6F8FC, 0xFDEBF0F8}
+                                : new int[] {0xFAFFFFFF, 0xF6F3F6FB, 0xF4E3EAF4};
+            }
+            basePaint.setShader(
+                    new LinearGradient(
+                            b.left,
+                            b.top,
+                            b.left + b.width() * 0.35f,
+                            b.bottom,
+                            baseColors,
+                            new float[] {0f, 0.52f, 1f},
+                            Shader.TileMode.CLAMP));
+
+            sheenPaint.setShader(
+                    new LinearGradient(
+                            b.left,
+                            b.top,
+                            b.left + b.width() * 0.55f,
+                            b.top + b.height() * 0.65f,
+                            isDark
+                                    ? new int[] {0x24FFFFFF, 0x0AFFFFFF, Color.TRANSPARENT}
+                                    : new int[] {0x6EFFFFFF, 0x26FFFFFF, Color.TRANSPARENT},
+                            new float[] {0f, 0.38f, 1f},
+                            Shader.TileMode.CLAMP));
+
+            rimPaint.setShader(
+                    new LinearGradient(
+                            0f,
+                            b.top,
+                            0f,
+                            b.bottom,
+                            isDark ? 0x4CFFFFFF : 0xFFFFFFFF,
+                            isDark ? 0x18FFFFFF : 0x2A0F172A,
+                            Shader.TileMode.CLAMP));
+
+            catchPaint.setShader(
+                    new LinearGradient(
+                            b.left,
+                            b.top,
+                            b.right,
+                            b.top,
+                            new int[] {
+                                Color.TRANSPARENT,
+                                isDark ? 0x42FFFFFF : 0xCCFFFFFF,
+                                isDark ? 0x20FFFFFF : 0x7AFFFFFF,
+                                Color.TRANSPARENT
+                            },
+                            new float[] {0.06f, 0.30f, 0.70f, 0.94f},
+                            Shader.TileMode.CLAMP));
+        }
+
+        @Override
+        public void draw(Canvas canvas) {
+            if (rect.isEmpty()) return;
+            float r = Math.min(radiusPx, Math.min(rect.width(), rect.height()) * 0.5f);
+            canvas.drawRoundRect(rect, r, r, basePaint);
+            canvas.drawRoundRect(rect, r, r, sheenPaint);
+            canvas.drawRoundRect(insetRect, r, r, rimPaint);
+            canvas.save();
+            canvas.clipRect(rect.left, rect.top, rect.right, rect.top + rect.height() * 0.38f);
+            float cr = Math.max(1f, r - strokePx);
+            canvas.drawRoundRect(catchRect, cr, cr, catchPaint);
+            canvas.restore();
+        }
+
+        @Override
+        public void getOutline(Outline outline) {
+            if (Build.VERSION.SDK_INT >= 21) {
+                Rect b = getBounds();
+                if (!b.isEmpty()) {
+                    float r = Math.min(radiusPx, Math.min(b.width(), b.height()) * 0.5f);
+                    outline.setRoundRect(b, r);
+                }
+            }
+        }
+
+        @Override
+        public void setAlpha(int alpha) {
+            basePaint.setAlpha(alpha);
+            sheenPaint.setAlpha(alpha);
+            rimPaint.setAlpha(alpha);
+            catchPaint.setAlpha(alpha);
+            invalidateSelf();
+        }
+
+        @Override
+        public void setColorFilter(ColorFilter cf) {
+            basePaint.setColorFilter(cf);
+            invalidateSelf();
+        }
+
+        @Override
+        public int getOpacity() {
+            return PixelFormat.TRANSLUCENT;
+        }
     }
 
     /** Ultra-fine {@code 0.5dp} pixel width (at least {@code 1px}). */

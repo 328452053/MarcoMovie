@@ -147,6 +147,7 @@ final class MobileInlinePlayer {
     private boolean prepared;
     private boolean userSeeking;
     private boolean closed;
+    private boolean closingWithTransition;
     private boolean pausedForBackground;
     private boolean inlineMuted;
     private int lastKnownPosMs;
@@ -301,10 +302,7 @@ final class MobileInlinePlayer {
                         17f,
                         "收起小窗",
                         0x33000000,
-                        () -> {
-                            detach();
-                            if (this.onClosed != null) this.onClosed.run();
-                        });
+                        this::closeWithTransition);
         topBar.addView(
                 collapseBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
 
@@ -372,10 +370,7 @@ final class MobileInlinePlayer {
                         15f,
                         "关闭小窗",
                         0x33000000,
-                        () -> {
-                            detach();
-                            if (this.onClosed != null) this.onClosed.run();
-                        });
+                        this::closeWithTransition);
         topBar.addView(closeBtn, new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32)));
 
         videoArea.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
@@ -2325,6 +2320,38 @@ final class MobileInlinePlayer {
     private int videoHeight(int width, int height, int topInset) {
         int available = Math.max(1, height - topInset - a.navigationBarHeight());
         return Math.max(1, Math.min(Math.round(width * 9f / 16f), available / 2));
+    }
+
+    void closeWithTransition() {
+        if (closed || closingWithTransition) return;
+        if (MobileMotion.isReduced(a) || container == null || !container.isAttachedToWindow()) {
+            closeAndNotify();
+            return;
+        }
+        closingWithTransition = true;
+        container.animate().cancel();
+        container
+                .animate()
+                .alpha(0f)
+                .translationY(-a.dp(18))
+                .scaleX(0.965f)
+                .scaleY(0.965f)
+                .setDuration(180L)
+                .setInterpolator(MotionTokens.createAccelerateInterpolator())
+                .withEndAction(
+                        () -> {
+                            if (container != null) {
+                                container.setAlpha(1f);
+                                container.setTranslationY(0f);
+                                container.setScaleX(1f);
+                                container.setScaleY(1f);
+                            }
+                            closingWithTransition = false;
+                            if (!closed) {
+                                closeAndNotify();
+                            }
+                        })
+                .start();
     }
 
     void closeAndNotify() {

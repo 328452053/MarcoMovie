@@ -1582,8 +1582,9 @@ public final class MobileUiRedesignChecks {
                 posterTransSrc.contains("DualMorphStageView")
                         && posterTransSrc.contains("measureVisibleDockBounds(")
                         && detailSrc.contains("lowerBody.setTag(\"detail-lower-sheet\")")
-                        && detailSrc.contains("a.glass(backBtn, 999)"),
-                "Pillar 8 craft guard: DualMorphStageView & detail-lower-sheet wired cleanly while keeping glass backBtn contract");
+                        && detailSrc.contains(
+                                "backBtn.setBackground(MobileTheme.ceramicControlBg("),
+                "Pillar 8 craft guard: DualMorphStageView & detail-lower-sheet wired cleanly with Ceramic backBtn contract");
 
         // Episode locator + per-video default-ascending sort + auto-locate remembered episode
         List<Cms.Episode> sampleEps = new java.util.ArrayList<>();
@@ -3776,7 +3777,10 @@ public final class MobileUiRedesignChecks {
                                 == MobileDynamicPill.SLOT_FAVORITES
                         && MobileDynamicPill.stepWidgetSlot(MobileDynamicPill.SLOT_FAVORITES, 1)
                                 == MobileDynamicPill.SLOT_BRAND
-                        && "追剧收藏".equals(MobileDynamicPill.slotName(MobileDynamicPill.SLOT_FAVORITES))
+                        && "追剧收藏"
+                                .equals(
+                                        MobileDynamicPill.slotName(
+                                                MobileDynamicPill.SLOT_FAVORITES))
                         && MobileDynamicPill.shouldCommitVerticalSwipe(-50f, -450f, 150)
                         && !MobileDynamicPill.shouldCommitVerticalSwipe(-12f, 0f, 150),
                 "Pillar 16: Dynamic Pill defaults to Brand, flips to Resume on playback return, replaces Theme with Favorites, and steps cleanly");
@@ -3822,12 +3826,22 @@ public final class MobileUiRedesignChecks {
                 MobileLibraryPage.computeProgressPercent(0L, 1000L) == 0
                         && MobileLibraryPage.computeProgressPercent(500L, 1000L) == 50
                         && MobileLibraryPage.computeProgressPercent(9999L, 1000L) == 100
-                        && "今天".equals(MobileLibraryPage.classifyTimelineBucket(fixedNow - 60_000L, fixedNow))
-                        && "更早".equals(MobileLibraryPage.classifyTimelineBucket(fixedNow - 15L * 86_400_000L, fixedNow))
-                        && "刚刚".equals(MobileLibraryPage.formatRelativeWatchTime(fixedNow - 30_000L, fixedNow)),
+                        && "今天"
+                                .equals(
+                                        MobileLibraryPage.classifyTimelineBucket(
+                                                fixedNow - 60_000L, fixedNow))
+                        && "更早"
+                                .equals(
+                                        MobileLibraryPage.classifyTimelineBucket(
+                                                fixedNow - 15L * 86_400_000L, fixedNow))
+                        && "刚刚"
+                                .equals(
+                                        MobileLibraryPage.formatRelativeWatchTime(
+                                                fixedNow - 30_000L, fixedNow)),
                 "Pillar 16: Watch History progress percent, timeline bucketing, and relative time formatting verified");
 
-        // 4. Adaptive Foldable & Tablet layouts across phone / cover / inner foldable / book / tablets
+        // 4. Adaptive Foldable & Tablet layouts across phone / cover / inner foldable / book /
+        // tablets
         MobilePostureLayout.AdaptiveShellSpec phone =
                 MobilePostureLayout.computeAdaptiveShellForPosture(
                         MobilePostureLayout.Posture.COMPACT_PORTRAIT, 366f, 813f);
@@ -3845,18 +3859,27 @@ public final class MobileUiRedesignChecks {
                         && phone.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID) == 3
                         && phone.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS) == 2
                         && !phone.liveTwoPaneLandscape
-                        && foldableInner.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_LIST) == 2
-                        && foldableInner.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID) == 4
-                        && foldableInner.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS) == 3
+                        && foldableInner.historyColumnsForMode(
+                                        MobileLibraryPage.HISTORY_LAYOUT_LIST)
+                                == 2
+                        && foldableInner.historyColumnsForMode(
+                                        MobileLibraryPage.HISTORY_LAYOUT_GRID)
+                                == 4
+                        && foldableInner.historyColumnsForMode(
+                                        MobileLibraryPage.HISTORY_LAYOUT_CARDS)
+                                == 3
                         && foldableInner.libraryWideHeader
                         && bookHinge.liveTwoPaneLandscape
                         && tabletLand.liveTwoPaneLandscape
                         && tabletLand.settingsColumns == 2
-                        && tabletLand.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID) == 5
-                        && tabletLand.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS) == 4,
+                        && tabletLand.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_GRID)
+                                == 5
+                        && tabletLand.historyColumnsForMode(MobileLibraryPage.HISTORY_LAYOUT_CARDS)
+                                == 4,
                 "Pillar 16: Foldable and Tablet adaptive layouts scale Live two-pane, Settings columns, and all 4 History layouts");
 
-        // 5. 360-degree omni-directional stacked-card tuck physics + seamless top bar + cached pager
+        // 5. 360-degree omni-directional stacked-card tuck physics + seamless top bar + cached
+        // pager
         MobileDynamicPill.CardTuckSample midFront =
                 MobileDynamicPill.computeCardTuckSample(0.20f, -10f, -1, 60f, 16f);
         MobileDynamicPill.CardTuckSample midBack =
@@ -3864,7 +3887,8 @@ public final class MobileUiRedesignChecks {
         MobileDynamicPill.CardTuckSample settledBack =
                 MobileDynamicPill.computeCardTuckSample(1.0f, -10f, -1, 60f, 16f);
         MobileDynamicPill.CardTuckSample leftFront =
-                MobileDynamicPill.computeCardTuckSample360(0.30f, -20f, 0f, -1f, 0f, 120f, 60f, 16f);
+                MobileDynamicPill.computeCardTuckSample360(
+                        0.30f, -20f, 0f, -1f, 0f, 120f, 60f, 16f);
         MobileDynamicPill.CardTuckSample diagBack =
                 MobileDynamicPill.computeCardTuckSample360(0.99f, 20f, 20f, 1f, 1f, 120f, 60f, 16f);
         check(
@@ -3933,7 +3957,7 @@ public final class MobileUiRedesignChecks {
                         && homeSrc.contains("static boolean isPointInsideHeroBillboard(")
                         && homeSrc.contains("shell.updateTopBarOverHero(")
                         && homeSrc.contains("shell.setTopBarBrandHub(")
-                        && detailSrc.contains("MobileTheme.unifiedChromeBg(")
+                        && detailSrc.contains("MobileTheme.ceramicControlBg(")
                         && pillSrc.contains("StackedCardDeckView")
                         && pillSrc.contains("TactileCardDrawable")
                         && pillSrc.contains("CapsuleShellDrawable")
@@ -3996,19 +4020,32 @@ public final class MobileUiRedesignChecks {
         check(
                 Prefs.KEYS.length == 46
                         && !NetdiskStore.hasUcTvCredential(mem)
-                        && NetdiskStore.setCredential(mem, NetdiskStore.DRIVE_UC, "__pus=uc_web_123456; __puus=uc_puus_999", "uc:uid:77")
-                        && NetdiskStore.setUcTvCredential(mem, "uctv_refresh_token_abcdef123456", "uctv_access_xyz", "devid_00112233445566778899aabbcc", System.currentTimeMillis() + 3_600_000L)
+                        && NetdiskStore.setCredential(
+                                mem,
+                                NetdiskStore.DRIVE_UC,
+                                "__pus=uc_web_123456; __puus=uc_puus_999",
+                                "uc:uid:77")
+                        && NetdiskStore.setUcTvCredential(
+                                mem,
+                                "uctv_refresh_token_abcdef123456",
+                                "uctv_access_xyz",
+                                "devid_00112233445566778899aabbcc",
+                                System.currentTimeMillis() + 3_600_000L)
                         && NetdiskStore.hasUcTvCredential(mem)
-                        && "uctv_refresh_token_abcdef123456".equals(NetdiskStore.getUcTvRefreshToken(mem)),
+                        && "uctv_refresh_token_abcdef123456"
+                                .equals(NetdiskStore.getUcTvRefreshToken(mem)),
                 "UC Dual-QR: NetdiskStore stores UC Web Cookie + UC TV token independently while keeping Prefs.KEYS=46");
 
-        // 6b. ConfigCenterBridge & NetdiskCookieSync write both UC Web Cookie and UC TV token cleanly
-        String mergedJson = ConfigCenterBridge.mergeIntoExistingPanConfigJson("{}", mem, null, true);
+        // 6b. ConfigCenterBridge & NetdiskCookieSync write both UC Web Cookie and UC TV token
+        // cleanly
+        String mergedJson =
+                ConfigCenterBridge.mergeIntoExistingPanConfigJson("{}", mem, null, true);
         org.json.JSONObject mergedObj = new org.json.JSONObject(mergedJson);
         check(
                 "__pus=uc_web_123456; __puus=uc_puus_999".equals(mergedObj.optString("uc_cookie"))
                         && "uctv_refresh_token_abcdef123456".equals(mergedObj.optString("uc_token"))
-                        && "uctv_refresh_token_abcdef123456".equals(mergedObj.optString("uc_tv_token"))
+                        && "uctv_refresh_token_abcdef123456"
+                                .equals(mergedObj.optString("uc_tv_token"))
                         && "uctv_refresh_token_abcdef123456".equals(mergedObj.optString("uc_ut")),
                 "UC Dual-QR: ConfigCenterBridge emits distinct uc_cookie and uc_token/uc_tv_token/uc_ut");
 
@@ -4025,23 +4062,46 @@ public final class MobileUiRedesignChecks {
                             java.util.Collections.singletonList(tmpDir),
                             java.util.Collections.emptyList(),
                             "quark,uc,baidu,ali");
-            String ucTxt = new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "uc.txt").toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            String ucTokenTxt = new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "uc_token.txt").toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            String uctvTxt = new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "uctv.txt").toPath()), java.nio.charset.StandardCharsets.UTF_8);
-            org.json.JSONObject tokenm = new org.json.JSONObject(new String(java.nio.file.Files.readAllBytes(new java.io.File(tmpDir, "tokenm.json").toPath()), java.nio.charset.StandardCharsets.UTF_8));
-            String cloudDrivePayload = NetdiskCookieSync.scopedAccountPayload("cloud-drive.json", vault);
+            String ucTxt =
+                    new String(
+                            java.nio.file.Files.readAllBytes(
+                                    new java.io.File(tmpDir, "uc.txt").toPath()),
+                            java.nio.charset.StandardCharsets.UTF_8);
+            String ucTokenTxt =
+                    new String(
+                            java.nio.file.Files.readAllBytes(
+                                    new java.io.File(tmpDir, "uc_token.txt").toPath()),
+                            java.nio.charset.StandardCharsets.UTF_8);
+            String uctvTxt =
+                    new String(
+                            java.nio.file.Files.readAllBytes(
+                                    new java.io.File(tmpDir, "uctv.txt").toPath()),
+                            java.nio.charset.StandardCharsets.UTF_8);
+            org.json.JSONObject tokenm =
+                    new org.json.JSONObject(
+                            new String(
+                                    java.nio.file.Files.readAllBytes(
+                                            new java.io.File(tmpDir, "tokenm.json").toPath()),
+                                    java.nio.charset.StandardCharsets.UTF_8));
+            String cloudDrivePayload =
+                    NetdiskCookieSync.scopedAccountPayload("cloud-drive.json", vault);
             org.json.JSONObject cdObj = new org.json.JSONObject(cloudDrivePayload);
             check(
                     written > 0
                             && "__pus=uc_web_123456; __puus=uc_puus_999".equals(ucTxt)
                             && "uctv_refresh_token_abcdef123456".equals(ucTokenTxt)
                             && "uctv_refresh_token_abcdef123456".equals(uctvTxt)
-                            && "__pus=uc_web_123456; __puus=uc_puus_999".equals(tokenm.optString("uc_cookie"))
-                            && "uctv_refresh_token_abcdef123456".equals(tokenm.optString("uc_token"))
-                            && "uctv_refresh_token_abcdef123456".equals(tokenm.optString("uc_tv_token"))
-                            && "__pus=uc_web_123456; __puus=uc_puus_999".equals(cdObj.optString("ucCookie"))
+                            && "__pus=uc_web_123456; __puus=uc_puus_999"
+                                    .equals(tokenm.optString("uc_cookie"))
+                            && "uctv_refresh_token_abcdef123456"
+                                    .equals(tokenm.optString("uc_token"))
+                            && "uctv_refresh_token_abcdef123456"
+                                    .equals(tokenm.optString("uc_tv_token"))
+                            && "__pus=uc_web_123456; __puus=uc_puus_999"
+                                    .equals(cdObj.optString("ucCookie"))
                             && "uctv_refresh_token_abcdef123456".equals(cdObj.optString("ucToken"))
-                            && "uctv_refresh_token_abcdef123456".equals(cdObj.optString("ucTvToken")),
+                            && "uctv_refresh_token_abcdef123456"
+                                    .equals(cdObj.optString("ucTvToken")),
                     "UC Dual-QR: NetdiskCookieSync fans out UC Web Cookie + UC TV Token to files, tokenm.json, and cloud-drive.json without clobbering");
         } finally {
             java.io.File[] children = tmpDir.listFiles();
@@ -4060,12 +4120,15 @@ public final class MobileUiRedesignChecks {
 
         // 6c. Local mock HTTP server test for BOTH UC Web __puus warm-up AND UC TV 2nd QR flow
         com.sun.net.httpserver.HttpServer server =
-                com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
         final int[] tvCodePolls = {0};
         server.createContext(
                 "/cas/ajax/getTokenForQrcodeLogin",
                 ex -> {
-                    byte[] b = "{\"status\":2000000,\"data\":{\"members\":{\"token\":\"uc_qr_tok_1\"}}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] b =
+                            "{\"status\":2000000,\"data\":{\"members\":{\"token\":\"uc_qr_tok_1\"}}}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     ex.getResponseBody().write(b);
                     ex.close();
@@ -4073,7 +4136,9 @@ public final class MobileUiRedesignChecks {
         server.createContext(
                 "/cas/ajax/getServiceTicketByQrcodeToken",
                 ex -> {
-                    byte[] b = "{\"status\":2000000,\"data\":{\"members\":{\"service_ticket\":\"uc_st_99\"}}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] b =
+                            "{\"status\":2000000,\"data\":{\"members\":{\"service_ticket\":\"uc_st_99\"}}}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     ex.getResponseBody().write(b);
                     ex.close();
@@ -4081,7 +4146,9 @@ public final class MobileUiRedesignChecks {
         server.createContext(
                 "/account/mobileinfo",
                 ex -> {
-                    byte[] b = "{\"data\":{\"__pus\":\"pus_live_val\",\"uid\":\"889900\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] b =
+                            "{\"data\":{\"__pus\":\"pus_live_val\",\"uid\":\"889900\"}}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     ex.getResponseBody().write(b);
                     ex.close();
@@ -4090,7 +4157,9 @@ public final class MobileUiRedesignChecks {
                 "/1/clouddrive/config",
                 ex -> {
                     ex.getResponseHeaders().add("Set-Cookie", "__puus=puus_warmed_val; Path=/");
-                    byte[] b = "{\"status\":200,\"code\":0,\"data\":{\"uid\":\"889900\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] b =
+                            "{\"status\":200,\"code\":0,\"data\":{\"uid\":\"889900\"}}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     ex.getResponseBody().write(b);
                     ex.close();
@@ -4098,7 +4167,9 @@ public final class MobileUiRedesignChecks {
         server.createContext(
                 "/oauth/authorize",
                 ex -> {
-                    byte[] b = "{\"status\":0,\"req_id\":\"r1\",\"query_token\":\"qt_tv_12345\",\"qr_data\":\"iVBORw0KGgo=\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] b =
+                            "{\"status\":0,\"req_id\":\"r1\",\"query_token\":\"qt_tv_12345\",\"qr_data\":\"iVBORw0KGgo=\"}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     ex.getResponseBody().write(b);
                     ex.close();
@@ -4108,11 +4179,15 @@ public final class MobileUiRedesignChecks {
                 ex -> {
                     tvCodePolls[0]++;
                     if (tvCodePolls[0] == 1) {
-                        byte[] b = "{\"status\":-1,\"errno\":11003,\"error_info\":\"用户未确认授权\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        byte[] b =
+                                "{\"status\":-1,\"errno\":11003,\"error_info\":\"用户未确认授权\"}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                         ex.sendResponseHeaders(400, b.length);
                         ex.getResponseBody().write(b);
                     } else {
-                        byte[] b = "{\"status\":0,\"code\":\"uc_tv_auth_code_ok\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        byte[] b =
+                                "{\"status\":0,\"code\":\"uc_tv_auth_code_ok\"}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                         ex.sendResponseHeaders(200, b.length);
                         ex.getResponseBody().write(b);
                     }
@@ -4121,7 +4196,9 @@ public final class MobileUiRedesignChecks {
         server.createContext(
                 "/ucdrive/token",
                 ex -> {
-                    byte[] b = "{\"code\":200,\"message\":\"OK\",\"data\":{\"status\":0,\"errno\":0,\"access_token\":\"at_tv_123\",\"refresh_token\":\"rt_tv_super_speed_456\",\"expires_in\":7200}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                    byte[] b =
+                            "{\"code\":200,\"message\":\"OK\",\"data\":{\"status\":0,\"errno\":0,\"access_token\":\"at_tv_123\",\"refresh_token\":\"rt_tv_super_speed_456\",\"expires_in\":7200}}"
+                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8);
                     ex.sendResponseHeaders(200, b.length);
                     ex.getResponseBody().write(b);
                     ex.close();
@@ -4150,7 +4227,8 @@ public final class MobileUiRedesignChecks {
             NetdiskAuthService.QrSession tvSess = svc.startQrSession(NetdiskStore.DRIVE_UC_TV);
             NetdiskAuthService.PollResult tvWait = svc.pollQrSession(tvSess);
             NetdiskAuthService.PollResult tvDone = svc.pollQrSession(tvSess);
-            NetdiskStore.UcTvCredential parsedTv = NetdiskStore.parseUcTvCredential(tvDone.credential, "");
+            NetdiskStore.UcTvCredential parsedTv =
+                    NetdiskStore.parseUcTvCredential(tvDone.credential, "");
             check(
                     tvSess.qrUrl.startsWith("data:image/png;base64,")
                             && NetdiskAuthService.STATE_WAITING.equals(tvWait.state)
@@ -4274,9 +4352,9 @@ public final class MobileUiRedesignChecks {
                                 "ms-detail-ratings"),
                 "Wave16 Ratings: MobileSettingsIndex exposes ms-detail-ratings and ms-mdblist-key");
 
-        // 5. Netdisk Logout Completeness: recursive JSON scrub + plaintext delete + anti-resurrection
-        java.io.File logoutDir =
-                Files.createTempDirectory("mm-logout-check-").toFile();
+        // 5. Netdisk Logout Completeness: recursive JSON scrub + plaintext delete +
+        // anti-resurrection
+        java.io.File logoutDir = Files.createTempDirectory("mm-logout-check-").toFile();
         try {
             NetdiskStore.MemoryStore store = new NetdiskStore.MemoryStore();
             String qCred = "__pus=quark_logout_test_111; __puus=quark_puus_222";
@@ -4289,7 +4367,8 @@ public final class MobileUiRedesignChecks {
             NetdiskStore.setUcTvRawToken(store, ucTvTok);
             NetdiskStore.setCredential(store, NetdiskStore.DRIVE_BAIDU, bdCred, "b:1");
 
-            // Push all drives to disk (writes nested pan.quark/uc/baidu in wexfnwconfig.json & config_center.json)
+            // Push all drives to disk (writes nested pan.quark/uc/baidu in wexfnwconfig.json &
+            // config_center.json)
             ConfigCenterBridge.syncAll(
                     store,
                     Collections.singletonList(logoutDir),
@@ -4319,13 +4398,15 @@ public final class MobileUiRedesignChecks {
                     new org.json.JSONObject(
                             new String(
                                     Files.readAllBytes(
-                                            new java.io.File(logoutDir, "wexfnwconfig.json").toPath()),
+                                            new java.io.File(logoutDir, "wexfnwconfig.json")
+                                                    .toPath()),
                                     StandardCharsets.UTF_8));
             org.json.JSONObject cdAfter =
                     new org.json.JSONObject(
                             new String(
                                     Files.readAllBytes(
-                                            new java.io.File(logoutDir, "cloud-drive.json").toPath()),
+                                            new java.io.File(logoutDir, "cloud-drive.json")
+                                                    .toPath()),
                                     StandardCharsets.UTF_8));
             org.json.JSONObject panObj = wexAfter.optJSONObject("pan");
             check(
@@ -4350,7 +4431,8 @@ public final class MobileUiRedesignChecks {
                             && cdAfter.optString("baiduCookie", "").equals(bdCred),
                     "Wave16 Logout: purgeDriveFromDirectory recursively clears nested pan.*, top-level keys, cloud-drive.json & compat files while preserving other drives");
 
-            // Zombie resurrection test: stale pre-logout file + static subscription Config Center ext
+            // Zombie resurrection test: stale pre-logout file + static subscription Config Center
+            // ext
             java.io.File staleFile = new java.io.File(logoutDir, "quark.txt");
             Files.write(staleFile.toPath(), qCred.getBytes(StandardCharsets.UTF_8));
             long loggedOutAt = NetdiskStore.loggedOutAt(store, NetdiskStore.DRIVE_QUARK);

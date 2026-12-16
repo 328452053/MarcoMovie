@@ -1366,16 +1366,13 @@ final class TmdbService {
             if (cur == null) {
                 out.put(
                         epNum,
-                        new EpisodeStill(
-                                epNum, fbName, fbOverview, fbStill, fbAirDate, fbRuntime));
+                        new EpisodeStill(epNum, fbName, fbOverview, fbStill, fbAirDate, fbRuntime));
             } else {
                 String mergedStill =
                         cur.stillUrl != null && !cur.stillUrl.isEmpty() ? cur.stillUrl : fbStill;
                 String mergedName = mergeEpisodeTitleText(cur.name, fbName);
                 String mergedOverview =
-                        cur.overview != null && !cur.overview.isEmpty()
-                                ? cur.overview
-                                : fbOverview;
+                        cur.overview != null && !cur.overview.isEmpty() ? cur.overview : fbOverview;
                 String mergedAirDate =
                         cur.airDate != null && !cur.airDate.isEmpty() ? cur.airDate : fbAirDate;
                 int mergedRuntime = cur.runtimeMinutes > 0 ? cur.runtimeMinutes : fbRuntime;
@@ -1979,6 +1976,116 @@ final class TmdbService {
     }
 
     private static volatile okhttp3.OkHttpClient tmdbOkClient;
+
+    private static final Map<String, String> ISO_COUNTRY_ZH = buildIsoCountryZhMap();
+
+    private static Map<String, String> buildIsoCountryZhMap() {
+        Map<String, String> m = new HashMap<>();
+        m.put("CN", "中国大陆");
+        m.put("HK", "中国香港");
+        m.put("TW", "中国台湾");
+        m.put("MO", "中国澳门");
+        m.put("US", "美国");
+        m.put("GB", "英国");
+        m.put("UK", "英国");
+        m.put("JP", "日本");
+        m.put("KR", "韩国");
+        m.put("KP", "朝鲜");
+        m.put("FR", "法国");
+        m.put("DE", "德国");
+        m.put("IT", "意大利");
+        m.put("ES", "西班牙");
+        m.put("CA", "加拿大");
+        m.put("AU", "澳大利亚");
+        m.put("NZ", "新西兰");
+        m.put("IN", "印度");
+        m.put("TH", "泰国");
+        m.put("RU", "俄罗斯");
+        m.put("SU", "苏联");
+        m.put("SE", "瑞典");
+        m.put("DK", "丹麦");
+        m.put("NO", "挪威");
+        m.put("FI", "芬兰");
+        m.put("NL", "荷兰");
+        m.put("BE", "比利时");
+        m.put("CH", "瑞士");
+        m.put("AT", "奥地利");
+        m.put("IE", "爱尔兰");
+        m.put("PL", "波兰");
+        m.put("CZ", "捷克");
+        m.put("MX", "墨西哥");
+        m.put("BR", "巴西");
+        m.put("AR", "阿根廷");
+        m.put("CO", "哥伦比亚");
+        m.put("CL", "智利");
+        m.put("SG", "新加坡");
+        m.put("MY", "马来西亚");
+        m.put("ID", "印度尼西亚");
+        m.put("PH", "菲律宾");
+        m.put("VN", "越南");
+        m.put("TR", "土耳其");
+        m.put("IR", "伊朗");
+        m.put("IL", "以色列");
+        m.put("ZA", "南非");
+        m.put("EG", "埃及");
+        m.put("UA", "乌克兰");
+        m.put("PT", "葡萄牙");
+        m.put("GR", "希腊");
+        m.put("HU", "匈牙利");
+        m.put("RO", "罗马尼亚");
+        m.put("IS", "冰岛");
+        m.put("SA", "沙特阿拉伯");
+        m.put("AE", "阿联酋");
+        m.put("NG", "尼日利亚");
+        return Collections.unmodifiableMap(m);
+    }
+
+    /** Localizes a TMDB ISO 3166-1 alpha-2 country code (e.g. {@code "US"} -&gt; {@code "美国"}). */
+    static String localizeCountryCode(String rawCode) {
+        if (rawCode == null) return "";
+        String clean = rawCode.trim();
+        if (clean.isEmpty() || "null".equalsIgnoreCase(clean)) return "";
+        String upper = clean.toUpperCase(Locale.ROOT);
+        String mapped = ISO_COUNTRY_ZH.get(upper);
+        if (mapped != null) return mapped;
+        if (upper.length() == 2
+                && upper.charAt(0) >= 'A'
+                && upper.charAt(0) <= 'Z'
+                && upper.charAt(1) >= 'A'
+                && upper.charAt(1) <= 'Z') {
+            String display = new Locale("", upper).getDisplayCountry(Locale.SIMPLIFIED_CHINESE);
+            if (display != null && !display.trim().isEmpty() && !display.equalsIgnoreCase(upper)) {
+                return display.trim();
+            }
+        }
+        return clean;
+    }
+
+    /** Joins localized country/region names from ISO codes or comma-separated country tokens. */
+    static String localizeOriginCountries(List<String> codes, int maxCount) {
+        if (codes == null || codes.isEmpty()) return "";
+        int limit = Math.max(1, maxCount);
+        Set<String> seen = new LinkedHashSet<>();
+        StringBuilder sb = new StringBuilder();
+        for (String code : codes) {
+            String loc = localizeCountryCode(code);
+            if (loc.isEmpty() || !seen.add(loc)) continue;
+            if (sb.length() > 0) sb.append(" / ");
+            sb.append(loc);
+            if (seen.size() >= limit) break;
+        }
+        return sb.toString();
+    }
+
+    static String localizeOriginCountryCsv(String csv, int maxCount) {
+        if (csv == null || csv.trim().isEmpty()) return "";
+        String[] parts = csv.split("[,/，、;；]+");
+        List<String> list = new ArrayList<>(parts.length);
+        for (String part : parts) {
+            if (part != null && !part.trim().isEmpty()) list.add(part.trim());
+        }
+        return localizeOriginCountries(list, maxCount);
+    }
 
     private static List<String> extractOriginCountries(JSONObject detail, JSONObject fallback) {
         LinkedHashSet<String> out = new LinkedHashSet<>();

@@ -193,7 +193,9 @@ public final class Batch4PerfBenchChecks {
 
         boolean rootUsesAmbientNotGlasswork =
                 rootShell.contains("AmbientCanvasView") && !rootShell.contains("a.glass(");
-        boolean detailAttachesGlasswork = detailSrc.contains("a.glass(backBtn, 999)");
+        boolean detailUsesCeramicNotGlasswork =
+                detailSrc.contains("MobileTheme.ceramicControlBg(")
+                        && !detailSrc.contains("a.glass(backBtn, 999)");
         boolean sharedGlassUses180msScrollDebounce =
                 glassSrc.contains("mainHandler().postDelayed(refresh, 180);");
 
@@ -201,10 +203,10 @@ public final class Batch4PerfBenchChecks {
                 rootUsesAmbientNotGlasswork,
                 "#65 audit: MobileRootShell tabs use lightweight AmbientCanvasView + static glassBg (no scroll-coupled GlassworkSurface)");
         check(
-                detailAttachesGlasswork && sharedGlassUses180msScrollDebounce,
-                "#65 audit: MobileDetailScreen floating pills attach shared GlassworkSurface (180ms trailing scroll debounce in shared/java)");
+                detailUsesCeramicNotGlasswork && sharedGlassUses180msScrollDebounce,
+                "#65 audit: MobileDetailScreen top controls use unified static Ceramic chrome (zero scroll-coupled GlassworkSurface; shared debounce=180ms retained)");
         System.out.println(
-                "BENCH #65 audit: root_tabs_glasswork_surfaces=0 (static GradientDrawable + AmbientCanvasView), detail_glasswork_pills=4 (shared GlassworkSurface scroll trailing debounce=180ms; untouched per scope pending real-device scroll trace)");
+                "BENCH #65 audit: root_tabs_glasswork_surfaces=0, detail_glasswork_pills=0 (unified CeramicChromeDrawable; shared GlassworkSurface debounce=180ms)");
     }
 
     // -------------------------------------------------------------------------

@@ -3006,16 +3006,9 @@ final class MobileSearchPage {
                             resolved =
                                     scope.call(
                                             () -> {
-                                                Cms.Config depotCfg = DEPOT_CONFIG_CACHE.get(dUrl);
-                                                if (depotCfg == null) {
-                                                    depotCfg =
-                                                            Cms.parseConfig(
-                                                                    SourceController.fetchImport(
-                                                                            a, dUrl),
-                                                                    dUrl);
-                                                    SourcePicker.applyEdits(a, depotCfg, dUrl);
-                                                    DEPOT_CONFIG_CACHE.put(dUrl, depotCfg);
-                                                }
+                                                Cms.Config depotCfg = loadDepotConfigSync(a, dUrl);
+                                                if (depotCfg == null)
+                                                    return Collections.emptyList();
                                                 List<Cms.Site> cloned = new ArrayList<>();
                                                 for (Cms.Site s : depotCfg.sites) {
                                                     if (s == null
@@ -3047,7 +3040,18 @@ final class MobileSearchPage {
         }
     }
 
-    private static Cms.Site cloneDepotSite(
+    static Cms.Config loadDepotConfigSync(MainActivity a, String depotUrl) throws Exception {
+        if (a == null || depotUrl == null || depotUrl.trim().isEmpty()) return null;
+        String cleanUrl = depotUrl.trim();
+        Cms.Config cached = DEPOT_CONFIG_CACHE.get(cleanUrl);
+        if (cached != null) return cached;
+        Cms.Config parsed = Cms.parseConfig(SourceController.fetchImport(a, cleanUrl), cleanUrl);
+        SourcePicker.applyEdits(a, parsed, cleanUrl);
+        DEPOT_CONFIG_CACHE.put(cleanUrl, parsed);
+        return parsed;
+    }
+
+    static Cms.Site cloneDepotSite(
             Cms.Site src, int depotIdx, String depotName, Cms.Config ownerConfig) {
         Cms.Site c = new Cms.Site();
         c.key = "d" + depotIdx + ":" + src.key;

@@ -35,7 +35,7 @@ final class InlineDetailSheet extends ViewGroup {
     private float top;
     private int dockInset, dockBottom, dockClearance;
     private int postureBottomInsetPx = -1;
-    private boolean entering, dragging, fromGrip, tracking, horizontal;
+    private boolean entering, animateNextEnter, dragging, fromGrip, tracking, horizontal;
     private float downX, downY, lastY;
     private ValueAnimator animation;
     private VelocityTracker velocity;
@@ -137,8 +137,7 @@ final class InlineDetailSheet extends ViewGroup {
                 1.0f,
                 MobileMotion.isReduced(a));
         artisticTitle.setVisibility(View.GONE);
-        titleHeader.addView(
-                artisticTitle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
+        titleHeader.addView(artisticTitle, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
 
         title.setPadding(0, a.dp(2), 0, a.dp(2));
         title.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
@@ -210,7 +209,13 @@ final class InlineDetailSheet extends ViewGroup {
     }
 
     void open(View body) {
+        open(body, false);
+    }
+
+    void open(View body, boolean animateEntrance) {
+        cancelMotion();
         entering = true;
+        animateNextEnter = animateEntrance;
         stop = OPEN;
         if (body.getParent() instanceof ViewGroup && body.getParent() != contentScroll) {
             ((ViewGroup) body.getParent()).removeView(body);
@@ -267,8 +272,46 @@ final class InlineDetailSheet extends ViewGroup {
         stops[HALF] = titleH + Math.round(Math.max(0, dock - titleH) * 0.48f);
         if (entering) {
             entering = false;
-            position(stops[OPEN]);
+            boolean shouldAnimate = animateNextEnter && !MobileMotion.isReduced(activity);
+            animateNextEnter = false;
             grip.setContentDescription("收起详情");
+            if (shouldAnimate) {
+                final float startY = Math.min(stops[DOCK], stops[OPEN] + activity.dp(68));
+                final float endY = stops[OPEN];
+                position(startY);
+                panel.setAlpha(0.84f);
+                titleHeader.setAlpha(0f);
+                cancelMotion();
+                animation = ValueAnimator.ofFloat(0f, 1f);
+                animation.setDuration(320L);
+                animation.setInterpolator(MotionTokens.createDecelerateInterpolator());
+                animation.addUpdateListener(
+                        v -> {
+                            float frac = (Float) v.getAnimatedValue();
+                            position(startY + (endY - startY) * frac);
+                            panel.setAlpha(0.84f + 0.16f * frac);
+                            titleHeader.setAlpha(Math.min(1f, frac * 1.28f));
+                        });
+                animation.addListener(
+                        new android.animation.AnimatorListenerAdapter() {
+                            @Override
+                            public void onAnimationEnd(android.animation.Animator anim) {
+                                panel.setAlpha(1f);
+                                titleHeader.setAlpha(1f);
+                            }
+
+                            @Override
+                            public void onAnimationCancel(android.animation.Animator anim) {
+                                panel.setAlpha(1f);
+                                titleHeader.setAlpha(1f);
+                            }
+                        });
+                animation.start();
+            } else {
+                panel.setAlpha(1f);
+                titleHeader.setAlpha(1f);
+                position(stops[OPEN]);
+            }
         } else if (resized) {
             cancelMotion();
             int safeStop = Math.max(OPEN, Math.min(DOCK, stop));

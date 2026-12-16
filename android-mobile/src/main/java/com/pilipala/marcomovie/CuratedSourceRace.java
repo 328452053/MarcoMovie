@@ -5,9 +5,12 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * High-concurrency prioritized source racer for curated gallery &amp; discovery cards with adaptive
@@ -59,6 +62,9 @@ final class CuratedSourceRace {
 
     private static final Map<String, CachedEntry> MATCH_CACHE =
             new LinkedHashMap<String, CachedEntry>(64, 0.75f, true);
+    private static final Map<String, List<Match>> MULTI_MATCH_CACHE =
+            new LinkedHashMap<String, List<Match>>(48, 0.75f, true);
+    private static final Map<String, Long> MULTI_MATCH_SAVED_AT = new LinkedHashMap<>();
     private static final ConcurrentHashMap<String, SiteHealth> SITE_HEALTH =
             new ConcurrentHashMap<>();
 
@@ -66,9 +72,62 @@ final class CuratedSourceRace {
         Match run(Cms.Site site) throws Exception;
     }
 
+    interface StreamListener {
+        void onMatch(Match match, boolean isFirst);
+
+        void onProgress(int completed, int total, int matchedCount);
+
+        void onComplete(List<Match> allMatches);
+    }
+
+    static final class StreamHandle {
+        private final AtomicBoolean cancelled = new AtomicBoolean(false);
+        private final List<RequestScope> scopes = Collections.synchronizedList(new ArrayList<>());
+        private final List<Future<?>> futures = Collections.synchronizedList(new ArrayList<>());
+        private volatile Future<?> coordinatorFuture;
+
+        void attachCoordinator(Future<?> f) {
+            this.coordinatorFuture = f;
+            if (cancelled.get() && f != null) f.cancel(true);
+        }
+
+        void track(RequestScope scope, Future<?> future) {
+            if (scope != null) scopes.add(scope);
+            if (future != null) futures.add(future);
+            if (cancelled.get()) {
+                if (scope != null) scope.cancel();
+                if (future != null) future.cancel(true);
+            }
+        }
+
+        boolean isCancelled() {
+            return cancelled.get();
+        }
+
+        void cancel() {
+            if (!cancelled.compareAndSet(false, true)) return;
+            Future<?> cf = coordinatorFuture;
+            if (cf != null) cf.cancel(true);
+            synchronized (scopes) {
+                for (RequestScope s : scopes) {
+                    if (s != null) s.cancel();
+                }
+                scopes.clear();
+            }
+            synchronized (futures) {
+                for (Future<?> f : futures) {
+                    if (f != null) f.cancel(true);
+                }
+                futures.clear();
+            }
+        }
+    }
+
     static void clearCache() {
         synchronized (MATCH_CACHE) {
             MATCH_CACHE.clear();
+            MULTI_MATCH_CACHE.clear();
+            MULTI_MATCH_SAVED_AT.clear();
         }
         SITE_HEALTH.clear();
     }
@@ -114,6 +173,77 @@ final class CuratedSourceRace {
                 if (!it.hasNext()) break;
                 it.next();
                 it.remove();
+            }
+        }
+        putMultiCached(engineEpoch, "", title, match);
+    }
+
+    private static String multiCacheKey(int engineEpoch, String depotId, String title) {
+        String norm = MobileCuratedDiscovery.normalizeMatchKey(title);
+        if (norm.isEmpty()) return "";
+        String dep = depotId == null ? "" : depotId.trim();
+        return engineEpoch + "|" + dep + "|" + norm;
+    }
+
+    static List<Match> getAllCached(int engineEpoch, String depotId, String title) {
+        String key = multiCacheKey(engineEpoch, depotId, title);
+        if (key.isEmpty()) return Collections.emptyList();
+        synchronized (MATCH_CACHE) {
+            Long savedAt = MULTI_MATCH_SAVED_AT.get(key);
+            if (savedAt == null || System.currentTimeMillis() - savedAt >= MATCH_CACHE_TTL_MS) {
+                MULTI_MATCH_CACHE.remove(key);
+                MULTI_MATCH_SAVED_AT.remove(key);
+                return Collections.emptyList();
+            }
+            List<Match> list = MULTI_MATCH_CACHE.get(key);
+            if (list == null || list.isEmpty()) return Collections.emptyList();
+            return new ArrayList<>(list);
+        }
+    }
+
+    static void putMultiCached(int engineEpoch, String depotId, String title, Match match) {
+        if (match == null || match.site == null || match.video == null || title == null) return;
+        String key = multiCacheKey(engineEpoch, depotId, title);
+        if (key.isEmpty()) return;
+        synchronized (MATCH_CACHE) {
+            List<Match> existing = MULTI_MATCH_CACHE.get(key);
+            if (existing == null) {
+                existing = new ArrayList<>();
+                MULTI_MATCH_CACHE.put(key, existing);
+            }
+            String sKey = match.site.key == null ? "" : match.site.key;
+            boolean replaced = false;
+            for (int i = 0; i < existing.size(); i++) {
+                Match cur = existing.get(i);
+                if (cur != null && cur.site != null && sKey.equals(cur.site.key)) {
+                    if (match.score >= cur.score) {
+                        existing.set(i, match);
+                    }
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced) {
+                existing.add(match);
+            }
+            Collections.sort(
+                    existing,
+                    (a, b) -> {
+                        int sc = Integer.compare(b.score, a.score);
+                        if (sc != 0) return sc;
+                        int la =
+                                a.video != null && a.video.lines != null ? a.video.lines.size() : 0;
+                        int lb =
+                                b.video != null && b.video.lines != null ? b.video.lines.size() : 0;
+                        return Integer.compare(lb, la);
+                    });
+            MULTI_MATCH_SAVED_AT.put(key, System.currentTimeMillis());
+            while (MULTI_MATCH_CACHE.size() > 64) {
+                Iterator<String> it = MULTI_MATCH_CACHE.keySet().iterator();
+                if (!it.hasNext()) break;
+                String old = it.next();
+                it.remove();
+                MULTI_MATCH_SAVED_AT.remove(old);
             }
         }
     }
@@ -162,8 +292,7 @@ final class CuratedSourceRace {
                         if (la != lb) return Long.compare(la, lb);
                         Integer ia = a != null && a.key != null ? origIdx.get(a.key) : null;
                         Integer ib = b != null && b.key != null ? origIdx.get(b.key) : null;
-                        return Integer.compare(
-                                ia == null ? 999 : ia, ib == null ? 999 : ib);
+                        return Integer.compare(ia == null ? 999 : ia, ib == null ? 999 : ib);
                     }
 
                     private int rankOf(Cms.Site s) {
@@ -198,8 +327,7 @@ final class CuratedSourceRace {
     static List<String> buildSearchQueries(String rawTitle) {
         List<String> queries = new ArrayList<>(2);
         if (rawTitle == null) return queries;
-        String cleaned =
-                rawTitle.replaceAll("\\s+第[一二三四五六七八九十0-9]+季$", "").trim();
+        String cleaned = rawTitle.replaceAll("\\s+第[一二三四五六七八九十0-9]+季$", "").trim();
         if (cleaned.isEmpty()) cleaned = rawTitle.trim();
         if (cleaned.isEmpty()) return queries;
 
@@ -234,6 +362,126 @@ final class CuratedSourceRace {
         return queries;
     }
 
+    /**
+     * Expanded query planner for streaming multi-source detail resolution: preserves primary smart
+     * queries from {@link #buildSearchQueries(String)} and appends sequel/cleaned title variants so
+     * CMS sites with Roman numerals or full/short subtitles match reliably just like global search.
+     */
+    static List<String> buildExpandedQueries(String rawTitle) {
+        Set<String> out = new LinkedHashSet<>(buildSearchQueries(rawTitle));
+        if (rawTitle != null) {
+            String trimmed = rawTitle.trim();
+            if (!trimmed.isEmpty()) {
+                out.add(trimmed);
+                for (String v : SearchVariants.sequelVariants(trimmed)) {
+                    if (v != null && !v.trim().isEmpty()) {
+                        out.add(v.trim());
+                    }
+                    if (out.size() >= 4) break;
+                }
+            }
+        }
+        return new ArrayList<>(out);
+    }
+
+    /**
+     * Streaming multi-source resolution modeled after iOS {@code streamPlayableDetailAcrossSites}:
+     * delivers the very first playable source immediately without cancelling slower probes, and
+     * continues discovering alternative playable sources across the full site list so users can
+     * switch sources/routes in place.
+     */
+    static StreamHandle streamFind(
+            final List<Cms.Site> sites,
+            final ExecutorService coordinator,
+            final ExecutorService workerPool,
+            final Probe probe,
+            final long perProbeTimeoutMs,
+            final long totalTimeoutMs,
+            final StreamListener listener) {
+        final StreamHandle handle = new StreamHandle();
+        if (sites == null || sites.isEmpty() || coordinator == null || workerPool == null) {
+            if (listener != null) listener.onComplete(Collections.<Match>emptyList());
+            return handle;
+        }
+        final List<Cms.Site> targetSites = new ArrayList<>(sites);
+        final int total = targetSites.size();
+        final long probeBudget = Math.max(1200L, Math.min(10_000L, perProbeTimeoutMs));
+        final long sessionBudget = Math.max(probeBudget, totalTimeoutMs);
+
+        Future<?> coordFut =
+                coordinator.submit(
+                        () -> {
+                            ExecutorCompletionService<Match> queue =
+                                    new ExecutorCompletionService<>(workerPool);
+                            List<Match> collected = new ArrayList<>();
+                            Set<String> seenSiteKeys = new LinkedHashSet<>();
+                            int next = 0;
+                            int pending = 0;
+                            int completed = 0;
+                            long deadline =
+                                    System.nanoTime()
+                                            + TimeUnit.MILLISECONDS.toNanos(sessionBudget);
+                            try {
+                                while ((pending > 0 || next < total)
+                                        && !handle.isCancelled()
+                                        && !Thread.currentThread().isInterrupted()) {
+                                    while (pending < MAX_CONCURRENCY
+                                            && next < total
+                                            && !handle.isCancelled()) {
+                                        final Cms.Site site = targetSites.get(next++);
+                                        final RequestScope scope = new RequestScope();
+                                        scope.configureSearchBudget(probeBudget);
+                                        Future<Match> f =
+                                                queue.submit(
+                                                        () -> {
+                                                            if (handle.isCancelled()) return null;
+                                                            return scope.call(
+                                                                    () -> probe.run(site));
+                                                        });
+                                        handle.track(scope, f);
+                                        pending++;
+                                    }
+                                    if (pending <= 0) break;
+                                    long remNs = deadline - System.nanoTime();
+                                    if (remNs <= 0L) break;
+                                    Future<Match> done = queue.poll(remNs, TimeUnit.NANOSECONDS);
+                                    if (done == null) break;
+                                    pending--;
+                                    completed++;
+                                    try {
+                                        Match m = done.get();
+                                        if (m != null
+                                                && m.site != null
+                                                && m.video != null
+                                                && !handle.isCancelled()) {
+                                            String sKey = m.site.key == null ? "" : m.site.key;
+                                            if (seenSiteKeys.add(sKey)) {
+                                                boolean isFirst = collected.isEmpty();
+                                                collected.add(m);
+                                                if (listener != null) {
+                                                    listener.onMatch(m, isFirst);
+                                                }
+                                            }
+                                        }
+                                    } catch (ExecutionException | CancellationException ignored) {
+                                    }
+                                    if (listener != null && !handle.isCancelled()) {
+                                        listener.onProgress(completed, total, collected.size());
+                                    }
+                                }
+                            } catch (InterruptedException ignored) {
+                                Thread.currentThread().interrupt();
+                            } finally {
+                                handle.cancel();
+                                if (listener != null) {
+                                    listener.onComplete(new ArrayList<>(collected));
+                                }
+                            }
+                        });
+        handle.attachCoordinator(coordFut);
+        return handle;
+    }
+
     static Match find(List<Cms.Site> sites, ExecutorService executor, Probe probe, long timeoutMs) {
         return find(sites, executor, probe, timeoutMs, GRACE_HIGH_MS, GRACE_GOOD_MS);
     }
@@ -251,7 +499,8 @@ final class CuratedSourceRace {
         List<Future<Match>> futures = new ArrayList<>();
         Match best = null;
         int next = 0, pending = 0;
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(200L, timeoutMs));
+        long deadline =
+                System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(Math.max(200L, timeoutMs));
         long probeBudgetMs = Math.min(3500L, Math.max(1500L, timeoutMs / 3L));
         try {
             while (pending > 0 || next < sites.size()) {

@@ -47,11 +47,125 @@ final class ImmersivePoster extends FrameLayout {
         final double douban;
         final int rtPercent;
         final long fetchedAtMs;
+        final String year;
+        final String countries;
+        final String genres;
+        final String category;
 
         Ratings(double douban, int rtPercent, long fetchedAtMs) {
+            this(douban, rtPercent, fetchedAtMs, "", "", "", "");
+        }
+
+        Ratings(
+                double douban,
+                int rtPercent,
+                long fetchedAtMs,
+                String year,
+                String countries,
+                String genres,
+                String category) {
             this.douban = douban;
             this.rtPercent = rtPercent;
             this.fetchedAtMs = fetchedAtMs;
+            this.year = year == null ? "" : year.trim();
+            this.countries = countries == null ? "" : countries.trim();
+            this.genres = genres == null ? "" : genres.trim();
+            this.category = category == null ? "" : category.trim();
+        }
+
+        boolean hasMetadata() {
+            return !year.isEmpty()
+                    || !countries.isEmpty()
+                    || !genres.isEmpty()
+                    || !category.isEmpty();
+        }
+    }
+
+    static final class DoubanMeta {
+        final String year;
+        final String countries;
+        final String genres;
+        final String category;
+
+        DoubanMeta(String year, String countries, String genres, String category) {
+            this.year = year == null ? "" : year.trim();
+            this.countries = countries == null ? "" : countries.trim();
+            this.genres = genres == null ? "" : genres.trim();
+            this.category = category == null ? "" : category.trim();
+        }
+
+        boolean hasAny() {
+            return !year.isEmpty()
+                    || !countries.isEmpty()
+                    || !genres.isEmpty()
+                    || !category.isEmpty();
+        }
+
+        static DoubanMeta fromRexxarJson(JSONObject obj, boolean fallbackIsTv) {
+            if (obj == null) return null;
+            String y = extractYearFromText(obj.optString("year", ""));
+            String c = joinUniqueArray(obj.optJSONArray("countries"), " / ", 2);
+            String g = joinUniqueArray(obj.optJSONArray("genres"), " / ", 3);
+            String cardSub = obj.optString("card_subtitle", "").trim();
+            if (!cardSub.isEmpty()) {
+                String[] segs = cardSub.split("\\s*/\\s*");
+                if (y.isEmpty() && segs.length > 0) {
+                    y = extractYearFromText(segs[0]);
+                }
+                if (c.isEmpty() && segs.length > 1) {
+                    String cSeg = segs[1].trim();
+                    if (!cSeg.isEmpty() && !cSeg.matches("\\d{4}")) {
+                        c = cSeg.replaceAll("\\s+", " / ");
+                    }
+                }
+                if (g.isEmpty() && segs.length > 2) {
+                    String gSeg = segs[2].trim();
+                    if (!gSeg.isEmpty()) {
+                        g = gSeg.replaceAll("\\s+", " / ");
+                    }
+                }
+            }
+            boolean isTv =
+                    obj.optBoolean("is_tv", false)
+                            || "tv".equalsIgnoreCase(obj.optString("type", ""))
+                            || "tv".equalsIgnoreCase(obj.optString("subtype", ""))
+                            || obj.optInt("episodes_count", 0) > 1
+                            || fallbackIsTv;
+            String cat;
+            if (g.contains("动画") || g.contains("动漫")) {
+                cat = "动漫";
+            } else if (g.contains("纪录片") || g.contains("纪录")) {
+                cat = "纪录片";
+            } else if (g.contains("真人秀") || g.contains("脱口秀") || g.contains("综艺")) {
+                cat = "综艺";
+            } else if (isTv) {
+                cat = "电视剧";
+            } else {
+                cat = "电影";
+            }
+            DoubanMeta meta = new DoubanMeta(y, c, g, cat);
+            return meta.hasAny() ? meta : null;
+        }
+
+        private static String extractYearFromText(String raw) {
+            if (raw == null) return "";
+            Matcher m = Pattern.compile("((?:19|20)\\d{2})").matcher(raw);
+            return m.find() ? m.group(1) : "";
+        }
+
+        private static String joinUniqueArray(JSONArray arr, String sep, int maxItems) {
+            if (arr == null || arr.length() == 0) return "";
+            StringBuilder sb = new StringBuilder();
+            Set<String> seen = new LinkedHashSet<>();
+            int count = 0;
+            for (int i = 0; i < arr.length() && count < maxItems; i++) {
+                String s = arr.optString(i, "").trim();
+                if (s.isEmpty() || !seen.add(s.toLowerCase(Locale.ROOT))) continue;
+                if (sb.length() > 0) sb.append(sep);
+                sb.append(s);
+                count++;
+            }
+            return sb.toString();
         }
     }
 
@@ -204,6 +318,7 @@ final class ImmersivePoster extends FrameLayout {
 
     private static final LruCache<String, Double> DOUBAN_RATING_CACHE = new LruCache<>(96);
     private static final LruCache<String, Integer> RT_RATING_CACHE = new LruCache<>(96);
+    private static final LruCache<String, DoubanMeta> DOUBAN_META_CACHE = new LruCache<>(96);
     private static final LruCache<String, Ratings> MEDIA_RATINGS_CACHE = new LruCache<>(128);
     private static final LruCache<String, SubjectDetails> SUBJECT_DETAILS_CACHE =
             new LruCache<>(64);
@@ -1662,6 +1777,13 @@ final class ImmersivePoster extends FrameLayout {
                     String rexxarJson = fetchDoubanRexxarJson(kind, cand.id, 3200);
                     if (rexxarJson != null && rexxarJson.trim().startsWith("{")) {
                         JSONObject obj = new JSONObject(rexxarJson);
+                        DoubanMeta parsedMeta =
+                                extractDoubanMetaFromRexxar(obj, "tv".equals(kind) || cand.isTv);
+                        if (parsedMeta != null && parsedMeta.hasAny()) {
+                            DOUBAN_META_CACHE.put(
+                                    normTarget + "#" + extractFourDigitYear(year), parsedMeta);
+                            DOUBAN_META_CACHE.put(normTarget + "#", parsedMeta);
+                        }
                         JSONObject ratingObj = obj.optJSONObject("rating");
                         if (ratingObj != null) {
                             double rv = ratingObj.optDouble("value", 0.0);
@@ -1799,6 +1921,23 @@ final class ImmersivePoster extends FrameLayout {
         DOUBAN_RATING_CACHE.put(normTarget + "#", score);
     }
 
+    static DoubanMeta extractDoubanMetaFromRexxar(JSONObject obj, boolean fallbackIsTv) {
+        return DoubanMeta.fromRexxarJson(obj, fallbackIsTv);
+    }
+
+    private static boolean isMetaBlankOrPlaceholder(String raw) {
+        if (raw == null) return true;
+        String s = raw.trim();
+        if (s.isEmpty()) return true;
+        return "未知".equals(s)
+                || "暂无".equals(s)
+                || "内详".equals(s)
+                || "其他".equals(s)
+                || "其它".equals(s)
+                || "null".equalsIgnoreCase(s)
+                || "n/a".equalsIgnoreCase(s);
+    }
+
     static Ratings extractImmediateRatings(Cms.Video v) {
         if (v == null) return new Ratings(0.0, -1, 0L);
         double db = Cms.parseValidDoubanScore(v.doubanScore);
@@ -1813,6 +1952,7 @@ final class ImmersivePoster extends FrameLayout {
         String cleanTitle = normalizeTitleForBackdrop(v.title);
         String normTarget = normalizeForStrictCompare(cleanTitle);
         String cleanYear = extractFourDigitYear(v.year);
+        DoubanMeta cachedMeta = null;
         if (!normTarget.isEmpty()) {
             if (db < 2.0) {
                 Double cDb = DOUBAN_RATING_CACHE.get(normTarget + "#" + cleanYear);
@@ -1824,21 +1964,36 @@ final class ImmersivePoster extends FrameLayout {
                 if (cRt == null) cRt = RT_RATING_CACHE.get(normTarget + "#");
                 if (cRt != null && cRt > 0) rt = cRt;
             }
+            cachedMeta = DOUBAN_META_CACHE.get(normTarget + "#" + cleanYear);
+            if (cachedMeta == null) cachedMeta = DOUBAN_META_CACHE.get(normTarget + "#");
         }
-        return new Ratings(db, rt, 0L);
+        return new Ratings(
+                db,
+                rt,
+                0L,
+                cachedMeta == null ? "" : cachedMeta.year,
+                cachedMeta == null ? "" : cachedMeta.countries,
+                cachedMeta == null ? "" : cachedMeta.genres,
+                cachedMeta == null ? "" : cachedMeta.category);
     }
 
     static void resolveMediaRatings(
             final MainActivity a, final Cms.Video v, final MainActivity.Done<Ratings> onResolved) {
         if (a == null || v == null || onResolved == null) return;
         final Ratings immediate = extractImmediateRatings(v);
-        if (immediate.douban >= 2.0 || immediate.rtPercent > 0) {
+        final boolean videoNeedsMeta =
+                isMetaBlankOrPlaceholder(v.area) || isMetaBlankOrPlaceholder(v.genre);
+        final boolean immediateHasMeta =
+                !immediate.countries.isEmpty() && !immediate.genres.isEmpty();
+        if (immediate.douban >= 2.0 || immediate.rtPercent > 0 || immediate.hasMetadata()) {
             try {
                 onResolved.accept(immediate);
             } catch (Exception ignored) {
             }
         }
-        if (immediate.douban >= 2.0 && immediate.rtPercent > 0) {
+        if (immediate.douban >= 2.0
+                && immediate.rtPercent > 0
+                && (!videoNeedsMeta || immediateHasMeta)) {
             return;
         }
         final String cleanTitle = normalizeTitleForBackdrop(v.title);
@@ -1855,12 +2010,28 @@ final class ImmersivePoster extends FrameLayout {
         final String cacheKey = normTarget + "#" + cleanYear;
         Ratings cached = MEDIA_RATINGS_CACHE.get(cacheKey);
         long now = System.currentTimeMillis();
-        if (cached != null && (now - cached.fetchedAtMs) < 10 * 60 * 1000L) {
+        if (cached != null
+                && (now - cached.fetchedAtMs) < 10 * 60 * 1000L
+                && (!videoNeedsMeta || !cached.countries.isEmpty() || !cached.genres.isEmpty())) {
             double mergedDb = immediate.douban >= 2.0 ? immediate.douban : cached.douban;
             int mergedRt = immediate.rtPercent > 0 ? immediate.rtPercent : cached.rtPercent;
-            if (mergedDb >= 2.0 || mergedRt > 0) {
+            String mYear = !cached.year.isEmpty() ? cached.year : immediate.year;
+            String mCountries =
+                    !cached.countries.isEmpty() ? cached.countries : immediate.countries;
+            String mGenres = !cached.genres.isEmpty() ? cached.genres : immediate.genres;
+            String mCat = !cached.category.isEmpty() ? cached.category : immediate.category;
+            Ratings merged =
+                    new Ratings(
+                            mergedDb,
+                            mergedRt,
+                            cached.fetchedAtMs,
+                            mYear,
+                            mCountries,
+                            mGenres,
+                            mCat);
+            if (mergedDb >= 2.0 || mergedRt > 0 || merged.hasMetadata()) {
                 try {
-                    onResolved.accept(new Ratings(mergedDb, mergedRt, cached.fetchedAtMs));
+                    onResolved.accept(merged);
                 } catch (Exception ignored) {
                 }
             }
@@ -1895,6 +2066,10 @@ final class ImmersivePoster extends FrameLayout {
                 () -> {
                     double db = immediate.douban;
                     int rt = immediate.rtPercent;
+                    String metaYear = immediate.year;
+                    String metaCountries = immediate.countries;
+                    String metaGenres = immediate.genres;
+                    String metaCategory = immediate.category;
                     String englishTitle = "";
                     try {
                         java.util.List<DoubanCandidate> cands =
@@ -1907,17 +2082,36 @@ final class ImmersivePoster extends FrameLayout {
                                 db = c.rating;
                             }
                         }
-                        if (db < 2.0 && !cands.isEmpty()) {
-                            for (int i = 0; i < Math.min(2, cands.size()) && db < 2.0; i++) {
+                        boolean needRexxar =
+                                db < 2.0
+                                        || metaCountries.isEmpty()
+                                        || metaGenres.isEmpty()
+                                        || metaCategory.isEmpty();
+                        if (needRexxar && !cands.isEmpty()) {
+                            for (int i = 0; i < Math.min(2, cands.size()); i++) {
                                 DoubanCandidate cand = cands.get(i);
                                 String[] kinds =
                                         (cand.isTv || likelyTvSeries)
                                                 ? new String[] {"tv", "movie"}
                                                 : new String[] {"movie", "tv"};
+                                boolean parsedRexxar = false;
                                 for (String kind : kinds) {
                                     String rexxarJson = fetchDoubanRexxarJson(kind, cand.id, 3200);
                                     if (rexxarJson != null && rexxarJson.trim().startsWith("{")) {
                                         JSONObject obj = new JSONObject(rexxarJson);
+                                        DoubanMeta dm =
+                                                extractDoubanMetaFromRexxar(
+                                                        obj, "tv".equals(kind) || cand.isTv);
+                                        if (dm != null && dm.hasAny()) {
+                                            DOUBAN_META_CACHE.put(cacheKey, dm);
+                                            DOUBAN_META_CACHE.put(normTarget + "#", dm);
+                                            if (metaYear.isEmpty()) metaYear = dm.year;
+                                            if (metaCountries.isEmpty()) {
+                                                metaCountries = dm.countries;
+                                            }
+                                            if (metaGenres.isEmpty()) metaGenres = dm.genres;
+                                            if (metaCategory.isEmpty()) metaCategory = dm.category;
+                                        }
                                         JSONObject ratingObj = obj.optJSONObject("rating");
                                         if (ratingObj != null) {
                                             double rv = ratingObj.optDouble("value", 0.0);
@@ -1949,8 +2143,12 @@ final class ImmersivePoster extends FrameLayout {
                                                 }
                                             }
                                         }
+                                        parsedRexxar = true;
                                         break;
                                     }
+                                }
+                                if (parsedRexxar && (db >= 2.0 || !metaCountries.isEmpty())) {
+                                    break;
                                 }
                             }
                         }
@@ -1973,9 +2171,18 @@ final class ImmersivePoster extends FrameLayout {
                                 DOUBAN_RATING_CACHE.put(normTarget + "#", bDb);
                             }
                         }
-                        // Deliver Douban score immediately while RT continues if needed
-                        if (db >= 2.0 && rt <= 0) {
-                            Ratings partial = new Ratings(db, -1, System.currentTimeMillis());
+                        // Deliver Douban score & metadata immediately while RT continues if needed
+                        if ((db >= 2.0 || !metaCountries.isEmpty() || !metaGenres.isEmpty())
+                                && rt <= 0) {
+                            Ratings partial =
+                                    new Ratings(
+                                            db,
+                                            -1,
+                                            System.currentTimeMillis(),
+                                            metaYear,
+                                            metaCountries,
+                                            metaGenres,
+                                            metaCategory);
                             java.util.List<MainActivity.Done<Ratings>> cur =
                                     INFLIGHT_RATINGS.get(cacheKey);
                             if (cur != null) {
@@ -1992,11 +2199,19 @@ final class ImmersivePoster extends FrameLayout {
                         }
                     } catch (Exception ignored) {
                     } finally {
-                        Ratings done = new Ratings(db, rt, System.currentTimeMillis());
+                        Ratings done =
+                                new Ratings(
+                                        db,
+                                        rt,
+                                        System.currentTimeMillis(),
+                                        metaYear,
+                                        metaCountries,
+                                        metaGenres,
+                                        metaCategory);
                         MEDIA_RATINGS_CACHE.put(cacheKey, done);
                         java.util.List<MainActivity.Done<Ratings>> waiters =
                                 INFLIGHT_RATINGS.remove(cacheKey);
-                        if (waiters != null && (db >= 2.0 || rt > 0)) {
+                        if (waiters != null && (db >= 2.0 || rt > 0 || done.hasMetadata())) {
                             for (MainActivity.Done<Ratings> cb : waiters) {
                                 try {
                                     cb.accept(done);
