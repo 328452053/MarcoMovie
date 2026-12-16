@@ -1816,9 +1816,51 @@ public final class LiveQualityPolicy {
 
     static String channelFavoriteBaseKey(String channelName) {
         if (channelName == null) return "";
-        String canon = canonicalChannelName(channelName);
-        String clean = canon == null || canon.trim().isEmpty() ? channelName.trim() : canon.trim();
+        String stripped = stripQualityFromDisplayName(channelName);
+        String source = stripped.isEmpty() ? channelName : stripped;
+        String canon = canonicalChannelName(source);
+        String clean = canon == null || canon.trim().isEmpty() ? source.trim() : canon.trim();
         return clean.toLowerCase(Locale.ROOT);
+    }
+
+    private static String effectiveMergeKeyForFavorite(LiveCatalog.Channel ch) {
+        if (ch == null) return "";
+        String mk = ch.mergeKey == null ? "" : ch.mergeKey.trim();
+        if (!mk.isEmpty()) return mk;
+        return singleSourceMergeKey(ch.name);
+    }
+
+    /**
+     * Order-independent 24-hex fingerprint of all valid streams belonging to one raw channel row.
+     *
+     * <ul>
+     *   <li>Single-stream rows (or rows with identical duplicate lines) emit the stream's own
+     *       24-hex {@link #streamLineDigest}, preserving 100% compatibility with existing keys.
+     *   <li>Multi-stream rows (e.g. {@code 1#2} vs {@code 2#1}) sort and hash all distinct line
+     *       digests together so reordering streams never invalidates a favorite while different
+     *       headers/Referer/playerType/DRM or partial-overlap rows ({@code 1#2} vs {@code 2#3})
+     *       remain strictly isolated.
+     * </ul>
+     */
+    static String rowStreamsFingerprint24(LiveCatalog.Channel ch) {
+        if (ch == null || ch.streams == null || ch.streams.isEmpty()) return "";
+        java.util.TreeSet<String> digests = new java.util.TreeSet<>();
+        for (LiveCatalog.Stream s : ch.streams) {
+            if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+            String lineDig = streamLineDigest("", s, ch.options, "");
+            if (!lineDig.isEmpty()) digests.add(lineDig);
+        }
+        if (digests.isEmpty()) return "";
+        if (digests.size() == 1) {
+            String only = digests.first();
+            return only.length() > 24 ? only.substring(0, 24) : only;
+        }
+        StringBuilder joined = new StringBuilder(digests.size() * 65 + 4);
+        joined.append("ms:");
+        for (String d : digests) {
+            joined.append('\n').append(d);
+        }
+        return sha256Hex(joined.toString()).substring(0, 24);
     }
 
     static String channelOrderBaseKey(LiveCatalog.Channel channel) {
@@ -1886,10 +1928,13 @@ public final class LiveQualityPolicy {
      *
      * <ul>
      *   <li>For unmerged rows ({@code ch.isUnmergedRow} or explicit {@code includeLineDigest}),
-     *       ALWAYS binds the first stream's non-secret {@code lineDigest} regardless of whether
-     *       duplicate rows currently exist or whether {@code sid} is present — so deleting a
-     *       sibling row NEVER alters the key and two split rows sharing {@code tvg-id} stay
-     *       strictly isolated.
+     *       ALWAYS binds the order-independent {@link #rowStreamsFingerprint24} regardless of
+     *       whether duplicate rows currently exist or whether {@code sid} is present — so deleting
+     *       a sibling row or reordering multi-stream entries ({@code 1#2 -> 2#1}) NEVER alters the
+     *       key, while two split rows sharing {@code tvg-id} or differing headers stay strictly
+     *       isolated.
+     *   <li>Always computes {@code |mk:} via {@link #effectiveMergeKeyForFavorite} so raw rows
+     *       inspected during merging and unmerged rows produce byte-for-byte identical keys.
      *   <li>For merged channels, omits {@code |s:...} unless the row is an ID-less conflicted row,
      *       while preserving every constituent raw row's fixed key in {@code mergedRawFavoriteKeys}.
      * </ul>
@@ -1913,16 +1958,12 @@ public final class LiveQualityPolicy {
         if (!src.isEmpty()) sb.append("|src:").append(src);
         if (!sid.isEmpty()) sb.append("|id:").append(sid);
         if (!grp.isEmpty()) sb.append("|g:").append(grp);
-        String mk = ch.mergeKey == null ? "" : ch.mergeKey.trim();
+        String mk = effectiveMergeKeyForFavorite(ch);
         if (!mk.isEmpty() && !mk.equals(base)) sb.append("|mk:").append(mk);
-        if (includeLineDigest && ch.streams != null && !ch.streams.isEmpty()) {
-            LiveCatalog.Stream first = ch.streams.get(0);
-            if (first != null && first.url != null && !first.url.trim().isEmpty()) {
-                String lineDig = streamLineDigest("", first, ch.options, "");
-                if (!lineDig.isEmpty()) {
-                    sb.append("|s:")
-                            .append(lineDig.length() > 24 ? lineDig.substring(0, 24) : lineDig);
-                }
+        if (includeLineDigest) {
+            String rowFp = rowStreamsFingerprint24(ch);
+            if (!rowFp.isEmpty()) {
+                sb.append("|s:").append(rowFp);
             }
         }
         return sb.toString();
@@ -1945,7 +1986,7 @@ public final class LiveQualityPolicy {
         if (!src.isEmpty()) sb.append("|src:").append(src);
         if (!sid.isEmpty()) sb.append("|id:").append(sid);
         if (!grp.isEmpty()) sb.append("|g:").append(grp);
-        String mk = ch.mergeKey == null ? "" : ch.mergeKey.trim();
+        String mk = effectiveMergeKeyForFavorite(ch);
         if (!mk.isEmpty() && !mk.equals(base)) sb.append("|mk:").append(mk);
         return sb.toString();
     }

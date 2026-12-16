@@ -954,6 +954,148 @@ public final class TvLiveMergeChecks {
                         && !LiveSession.isFavorite(priorGrpSet, twoIdlessCat.groups.get(0).channels.get(0))
                         && unfavPriorId.isEmpty(),
                 "L2 Round5 prior-candidate base|id and base|g favorites restore when unique, refuse when ambiguous, and unfavorite cleanly");
+
+        // Round 6 P1: Mixed-quality backup rows (both CCTV and non-CCTV, with same ID or empty ID)
+        // preserve favorites across OFF -> ON -> OFF, serialize/restart, 1-click unfavorite, and repeated toggling.
+        String[][] mixPairs = {
+            {"CCTV-1（备选·1920×1080·隔行）", "CCTV-1（备选·720×576·隔行）"},
+            {"翡翠台（备选·1920×1080·隔行）", "翡翠台（备选·720×576·隔行）"}
+        };
+        for (String[] pair : mixPairs) {
+            for (String idVal : new String[] {"same", ""}) {
+                String m3u =
+                        "#EXTM3U\n"
+                                + "#EXTINF:-1 group-title=\"A\" tvg-id=\""
+                                + idVal
+                                + "\","
+                                + pair[0]
+                                + "\nhttps://example.invalid/line1\n"
+                                + "#EXTINF:-1 group-title=\"A\" tvg-id=\""
+                                + idVal
+                                + "\","
+                                + pair[1]
+                                + "\nhttps://example.invalid/line2\n";
+                LiveCatalog.Catalog split =
+                        derive(
+                                LiveCatalog.parse(
+                                        m3u, "https://example.invalid/mix.m3u", Collections.emptyMap()),
+                                false);
+                LiveCatalog.Catalog merged =
+                        derive(
+                                LiveCatalog.parse(
+                                        m3u, "https://example.invalid/mix.m3u", Collections.emptyMap()),
+                                true);
+                LiveCatalog.Channel row1 = split.groups.get(0).channels.get(0);
+                LiveCatalog.Channel row2 = split.groups.get(0).channels.get(1);
+                LiveCatalog.Channel mergedCh = merged.groups.get(0).channels.get(0);
+
+                // Favorite row 2 while merge OFF, persist through JSON restart, verify OFF -> ON -> OFF
+                Set<String> favs = LivePreferences.toggleFavoriteChannel(Collections.emptySet(), row2);
+                Set<String> persisted =
+                        LivePreferences.readStringSet(LivePreferences.serializeStringSet(favs));
+                int gOff1 = LiveSession.buildDisplayGroups(split, persisted, null, "", null).size();
+                int gOn = LiveSession.buildDisplayGroups(merged, persisted, null, "", null).size();
+                int gOff2 = LiveSession.buildDisplayGroups(split, persisted, null, "", null).size();
+                Set<String> cleared = LivePreferences.toggleFavoriteChannel(persisted, mergedCh);
+                // Re-favorite in merged mode, persist, check reverse continuity & 1-click unfavorite from split row
+                Set<String> reFav = LivePreferences.toggleFavoriteChannel(cleared, mergedCh);
+                Set<String> rePersisted =
+                        LivePreferences.readStringSet(LivePreferences.serializeStringSet(reFav));
+                int gRevOff = LiveSession.buildDisplayGroups(split, rePersisted, null, "", null).size();
+                Set<String> clearedSplit = LivePreferences.toggleFavoriteChannel(rePersisted, row1);
+
+                check(
+                        LiveSession.isFavorite(persisted, row2)
+                                && !LiveSession.isFavorite(persisted, row1)
+                                && LiveSession.isFavorite(persisted, mergedCh)
+                                && gOff1 == 2
+                                && gOn == 2
+                                && gOff2 == 2
+                                && cleared.isEmpty()
+                                && !LiveSession.isFavorite(cleared, row2)
+                                && !LiveSession.isFavorite(cleared, mergedCh)
+                                && LiveSession.isFavorite(rePersisted, row1)
+                                && LiveSession.isFavorite(rePersisted, row2)
+                                && gRevOff == 2
+                                && clearedSplit.isEmpty()
+                                && !LiveSession.isFavorite(clearedSplit, mergedCh),
+                        "L2 Round6 mixed-quality favorite continuity + restart + 1-click unfavorite ("
+                                + pair[0]
+                                + ", id='"
+                                + idVal
+                                + "')");
+            }
+        }
+
+        // Round 6 P1: Single multi-stream TXT row reordered (1#2 -> 2#1) keeps favorite in merge OFF and ON,
+        // while partial-overlap rows (1#2 vs 2#3), different-Referer rows, and different-source same-ID rows stay isolated.
+        String multiRow1 = "新闻,https://example.invalid/1#https://example.invalid/2\n";
+        String multiRow1Reordered = "新闻,https://example.invalid/2#https://example.invalid/1\n";
+        String multiRowPartialOverlap =
+                "新闻,https://example.invalid/1#https://example.invalid/2\n"
+                        + "新闻,https://example.invalid/2#https://example.invalid/3\n";
+        LiveCatalog.Catalog mrOrig =
+                derive(
+                        LiveCatalog.parse(
+                                multiRow1, "https://example.invalid/multi.txt", Collections.emptyMap()),
+                        false);
+        LiveCatalog.Catalog mrReordered =
+                derive(
+                        LiveCatalog.parse(
+                                multiRow1Reordered,
+                                "https://example.invalid/multi.txt",
+                                Collections.emptyMap()),
+                        false);
+        LiveCatalog.Catalog mrReorderedMerged =
+                derive(
+                        LiveCatalog.parse(
+                                multiRow1Reordered,
+                                "https://example.invalid/multi.txt",
+                                Collections.emptyMap()),
+                        true);
+        LiveCatalog.Catalog mrOverlap =
+                derive(
+                        LiveCatalog.parse(
+                                multiRowPartialOverlap,
+                                "https://example.invalid/multi.txt",
+                                Collections.emptyMap()),
+                        false);
+        LiveCatalog.Channel mrChOrig = mrOrig.groups.get(0).channels.get(0);
+        LiveCatalog.Channel mrChNext = mrReordered.groups.get(0).channels.get(0);
+        LiveCatalog.Channel mrChMerged = mrReorderedMerged.groups.get(0).channels.get(0);
+        LiveCatalog.Channel mrOverlapA = mrOverlap.groups.get(0).channels.get(0);
+        LiveCatalog.Channel mrOverlapB = mrOverlap.groups.get(0).channels.get(1);
+        Set<String> favMulti = LivePreferences.toggleFavoriteChannel(Collections.emptySet(), mrChOrig);
+        Set<String> unfavMultiMerged = LivePreferences.toggleFavoriteChannel(favMulti, mrChMerged);
+
+        // Two sources with identical channel name, group, ID, and streams must stay strictly isolated
+        LiveCatalog.Catalog srcOther =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                multiRow1Reordered,
+                                "https://example.invalid/other-source.txt",
+                                Collections.emptyMap()),
+                        "other",
+                        "https://example.invalid/other-source.txt",
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        false);
+        LiveCatalog.Channel otherSrcCh = srcOther.groups.get(0).channels.get(0);
+
+        check(
+                mrChOrig.streams.size() == 2
+                        && mrChNext.streams.size() == 2
+                        && LiveSession.channelFavoriteKey(mrChOrig)
+                                .equals(LiveSession.channelFavoriteKey(mrChNext))
+                        && LiveSession.isFavorite(favMulti, mrChNext)
+                        && LiveSession.isFavorite(favMulti, mrChMerged)
+                        && LiveSession.isFavorite(favMulti, mrOverlapA)
+                        && !LiveSession.isFavorite(favMulti, mrOverlapB)
+                        && !LiveSession.isFavorite(favMulti, otherSrcCh)
+                        && unfavMultiMerged.isEmpty(),
+                "L2 Round6 reordered multi-stream row keeps favorite across OFF/ON while partial overlap and other sources stay isolated");
     }
 
     private static void testL4OrderingScaleAndContracts() throws Exception {
