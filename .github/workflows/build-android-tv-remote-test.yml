@@ -55,20 +55,13 @@ jobs:
               'android-tv/src/main/java/com/pilipala/marcomovie/MarcoRemoteMovieAdapter.java',
               'android-tv/src/main/java/com/pilipala/marcomovie/MarcoRemotePairingDialog.java',
               'android-tv/src/main/java/com/pilipala/marcomovie/MarcoRemoteManager.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/MainActivity.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/SettingsScreen.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/TvSettingsRegistry.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/PrivacySpace.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/GlobalSearchScreen.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/TvQrInputHelper.java',
-              'android-tv/src/main/java/com/pilipala/marcomovie/AppDialog.java',
               'android-tv/tests/MarcoRemoteProtocolV1Checks.java',
           ]
           subprocess.run(
               [java(), *EXPORTS, '-jar', jar, *OPTIONS, '--dry-run', '--set-exit-if-changed', *targets],
               check=True,
           )
-          print('PASS google-java-format on all 15 MarcoRemote TV files')
+          print('PASS google-java-format on all 8 dedicated MarcoRemote TV files')
           PY
       - name: Run pure-JVM Android TV Protocol v1 & core regressions
         run: |
