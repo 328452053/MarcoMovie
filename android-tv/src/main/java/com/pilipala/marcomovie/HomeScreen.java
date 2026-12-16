@@ -3372,19 +3372,58 @@ final class HomeScreen {
                 idx);
     }
 
-    private int[] sampleHeroBottomEdgeCached(android.graphics.Bitmap bmp) {
-        if (bmp == null || bmp.isRecycled()) return null;
-        int[] cached = heroBottomEdgeColors.get(bmp);
-        if (cached != null) return cached;
-        try {
-            int c0 = HomeAmbient.sampleHeroBottomEdge(bmp, 0);
-            int c1 = HomeAmbient.harmonizeSecondary(c0, HomeAmbient.sampleHeroBottomEdge(bmp, 1));
-            int[] pair = new int[] {c0, c1};
-            heroBottomEdgeColors.put(bmp, pair);
-            return pair;
-        } catch (Throwable ignored) {
-            return null;
+    /**
+     * Suspends background prewarm, pending hero preview, backfill batching, and crossfade
+     * animations when Home is occluded behind a child page, without discarding its retained root,
+     * scroll position, or focus target.
+     */
+    void pauseForOccludedPage() {
+        a.ui.removeCallbacks(settleNavigation);
+        navigationBusy = false;
+        viewportPostersDeferred = false;
+        deferredFocusWork = null;
+        cancelPosterBackfill();
+        cancelHeroPreview();
+        if (pendingHeroLoad != null) {
+            a.ui.removeCallbacks(pendingHeroLoad);
+            pendingHeroLoad = null;
         }
+        if (pendingHeroPrewarm != null) {
+            a.ui.removeCallbacks(pendingHeroPrewarm);
+            pendingHeroPrewarm = null;
+        }
+        if (heroArt != null) {
+            heroArt.stopCrossfade();
+        }
+        if (ambient != null) {
+            ambient.setStagePaused(true);
+        }
+        if (retainedScroll instanceof TvScrollView) {
+            ((TvScrollView) retainedScroll).cancelMotion();
+        }
+    }
+
+    /** Drops reconstructable caches while occluded under memory pressure; preserves focus/scroll. */
+    void trimOccludedCaches(int level) {
+        heroBottomEdgeColors.clear();
+        if (ambient != null) {
+            ambient.trimMemory(level);
+        }
+        if (state != null
+                && !state.categoryCache.isEmpty()
+                && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            String activeCat = state.category == null ? "" : state.category;
+            Cms.Listing keep = state.categoryCache.get(activeCat);
+            state.categoryCache.clear();
+            if (keep != null) state.categoryCache.put(activeCat, keep);
+        }
+    }
+
+    private int[] peekHeroBottomEdgeCached(android.graphics.Bitmap bmp) {
+        if (bmp == null || bmp.isRecycled()) return null;
+        int[] shared = ImmersivePoster.peekBottomEdgeColors(bmp);
+        if (shared != null) return shared;
+        return heroBottomEdgeColors.get(bmp);
     }
 
     private static String buildHeroDisplayKey(Cms.Video item, String eyebrowText) {
@@ -3550,33 +3589,68 @@ final class HomeScreen {
                                             || reqToken != heroImageToken[0]) {
                                         return;
                                     }
+                                    boolean needPlaceholder =
+                                            targetPlaceholder != null
+                                                    && targetPlaceholder.getVisibility()
+                                                            == View.VISIBLE;
+                                    boolean needAmbient =
+                                            ambient != null
+                                                    && ambient.getVisibility() == View.VISIBLE
+                                                    && !hasModalDialogOpen();
+                                    if (!needPlaceholder && !needAmbient) {
+                                        return;
+                                    }
                                     int effC0 = c0;
                                     int effC1 = c1;
-                                    android.graphics.Bitmap curBmp =
+                                    final android.graphics.Bitmap curBmp =
                                             targetArt != null ? targetArt.currentBitmap() : null;
-                                    if (curBmp != null && !curBmp.isRecycled()) {
-                                        int[] sampled = sampleHeroBottomEdgeCached(curBmp);
-                                        if (sampled != null) {
-                                            effC0 = sampled[0];
-                                            effC1 = sampled[1];
-                                        }
+                                    int[] cachedBottom = peekHeroBottomEdgeCached(curBmp);
+                                    if (cachedBottom != null) {
+                                        effC0 = cachedBottom[0];
+                                        effC1 = cachedBottom[1];
+                                    } else if (curBmp != null && !curBmp.isRecycled()) {
+                                        // Never block UI thread with getPixel/HSV sampling: apply
+                                        // current colors now and refine asynchronously if still
+                                        // current and visible.
+                                        a.artwork.execute(
+                                                () -> {
+                                                    if (!active()
+                                                            || heroTicket != ticket
+                                                            || reqToken != heroImageToken[0]
+                                                            || curBmp.isRecycled()) {
+                                                        return;
+                                                    }
+                                                    int[] sampled =
+                                                            ImmersivePoster
+                                                                    .sampleOrGetBottomEdgeColors(
+                                                                            curBmp);
+                                                    if (sampled == null) return;
+                                                    a.ui.post(
+                                                            () -> {
+                                                                if (!active()
+                                                                        || heroTicket != ticket
+                                                                        || reqToken
+                                                                                != heroImageToken[0]
+                                                                        || targetArt == null
+                                                                        || targetArt.currentBitmap()
+                                                                                != curBmp
+                                                                        || !targetArt.isShown()
+                                                                        || !targetArt
+                                                                                .isAttachedToWindow()) {
+                                                                    return;
+                                                                }
+                                                                heroBottomEdgeColors.put(
+                                                                        curBmp, sampled);
+                                                                applyResolvedHeroColors(
+                                                                        targetPlaceholder,
+                                                                        heroTargetH,
+                                                                        sampled[0],
+                                                                        sampled[1]);
+                                                            });
+                                                });
                                     }
-                                    lastHeroAmbientC0 = effC0;
-                                    lastHeroAmbientC1 = effC1;
-                                    if (targetPlaceholder != null) {
-                                        targetPlaceholder.setColors(effC0, effC1);
-                                    }
-                                    if (ambient != null && !hasModalDialogOpen()) {
-                                        int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
-                                        boolean allowHeroColor =
-                                                fullBleedTvHero
-                                                        ? !shouldAllowCardAmbientFollow(
-                                                                true, sy, heroBackdropStageHeightPx)
-                                                        : sy < heroTargetH / 3;
-                                        if (allowHeroColor) {
-                                            ambient.followHeroColors(effC0, effC1);
-                                        }
-                                    }
+                                    applyResolvedHeroColors(
+                                            targetPlaceholder, heroTargetH, effC0, effC1);
                                 }
 
                                 @Override
@@ -3616,6 +3690,25 @@ final class HomeScreen {
                         }
                     };
             a.ui.postDelayed(pendingHeroPrewarm, 420L);
+        }
+    }
+
+    private void applyResolvedHeroColors(
+            HeroAmbientPlaceholderView targetPlaceholder, int heroTargetH, int effC0, int effC1) {
+        lastHeroAmbientC0 = effC0;
+        lastHeroAmbientC1 = effC1;
+        if (targetPlaceholder != null) {
+            targetPlaceholder.setColors(effC0, effC1);
+        }
+        if (ambient != null && ambient.getVisibility() == View.VISIBLE && !hasModalDialogOpen()) {
+            int sy = a.scroll != null ? a.scroll.getScrollY() : 0;
+            boolean allowHeroColor =
+                    fullBleedTvHero
+                            ? !shouldAllowCardAmbientFollow(true, sy, heroBackdropStageHeightPx)
+                            : sy < heroTargetH / 3;
+            if (allowHeroColor) {
+                ambient.followHeroColors(effC0, effC1);
+            }
         }
     }
 
@@ -6774,6 +6867,14 @@ final class HomeScreen {
             animator = anim;
             anim.start();
             if (bitmapListener != null) bitmapListener.onBitmapApplied(bm);
+        }
+
+        void stopCrossfade() {
+            if (animator != null) {
+                animator.cancel();
+                animator = null;
+            }
+            crossfade.finishTransition();
         }
 
         @Override

@@ -3493,20 +3493,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
 
     private boolean isLowRamTv() {
         if (lowRamTvCached != null) return lowRamTvCached.booleanValue();
-        boolean lowRamFlag = false;
-        int memClassMb = 0;
-        try {
-            android.app.ActivityManager am =
-                    (android.app.ActivityManager)
-                            a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                lowRamFlag = am.isLowRamDevice();
-                memClassMb = am.getMemoryClass();
-            }
-        } catch (Throwable ignored) {
-        }
-        boolean result =
-                isLowRamMemoryClass(lowRamFlag, memClassMb, Runtime.getRuntime().maxMemory());
+        boolean result = TvMemoryBudget.current(a).isLowRamTv();
         lowRamTvCached = result;
         return result;
     }
@@ -8591,6 +8578,24 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         cacheResults();
+    }
+
+    /**
+     * Releases reconstructable off-screen artwork and cancels stale in-flight poster loads while
+     * Search is occluded in the back stack, keeping query, results, focus, and scroll intact.
+     */
+    void trimOccludedMemory(int level) {
+        if (searchArtworkScope != 0) {
+            ImageLoader.cancelScope(a, searchArtworkScope);
+            searchArtworkScope = ImageLoader.newScope();
+        }
+        if (tvResultRecycler != null
+                && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            try {
+                tvResultRecycler.getRecycledViewPool().clear();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override

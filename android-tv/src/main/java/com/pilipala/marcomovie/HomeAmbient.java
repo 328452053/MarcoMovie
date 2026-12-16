@@ -32,6 +32,88 @@ final class HomeAmbient extends View {
     static final float MORPH_SECONDS = 0.45f;
     private static final int TV_CACHE_W = 320;
     private static final int TV_CACHE_H = 180;
+    /** Toggle preserving the original synchronous TV texture fallback path for A/B rollback. */
+    static volatile boolean asyncTvTextureEnabled = true;
+
+    private static final java.util.concurrent.ThreadPoolExecutor TV_FIELD_POOL =
+            createTvFieldPool();
+
+    private static java.util.concurrent.ThreadPoolExecutor createTvFieldPool() {
+        java.util.concurrent.ThreadPoolExecutor pool =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        1,
+                        1,
+                        20L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t =
+                                    new Thread(
+                                            () -> {
+                                                try {
+                                                    android.os.Process.setThreadPriority(
+                                                            android.os.Process
+                                                                    .THREAD_PRIORITY_BACKGROUND);
+                                                } catch (Throwable ignored) {
+                                                }
+                                                r.run();
+                                            },
+                                            "tv-ambient-field");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        pool.allowCoreThreadTimeOut(true);
+        return pool;
+    }
+
+    /** Pure-JVM coordinator for bounded single-in-flight + single-latest-pending async rendering. */
+    static final class AsyncRenderGate {
+        int latestSerial;
+        boolean inFlight;
+        boolean hasPending;
+        int pendingSerial;
+        int pendingFirst;
+        int pendingSecond;
+        float pendingStrength;
+
+        synchronized int request(int first, int second, float rawStrength) {
+            int serial = ++latestSerial;
+            if (inFlight) {
+                hasPending = true;
+                pendingSerial = serial;
+                pendingFirst = first;
+                pendingSecond = second;
+                pendingStrength = rawStrength;
+                return -serial; // coalesced into latest pending slot
+            }
+            inFlight = true;
+            hasPending = false;
+            return serial;
+        }
+
+        synchronized boolean isCurrent(int serial) {
+            return serial == latestSerial;
+        }
+
+        synchronized int[] finishAndTakePending() {
+            if (hasPending) {
+                hasPending = false;
+                inFlight = true;
+                return new int[] {
+                    pendingSerial, pendingFirst, pendingSecond, Float.floatToRawIntBits(pendingStrength)
+                };
+            }
+            inFlight = false;
+            return null;
+        }
+
+        synchronized void cancelAll() {
+            latestSerial++;
+            hasPending = false;
+        }
+    }
+
+    final AsyncRenderGate tvRenderGate = new AsyncRenderGate();
 
     final MainActivity a;
     final LruCache<String, int[]> colors = new LruCache<>(64);
@@ -521,6 +603,7 @@ final class HomeAmbient extends View {
         right = second;
         targetMid = deriveTertiary(first, second);
         if (a.reduced) {
+            tvRenderGate.cancelAll();
             snapColors(first, second);
             syncMotionLoop();
             if (!a.isTvDevice() && a.root != null) {
@@ -529,6 +612,13 @@ final class HomeAmbient extends View {
             return;
         }
         if (a.isTvDevice()) {
+            boolean hasCurrent =
+                    cachedCurrBitmap != null && !cachedCurrBitmap.isRecycled();
+            if (asyncTvTextureEnabled && hasCurrent && isAttachedToWindow()) {
+                enqueueAsyncTvFieldRender(left, right, strength);
+                return;
+            }
+            tvRenderGate.cancelAll();
             cachedPrevBitmap = cachedCurrBitmap;
             cachedCurrBitmap = renderCachedField(left, right);
             cachedBitmapDirty = false;
@@ -536,6 +626,105 @@ final class HomeAmbient extends View {
         morphProgress = 0f;
         syncMotionLoop();
         invalidate();
+    }
+
+    private void enqueueAsyncTvFieldRender(final int first, final int second, final float rawStrength) {
+        int token = tvRenderGate.request(first, second, rawStrength);
+        if (token < 0) return; // coalesced into single pending slot
+        dispatchAsyncTvFieldRender(token, first, second, rawStrength);
+    }
+
+    private void dispatchAsyncTvFieldRender(
+            final int serial, final int first, final int second, final float rawStrength) {
+        try {
+            TV_FIELD_POOL.execute(
+                    () -> {
+                        Bitmap rendered = null;
+                        try {
+                            if (tvRenderGate.isCurrent(serial) && !a.isFinishing()) {
+                                Bitmap exclusive =
+                                        Bitmap.createBitmap(
+                                                TV_CACHE_W, TV_CACHE_H, Bitmap.Config.ARGB_8888);
+                                renderFieldIntoBitmap(exclusive, first, second, rawStrength);
+                                rendered = exclusive;
+                            }
+                        } catch (Throwable ignored) {
+                            if (rendered != null && !rendered.isRecycled()) rendered.recycle();
+                            rendered = null;
+                        }
+                        final Bitmap ready = rendered;
+                        final int[] nextPending = tvRenderGate.finishAndTakePending();
+                        if (nextPending != null) {
+                            dispatchAsyncTvFieldRender(
+                                    nextPending[0],
+                                    nextPending[1],
+                                    nextPending[2],
+                                    Float.intBitsToFloat(nextPending[3]));
+                        }
+                        a.ui.post(
+                                () -> {
+                                    if (ready == null || ready.isRecycled()) return;
+                                    if (!tvRenderGate.isCurrent(serial)
+                                            || !isAttachedToWindow()
+                                            || a.isFinishing()
+                                            || a.reduced
+                                            || navigationPaused
+                                            || stagePaused
+                                            || getVisibility() != View.VISIBLE) {
+                                        ready.recycle();
+                                        return;
+                                    }
+                                    Bitmap oldPrev = cachedPrevBitmap;
+                                    cachedPrevBitmap = cachedCurrBitmap;
+                                    cachedCurrBitmap = ready;
+                                    cachedBitmapDirty = false;
+                                    if (oldPrev != null
+                                            && oldPrev != cachedPrevBitmap
+                                            && oldPrev != cachedCurrBitmap
+                                            && oldPrev != cachedScratchA
+                                            && oldPrev != cachedScratchB
+                                            && !oldPrev.isRecycled()) {
+                                        oldPrev.recycle();
+                                    }
+                                    morphProgress = 0f;
+                                    syncMotionLoop();
+                                    invalidate();
+                                });
+                    });
+        } catch (Throwable rejected) {
+            tvRenderGate.finishAndTakePending();
+        }
+    }
+
+    void trimMemory(int level) {
+        tvRenderGate.cancelAll();
+        if (morphProgress < 1f) {
+            morphProgress = 1f;
+            curLeft = left;
+            curRight = right;
+            curMid = targetMid;
+        }
+        Bitmap prev = cachedPrevBitmap;
+        cachedPrevBitmap = null;
+        if (prev != null
+                && prev != cachedCurrBitmap
+                && prev != cachedScratchA
+                && prev != cachedScratchB
+                && !prev.isRecycled()) {
+            prev.recycle();
+        }
+        if (stagePaused && level >= android.content.ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) {
+            Bitmap curr = cachedCurrBitmap;
+            cachedCurrBitmap = null;
+            cachedBitmapDirty = true;
+            if (curr != null
+                    && curr != cachedScratchA
+                    && curr != cachedScratchB
+                    && !curr.isRecycled()) {
+                curr.recycle();
+            }
+        }
+        syncMotionLoop();
     }
 
     private Bitmap acquireTvScratchBitmap() {
@@ -554,14 +743,25 @@ final class HomeAmbient extends View {
     }
 
     private Bitmap renderCachedField(int first, int second) {
-        float eff = effectiveStrength();
-        int mid = deriveTertiary(first, second);
         Bitmap b;
         try {
             b = acquireTvScratchBitmap();
         } catch (Throwable ignored) {
             return null;
         }
+        renderFieldIntoBitmap(b, first, second, strength);
+        return b;
+    }
+
+    private static float effectiveStrengthFor(float rawStrength) {
+        if (rawStrength <= 0.005f) return 0f;
+        return Math.min(1f, (float) Math.pow(rawStrength, 0.72));
+    }
+
+    private static void renderFieldIntoBitmap(
+            Bitmap b, int first, int second, float rawStrength) {
+        float eff = effectiveStrengthFor(rawStrength);
+        int mid = deriveTertiary(first, second);
         b.eraseColor(0xff0b0e16);
         Canvas c = new Canvas(b);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -575,7 +775,7 @@ final class HomeAmbient extends View {
                         mix(0xff080b12, second, eff * 0.44f),
                         Shader.TileMode.CLAMP));
         c.drawRect(0, 0, TV_CACHE_W, TV_CACHE_H, p);
-        if (strength > 0.005f) {
+        if (rawStrength > 0.005f) {
             p.setShader(makeOrbShader(first, eff, 242, 152, 54));
             drawOrb(
                     c,
@@ -613,7 +813,6 @@ final class HomeAmbient extends View {
                         new float[] {0f, 0.48f, 1f},
                         Shader.TileMode.CLAMP));
         c.drawRect(0, 0, TV_CACHE_W, TV_CACHE_H, p);
-        return b;
     }
 
     private float effectiveStrength() {
@@ -712,6 +911,7 @@ final class HomeAmbient extends View {
         if (navigationPaused == paused) return;
         navigationPaused = paused;
         if (paused) {
+            tvRenderGate.cancelAll();
             if (pending != null) removeCallbacks(pending);
             pending = null;
             // The TV renderer now draws a single existing texture instead of compositing two.
@@ -739,6 +939,7 @@ final class HomeAmbient extends View {
         if (stagePaused == paused) return;
         stagePaused = paused;
         if (paused) {
+            tvRenderGate.cancelAll();
             if (pending != null) {
                 removeCallbacks(pending);
                 pending = null;
@@ -780,9 +981,16 @@ final class HomeAmbient extends View {
         int w = getWidth(), h = getHeight();
         if (w <= 0 || h <= 0) return;
         if (a.isTvDevice()) {
-            if (cachedBitmapDirty || cachedCurrBitmap == null || cachedCurrBitmap.isRecycled()) {
+            if (cachedCurrBitmap == null || cachedCurrBitmap.isRecycled()) {
                 cachedCurrBitmap = renderCachedField(left, right);
                 cachedBitmapDirty = false;
+            } else if (cachedBitmapDirty) {
+                cachedBitmapDirty = false;
+                if (asyncTvTextureEnabled && isAttachedToWindow() && !a.reduced) {
+                    enqueueAsyncTvFieldRender(left, right, strength);
+                } else {
+                    cachedCurrBitmap = renderCachedField(left, right);
+                }
             }
             if (cachedCurrBitmap == null || cachedCurrBitmap.isRecycled()) {
                 c.drawColor(0xff0b0e16);
@@ -849,6 +1057,7 @@ final class HomeAmbient extends View {
 
     @Override
     protected void onDetachedFromWindow() {
+        tvRenderGate.cancelAll();
         if (pending != null) removeCallbacks(pending);
         pending = null;
         if (loopRunning) {

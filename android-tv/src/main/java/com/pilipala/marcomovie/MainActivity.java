@@ -1125,19 +1125,7 @@ public final class MainActivity extends Activity {
     boolean isLowRamTv() {
         if (!isTvDevice()) return false;
         if (lowRamTvCached == null) {
-            boolean lowRam = false;
-            try {
-                ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null) {
-                    lowRam =
-                            GlobalSearchScreen.isLowRamMemoryClass(
-                                    am.isLowRamDevice(),
-                                    am.getMemoryClass(),
-                                    Runtime.getRuntime().maxMemory());
-                }
-            } catch (Exception ignored) {
-            }
-            lowRamTvCached = lowRam;
+            lowRamTvCached = TvMemoryBudget.current(this).isLowRamTv();
         }
         return lowRamTvCached;
     }
@@ -1592,47 +1580,46 @@ public final class MainActivity extends Activity {
         }
         reduced = prefs.getBoolean(Prefs.REDUCED, false);
         try {
-            ActivityManager am = (ActivityManager) getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null) {
-                int memClass = am.getMemoryClass();
-                images.resize(ImageDecodePolicy.cacheBytes(memClass));
-                ImmersivePoster.applyMemoryBudget(memClass);
-                if (isTvDevice() && artwork instanceof ThreadPoolExecutor) {
-                    boolean lowRam =
-                            GlobalSearchScreen.isLowRamMemoryClass(
-                                    am.isLowRamDevice(),
-                                    memClass,
-                                    Runtime.getRuntime().maxMemory());
-                    int cap = startupArtworkPoolCap(lowRam);
-                    ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
-                    resizeStartupArtworkPool(artPool, cap);
-                    int diskThreads = resolveDiagnosticDiskDecodeThreads(4);
-                    ImageLoader.configureDiskDecodePool(diskThreads);
-                    if (android.util.Log.isLoggable("MarcoTvBudget", android.util.Log.DEBUG)) {
-                        android.app.ActivityManager.MemoryInfo mi =
-                                new android.app.ActivityManager.MemoryInfo();
-                        am.getMemoryInfo(mi);
-                        android.util.Log.i(
-                                "MarcoTvBudget",
-                                "lowRam="
-                                        + lowRam
-                                        + " amLowRam="
-                                        + am.isLowRamDevice()
-                                        + " memClassMb="
-                                        + memClass
-                                        + " maxHeapMb="
-                                        + (Runtime.getRuntime().maxMemory() / (1024L * 1024L))
-                                        + " totalMemMb="
-                                        + (mi.totalMem / (1024L * 1024L))
-                                        + " artworkCore="
-                                        + artPool.getCorePoolSize()
-                                        + " artworkMax="
-                                        + artPool.getMaximumPoolSize()
-                                        + " diskDecodeThreads="
-                                        + ImageLoader.diskDecodePoolCapacity()
-                                        + " imageCacheMb="
-                                        + (images.maxSize() / (1024 * 1024)));
-                    }
+            TvMemoryBudget.Profile budget = TvMemoryBudget.current(this);
+            images.resize(budget.imageCacheBytes);
+            ImmersivePoster.applyMemoryBudget(budget);
+            if (isTvDevice() && artwork instanceof ThreadPoolExecutor) {
+                boolean lowRam = budget.isLowRamTv();
+                lowRamTvCached = lowRam;
+                int cap = budget.artworkPoolCap;
+                ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
+                resizeStartupArtworkPool(artPool, cap);
+                int diskThreads = resolveDiagnosticDiskDecodeThreads(4);
+                ImageLoader.configureDiskDecodePool(diskThreads);
+                if (android.util.Log.isLoggable("MarcoTvBudget", android.util.Log.DEBUG)) {
+                    android.util.Log.i(
+                            "MarcoTvBudget",
+                            "tier="
+                                    + budget.tier
+                                    + " lowRam="
+                                    + lowRam
+                                    + " amLowRam="
+                                    + budget.amLowRam
+                                    + " memClassMb="
+                                    + budget.memoryClassMb
+                                    + " maxHeapMb="
+                                    + (budget.maxHeapBytes / (1024L * 1024L))
+                                    + " totalMemMb="
+                                    + (budget.totalMemBytes / (1024L * 1024L))
+                                    + " artworkCore="
+                                    + artPool.getCorePoolSize()
+                                    + " artworkMax="
+                                    + artPool.getMaximumPoolSize()
+                                    + " diskDecodeThreads="
+                                    + ImageLoader.diskDecodePoolCapacity()
+                                    + " imageCacheMb="
+                                    + (images.maxSize() / (1024 * 1024))
+                                    + " wideCacheMb="
+                                    + (budget.wideMemCacheBytes / (1024 * 1024))
+                                    + " homeWideMaxW="
+                                    + budget.homeWideMaxWidth
+                                    + " detailWideMaxW="
+                                    + budget.detailWideMaxWidth);
                 }
             }
             if (isTvDevice()) {
@@ -2493,8 +2480,27 @@ public final class MainActivity extends Activity {
     }
 
     private void pauseOccludedHomeAnimations() {
+        if (current != null && current.retainedHome != null) {
+            current.retainedHome.pauseForOccludedPage();
+        }
+        for (Screen s : back) {
+            if (s != null && s.home && s.retainedHome != null) {
+                s.retainedHome.pauseForOccludedPage();
+            }
+        }
         if (homeAmbient != null) homeAmbient.setStagePaused(true);
         if (scroll instanceof TvScrollView) ((TvScrollView) scroll).cancelMotion();
+    }
+
+    static void trimNonActiveHomeSnapshots(
+            Map<String, HomeScreen.Snapshot> snapshots, String activeSiteKey) {
+        if (snapshots == null || snapshots.size() <= 1) return;
+        String keep = activeSiteKey == null ? "" : activeSiteKey;
+        synchronized (snapshots) {
+            HomeScreen.Snapshot retained = keep.isEmpty() ? null : snapshots.get(keep);
+            snapshots.clear();
+            if (retained != null) snapshots.put(keep, retained);
+        }
     }
 
     private void transitionSearchScreenForPage(boolean navigation) {
@@ -4845,6 +4851,17 @@ public final class MainActivity extends Activity {
         if (level >= TRIM_MEMORY_RUNNING_LOW) {
             if (retainedHistoryRoot != root) detachRetainedHistoryRoot();
             ImageLoader.clearWallpaperCache();
+            String activeSite = prefs == null ? "" : prefs.getString(Prefs.SELECTED_SITE, "");
+            trimNonActiveHomeSnapshots(homeData, activeSite);
+            for (Screen s : back) {
+                if (s == null) continue;
+                if (s.retainedHome != null && s.retainedHome.retainedRoot != root) {
+                    s.retainedHome.trimOccludedCaches(level);
+                }
+                if (s.retainedSearch != null && s.retainedSearch.retainedRoot != root) {
+                    s.retainedSearch.trimOccludedMemory(level);
+                }
+            }
         }
         ImmersivePoster.trimMemory(level);
         GlobalSearchScreen.trimMemory(level);
@@ -4856,6 +4873,17 @@ public final class MainActivity extends Activity {
         images.evictAll();
         detachRetainedHistoryRoot();
         ImageLoader.clearWallpaperCache();
+        String activeSite = prefs == null ? "" : prefs.getString(Prefs.SELECTED_SITE, "");
+        trimNonActiveHomeSnapshots(homeData, activeSite);
+        for (Screen s : back) {
+            if (s == null) continue;
+            if (s.retainedHome != null && s.retainedHome.retainedRoot != root) {
+                s.retainedHome.trimOccludedCaches(TRIM_MEMORY_COMPLETE);
+            }
+            if (s.retainedSearch != null && s.retainedSearch.retainedRoot != root) {
+                s.retainedSearch.trimOccludedMemory(TRIM_MEMORY_COMPLETE);
+            }
+        }
         ImmersivePoster.trimMemory(TRIM_MEMORY_COMPLETE);
         GlobalSearchScreen.trimMemory(TRIM_MEMORY_COMPLETE);
     }

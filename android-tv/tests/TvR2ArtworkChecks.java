@@ -470,11 +470,12 @@ public final class TvR2ArtworkChecks {
                         && !posterSrc.contains("decodeHeroPreviewBytes")
                         && !posterSrc.contains("drawUnstretchedVerticalFallback"),
                 "ImmersivePoster genuinely deleted portrait-crop and feathered-downscale code");
+        String budgetSrc = readTvSrc("TvMemoryBudget.java");
         check(
-                posterSrc.contains("memoryClassMb > 192")
-                        && posterSrc.contains("5 * 1024 * 1024")
+                posterSrc.contains("applyMemoryBudget(")
+                        && budgetSrc.contains("5 * 1024 * 1024")
                         && posterSrc.contains("ImageLoader.readDiskCachedPoster("),
-                "ImmersivePoster preserves required cache budget and explicit landscape disk check");
+                "ImmersivePoster preserves calibrated cache budget via TvMemoryBudget and explicit landscape disk check");
 
         // 3. TvTmdbArtworkClient search, image ranking, proxy rewrite & DoH compliance
         String tmdbSearchJson =
