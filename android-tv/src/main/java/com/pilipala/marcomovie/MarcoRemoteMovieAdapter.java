@@ -1,6 +1,8 @@
 package com.pilipala.marcomovie;
 
 import android.app.Dialog;
+import android.content.Context;
+import android.media.AudioManager;
 import android.os.Build;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -8,11 +10,15 @@ import android.text.InputType;
 import android.view.KeyEvent;
 import android.view.View;
 import android.widget.EditText;
+import com.pilipala.marcomovie.hud.SleepTimerSheet;
 import java.lang.ref.WeakReference;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -304,9 +310,132 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         return null;
     }
 
+    private static final String[] ASPECT_LABELS = {"适应画面", "铺满屏幕", "16:9", "4:3", "裁切填充"};
+
+    private Map<String, Object> capabilitiesForRuntimeOnUi(String surface, boolean hasPrompt) {
+        Map<String, Object> caps = new LinkedHashMap<String, Object>();
+        if ("blocked".equals(surface)) {
+            caps.put("nav", Collections.<Object>emptyList());
+            caps.put("textCommit", Boolean.FALSE);
+            caps.put("tvCards", Boolean.FALSE);
+            caps.put("mediaControl", Collections.<Object>emptyList());
+            return caps;
+        }
+        List<Object> nav =
+                new ArrayList<Object>(
+                        Arrays.asList(
+                                "up", "down", "left", "right", "confirm", "back", "home", "menu"));
+        List<Object> mediaCaps =
+                new ArrayList<Object>(
+                        Arrays.asList("searchCommit", "quickNav", "history", "volume"));
+        if ("player".equals(surface)) {
+            mediaCaps.addAll(
+                    Arrays.asList(
+                            "play",
+                            "pause",
+                            "toggle",
+                            "seekTo",
+                            "seekDelta",
+                            "setSpeed",
+                            "selectEpisode",
+                            "episodes",
+                            "lines",
+                            "tracks",
+                            "danmaku",
+                            "aspect",
+                            "skipIntro",
+                            "sleepTimer"));
+        } else if ("live".equals(surface)) {
+            mediaCaps.addAll(
+                    Arrays.asList(
+                            "play",
+                            "pause",
+                            "toggle",
+                            "switchChannel",
+                            "channels",
+                            "epg",
+                            "aspect",
+                            "sleepTimer"));
+        }
+        boolean allowText = hasPrompt && ("search".equals(surface) || "input".equals(surface));
+        caps.put("nav", nav);
+        caps.put("textCommit", Boolean.valueOf(allowText));
+        caps.put("tvCards", Boolean.FALSE);
+        caps.put("mediaControl", mediaCaps);
+        return caps;
+    }
+
+    private void appendVolumeFieldsOnUi(Map<String, Object> target) {
+        int vol = 0;
+        int maxVol = 15;
+        boolean muted = false;
+        try {
+            AudioManager am = (AudioManager) a.getSystemService(Context.AUDIO_SERVICE);
+            if (am != null) {
+                vol = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                maxVol = Math.max(1, am.getStreamMaxVolume(AudioManager.STREAM_MUSIC));
+                muted =
+                        (vol == 0)
+                                || (Build.VERSION.SDK_INT >= 23
+                                        && am.isStreamMute(AudioManager.STREAM_MUSIC));
+            }
+        } catch (Throwable ignored) {
+        }
+        target.put("volume", Integer.valueOf(vol));
+        target.put("maxVolume", Integer.valueOf(maxVol));
+        target.put("muted", Boolean.valueOf(muted));
+    }
+
+    private static String trimLen(String s, int max) {
+        if (s == null) return "";
+        String t = s.trim();
+        return t.length() > max ? t.substring(0, max) : t;
+    }
+
+    private String resolveChannelGroupOnUi(LiveCatalog.Channel ch) {
+        if (ch == null || a.liveSession == null) return "";
+        List<LiveCatalog.Group> groups =
+                (a.liveSession.displayGroups != null && !a.liveSession.displayGroups.isEmpty())
+                        ? a.liveSession.displayGroups
+                        : a.liveSession.groups;
+        if (groups == null) return "";
+        for (LiveCatalog.Group g : groups) {
+            if (g == null || g.channels == null) continue;
+            if (LiveSession.FAVORITES_GROUP_NAME.equals(g.name)
+                    || LiveSession.SEARCH_GROUP_NAME.equals(g.name)) continue;
+            if (g.channels.contains(ch)) {
+                return g.name != null ? g.name.trim() : "";
+            }
+        }
+        return "";
+    }
+
+    private String resolveCurrentEpgOnUi(LiveCatalog.Channel ch) {
+        if (ch == null || a.liveSession == null || a.liveSession.epgGuide == null) return "";
+        try {
+            LiveEpgService.Program p =
+                    a.liveSession.epgGuide.currentProgram(
+                            ch.id, ch.options.get("tvg-name"), ch.name, System.currentTimeMillis());
+            if (p != null && p.title != null && !p.title.isEmpty()) {
+                String range = p.timeRangeLabel();
+                return trimLen(range.isEmpty() ? p.title : (range + " " + p.title), 48);
+            }
+        } catch (Throwable ignored) {
+        }
+        return "";
+    }
+
     private Map<String, Object> buildMediaStateOnUi(String surface) {
         Map<String, Object> m = new LinkedHashMap<String, Object>();
         String title = "";
+        String videoTitle = "";
+        String episodeName = "";
+        String lineName = "";
+        int lineIndex = 0;
+        int lineCount = 0;
+        String channelName = "";
+        String channelGroup = "";
+        String epgNow = "";
         boolean playing = false;
         int positionMs = 0;
         int durationMs = 0;
@@ -315,18 +444,43 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         int episodeCount = 0;
         int channelIndex = 0;
         int channelCount = 0;
+        boolean danmakuEnabled = false;
+        int aspectIndex =
+                a.prefs != null
+                        ? Math.max(
+                                0,
+                                Math.min(ASPECT_LABELS.length - 1, a.prefs.getInt(Prefs.ASPECT, 0)))
+                        : 0;
+        int sleepMode = PlaybackControls.SESSION_SLEEP_TIMER.getMode();
+        String sleepLabel =
+                sleepMode > 0 && sleepMode < SleepTimerSheet.PRESET_LABELS.length
+                        ? SleepTimerSheet.PRESET_LABELS[sleepMode]
+                        : "关闭";
+        int audioTrackCount = 0;
+        int subtitleTrackCount = 0;
 
         if ("player".equals(surface) && a.playbackControls != null) {
             if (a.playbackControls.video != null && a.playbackControls.video.title != null) {
-                title = a.playbackControls.video.title;
+                videoTitle = trimLen(a.playbackControls.video.title, 48);
+                title = videoTitle;
             }
             if (a.activeEpisode != null
                     && a.activeEpisode.name != null
                     && !a.activeEpisode.name.trim().isEmpty()) {
-                title =
-                        title.isEmpty()
-                                ? a.activeEpisode.name.trim()
-                                : (title + " · " + a.activeEpisode.name.trim());
+                episodeName = trimLen(a.activeEpisode.name, 36);
+                title = title.isEmpty() ? episodeName : (title + " · " + episodeName);
+            }
+            if (a.playbackControls.video != null && a.playbackControls.video.lines != null) {
+                lineCount = a.playbackControls.video.lines.size();
+                int li = a.playbackControls.lineIndex();
+                lineIndex = li >= 0 ? li : 0;
+                if (lineIndex < lineCount
+                        && a.playbackControls.video.lines.get(lineIndex) != null) {
+                    lineName = trimLen(a.playbackControls.video.lines.get(lineIndex).name, 28);
+                }
+            }
+            if (a.playbackControls.danmaku != null) {
+                danmakuEnabled = a.playbackControls.danmaku.enabled;
             }
             if (a.player != null) {
                 try {
@@ -337,6 +491,10 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
                     float sp = a.player.getSpeed();
                     if (!Float.isNaN(sp) && !Float.isInfinite(sp) && sp >= 0.25f && sp <= 4.0f) {
                         speed = Math.round(sp * 100.0) / 100.0;
+                    }
+                    if (a.prepared) {
+                        audioTrackCount = a.player.trackLabels(1).size();
+                        subtitleTrackCount = a.player.trackLabels(3).size();
                     }
                 } catch (Throwable ignored) {
                 }
@@ -356,7 +514,10 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
                 if (channelCount > 0 && channelIndex < channelCount) {
                     LiveCatalog.Channel ch = a.liveSession.channels.get(channelIndex);
                     if (ch != null && ch.name != null) {
-                        title = ch.name;
+                        channelName = trimLen(ch.name, 40);
+                        title = channelName;
+                        channelGroup = trimLen(resolveChannelGroupOnUi(ch), 24);
+                        epgNow = resolveCurrentEpgOnUi(ch);
                     }
                 }
             }
@@ -369,6 +530,14 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         }
 
         m.put("title", title);
+        m.put("videoTitle", videoTitle);
+        m.put("episodeName", episodeName);
+        m.put("lineName", lineName);
+        m.put("lineIndex", Integer.valueOf(lineIndex));
+        m.put("lineCount", Integer.valueOf(lineCount));
+        m.put("channelName", channelName);
+        m.put("channelGroup", channelGroup);
+        m.put("epgNow", epgNow);
         m.put("playing", Boolean.valueOf(playing));
         m.put("positionMs", Integer.valueOf(positionMs));
         m.put("durationMs", Integer.valueOf(durationMs));
@@ -377,6 +546,14 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         m.put("episodeCount", Integer.valueOf(episodeCount));
         m.put("channelIndex", Integer.valueOf(channelIndex));
         m.put("channelCount", Integer.valueOf(channelCount));
+        m.put("danmakuEnabled", Boolean.valueOf(danmakuEnabled));
+        m.put("aspectIndex", Integer.valueOf(aspectIndex));
+        m.put("aspectLabel", ASPECT_LABELS[aspectIndex]);
+        m.put("sleepTimerMode", Integer.valueOf(sleepMode));
+        m.put("sleepTimerLabel", sleepLabel);
+        m.put("audioTrackCount", Integer.valueOf(audioTrackCount));
+        m.put("subtitleTrackCount", Integer.valueOf(subtitleTrackCount));
+        appendVolumeFieldsOnUi(m);
         return m;
     }
 
@@ -393,9 +570,17 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
                         + "|"
                         + media.get("episodeIndex")
                         + "|"
+                        + media.get("lineIndex")
+                        + "|"
                         + media.get("channelIndex")
                         + "|"
-                        + media.get("speed");
+                        + media.get("speed")
+                        + "|"
+                        + media.get("danmakuEnabled")
+                        + "|"
+                        + media.get("aspectIndex")
+                        + "|"
+                        + media.get("sleepTimerMode");
         if (!lastSignature.isEmpty() && !lastSignature.equals(sig)) {
             stateRevision++;
         }
@@ -416,7 +601,7 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         st.put("focusRevision", Integer.valueOf(focusRevision));
         st.put("layoutRevision", Integer.valueOf(layoutRevision));
         st.put("stateRevision", Integer.valueOf(stateRevision));
-        st.put("capabilities", MarcoRemoteMovieModel.capabilitiesFor(surface, prompt != null));
+        st.put("capabilities", capabilitiesForRuntimeOnUi(surface, prompt != null));
         st.put("inputPrompt", prompt);
         st.put("tvState", null);
         st.put("mediaState", ("player".equals(surface) || "live".equals(surface)) ? media : null);
@@ -429,7 +614,7 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         st.put("focusRevision", Integer.valueOf(focusRevision));
         st.put("layoutRevision", Integer.valueOf(layoutRevision));
         st.put("stateRevision", Integer.valueOf(stateRevision));
-        st.put("capabilities", MarcoRemoteMovieModel.capabilitiesFor("blocked", false));
+        st.put("capabilities", capabilitiesForRuntimeOnUi("blocked", false));
         st.put("inputPrompt", null);
         st.put("tvState", null);
         st.put("mediaState", null);
@@ -461,7 +646,7 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
             return makeResult("rejected", "unsupported_surface", null);
         }
 
-        Map<String, Object> caps = MarcoRemoteMovieModel.capabilitiesFor(surface, prompt != null);
+        Map<String, Object> caps = capabilitiesForRuntimeOnUi(surface, prompt != null);
         List<Object> navCaps = (List<Object>) caps.get("nav");
         List<Object> mediaCaps = (List<Object>) caps.get("mediaControl");
         boolean textCommitCap = Boolean.TRUE.equals(caps.get("textCommit"));
@@ -511,6 +696,9 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
                 } else {
                     a.onBackPressed();
                 }
+            } else if ("home".equals(action)) {
+                dismissOwnDialogIfOpen();
+                a.home();
             } else if ("confirm".equals(action)) {
                 dispatchInAppKey(KeyEvent.KEYCODE_DPAD_CENTER);
             } else if ("menu".equals(action)) {
@@ -525,10 +713,66 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
             return makeResult("applied", null, data);
         }
 
+        if ("media.navigate".equals(cmdType)) {
+            Object rawTarget = payload.get("target");
+            if (!(rawTarget instanceof String)
+                    || !MarcoRemoteCodec.VALID_NAV_TARGETS.contains(rawTarget)) {
+                return makeResult("rejected", "invalid_payload", null);
+            }
+            String target = (String) rawTarget;
+            dismissOwnDialogIfOpen();
+            if ("home".equals(target)) {
+                a.home();
+            } else if ("live".equals(target)) {
+                a.open(new MainActivity.Screen(() -> LiveController.liveSources(a)), true);
+            } else if ("search".equals(target)) {
+                a.openSearch("");
+            } else if ("history".equals(target)) {
+                a.open(new MainActivity.Screen(a::historyPage), true);
+            } else if ("favorites".equals(target)) {
+                a.open(new MainActivity.Screen(() -> new FavoritesScreen(a).show()), true);
+            } else if ("settings".equals(target)) {
+                a.settings();
+            }
+            focusRevision++;
+            stateRevision++;
+            schedulePostActionStatePush();
+            Map<String, Object> data = new LinkedHashMap<String, Object>();
+            data.put("target", target);
+            return makeResult("applied", null, data);
+        }
+
+        if ("media.catalog".equals(cmdType)) {
+            return executeCatalogOnUi(surface, payload);
+        }
+
+        if ("media.resumeHistory".equals(cmdType)) {
+            if (a.privateMode || PrivacySpace.isPromptOpen()) {
+                return makeResult("rejected", "unsupported_surface", null);
+            }
+            Object rawIdx = payload.get("index");
+            if (!MarcoRemoteCodec.isExactInt(rawIdx)) {
+                return makeResult("rejected", "invalid_payload", null);
+            }
+            int idx = (int) MarcoRemoteCodec.asLong(rawIdx);
+            List<WatchHistory.Entry> entries = a.watchHistory();
+            int cap = Math.min(16, entries.size());
+            if (idx < 0 || idx >= cap) {
+                return makeResult("rejected", "invalid_payload", null);
+            }
+            dismissOwnDialogIfOpen();
+            WatchHistory.Entry chosen = entries.get(idx);
+            a.resumeHistory(chosen);
+            focusRevision++;
+            stateRevision++;
+            schedulePostActionStatePush();
+            Map<String, Object> data = new LinkedHashMap<String, Object>();
+            data.put("resumedTitle", trimLen(chosen.title, 48));
+            return makeResult("applied", null, data);
+        }
+
         if ("media.searchCommit".equals(cmdType)) {
-            if (!mediaCaps.contains("searchCommit")
-                    || a.searchScreen == null
-                    || !a.searchScreen.current()) {
+            if (!mediaCaps.contains("searchCommit")) {
                 return makeResult("rejected", "unsupported_surface", null);
             }
             Object rawQuery = payload.get("query");
@@ -537,7 +781,7 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
             if (!(rawQuery instanceof String) || !(rawAuto instanceof Boolean)) {
                 return makeResult("rejected", "invalid_payload", null);
             }
-            String query = (String) rawQuery;
+            String query = ((String) rawQuery).trim();
             if (query.isEmpty()
                     || query.length() > 80
                     || query.getBytes(StandardCharsets.UTF_8).length
@@ -554,7 +798,12 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
                 }
             }
             boolean autoSearch = ((Boolean) rawAuto).booleanValue();
-            a.searchScreen.applyRemoteSearch(query, autoSearch);
+            if (a.searchScreen != null && a.searchScreen.current()) {
+                a.searchScreen.applyRemoteSearch(query, autoSearch);
+            } else {
+                dismissOwnDialogIfOpen();
+                a.openSearch(query);
+            }
             focusRevision++;
             stateRevision++;
             schedulePostActionStatePush();
@@ -615,10 +864,215 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
 
         if ("media.command".equals(cmdType)) {
             Object rawOp = payload.get("op");
-            if (!(rawOp instanceof String) || !MarcoRemoteCodec.VALID_MEDIA_OPS.contains(rawOp)) {
+            if (!(rawOp instanceof String)
+                    || !MarcoRemoteCodec.VALID_EXTENDED_MEDIA_OPS.contains(rawOp)) {
                 return makeResult("rejected", "invalid_payload", null);
             }
             String op = (String) rawOp;
+
+            // Volume & mute work on ANY non-blocked surface.
+            if ("volumeDelta".equals(op) || "toggleMute".equals(op)) {
+                if ("volumeDelta".equals(op)) {
+                    Object val = payload.get("value");
+                    if (!MarcoRemoteCodec.isExactInt(val) || MarcoRemoteCodec.asLong(val) == 0L) {
+                        return makeResult("rejected", "invalid_payload", null);
+                    }
+                    adjustAudioVolumeOnUi(MarcoRemoteCodec.asLong(val) > 0L ? 1 : -1, false);
+                } else {
+                    adjustAudioVolumeOnUi(0, true);
+                }
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
+            if ("setAspect".equals(op) || "cycleAspect".equals(op)) {
+                if (!mediaCaps.contains("aspect") || a.playbackControls == null) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                int cur = a.prefs != null ? a.prefs.getInt(Prefs.ASPECT, 0) : 0;
+                int next;
+                if ("cycleAspect".equals(op)) {
+                    next = (cur + 1) % ASPECT_LABELS.length;
+                } else {
+                    Object val = payload.get("value");
+                    if (!MarcoRemoteCodec.isExactInt(val)) {
+                        return makeResult("rejected", "invalid_payload", null);
+                    }
+                    long lv = MarcoRemoteCodec.asLong(val);
+                    if (lv < 0L || lv >= ASPECT_LABELS.length) {
+                        return makeResult("rejected", "invalid_payload", null);
+                    }
+                    next = (int) lv;
+                }
+                if (a.prefs != null) a.prefs.edit().putInt(Prefs.ASPECT, next).apply();
+                a.playbackControls.resize(
+                        a.playbackControls.videoWidth, a.playbackControls.videoHeight);
+                a.playbackControls.updateLabels();
+                a.toast("画面比例：" + ASPECT_LABELS[next]);
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
+            if ("setSleepTimer".equals(op)) {
+                if (!mediaCaps.contains("sleepTimer") || a.playbackControls == null) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                Object val = payload.get("value");
+                if (!MarcoRemoteCodec.isExactInt(val)) {
+                    return makeResult("rejected", "invalid_payload", null);
+                }
+                int mode = (int) MarcoRemoteCodec.asLong(val);
+                if (mode < SleepTimerSheet.MODE_OFF || mode > SleepTimerSheet.MODE_END_OF_EPISODE) {
+                    return makeResult("rejected", "invalid_payload", null);
+                }
+                long now = SystemClock.elapsedRealtime();
+                PlaybackControls.SESSION_SLEEP_TIMER.selectPreset(mode, now);
+                if (a.playbackControls.sleepWarningPill != null) {
+                    a.playbackControls.sleepWarningPill.hide();
+                }
+                if (a.playerChrome != null) a.playerChrome.syncSleepHudPill(now);
+                a.toast(
+                        mode == SleepTimerSheet.MODE_OFF
+                                ? "已关闭定时停止"
+                                : "定时关闭：" + SleepTimerSheet.PRESET_LABELS[mode]);
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
+            if ("toggleDanmaku".equals(op)) {
+                if (!mediaCaps.contains("danmaku")
+                        || a.playbackControls == null
+                        || a.playbackControls.danmaku == null) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                boolean nextEnabled = !a.playbackControls.danmaku.enabled;
+                a.playbackControls.danmaku.enabled(nextEnabled);
+                a.toast(nextEnabled ? "弹幕已开启" : "弹幕已关闭");
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
+            if ("selectLine".equals(op)) {
+                if (!mediaCaps.contains("lines")
+                        || a.playbackControls == null
+                        || a.playbackControls.video == null
+                        || a.playbackControls.video.lines == null) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                Object val = payload.get("value");
+                if (!MarcoRemoteCodec.isExactInt(val)) {
+                    return makeResult("rejected", "invalid_payload", null);
+                }
+                int lineIdx = (int) MarcoRemoteCodec.asLong(val);
+                List<Cms.Line> lines = a.playbackControls.video.lines;
+                if (lineIdx < 0 || lineIdx >= lines.size()) {
+                    return makeResult("rejected", "invalid_payload", null);
+                }
+                Cms.Line targetLine = lines.get(lineIdx);
+                if (targetLine == null
+                        || targetLine.episodes == null
+                        || targetLine.episodes.isEmpty()) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                int curEp = Math.max(0, a.playbackControls.episodeIndex());
+                int epIdx = Math.min(curEp, targetLine.episodes.size() - 1);
+                int pos =
+                        a.prepared && a.player != null
+                                ? Math.max(0, a.player.getCurrentPosition())
+                                : 0;
+                PlaybackControls.markSleepTimerInPlaceSwitch();
+                a.changeEpisode(
+                        a.playbackControls.site,
+                        a.playbackControls.video,
+                        targetLine,
+                        targetLine.episodes.get(epIdx),
+                        pos);
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                updated.put("lineIndex", Integer.valueOf(lineIdx));
+                updated.put("lineName", trimLen(targetLine.name, 28));
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
+            if ("selectAudio".equals(op) || "selectSubtitle".equals(op)) {
+                if (!mediaCaps.contains("tracks")
+                        || a.playbackControls == null
+                        || a.player == null
+                        || !a.prepared) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                Object val = payload.get("value");
+                if (!MarcoRemoteCodec.isExactInt(val)) {
+                    return makeResult("rejected", "invalid_payload", null);
+                }
+                int trackIdx = (int) MarcoRemoteCodec.asLong(val);
+                if ("selectAudio".equals(op)) {
+                    List<String> labels = a.player.trackLabels(1);
+                    if (trackIdx < -1 || trackIdx >= labels.size()) {
+                        return makeResult("rejected", "invalid_payload", null);
+                    }
+                    String rawLabel =
+                            trackIdx >= 0 ? labels.get(trackIdx).replaceFirst("^✓\\s*", "") : null;
+                    a.playbackControls.selectAndRememberAudio(trackIdx, rawLabel);
+                    a.toast(rawLabel == null ? "音轨：自动默认" : ("音轨：" + rawLabel));
+                } else {
+                    List<String> labels = a.player.trackLabels(3);
+                    if (trackIdx < -2 || trackIdx >= labels.size()) {
+                        return makeResult("rejected", "invalid_payload", null);
+                    }
+                    if (trackIdx == -2) {
+                        a.player.selectTrack(3, -2);
+                        a.toast("字幕已关闭");
+                    } else {
+                        String rawLabel =
+                                trackIdx >= 0
+                                        ? labels.get(trackIdx).replaceFirst("^✓\\s*", "")
+                                        : null;
+                        a.playbackControls.selectAndRememberSubtitle(trackIdx, rawLabel);
+                        a.toast(rawLabel == null ? "字幕：自动默认" : ("字幕：" + rawLabel));
+                    }
+                }
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
+            if ("skipIntro".equals(op)) {
+                if (!mediaCaps.contains("skipIntro")
+                        || a.player == null
+                        || !a.prepared
+                        || a.playbackControls == null) {
+                    return makeResult("rejected", "unsupported_surface", null);
+                }
+                int cur =
+                        Math.max(
+                                0,
+                                a.playbackControls.displayPosition(a.player.getCurrentPosition()));
+                int dur = Math.max(0, a.player.getDuration());
+                int target = cur + 90_000;
+                if (dur > 10_000 && target > dur - 5_000) {
+                    target = dur - 5_000;
+                }
+                a.playbackControls.recordUserSeek(target);
+                a.player.seekTo(target);
+                if (a.playerChrome != null) a.playerChrome.update();
+                a.toast("已跳过片头（+90秒）");
+                stateRevision++;
+                Map<String, Object> updated = buildMediaStateOnUi(surface);
+                schedulePostActionStatePush();
+                return makeResult("applied", null, updated);
+            }
+
             if (!mediaCaps.contains(op)) {
                 return makeResult("rejected", "unsupported_surface", null);
             }
@@ -707,6 +1161,7 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
                 return makeResult("rejected", "stale_state", media);
             }
             Cms.Episode targetEp = a.activeLine.episodes.get(ep);
+            PlaybackControls.markSleepTimerInPlaceSwitch();
             a.changeEpisode(
                     a.playbackControls.site, a.playbackControls.video, a.activeLine, targetEp, 0);
             stateRevision++;
@@ -769,6 +1224,324 @@ final class MarcoRemoteMovieAdapter implements MarcoRemoteServer.CommandHandler 
         }
 
         return makeResult("rejected", "invalid_payload", null);
+    }
+
+    private void dismissOwnDialogIfOpen() {
+        Dialog dlg = activeOwnDialog();
+        if (dlg != null) {
+            try {
+                dlg.dismiss();
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private void adjustAudioVolumeOnUi(int delta, boolean toggleMute) {
+        try {
+            AudioManager am = (AudioManager) a.getSystemService(Context.AUDIO_SERVICE);
+            if (am == null) return;
+            if (toggleMute) {
+                if (Build.VERSION.SDK_INT >= 23) {
+                    am.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_TOGGLE_MUTE,
+                            AudioManager.FLAG_SHOW_UI);
+                } else {
+                    int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
+                    am.setStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            cur > 0
+                                    ? 0
+                                    : Math.max(
+                                            1,
+                                            am.getStreamMaxVolume(AudioManager.STREAM_MUSIC) / 3),
+                            AudioManager.FLAG_SHOW_UI);
+                }
+            } else if (delta > 0) {
+                am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_RAISE,
+                        AudioManager.FLAG_SHOW_UI);
+            } else if (delta < 0) {
+                am.adjustStreamVolume(
+                        AudioManager.STREAM_MUSIC,
+                        AudioManager.ADJUST_LOWER,
+                        AudioManager.FLAG_SHOW_UI);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private Map<String, Object> executeCatalogOnUi(String surface, Map<String, Object> payload) {
+        Object rawKind = payload.get("kind");
+        if (!(rawKind instanceof String)
+                || !MarcoRemoteCodec.VALID_CATALOG_KINDS.contains(rawKind)) {
+            return makeResult("rejected", "invalid_payload", null);
+        }
+        String kind = (String) rawKind;
+        int offset =
+                MarcoRemoteCodec.isExactInt(payload.get("offset"))
+                        ? Math.max(0, (int) MarcoRemoteCodec.asLong(payload.get("offset")))
+                        : 0;
+        int limit =
+                MarcoRemoteCodec.isExactInt(payload.get("limit"))
+                        ? Math.max(
+                                1,
+                                Math.min(80, (int) MarcoRemoteCodec.asLong(payload.get("limit"))))
+                        : 60;
+        String filterGroup =
+                payload.get("group") instanceof String
+                        ? ((String) payload.get("group")).trim()
+                        : "";
+        String query =
+                payload.get("query") instanceof String
+                        ? ((String) payload.get("query")).trim().toLowerCase(Locale.ROOT)
+                        : "";
+
+        if ("episodes".equals(kind)) {
+            if (!"player".equals(surface) || a.playbackControls == null) {
+                return makeResult("rejected", "unsupported_surface", null);
+            }
+            Map<String, Object> data = new LinkedHashMap<String, Object>();
+            String vTitle =
+                    a.playbackControls.video != null
+                            ? trimLen(a.playbackControls.video.title, 48)
+                            : "";
+            data.put("videoTitle", vTitle);
+            List<Map<String, Object>> lineList = new ArrayList<Map<String, Object>>();
+            int curLineIdx = Math.max(0, a.playbackControls.lineIndex());
+            if (a.playbackControls.video != null && a.playbackControls.video.lines != null) {
+                List<Cms.Line> lines = a.playbackControls.video.lines;
+                for (int i = 0; i < lines.size() && lineList.size() < 24; i++) {
+                    Cms.Line ln = lines.get(i);
+                    Map<String, Object> lo = new LinkedHashMap<String, Object>();
+                    lo.put("index", Integer.valueOf(i));
+                    lo.put(
+                            "name",
+                            ln != null && ln.name != null && !ln.name.trim().isEmpty()
+                                    ? trimLen(ln.name, 28)
+                                    : ("线路 " + (i + 1)));
+                    lo.put(
+                            "count",
+                            Integer.valueOf(
+                                    ln != null && ln.episodes != null ? ln.episodes.size() : 0));
+                    lineList.add(lo);
+                }
+            }
+            data.put("lineIndex", Integer.valueOf(curLineIdx));
+            data.put("lines", lineList);
+
+            List<Cms.Episode> eps =
+                    a.activeLine != null && a.activeLine.episodes != null
+                            ? a.activeLine.episodes
+                            : Collections.<Cms.Episode>emptyList();
+            int total = eps.size();
+            int curEp = Math.max(0, a.playbackControls.episodeIndex());
+            int from = Math.min(offset, total);
+            int to = Math.min(from + Math.min(80, limit), total);
+            List<Map<String, Object>> items = new ArrayList<Map<String, Object>>();
+            int epBudget = 10500;
+            for (int i = from; i < to; i++) {
+                Cms.Episode e = eps.get(i);
+                String epName =
+                        e != null && e.name != null && !e.name.trim().isEmpty()
+                                ? trimLen(e.name, 32)
+                                : ("第 " + (i + 1) + " 集");
+                int est = 40 + epName.getBytes(StandardCharsets.UTF_8).length;
+                if (!items.isEmpty() && epBudget - est < 0) break;
+                epBudget -= est;
+                Map<String, Object> eo = new LinkedHashMap<String, Object>();
+                eo.put("index", Integer.valueOf(i));
+                eo.put("name", epName);
+                items.add(eo);
+            }
+            data.put("episodeIndex", Integer.valueOf(curEp));
+            data.put("total", Integer.valueOf(total));
+            data.put("offset", Integer.valueOf(from));
+            data.put("items", items);
+            return makeResult("applied", null, data);
+        }
+
+        if ("channels".equals(kind)) {
+            if (!"live".equals(surface) || a.liveSession == null) {
+                return makeResult("rejected", "unsupported_surface", null);
+            }
+            List<String> groupNames = new ArrayList<String>();
+            List<LiveCatalog.Group> rawGroups =
+                    (a.liveSession.displayGroups != null && !a.liveSession.displayGroups.isEmpty())
+                            ? a.liveSession.displayGroups
+                            : a.liveSession.groups;
+            Map<LiveCatalog.Channel, String> channelGroupMap =
+                    new LinkedHashMap<LiveCatalog.Channel, String>();
+            if (rawGroups != null) {
+                for (LiveCatalog.Group g : rawGroups) {
+                    if (g == null || g.name == null || g.name.trim().isEmpty()) continue;
+                    String gn = trimLen(g.name, 24);
+                    if (LiveSession.SEARCH_GROUP_NAME.equals(gn)) continue;
+                    if (!groupNames.contains(gn) && groupNames.size() < 28) {
+                        groupNames.add(gn);
+                    }
+                    if (!LiveSession.FAVORITES_GROUP_NAME.equals(gn) && g.channels != null) {
+                        for (LiveCatalog.Channel c : g.channels) {
+                            if (c != null && !channelGroupMap.containsKey(c)) {
+                                channelGroupMap.put(c, gn);
+                            }
+                        }
+                    }
+                }
+            }
+
+            List<Map<String, Object>> matched = new ArrayList<Map<String, Object>>();
+            List<LiveCatalog.Channel> allChannels = a.liveSession.channels;
+            List<LiveCatalog.Channel> scopeChannels = allChannels;
+            if (!filterGroup.isEmpty() && rawGroups != null) {
+                for (LiveCatalog.Group g : rawGroups) {
+                    if (g != null && filterGroup.equals(trimLen(g.name, 24))) {
+                        scopeChannels = g.channels;
+                        break;
+                    }
+                }
+            }
+            for (LiveCatalog.Channel ch : scopeChannels) {
+                if (ch == null) continue;
+                int globalIdx = allChannels.indexOf(ch);
+                if (globalIdx < 0) continue;
+                String name = trimLen(ch.name, 36);
+                String grp =
+                        channelGroupMap.containsKey(ch) ? channelGroupMap.get(ch) : filterGroup;
+                String epg = resolveCurrentEpgOnUi(ch);
+                if (!query.isEmpty()
+                        && !name.toLowerCase(Locale.ROOT).contains(query)
+                        && !epg.toLowerCase(Locale.ROOT).contains(query)
+                        && !grp.toLowerCase(Locale.ROOT).contains(query)) {
+                    continue;
+                }
+                Map<String, Object> item = new LinkedHashMap<String, Object>();
+                item.put("index", Integer.valueOf(globalIdx));
+                item.put("name", name);
+                item.put("group", trimLen(grp, 24));
+                item.put("epgNow", epg);
+                matched.add(item);
+            }
+
+            int total = matched.size();
+            int from = Math.min(offset, total);
+            int to = Math.min(from + Math.min(48, limit), total);
+            List<Map<String, Object>> page = new ArrayList<Map<String, Object>>();
+            int chBudget = 10500;
+            for (int i = from; i < to; i++) {
+                Map<String, Object> item = matched.get(i);
+                String n = (String) item.get("name");
+                String g = (String) item.get("group");
+                String e = (String) item.get("epgNow");
+                int est =
+                        72
+                                + (n == null ? 0 : n.getBytes(StandardCharsets.UTF_8).length)
+                                + (g == null ? 0 : g.getBytes(StandardCharsets.UTF_8).length)
+                                + (e == null ? 0 : e.getBytes(StandardCharsets.UTF_8).length);
+                if (!page.isEmpty() && chBudget - est < 0) break;
+                chBudget -= est;
+                page.add(item);
+            }
+            Map<String, Object> data = new LinkedHashMap<String, Object>();
+            data.put("channelIndex", Integer.valueOf(Math.max(0, a.liveSession.index)));
+            data.put("groups", groupNames);
+            data.put("total", Integer.valueOf(total));
+            data.put("offset", Integer.valueOf(from));
+            data.put("items", page);
+            return makeResult("applied", null, data);
+        }
+
+        if ("tracks".equals(kind)) {
+            if (!"player".equals(surface) && !"live".equals(surface)) {
+                return makeResult("rejected", "unsupported_surface", null);
+            }
+            List<Map<String, Object>> audioList = new ArrayList<Map<String, Object>>();
+            List<Map<String, Object>> subList = new ArrayList<Map<String, Object>>();
+            if (a.player != null && a.prepared) {
+                List<String> rawAudio = a.player.trackLabels(1);
+                for (int i = 0; i < rawAudio.size() && audioList.size() < 20; i++) {
+                    String raw = rawAudio.get(i);
+                    boolean sel = raw != null && raw.startsWith("✓");
+                    String clean =
+                            raw == null
+                                    ? ("音轨 " + (i + 1))
+                                    : trimLen(raw.replaceFirst("^✓\\s*", ""), 40);
+                    Map<String, Object> to = new LinkedHashMap<String, Object>();
+                    to.put("index", Integer.valueOf(i));
+                    to.put("label", clean);
+                    to.put("selected", Boolean.valueOf(sel));
+                    audioList.add(to);
+                }
+                List<String> rawSub = a.player.trackLabels(3);
+                for (int i = 0; i < rawSub.size() && subList.size() < 24; i++) {
+                    String raw = rawSub.get(i);
+                    boolean sel = raw != null && raw.startsWith("✓");
+                    String clean =
+                            raw == null
+                                    ? ("字幕 " + (i + 1))
+                                    : trimLen(raw.replaceFirst("^✓\\s*", ""), 40);
+                    Map<String, Object> to = new LinkedHashMap<String, Object>();
+                    to.put("index", Integer.valueOf(i));
+                    to.put("label", clean);
+                    to.put("selected", Boolean.valueOf(sel));
+                    subList.add(to);
+                }
+            }
+            int aspectIdx =
+                    a.prefs != null
+                            ? Math.max(
+                                    0,
+                                    Math.min(
+                                            ASPECT_LABELS.length - 1,
+                                            a.prefs.getInt(Prefs.ASPECT, 0)))
+                            : 0;
+            boolean dmEnabled =
+                    a.playbackControls != null
+                            && a.playbackControls.danmaku != null
+                            && a.playbackControls.danmaku.enabled;
+            Map<String, Object> data = new LinkedHashMap<String, Object>();
+            data.put("audioTracks", audioList);
+            data.put("subtitleTracks", subList);
+            data.put("aspectIndex", Integer.valueOf(aspectIdx));
+            data.put("aspectLabels", Arrays.asList(ASPECT_LABELS));
+            data.put("danmakuEnabled", Boolean.valueOf(dmEnabled));
+            data.put(
+                    "sleepTimerMode",
+                    Integer.valueOf(PlaybackControls.SESSION_SLEEP_TIMER.getMode()));
+            data.put("sleepTimerLabels", Arrays.asList(SleepTimerSheet.PRESET_LABELS));
+            appendVolumeFieldsOnUi(data);
+            return makeResult("applied", null, data);
+        }
+
+        // kind == "history" — strict PrivacySpace guard!
+        Map<String, Object> data = new LinkedHashMap<String, Object>();
+        if (a.privateMode || PrivacySpace.isPromptOpen()) {
+            data.put("privateBlocked", Boolean.TRUE);
+            data.put("items", Collections.<Object>emptyList());
+            return makeResult("applied", null, data);
+        }
+        List<WatchHistory.Entry> entries = a.watchHistory();
+        List<Map<String, Object>> items = new ArrayList<Map<String, Object>>();
+        int cap = Math.min(16, entries.size());
+        for (int i = 0; i < cap; i++) {
+            WatchHistory.Entry e = entries.get(i);
+            if (e == null) continue;
+            int pct =
+                    e.duration > 0
+                            ? Math.max(0, Math.min(100, (int) ((e.position * 100L) / e.duration)))
+                            : 0;
+            Map<String, Object> ho = new LinkedHashMap<String, Object>();
+            ho.put("index", Integer.valueOf(i));
+            ho.put("title", trimLen(e.title, 44));
+            ho.put("episode", trimLen(e.episode, 28));
+            ho.put("line", trimLen(e.line, 24));
+            ho.put("progressPct", Integer.valueOf(pct));
+            items.add(ho);
+        }
+        data.put("privateBlocked", Boolean.FALSE);
+        data.put("items", items);
+        return makeResult("applied", null, data);
     }
 
     private Dialog activeOwnDialog() {

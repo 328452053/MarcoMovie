@@ -82,6 +82,35 @@ final class MarcoRemoteCodec {
                     new HashSet<String>(
                             Arrays.asList(
                                     "play", "pause", "toggle", "seekTo", "seekDelta", "setSpeed")));
+    static final Set<String> VALID_EXTENDED_MEDIA_OPS =
+            Collections.unmodifiableSet(
+                    new HashSet<String>(
+                            Arrays.asList(
+                                    "play",
+                                    "pause",
+                                    "toggle",
+                                    "seekTo",
+                                    "seekDelta",
+                                    "setSpeed",
+                                    "volumeDelta",
+                                    "toggleMute",
+                                    "toggleDanmaku",
+                                    "selectLine",
+                                    "selectAudio",
+                                    "selectSubtitle",
+                                    "setAspect",
+                                    "cycleAspect",
+                                    "skipIntro",
+                                    "setSleepTimer")));
+    static final Set<String> VALID_NAV_TARGETS =
+            Collections.unmodifiableSet(
+                    new HashSet<String>(
+                            Arrays.asList(
+                                    "home", "live", "search", "history", "favorites", "settings")));
+    static final Set<String> VALID_CATALOG_KINDS =
+            Collections.unmodifiableSet(
+                    new HashSet<String>(
+                            Arrays.asList("episodes", "channels", "tracks", "history")));
 
     private static final Set<String> PAIR_KEYS =
             Collections.unmodifiableSet(
