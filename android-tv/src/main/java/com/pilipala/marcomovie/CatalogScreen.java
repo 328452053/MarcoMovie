@@ -2109,18 +2109,15 @@ final class CatalogScreen {
                             a.ui.postDelayed(this, 11000L);
                             return;
                         }
-                        if ((a.current.retainedHome != null && a.current.retainedHome.busy)
-                                || MainActivity.shouldDeferColdStartupTask(
-                                        a.layoutReady,
-                                        a.isOwnModalDialogShowing(),
-                                        HomeScreen.isHomeNavigating(a),
-                                        android.os.SystemClock.uptimeMillis(),
-                                        a.lastUserInteractionUptimeMs,
+                        boolean homeBusy =
+                                a.current.retainedHome != null && a.current.retainedHome.busy;
+                        if (homeBusy
+                                || !a.tryClaimColdStartupTaskSlot(
+                                        "history_idle_prewarm",
                                         MainActivity.TV_STARTUP_QUIET_WINDOW_MS,
-                                        deferCount[0],
-                                        8)) {
+                                        deferCount[0])) {
+                            if (homeBusy) a.logHomePerfBg("history_idle_prewarm", "defer", -1L);
                             deferCount[0]++;
-                            a.logHomePerfBg("history_idle_prewarm", "defer", -1L);
                             a.ui.postDelayed(this, 3500L);
                             return;
                         }

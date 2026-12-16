@@ -76,6 +76,10 @@ public final class MainActivity extends Activity {
     static final long TV_MAINTENANCE_INITIAL_DELAY_MS = 14000L;
     static final long TV_PHONETIC_INITIAL_DELAY_MS = 18000L;
     static final long TV_STARTUP_QUIET_WINDOW_MS = 4000L;
+    static final long TV_BG_TASK_GAP_MS = 4500L;
+    static final int TV_STARTUP_MAX_DEFERS = 24;
+
+    volatile long lastColdStartupTaskStartUptimeMs;
 
     /**
      * Pure-JVM policy gating non-urgent cold-start background tasks on TV so heavy disk walks,
@@ -101,23 +105,161 @@ public final class MainActivity extends Activity {
         return false;
     }
 
+    /**
+     * Serializes deferred TV startup jobs with a minimum inter-task spacing so multiple deferred
+     * jobs never wake up simultaneously in the same 1–2s window right after a scroll burst ends.
+     */
+    static boolean shouldDeferColdStartupTaskWithGap(
+            boolean layoutReady,
+            boolean modalShowing,
+            boolean homeNavigating,
+            long nowUptimeMs,
+            long lastInteractionUptimeMs,
+            long quietWindowMs,
+            long lastTaskStartUptimeMs,
+            long minTaskGapMs,
+            int deferCount,
+            int maxDefers) {
+        if (shouldDeferColdStartupTask(
+                layoutReady,
+                modalShowing,
+                homeNavigating,
+                nowUptimeMs,
+                lastInteractionUptimeMs,
+                quietWindowMs,
+                deferCount,
+                maxDefers)) {
+            return true;
+        }
+        if (deferCount < maxDefers && lastTaskStartUptimeMs > 0L && minTaskGapMs > 0L) {
+            long gap = nowUptimeMs - lastTaskStartUptimeMs;
+            if (gap >= 0L && gap < minTaskGapMs) return true;
+        }
+        return false;
+    }
+
+    static boolean shouldDeferBackgroundHomeReload(
+            boolean isTv,
+            boolean onHome,
+            boolean homeNavigating,
+            boolean modalShowing,
+            long nowUptimeMs,
+            long lastInteractionUptimeMs,
+            long quietWindowMs) {
+        if (!isTv || !onHome) return false;
+        if (homeNavigating || modalShowing) return true;
+        if (lastInteractionUptimeMs > 0L) {
+            long delta = nowUptimeMs - lastInteractionUptimeMs;
+            if (delta >= 0L && delta < quietWindowMs) return true;
+        }
+        return false;
+    }
+
+    boolean tryClaimColdStartupTaskSlot(String task, long quietWindowMs, int deferCount) {
+        long now = SystemClock.uptimeMillis();
+        if (shouldDeferColdStartupTaskWithGap(
+                layoutReady,
+                isOwnModalDialogShowing(),
+                HomeScreen.isHomeNavigating(this),
+                now,
+                lastUserInteractionUptimeMs,
+                quietWindowMs,
+                lastColdStartupTaskStartUptimeMs,
+                TV_BG_TASK_GAP_MS,
+                deferCount,
+                TV_STARTUP_MAX_DEFERS)) {
+            logHomePerfBg(task, "defer", -1L);
+            return false;
+        }
+        lastColdStartupTaskStartUptimeMs = now;
+        return true;
+    }
+
+    /**
+     * Defers non-urgent background Home mutations until active TV scrolling/interaction settles so
+     * passive syncs never interrupt scrolling or drop card focus.
+     */
+    void deferBackgroundHomeAction(final String reason, final Runnable action) {
+        if (action == null || isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
+            return;
+        }
+        final Runnable gated =
+                new Runnable() {
+                    private int deferCount;
+
+                    @Override
+                    public void run() {
+                        if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
+                        boolean onHome = current != null && current.home;
+                        if (shouldDeferBackgroundHomeReload(
+                                        isTvDevice(),
+                                        onHome,
+                                        HomeScreen.isHomeNavigating(MainActivity.this),
+                                        isOwnModalDialogShowing(),
+                                        SystemClock.uptimeMillis(),
+                                        lastUserInteractionUptimeMs,
+                                        TV_STARTUP_QUIET_WINDOW_MS)
+                                && deferCount < TV_STARTUP_MAX_DEFERS) {
+                            deferCount++;
+                            logHomePerfBg("home_refresh_" + reason, "defer", -1L);
+                            ui.postDelayed(this, 3500L);
+                            return;
+                        }
+                        action.run();
+                    }
+                };
+        if (shouldDeferBackgroundHomeReload(
+                isTvDevice(),
+                current != null && current.home,
+                HomeScreen.isHomeNavigating(this),
+                isOwnModalDialogShowing(),
+                SystemClock.uptimeMillis(),
+                lastUserInteractionUptimeMs,
+                TV_STARTUP_QUIET_WINDOW_MS)) {
+            logHomePerfBg("home_refresh_" + reason, "defer", -1L);
+            ui.postDelayed(gated, 3500L);
+            return;
+        }
+        action.run();
+    }
+
+    /**
+     * Applies background data sync results on Home without tearing down the retained {@link
+     * HomeScreen} when the active browsing site is still valid, avoiding mid-scroll resets to
+     * {@code home-curated-hero-play}.
+     */
+    void applyBackgroundHomeDataSync(final String reason, final boolean siteInvalidated) {
+        if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
+        if (player != null || current == null || !current.home) return;
+        if (isTvDevice() && current.retainedHome != null && !siteInvalidated) {
+            logHomePerfBg("home_refresh_" + reason, "in_place", -1L);
+            current.retainedHome.refreshCuratedHistoryInPlaceIfIdle();
+            return;
+        }
+        deferBackgroundHomeAction(
+                reason,
+                () -> {
+                    if (isFinishing()
+                            || (Build.VERSION.SDK_INT >= 17 && isDestroyed())
+                            || player != null
+                            || current == null
+                            || !current.home) {
+                        return;
+                    }
+                    logHomePerfBg("home_refresh_" + reason, "reload", -1L);
+                    refresh();
+                });
+    }
+
     UpdateScreen updateScreen;
     private int autoUpdateDeferCount;
     final Runnable automaticUpdate =
             new Runnable() {
                 public void run() {
                     if (!foreground) return;
-                    if (shouldDeferColdStartupTask(
-                            layoutReady,
-                            isOwnModalDialogShowing(),
-                            HomeScreen.isHomeNavigating(MainActivity.this),
-                            SystemClock.uptimeMillis(),
-                            lastUserInteractionUptimeMs,
-                            TV_STARTUP_QUIET_WINDOW_MS,
-                            autoUpdateDeferCount,
-                            8)) {
+                    if (!tryClaimColdStartupTaskSlot(
+                            "auto_update", TV_STARTUP_QUIET_WINDOW_MS, autoUpdateDeferCount)) {
                         autoUpdateDeferCount++;
-                        logHomePerfBg("auto_update", "defer", -1L);
                         ui.postDelayed(this, 4000L);
                         return;
                     }
@@ -1363,17 +1505,8 @@ public final class MainActivity extends Activity {
                             if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) {
                                 return;
                             }
-                            if (shouldDeferColdStartupTask(
-                                    layoutReady,
-                                    isOwnModalDialogShowing(),
-                                    HomeScreen.isHomeNavigating(MainActivity.this),
-                                    SystemClock.uptimeMillis(),
-                                    lastUserInteractionUptimeMs,
-                                    4500L,
-                                    deferCount,
-                                    8)) {
+                            if (!tryClaimColdStartupTaskSlot("phonetic", 4500L, deferCount)) {
                                 deferCount++;
-                                logHomePerfBg("phonetic", "defer", -1L);
                                 ui.postDelayed(this, 4000L);
                                 return;
                             }
@@ -1745,24 +1878,18 @@ public final class MainActivity extends Activity {
                     public void run() {
                         if (isFinishing() || isDestroyed()) return;
                         if (isTvDevice()
-                                && shouldDeferColdStartupTask(
-                                        layoutReady,
-                                        isOwnModalDialogShowing(),
-                                        HomeScreen.isHomeNavigating(MainActivity.this),
-                                        SystemClock.uptimeMillis(),
-                                        lastUserInteractionUptimeMs,
+                                && !tryClaimColdStartupTaskSlot(
+                                        "startup_maint",
                                         TV_STARTUP_QUIET_WINDOW_MS,
-                                        deferCount,
-                                        8)) {
+                                        deferCount)) {
                             deferCount++;
-                            logHomePerfBg("startup_maint", "defer", -1L);
                             ui.postDelayed(this, 4000L);
                             return;
                         }
                         logHomePerfBg("startup_maint", "start", -1L);
                         worker.execute(() -> MagnetStream.cleanStaleSessions(MainActivity.this));
                         TvCacheManager.runStartupAutoCleanAsync(MainActivity.this);
-                        if (isTvDevice() && !privateMode) {
+                        if (isTvDevice() && !privateMode && tvHistoryHostCache == null) {
                             CatalogScreen.prewarmTvHistoryThemeAsync(MainActivity.this);
                         }
                         if (!privateMode) {
@@ -3319,6 +3446,12 @@ public final class MainActivity extends Activity {
                     if (target != null) {
                         if (!target.hasFocus()) target.requestFocus();
                         autoFocus = target;
+                    } else if (s.home
+                            && s.retainedHome != null
+                            && s.focus != null
+                            && s.focus.startsWith("home-video:")
+                            && s.retainedHome.hasPendingVideoFocus(s.focus)) {
+                        return;
                     } else {
                         View first = tvInitialFocus;
                         if (first != null
@@ -5112,17 +5245,11 @@ public final class MainActivity extends Activity {
                 public void run() {
                     if (isFinishing() || (Build.VERSION.SDK_INT >= 17 && isDestroyed())) return;
                     if (!foreground) return;
-                    if (shouldDeferColdStartupTask(
-                            layoutReady,
-                            isOwnModalDialogShowing(),
-                            HomeScreen.isHomeNavigating(MainActivity.this),
-                            SystemClock.uptimeMillis(),
-                            lastUserInteractionUptimeMs,
+                    if (!tryClaimColdStartupTaskSlot(
+                            "bg_services",
                             TV_STARTUP_QUIET_WINDOW_MS,
-                            tvBackgroundServiceDeferCount,
-                            8)) {
+                            tvBackgroundServiceDeferCount)) {
                         tvBackgroundServiceDeferCount++;
-                        logHomePerfBg("bg_services", "defer", -1L);
                         ui.postDelayed(this, 3500L);
                         return;
                     }

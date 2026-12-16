@@ -1614,17 +1614,11 @@ final class SourcePicker {
                                 || !a.current.home) {
                             return;
                         }
-                        if (MainActivity.shouldDeferColdStartupTask(
-                                a.layoutReady,
-                                a.isOwnModalDialogShowing(),
-                                HomeScreen.isHomeNavigating(a),
-                                android.os.SystemClock.uptimeMillis(),
-                                a.lastUserInteractionUptimeMs,
+                        if (!a.tryClaimColdStartupTaskSlot(
+                                "source_picker_prewarm",
                                 MainActivity.TV_STARTUP_QUIET_WINDOW_MS,
-                                deferCount,
-                                8)) {
+                                deferCount)) {
                             deferCount++;
-                            a.logHomePerfBg("source_picker_prewarm", "defer", -1L);
                             a.ui.postDelayed(this, 3500L);
                             return;
                         }

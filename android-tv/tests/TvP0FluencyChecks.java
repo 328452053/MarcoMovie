@@ -549,6 +549,54 @@ public final class TvP0FluencyChecks {
                         && scrollSrc.contains("onMotionSettled"),
                 "Round6 wires FrameMetrics presentation & scroll_settle traces, releases offscreen Hero hardware FBO, avoids focus-path sync poster decode, and prewarms Douban disk cache before cold fetches");
 
+        // 9. Round 7 Home background refresh serialization, non-disruptive sync, and mid-scroll deferral
+        check(
+                MainActivity.shouldDeferColdStartupTaskWithGap(
+                                true, false, false, 30_000L, 10_000L, 4000L, 28_000L, 4500L, 0, 24)
+                        && !MainActivity.shouldDeferColdStartupTaskWithGap(
+                                true, false, false, 33_000L, 10_000L, 4000L, 28_000L, 4500L, 0, 24)
+                        && !MainActivity.shouldDeferColdStartupTaskWithGap(
+                                true, false, false, 30_000L, 10_000L, 4000L, 0L, 4500L, 0, 24)
+                        && !MainActivity.shouldDeferColdStartupTaskWithGap(
+                                true, false, false, 30_000L, 10_000L, 4000L, 29_000L, 4500L, 24, 24)
+                        && MainActivity.TV_BG_TASK_GAP_MS >= 4000L
+                        && MainActivity.TV_STARTUP_MAX_DEFERS >= 20,
+                "Round7 shouldDeferColdStartupTaskWithGap enforces global inter-task cooldown to prevent post-scroll thundering herd while bounding retries");
+
+        check(
+                MainActivity.shouldDeferBackgroundHomeReload(
+                                true, true, true, false, 20_000L, 10_000L, 4000L)
+                        && MainActivity.shouldDeferBackgroundHomeReload(
+                                true, true, false, true, 20_000L, 10_000L, 4000L)
+                        && MainActivity.shouldDeferBackgroundHomeReload(
+                                true, true, false, false, 13_000L, 10_000L, 4000L)
+                        && !MainActivity.shouldDeferBackgroundHomeReload(
+                                true, true, false, false, 15_000L, 10_000L, 4000L)
+                        && !MainActivity.shouldDeferBackgroundHomeReload(
+                                true, false, true, false, 11_000L, 10_000L, 4000L)
+                        && !MainActivity.shouldDeferBackgroundHomeReload(
+                                false, true, true, false, 11_000L, 10_000L, 4000L),
+                "Round7 shouldDeferBackgroundHomeReload defers passive TV Home reloads while scrolling, modal open, or recently interacting");
+
+        String cloudSrc = readTvSrc("CloudSyncDialog.java");
+        String sourceCtrlSrc = readTvSrc("SourceController.java");
+        String sourcePickerSrc = readTvSrc("SourcePicker.java");
+        String catalogSrc = readTvSrc("CatalogScreen.java");
+        check(
+                cloudSrc.contains("act.applyBackgroundHomeDataSync(\"cloud_sync\", false)")
+                        && cloudSrc.contains("a.deferBackgroundHomeAction(")
+                        && sourceCtrlSrc.contains("a.deferBackgroundHomeAction(")
+                        && sourceCtrlSrc.contains("a.applyBackgroundHomeDataSync(")
+                        && sourcePickerSrc.contains("a.tryClaimColdStartupTaskSlot(")
+                        && catalogSrc.contains("a.tryClaimColdStartupTaskSlot(")
+                        && homeSrc.contains("a.tryClaimColdStartupTaskSlot(")
+                        && homeSrc.contains("void refreshCuratedHistoryInPlaceIfIdle()")
+                        && homeSrc.contains("boolean hasPendingVideoFocus(")
+                        && homeSrc.contains("enqueuePostNavigationUi(applyLoadedPage)")
+                        && mainSrc.contains("void applyBackgroundHomeDataSync(")
+                        && mainSrc.contains("s.retainedHome.hasPendingVideoFocus(s.focus)"),
+                "Round7 serializes all TV startup background jobs, prevents mid-scroll Home teardown/focus-drop from passive syncs, and defers mid-scroll background pagination");
+
         System.out.println("OK " + checks + " TV P0 fluency checks passed");
     }
 }

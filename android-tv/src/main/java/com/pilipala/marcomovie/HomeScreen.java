@@ -862,9 +862,10 @@ final class HomeScreen {
                                                         if ((busy
                                                                         || navigationBusy
                                                                         || a.isRecentlyInteracting(
-                                                                                1200L))
+                                                                                MainActivity
+                                                                                        .TV_STARTUP_QUIET_WINDOW_MS))
                                                                 && a.isTvDevice()) {
-                                                            a.ui.postDelayed(this, 220L);
+                                                            a.ui.postDelayed(this, 1200L);
                                                             return;
                                                         }
                                                         if (!fresh.live
@@ -1594,17 +1595,12 @@ final class HomeScreen {
                             if (pendingSilentRefresh == this) pendingSilentRefresh = null;
                             return;
                         }
-                        if (MainActivity.shouldDeferColdStartupTask(
-                                a.layoutReady,
-                                hasModalDialogOpen() || a.isOwnModalDialogShowing(),
-                                navigationBusy || busy,
-                                android.os.SystemClock.uptimeMillis(),
-                                a.lastUserInteractionUptimeMs,
-                                3000L,
-                                deferCount,
-                                6)) {
+                        boolean localBusy = hasModalDialogOpen() || busy;
+                        if (localBusy
+                                || !a.tryClaimColdStartupTaskSlot(
+                                        "silent_refresh", 3500L, deferCount)) {
+                            if (localBusy) a.logHomePerfBg("silent_refresh", "defer", -1L);
                             deferCount++;
-                            a.logHomePerfBg("silent_refresh", "defer", -1L);
                             a.ui.postDelayed(this, 3000L);
                             return;
                         }
@@ -1675,37 +1671,68 @@ final class HomeScreen {
                         a.ui.post(
                                 () -> {
                                     final Runnable applySilentRefresh =
-                                            () -> {
-                                                a.homeData.put(reqSite.key, fresh);
-                                                if (!active()
-                                                        || snapshot == null
-                                                        || reqSite != site) return;
-                                                boolean onDefaultTab =
-                                                        !busy
-                                                                && token == request
-                                                                && state != null
-                                                                && (state.category == null
-                                                                        || state.category.isEmpty())
-                                                                && state.page == 1;
-                                                if (onDefaultTab) {
-                                                    boolean changed =
-                                                            !sameSnapshotContent(snapshot, fresh);
-                                                    snapshot = fresh;
-                                                    state.snapshot = fresh;
-                                                    if (changed) {
-                                                        state.ready = false;
-                                                        renderSnapshot();
-                                                    } else if (inlineFilters != null) {
-                                                        inlineFilters.render();
-                                                        updateFilterToggle();
-                                                        wireNavigation();
+                                            new Runnable() {
+                                                private int deferCount;
+
+                                                @Override
+                                                public void run() {
+                                                    if (!active()
+                                                            || snapshot == null
+                                                            || reqSite != site) {
+                                                        a.homeData.put(reqSite.key, fresh);
+                                                        return;
                                                     }
-                                                } else {
-                                                    snapshot.filterSchema = fresh.filterSchema;
-                                                    if (inlineFilters != null) {
-                                                        inlineFilters.render();
-                                                        updateFilterToggle();
-                                                        wireNavigation();
+                                                    if (a.isTvDevice()
+                                                            && deferCount < 12
+                                                            && (navigationBusy
+                                                                    || a.isRecentlyInteracting(
+                                                                            MainActivity
+                                                                                    .TV_STARTUP_QUIET_WINDOW_MS))) {
+                                                        deferCount++;
+                                                        a.ui.postDelayed(this, 2000L);
+                                                        return;
+                                                    }
+                                                    a.homeData.put(reqSite.key, fresh);
+                                                    boolean onDefaultTab =
+                                                            !busy
+                                                                    && token == request
+                                                                    && state != null
+                                                                    && (state.category == null
+                                                                            || state.category
+                                                                                    .isEmpty())
+                                                                    && state.page == 1;
+                                                    if (onDefaultTab) {
+                                                        boolean changed =
+                                                                !sameSnapshotContent(
+                                                                        snapshot, fresh);
+                                                        snapshot = fresh;
+                                                        state.snapshot = fresh;
+                                                        if (changed) {
+                                                            View curF = a.getCurrentFocus();
+                                                            if (curF != null
+                                                                    && curF.getTag()
+                                                                            instanceof String
+                                                                    && ((String) curF.getTag())
+                                                                            .startsWith(
+                                                                                    "home-video:")
+                                                                    && a.current != null) {
+                                                                a.current.focus =
+                                                                        (String) curF.getTag();
+                                                            }
+                                                            state.ready = false;
+                                                            renderSnapshot();
+                                                        } else if (inlineFilters != null) {
+                                                            inlineFilters.render();
+                                                            updateFilterToggle();
+                                                            wireNavigation();
+                                                        }
+                                                    } else {
+                                                        snapshot.filterSchema = fresh.filterSchema;
+                                                        if (inlineFilters != null) {
+                                                            inlineFilters.render();
+                                                            updateFilterToggle();
+                                                            wireNavigation();
+                                                        }
                                                     }
                                                 }
                                             };
@@ -1891,36 +1918,57 @@ final class HomeScreen {
                 TvCuratedHome.loadAsync(
                         a,
                         fresh -> {
-                            if (!active()
-                                    || resumeCuratedTicket != ticket
-                                    || fresh == null
-                                    || !fresh.live
-                                    || a.current == null
-                                    || !a.current.home
-                                    || hasModalDialogOpen()) {
-                                return;
-                            }
-                            if (curatedCatalog != null
-                                    && curatedCatalog.live
-                                    && TvCuratedHome.sameCatalogVisuals(curatedCatalog, fresh)) {
-                                curatedCatalog = fresh;
-                                return;
-                            }
-                            View curF = a.getCurrentFocus();
-                            String restoreTag =
-                                    (curF != null
-                                                    && curF.getTag() instanceof String
-                                                    && ((String) curF.getTag())
-                                                            .startsWith("home-curated-"))
-                                            ? (String) curF.getTag()
-                                            : null;
-                            curatedCatalog = fresh;
-                            renderCuratedSection(fresh);
-                            wireNavigation();
-                            if (restoreTag != null && curatedHost != null) {
-                                View match = curatedHost.findViewWithTag(restoreTag);
-                                if (match != null && match.isShown()) match.requestFocus();
-                            }
+                            final Runnable applyResumeFresh =
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            if (!active()
+                                                    || resumeCuratedTicket != ticket
+                                                    || fresh == null
+                                                    || !fresh.live
+                                                    || a.current == null
+                                                    || !a.current.home
+                                                    || hasModalDialogOpen()) {
+                                                return;
+                                            }
+                                            if (a.isTvDevice()
+                                                    && (busy
+                                                            || navigationBusy
+                                                            || a.isRecentlyInteracting(
+                                                                    MainActivity
+                                                                            .TV_STARTUP_QUIET_WINDOW_MS))) {
+                                                a.ui.postDelayed(this, 1200L);
+                                                return;
+                                            }
+                                            if (curatedCatalog != null
+                                                    && curatedCatalog.live
+                                                    && TvCuratedHome.sameCatalogVisuals(
+                                                            curatedCatalog, fresh)) {
+                                                curatedCatalog = fresh;
+                                                return;
+                                            }
+                                            View curF = a.getCurrentFocus();
+                                            String restoreTag =
+                                                    (curF != null
+                                                                    && curF.getTag()
+                                                                            instanceof String
+                                                                    && ((String) curF.getTag())
+                                                                            .startsWith(
+                                                                                    "home-curated-"))
+                                                            ? (String) curF.getTag()
+                                                            : null;
+                                            curatedCatalog = fresh;
+                                            renderCuratedSection(fresh);
+                                            wireNavigation();
+                                            if (restoreTag != null && curatedHost != null) {
+                                                View match =
+                                                        curatedHost.findViewWithTag(restoreTag);
+                                                if (match != null && match.isShown())
+                                                    match.requestFocus();
+                                            }
+                                        }
+                                    };
+                            applyResumeFresh.run();
                         });
             }
         }
@@ -2927,6 +2975,53 @@ final class HomeScreen {
 
     private List<Cms.Video> recommendationHero(TvCuratedHome.Catalog catalog, int category) {
         return selectRecommendationHero(catalog, category, greenHomeRecommendations());
+    }
+
+    boolean hasPendingVideoFocus(String tag) {
+        return tag != null
+                && tag.startsWith("home-video:")
+                && (tag.equals(pendingFocus) || pendingGrid != null);
+    }
+
+    /**
+     * In-place history/curated-first-shelf refresh used by passive background syncs so Home never
+     * tears down its root view, scroll offset, or active card focus when nothing visible changed.
+     */
+    void refreshCuratedHistoryInPlaceIfIdle() {
+        if (!active() || a.privateMode) return;
+        if (a.isTvDevice() && navigationBusy) {
+            enqueuePostNavigationUi(this::refreshCuratedHistoryInPlaceIfIdle);
+            return;
+        }
+        historySection();
+        if (!a.isTvDevice() || curatedFirstShelfHost == null || curatedCatalog == null) return;
+        boolean showHistory = TvHomeSections.isVisible(a, TvHomeSections.ID_CONTINUE_WATCHING);
+        boolean showDramas = TvHomeSections.isVisible(a, TvHomeSections.ID_HOT_DRAMAS);
+        boolean hasDramas =
+                showDramas
+                        && !selectCuratedDramas(curatedCatalog, greenHomeRecommendations())
+                                .isEmpty();
+        boolean expandFullRow =
+                TvHomeSections.shouldExpandContinueWatchingFullRow(
+                        showHistory, showDramas, hasDramas);
+        int maxHistoryCards = TvHomeSections.maxContinueWatchingCards(expandFullRow);
+        List<WatchHistory.Entry> recentEntries =
+                showHistory
+                        ? selectCuratedRecentHistory(
+                                a.displayWatchHistory(), a.privateMode, maxHistoryCards)
+                        : java.util.Collections.emptyList();
+        String nextSig =
+                (expandFullRow ? "F:" : "S:") + buildCuratedHistorySignature(recentEntries);
+        if (Objects.equals(nextSig, lastCuratedHistorySig)) return;
+        View curF = a.getCurrentFocus();
+        String restoreTag =
+                (curF != null && curF.getTag() instanceof String) ? (String) curF.getTag() : null;
+        renderCuratedFirstShelfRow(curatedCatalog);
+        wireNavigation();
+        if (restoreTag != null && a.root != null) {
+            View match = a.root.findViewWithTag(restoreTag);
+            if (match != null && match.isShown()) match.requestFocus();
+        }
     }
 
     private void renderCuratedFirstShelfRow(TvCuratedHome.Catalog catalog) {
@@ -5650,58 +5745,81 @@ final class HomeScreen {
                         if (!catSettled.compareAndSet(false, true)) return;
                         a.ui.post(
                                 () -> {
-                                    if (!active() || token != request || reqSite != site) return;
-                                    busy = false;
-                                    int previous = state.videos.size();
-                                    boolean focusMore = more.hasFocus();
-                                    Set<String> ids = new HashSet<>();
-                                    for (Cms.Video v : state.videos) ids.add(v.id);
-                                    int added = 0;
-                                    for (Cms.Video v : matching)
-                                        if (ids.add(v.id)) {
-                                            state.videos.add(v);
-                                            added++;
-                                        }
-                                    int oldWindow = state.windowStart;
-                                    int focusIndex = previous;
-                                    if (added > 0 && previous >= windowEnd()) {
-                                        state.windowStart =
-                                                (previous / windowSize()) * windowSize();
-                                    }
-                                    boolean changedWindow = oldWindow != state.windowStart;
-                                    int changedPageCount =
-                                            (!first && added == 0 && selections.isEmpty())
-                                                    ? finalPage
-                                                    : finalPageCount;
-                                    state.page = finalPage;
-                                    state.pages = changedPageCount;
-                                    state.activeFilterNote = filterNote;
-                                    state.activeFilterLocalFallback = finalLocalFallback;
-                                    state.ready = true;
-                                    if (first && selections.isEmpty() && !state.videos.isEmpty()) {
-                                        Cms.Listing cached = new Cms.Listing();
-                                        cached.videos.addAll(state.videos);
-                                        cached.pageCount = state.pages;
-                                        state.categoryCache.put(category, cached);
-                                    }
-                                    // Keep focus on the button until the first new card exists,
-                                    // so focus never falls back to the category tabs at the top.
-                                    pendingFocus =
-                                            !first && focusMore ? "home-video:" + focusIndex : null;
-                                    drawGrid(!first && !changedWindow);
-                                    content.postOnAnimation(timing::ready);
-                                    if (pendingSwitchAnchor != null
-                                            && pendingSwitchAnchor.canApplyFocus(
-                                                    ticket,
-                                                    sourceSwitchSerial,
-                                                    site == null ? "" : site.key,
-                                                    hasModalDialogOpen())) {
-                                        alignSwitchAnchorIfActive(true);
-                                    } else if (first
-                                            && a.current != null
-                                            && a.current.focus != null
-                                            && a.current.focus.startsWith("home-video:")) {
-                                        restoreFocus();
+                                    final Runnable applyLoadedPage =
+                                            () -> {
+                                                if (!active()
+                                                        || token != request
+                                                        || reqSite != site) return;
+                                                busy = false;
+                                                int previous = state.videos.size();
+                                                boolean focusMore = more.hasFocus();
+                                                Set<String> ids = new HashSet<>();
+                                                for (Cms.Video v : state.videos) ids.add(v.id);
+                                                int added = 0;
+                                                for (Cms.Video v : matching)
+                                                    if (ids.add(v.id)) {
+                                                        state.videos.add(v);
+                                                        added++;
+                                                    }
+                                                int oldWindow = state.windowStart;
+                                                int focusIndex = previous;
+                                                if (added > 0 && previous >= windowEnd()) {
+                                                    state.windowStart =
+                                                            (previous / windowSize())
+                                                                    * windowSize();
+                                                }
+                                                boolean changedWindow =
+                                                        oldWindow != state.windowStart;
+                                                int changedPageCount =
+                                                        (!first
+                                                                        && added == 0
+                                                                        && selections.isEmpty())
+                                                                ? finalPage
+                                                                : finalPageCount;
+                                                state.page = finalPage;
+                                                state.pages = changedPageCount;
+                                                state.activeFilterNote = filterNote;
+                                                state.activeFilterLocalFallback =
+                                                        finalLocalFallback;
+                                                state.ready = true;
+                                                if (first
+                                                        && selections.isEmpty()
+                                                        && !state.videos.isEmpty()) {
+                                                    Cms.Listing cached = new Cms.Listing();
+                                                    cached.videos.addAll(state.videos);
+                                                    cached.pageCount = state.pages;
+                                                    state.categoryCache.put(category, cached);
+                                                }
+                                                // Keep focus on the button until the first new card
+                                                // exists, so focus never falls back to tabs at top.
+                                                pendingFocus =
+                                                        !first && focusMore
+                                                                ? "home-video:" + focusIndex
+                                                                : null;
+                                                drawGrid(!first && !changedWindow);
+                                                content.postOnAnimation(timing::ready);
+                                                if (pendingSwitchAnchor != null
+                                                        && pendingSwitchAnchor.canApplyFocus(
+                                                                ticket,
+                                                                sourceSwitchSerial,
+                                                                site == null ? "" : site.key,
+                                                                hasModalDialogOpen())) {
+                                                    alignSwitchAnchorIfActive(true);
+                                                } else if (first
+                                                        && a.current != null
+                                                        && a.current.focus != null
+                                                        && a.current.focus.startsWith(
+                                                                "home-video:")) {
+                                                    restoreFocus();
+                                                }
+                                            };
+                                    if (!first
+                                            && a.isTvDevice()
+                                            && navigationBusy
+                                            && (more == null || !more.hasFocus())) {
+                                        enqueuePostNavigationUi(applyLoadedPage);
+                                    } else {
+                                        applyLoadedPage.run();
                                     }
                                 });
                     } catch (Throwable e) {
@@ -6044,6 +6162,14 @@ final class HomeScreen {
         if (end < windowEnd()) {
             wireGridRowsFrom(Math.max(0, (start - state.windowStart) / COLUMNS - 1));
             resolvePendingFocus(false);
+            if (restore
+                    && a.current != null
+                    && a.current.focus != null
+                    && a.current.focus.startsWith("home-video:")
+                    && a.root != null
+                    && a.root.findViewWithTag(a.current.focus) != null) {
+                restoreFocus();
+            }
             final int next = end;
             pendingGrid = () -> appendCards(next, epoch, restore);
             Runnable nextBatch = pendingGrid;

@@ -2268,7 +2268,7 @@ final class SourceController {
                                                 a.prefs.getString(Prefs.PREFERRED_SITE, ""),
                                                 (cfg, site) -> available(a, cfg, site));
                                 final int updCount = updated;
-                                a.ui.post(
+                                final Runnable applyFreshMulti =
                                         () -> {
                                             if (a.isFinishing()
                                                     || a.isDestroyed()
@@ -2283,6 +2283,13 @@ final class SourceController {
                                                     0,
                                                     0,
                                                     "已自动更新 " + updCount + " 个已启用订阅");
+                                        };
+                                a.ui.post(
+                                        () -> {
+                                            if (force) applyFreshMulti.run();
+                                            else
+                                                a.deferBackgroundHomeAction(
+                                                        "daily_sub_ms", applyFreshMulti);
                                         });
                             } else if (force) {
                                 final String finalStatus = statusText;
@@ -2337,7 +2344,7 @@ final class SourceController {
                                     Cms.parseConfig(
                                             summary.updatedActiveRaw, summary.updatedActiveOrigin);
                             a.configStore.write(fresh.raw);
-                            a.ui.post(
+                            final Runnable applyFreshSingle =
                                     () -> {
                                         if (a.isFinishing() || a.isDestroyed()) return;
                                         boolean playingNow =
@@ -2350,11 +2357,34 @@ final class SourceController {
                                         if (!playingNow && !searchingOrConfiguring) {
                                             SourcePicker.applyEdits(
                                                     a, fresh, summary.updatedActiveOrigin);
+                                            boolean siteInvalidated = false;
+                                            if (a.current != null
+                                                    && a.current.home
+                                                    && a.current.retainedHome != null
+                                                    && a.current.retainedHome.site != null) {
+                                                String activeKey =
+                                                        a.current.retainedHome.site.key;
+                                                Cms.Site match = null;
+                                                for (Cms.Site candidate : fresh.sites) {
+                                                    if (activeKey.equals(candidate.key)) {
+                                                        match = candidate;
+                                                        break;
+                                                    }
+                                                }
+                                                siteInvalidated =
+                                                        match == null
+                                                                || !available(a, fresh, match);
+                                            }
                                             closeEngines(a);
                                             a.config = fresh;
                                             a.configOrigin = summary.updatedActiveOrigin;
                                             if (a.current != null && a.current.home) {
-                                                a.refresh();
+                                                if (force) {
+                                                    a.refresh();
+                                                } else {
+                                                    a.applyBackgroundHomeDataSync(
+                                                            "daily_sub", siteInvalidated);
+                                                }
                                             }
                                             a.toast("已自动更新 " + summary.updatedCount + " 个订阅源");
                                         } else {
@@ -2364,6 +2394,13 @@ final class SourceController {
                                                             + " live reload during active"
                                                             + " playback/search");
                                         }
+                                    };
+                            a.ui.post(
+                                    () -> {
+                                        if (force) applyFreshSingle.run();
+                                        else
+                                            a.deferBackgroundHomeAction(
+                                                    "daily_sub", applyFreshSingle);
                                     });
                         } else if (force) {
                             final String msg =
