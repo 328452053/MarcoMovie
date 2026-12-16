@@ -109,11 +109,13 @@ final class TvArtworkLoaderChecks {
 
     static class HeldExecutor extends ThreadPoolExecutor {
         final List<Runnable> pending = new ArrayList<>();
+        boolean rejectAll = false;
         HeldExecutor() {
             super(3, 3, 25, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
         }
         @Override
         public void execute(Runnable r) {
+            if (rejectAll) throw new RejectedExecutionException("saturated");
             pending.add(r);
         }
         void drain() {
@@ -140,7 +142,6 @@ final class TvArtworkLoaderChecks {
     }
 
     static final HeldExecutor DISK_DECODE_POOL = new HeldExecutor();
-    static void ensureArtworkPoolCapacity(ExecutorService pool) {}
     static void ensurePosterDiskIndexAsync(Object ctx) {}
     static boolean hasFreshDiskCachedPoster(MainActivity a, String s, boolean detail) { return false; }
     static String normalizeArtworkAddress(String s) { return s; }
@@ -327,9 +328,36 @@ final class TvArtworkLoaderChecks {
         check(focusPaints.equals(Arrays.asList("resting-size", "focus-frame")),
                 "other callers reuse the resting image while the curated card receives the upgrade");
 
+        // 9. Rejection safety: saturated executor must NEVER run on caller UI thread, must clear
+        // IN_FLIGHT and owner tokens, notify fallback asynchronously, and allow immediate retry!
+        resetState();
+        MainActivity a9 = new MainActivity();
+        a9.artwork.rejectAll = true;
+        a9.ui.defer = true;
+        List<String> rejEvents = new ArrayList<>();
+        Object retryOwner = new Object();
+        loadPosterBitmap(a9, "https://fixture.invalid/rejected-poster", 320, 480, a9.generation, 11, retryOwner,
+                new BitmapFallbackCallback() {
+                    public void onBitmap(Bitmap b) { rejEvents.add("img:" + b.label); }
+                    public void onUnavailable() { rejEvents.add("unavail"); }
+                });
+        check(fetched.isEmpty(), "rejected submission must NEVER fetch synchronously on caller thread");
+        check(inFlightCount() == 0, "rejected submission must release IN_FLIGHT entry");
+        check(rejEvents.isEmpty(), "fallback callback must post asynchronously, not synchronously on reject");
+        a9.ui.flush();
+        check(rejEvents.equals(Collections.singletonList("unavail")), "fallback callback notified asynchronously");
+        a9.artwork.rejectAll = false;
+        a9.ui.defer = false;
+        loadPosterBitmap(a9, "https://fixture.invalid/rejected-poster", 320, 480, a9.generation, 11, retryOwner,
+                b -> rejEvents.add("retry:" + b.label));
+        a9.artwork.drain();
+        check(fetched.equals(Collections.singletonList("rejected-poster"))
+                && rejEvents.equals(Arrays.asList("unavail", "retry:rejected-poster")),
+                "retry after rejection must succeed cleanly: " + rejEvents);
+
         System.out.println("{"
                 + "\"ok\":true,"
-                + "\"scenarios\":8,"
+                + "\"scenarios\":9,"
                 + "\"same_url_6cards_fetches\":1,"
                 + "\"rapid_query_old_cancelled_before_start\":true,"
                 + "\"rapid_query_fetches\":[\"new\"],"

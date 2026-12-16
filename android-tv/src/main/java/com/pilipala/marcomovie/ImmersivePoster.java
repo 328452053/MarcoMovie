@@ -561,10 +561,6 @@ final class ImmersivePoster extends FrameLayout {
             newBoundedBackgroundPool(4, "media-ratings-resolver");
     private static volatile boolean legacyCachePurged = false;
 
-    static void ensureArtworkPoolCapacity(java.util.concurrent.ExecutorService pool) {
-        ImageLoader.ensureArtworkPoolCapacity(pool);
-    }
-
     private static String generateDoubanBid() {
         final String chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
         java.util.Random rnd = new java.util.Random();

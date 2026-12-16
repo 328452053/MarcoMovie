@@ -156,14 +156,78 @@ public final class HomeRefreshChecks {
             MainActivity.resizeStartupArtworkPool(artworkPool, 12);
             check(
                     artworkPool.getCorePoolSize() == 12 && artworkPool.getMaximumPoolSize() == 12,
-                    "Regular TV can raise the startup artwork pool before initializing its disk indexes");
+                    "Regular TV sets 12/12 startup artwork pool ceiling");
             MainActivity.resizeStartupArtworkPool(artworkPool, 8);
             check(
                     artworkPool.getCorePoolSize() == 8 && artworkPool.getMaximumPoolSize() == 8,
-                    "Low-memory TV can lower the pool while preserving valid executor limits");
+                    "Low-memory TV sets 8/8 startup artwork pool ceiling");
+            check(
+                    MainActivity.startupArtworkPoolCap(true) == 8
+                            && MainActivity.startupArtworkPoolCap(false) == 12,
+                    "Startup artwork pool budget returns exact 8/12 caps");
+            // Submit 24 blocking tasks against the 8-thread low-RAM pool: actual pool size must
+            // never grow past 8 threads across load/cancel/re-enter cycles.
+            java.util.concurrent.CountDownLatch gate = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch started =
+                    new java.util.concurrent.CountDownLatch(8);
+            java.util.List<java.util.concurrent.Future<?>> burst = new ArrayList<>();
+            for (int i = 0; i < 24; i++) {
+                burst.add(
+                        artworkPool.submit(
+                                () -> {
+                                    started.countDown();
+                                    try {
+                                        gate.await(2L, java.util.concurrent.TimeUnit.SECONDS);
+                                    } catch (InterruptedException ignored) {
+                                        Thread.currentThread().interrupt();
+                                    }
+                                }));
+            }
+            started.await(2L, java.util.concurrent.TimeUnit.SECONDS);
+            check(
+                    artworkPool.getPoolSize() <= 8
+                            && artworkPool.getCorePoolSize() == 8
+                            && artworkPool.getMaximumPoolSize() == 8,
+                    "Low-RAM artwork pool holds <=8 worker threads under 24-task burst");
+            for (int i = 8; i < burst.size(); i++) burst.get(i).cancel(true);
+            gate.countDown();
+            artworkPool.purge();
+            check(
+                    artworkPool.getCorePoolSize() == 8 && artworkPool.getMaximumPoolSize() == 8,
+                    "Artwork pool budget stays pinned at 8/8 after cancel and purge");
+            ImageLoader.configureDiskDecodePool(3);
+            check(
+                    ImageLoader.diskDecodePoolCapacity() == 3
+                            && ImageLoader.diagnosticSnapshot(artworkPool).contains("disk="),
+                    "Disk decode pool capacity updates cleanly and reports diagnostics");
+            ImageLoader.configureDiskDecodePool(4);
         } finally {
             artworkPool.shutdownNow();
         }
+        int[] cardLefts = {0, 200, 400, 600, 800, 1000, 1200};
+        int[] cardRights = {180, 380, 580, 780, 980, 1180, 1380};
+        int[] r0 = HomeScreen.computeVisibleIndexRange(cardLefts, cardRights, 0, 560);
+        check(
+                r0[0] == 0 && r0[1] == 2,
+                "Visible index range locates initial visible cards [0..2]");
+        int[] r1 = HomeScreen.computeVisibleIndexRange(cardLefts, cardRights, 420, 960);
+        check(
+                r1[0] == 2 && r1[1] == 4,
+                "Visible index range locates scrolled window [2..4]");
+        int[] fwdDelta = HomeScreen.newlyVisibleIndices(r0[0], r0[1], r1[0], r1[1]);
+        check(
+                Arrays.equals(fwdDelta, new int[] {3, 4}),
+                "Forward scroll only backfills newly visible cards [3, 4]");
+        int[] revDelta = HomeScreen.newlyVisibleIndices(r1[0], r1[1], 1, 3);
+        check(
+                Arrays.equals(revDelta, new int[] {1}),
+                "Reverse scroll only backfills newly entered left card [1]");
+        int[] resetDelta = HomeScreen.newlyVisibleIndices(-1, -1, 1, 3);
+        check(
+                Arrays.equals(resetDelta, new int[] {1, 2, 3}),
+                "Layout-invalidated range scans full visible span [1, 2, 3]");
+        int[] noDelta = HomeScreen.newlyVisibleIndices(1, 3, 1, 3);
+        check(noDelta.length == 0, "Unchanged visible window schedules zero redundant work");
         HomeScreen.Snapshot cache = sample();
         check(
                 HomeScreen.needsLibraryRefresh(cache, true),

@@ -577,13 +577,32 @@ public final class TvR2ArtworkChecks {
                                                 true)),
                 "ImageLoader.upgradePosterUrl upgrades TMDB posters to w780 and landscapes to w1280/original");
 
-        ThreadPoolExecutor smallPool =
-                new ThreadPoolExecutor(3, 4, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
-        ImageLoader.ensureArtworkPoolCapacity(smallPool);
+        ThreadPoolExecutor budgetPool =
+                new ThreadPoolExecutor(4, 4, 10, TimeUnit.SECONDS, new LinkedBlockingQueue<>());
+        try {
+            ImageLoader.configureArtworkPoolBudget(budgetPool, true);
+            check(
+                    budgetPool.getCorePoolSize() == 8 && budgetPool.getMaximumPoolSize() == 8,
+                    "ImageLoader.configureArtworkPoolBudget enforces low-RAM 8/8 ceiling");
+            ImageLoader.configureArtworkPoolBudget(budgetPool, false);
+            check(
+                    budgetPool.getCorePoolSize() == 12 && budgetPool.getMaximumPoolSize() == 12,
+                    "ImageLoader.configureArtworkPoolBudget enforces regular TV 12/12 ceiling");
+        } finally {
+            budgetPool.shutdownNow();
+        }
+        ImageLoader.configureDiskDecodePool(2);
         check(
-                smallPool.getCorePoolSize() >= 8 && smallPool.getMaximumPoolSize() >= 10,
-                "ImageLoader.ensureArtworkPoolCapacity expands pool to 8..10 threads");
-        smallPool.shutdownNow();
+                ImageLoader.diskDecodePoolCapacity() == 2,
+                "ImageLoader.configureDiskDecodePool honors 2-thread setting");
+        ImageLoader.configureDiskDecodePool(3);
+        check(
+                ImageLoader.diskDecodePoolCapacity() == 3,
+                "ImageLoader.configureDiskDecodePool honors 3-thread setting");
+        ImageLoader.configureDiskDecodePool(4);
+        check(
+                ImageLoader.diskDecodePoolCapacity() == 4,
+                "ImageLoader.configureDiskDecodePool honors 4-thread setting");
 
         ImageLoader.recordNegativeHost("dead.example.test", 30_000L);
         ImageLoader.recordNegativeUrl("https://dead.example.test/404.jpg", 30_000L);
@@ -594,11 +613,16 @@ public final class TvR2ArtworkChecks {
                 "ImageLoader negative host/url caches track failures");
 
         String loaderSrc = readTvSrc("ImageLoader.java");
+        String immersiveSrc = readTvSrc("ImmersivePoster.java");
         check(
-                loaderSrc.contains("loadTransparentArtworkBitmap(")
+                !loaderSrc.contains("ensureArtworkPoolCapacity(")
+                        && !immersiveSrc.contains("ensureArtworkPoolCapacity(")
+                        && loaderSrc.contains("THREAD_PRIORITY_BACKGROUND")
+                        && loaderSrc.contains("releaseRejectedArtwork(")
+                        && loaderSrc.contains("loadTransparentArtworkBitmap(")
                         && loaderSrc.contains("POSTER_DISK_INDEX")
                         && loaderSrc.contains("LAST_CACHE_KEY_BY_URL.get(address)"),
-                "ImageLoader includes loadTransparentArtworkBitmap, disk index, and LAST_CACHE_KEY_BY_URL reuse");
+                "ImageLoader enforces fixed startup pool budget, background disk priority, rejection cleanup, and disk index reuse");
 
         // 7. HomeScreen zero delays, HeroCrossfadeDrawable, TvArtisticTitleView,
         // DoubanScoreRepository

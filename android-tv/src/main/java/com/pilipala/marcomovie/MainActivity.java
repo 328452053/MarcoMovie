@@ -1551,6 +1551,27 @@ public final class MainActivity extends Activity {
         ready.run();
     }
 
+    static int startupArtworkPoolCap(boolean lowRam) {
+        return lowRam ? 8 : 12;
+    }
+
+    static int resolveDiagnosticDiskDecodeThreads(int defaultThreads) {
+        int clampedDefault = Math.max(2, Math.min(4, defaultThreads));
+        try {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            String raw =
+                    (String)
+                            sp.getMethod("get", String.class, String.class)
+                                    .invoke(null, "debug.marco.disk_decode_threads", "");
+            if (raw != null && !raw.trim().isEmpty()) {
+                int parsed = Integer.parseInt(raw.trim());
+                if (parsed >= 2 && parsed <= 4) return parsed;
+            }
+        } catch (Throwable ignored) {
+        }
+        return clampedDefault;
+    }
+
     static void resizeStartupArtworkPool(ThreadPoolExecutor pool, int cap) {
         if (cap > pool.getMaximumPoolSize()) pool.setMaximumPoolSize(cap);
         pool.setCorePoolSize(cap);
@@ -1582,9 +1603,36 @@ public final class MainActivity extends Activity {
                                     am.isLowRamDevice(),
                                     memClass,
                                     Runtime.getRuntime().maxMemory());
-                    int cap = lowRam ? 8 : 12;
+                    int cap = startupArtworkPoolCap(lowRam);
                     ThreadPoolExecutor artPool = (ThreadPoolExecutor) artwork;
                     resizeStartupArtworkPool(artPool, cap);
+                    int diskThreads = resolveDiagnosticDiskDecodeThreads(4);
+                    ImageLoader.configureDiskDecodePool(diskThreads);
+                    if (android.util.Log.isLoggable("MarcoTvBudget", android.util.Log.DEBUG)) {
+                        android.app.ActivityManager.MemoryInfo mi =
+                                new android.app.ActivityManager.MemoryInfo();
+                        am.getMemoryInfo(mi);
+                        android.util.Log.i(
+                                "MarcoTvBudget",
+                                "lowRam="
+                                        + lowRam
+                                        + " amLowRam="
+                                        + am.isLowRamDevice()
+                                        + " memClassMb="
+                                        + memClass
+                                        + " maxHeapMb="
+                                        + (Runtime.getRuntime().maxMemory() / (1024L * 1024L))
+                                        + " totalMemMb="
+                                        + (mi.totalMem / (1024L * 1024L))
+                                        + " artworkCore="
+                                        + artPool.getCorePoolSize()
+                                        + " artworkMax="
+                                        + artPool.getMaximumPoolSize()
+                                        + " diskDecodeThreads="
+                                        + ImageLoader.diskDecodePoolCapacity()
+                                        + " imageCacheMb="
+                                        + (images.maxSize() / (1024 * 1024)));
+                    }
                 }
             }
             if (isTvDevice()) {

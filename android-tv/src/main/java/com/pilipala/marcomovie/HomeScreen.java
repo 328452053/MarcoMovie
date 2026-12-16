@@ -81,6 +81,36 @@ final class HomeScreen {
     private Runnable pendingColdMovieShelf;
     private View crossShelfTarget;
     private int shelfKeySequence;
+    static final long POSTER_BACKFILL_FRAME_BUDGET_NS = 2_000_000L;
+    private static final class RegisteredShelf {
+        final CuratedShelfViewport viewport;
+        final LinearLayout strip;
+        final int[] range;
+        final int overscanPx;
+        final boolean firstShelf;
+        boolean layoutDirty = true;
+
+        RegisteredShelf(
+                CuratedShelfViewport viewport,
+                LinearLayout strip,
+                int[] range,
+                int overscanPx,
+                boolean firstShelf) {
+            this.viewport = viewport;
+            this.strip = strip;
+            this.range = range;
+            this.overscanPx = overscanPx;
+            this.firstShelf = firstShelf;
+        }
+    }
+
+    private final List<RegisteredShelf> registeredShelves = new ArrayList<>();
+    private final java.util.ArrayDeque<ImageView> backfillQueue = new java.util.ArrayDeque<>();
+    private final java.util.Set<ImageView> backfillQueuedSet =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<ImageView, Boolean>());
+    private int backfillSerial;
+    private Runnable pendingBackfill;
+    private Runnable postBackfillDeferredWork;
     int tvContentLeftPadPx, tvContentRightPadPx, tvHeroHiddenTopPadDp;
     boolean fullBleedTvHero;
     static final String CURATED_HISTORY_SHELF_TITLE = "未完待续";
@@ -175,6 +205,249 @@ final class HomeScreen {
                         a.isPortrait());
     }
 
+    /**
+     * Pure-JVM visible child index window for monotonically ordered horizontal strips. Uses binary
+     * search to locate the first intersecting child and returns {@code {first, last}} (or {@code
+     * {-1, -1}} when empty / completely off-screen).
+     */
+    static int[] computeVisibleIndexRange(int[] lefts, int[] rights, int visLeft, int visRight) {
+        if (lefts == null || rights == null || lefts.length == 0 || lefts.length != rights.length) {
+            return new int[] {-1, -1};
+        }
+        int n = lefts.length;
+        int lo = 0, hi = n;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            if (rights[mid] < visLeft) lo = mid + 1;
+            else hi = mid;
+        }
+        int first = -1, last = -1;
+        for (int i = lo; i < n; i++) {
+            if (lefts[i] > visRight) break;
+            if (rights[i] >= visLeft) {
+                if (first < 0) first = i;
+                last = i;
+            }
+        }
+        return new int[] {first, last};
+    }
+
+    /**
+     * Pure-JVM incremental delta between previous and new visible index ranges. Returns only
+     * indices in {@code [newFirst, newLast]} that were not inside {@code [oldFirst, oldLast]}.
+     */
+    static int[] newlyVisibleIndices(int oldFirst, int oldLast, int newFirst, int newLast) {
+        if (newFirst < 0 || newLast < newFirst) return new int[0];
+        if (oldFirst < 0 || oldLast < oldFirst || newLast < oldFirst || newFirst > oldLast) {
+            int count = newLast - newFirst + 1;
+            int[] out = new int[count];
+            for (int i = 0; i < count; i++) out[i] = newFirst + i;
+            return out;
+        }
+        int leftCount = Math.max(0, oldFirst - newFirst);
+        int rightCount = Math.max(0, newLast - oldLast);
+        int total = leftCount + rightCount;
+        if (total == 0) return new int[0];
+        int[] out = new int[total];
+        int pos = 0;
+        for (int i = newFirst; i < oldFirst; i++) out[pos++] = i;
+        for (int i = oldLast + 1; i <= newLast; i++) out[pos++] = i;
+        return out;
+    }
+
+    private void cancelPosterBackfill() {
+        backfillSerial++;
+        if (pendingBackfill != null && a != null && a.ui != null) {
+            a.ui.removeCallbacks(pendingBackfill);
+        }
+        pendingBackfill = null;
+        backfillQueue.clear();
+        backfillQueuedSet.clear();
+        postBackfillDeferredWork = null;
+    }
+
+    private boolean isShelfVerticallyVisible(View container, int scrollY, int viewportH) {
+        if (container == null || container.getVisibility() != View.VISIBLE) return false;
+        if (a.scroll == null || viewportH <= 0) return true;
+        int top = 0;
+        View cur = container;
+        while (cur != null && cur != a.scroll) {
+            top += cur.getTop();
+            android.view.ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        if (cur != a.scroll) {
+            android.graphics.Rect r = new android.graphics.Rect();
+            return container.getGlobalVisibleRect(r);
+        }
+        int bottom = top + container.getHeight();
+        int overscan = a.dp(48);
+        return bottom >= scrollY - overscan && top <= scrollY + viewportH + overscan;
+    }
+
+    private int[] computeStripVisibleRange(LinearLayout strip, int visLeft, int visRight) {
+        int n = strip.getChildCount();
+        if (n <= 0) return new int[] {-1, -1};
+        int lo = 0, hi = n;
+        while (lo < hi) {
+            int mid = (lo + hi) >>> 1;
+            View c = strip.getChildAt(mid);
+            if (c.getRight() < visLeft) lo = mid + 1;
+            else hi = mid;
+        }
+        int first = -1, last = -1;
+        for (int i = lo; i < n; i++) {
+            View c = strip.getChildAt(i);
+            if (c.getVisibility() == View.GONE) continue;
+            if (c.getLeft() > visRight) break;
+            if (c.getRight() >= visLeft) {
+                if (first < 0) first = i;
+                last = i;
+            }
+        }
+        return new int[] {first, last};
+    }
+
+    private boolean posterNeedsLoad(ImageView image) {
+        if (image == null || image.getVisibility() != View.VISIBLE) return false;
+        if (image instanceof AmbientPoster && ((AmbientPoster) image).curatedItem != null) {
+            return ((AmbientPoster) image).needsCuratedArt();
+        }
+        return image.getDrawable() == null && image.getTag() instanceof String;
+    }
+
+    private void triggerPosterLoad(ImageView image) {
+        if (image == null) return;
+        if (image instanceof AmbientPoster && ((AmbientPoster) image).curatedItem != null) {
+            ((AmbientPoster) image).requestCuratedArt();
+            return;
+        }
+        if (image.getDrawable() == null && image.getTag() instanceof String) {
+            a.poster((String) image.getTag(), image);
+        }
+    }
+
+    private void enqueueMissingPoster(ImageView image) {
+        if (image == null || !posterNeedsLoad(image)) return;
+        if (backfillQueuedSet.add(image)) {
+            backfillQueue.addLast(image);
+        }
+    }
+
+    private void enqueueShelfIndices(LinearLayout strip, int[] indices) {
+        if (strip == null || indices == null || indices.length == 0) return;
+        int childCount = strip.getChildCount();
+        for (int idx : indices) {
+            if (idx < 0 || idx >= childCount) continue;
+            ImageView poster = TvV17PosterCard.findPosterView(strip.getChildAt(idx));
+            enqueueMissingPoster(poster);
+        }
+    }
+
+    private void enqueueShelfRange(LinearLayout strip, int first, int last) {
+        if (strip == null || first < 0 || last < first) return;
+        int limit = Math.min(last, strip.getChildCount() - 1);
+        for (int i = first; i <= limit; i++) {
+            ImageView poster = TvV17PosterCard.findPosterView(strip.getChildAt(i));
+            enqueueMissingPoster(poster);
+        }
+    }
+
+    private void pumpBackfillQueue(final int serial, final boolean runDeferredWhenEmpty) {
+        if (serial != backfillSerial
+                || navigationBusy
+                || !active()
+                || a.current == null
+                || a.current.retainedHome != HomeScreen.this) {
+            return;
+        }
+        final long startNs = System.nanoTime();
+        int dispatched = 0;
+        while (!backfillQueue.isEmpty()) {
+            ImageView next = backfillQueue.pollFirst();
+            backfillQueuedSet.remove(next);
+            if (next == null || !next.isAttachedToWindow()) continue;
+            if (posterNeedsLoad(next)) {
+                triggerPosterLoad(next);
+                dispatched++;
+            }
+            if (dispatched > 0 && (System.nanoTime() - startNs) >= POSTER_BACKFILL_FRAME_BUDGET_NS) {
+                break;
+            }
+        }
+        if (!backfillQueue.isEmpty()) {
+            Runnable continuation =
+                    () -> {
+                        pendingBackfill = null;
+                        pumpBackfillQueue(serial, runDeferredWhenEmpty);
+                    };
+            pendingBackfill = continuation;
+            if (retainedRoot != null && retainedRoot.isAttachedToWindow()) {
+                retainedRoot.postOnAnimation(continuation);
+            } else {
+                a.ui.post(continuation);
+            }
+            return;
+        }
+        if (runDeferredWhenEmpty && postBackfillDeferredWork != null) {
+            Runnable tail = postBackfillDeferredWork;
+            postBackfillDeferredWork = null;
+            tail.run();
+        }
+    }
+
+    private void collectVisibleRegisteredShelfPosters() {
+        int scrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
+        int viewportH = a.scroll == null ? 0 : a.scroll.getHeight();
+        for (int s = 0; s < registeredShelves.size(); s++) {
+            RegisteredShelf shelf = registeredShelves.get(s);
+            if (shelf == null || shelf.strip == null || !shelf.strip.isAttachedToWindow()) continue;
+            View container = shelf.viewport != null ? shelf.viewport : shelf.strip;
+            if (!isShelfVerticallyVisible(container, scrollY, viewportH)) continue;
+            if (shelf.viewport != null) {
+                int vw = shelf.viewport.getWidth();
+                if (vw > 0 && (shelf.layoutDirty || shelf.range[0] == Integer.MIN_VALUE)) {
+                    int sx = shelf.viewport.getScrollX();
+                    int[] computed =
+                            computeStripVisibleRange(
+                                    shelf.strip, sx - shelf.overscanPx, sx + vw + shelf.overscanPx);
+                    shelf.range[0] = computed[0];
+                    shelf.range[1] = computed[1];
+                    shelf.layoutDirty = false;
+                }
+                if (shelf.range[0] >= 0 && shelf.range[1] >= shelf.range[0]) {
+                    enqueueShelfRange(shelf.strip, shelf.range[0], shelf.range[1]);
+                } else {
+                    enqueueShelfRange(shelf.strip, 0, shelf.strip.getChildCount() - 1);
+                }
+            } else {
+                enqueueShelfRange(shelf.strip, 0, shelf.strip.getChildCount() - 1);
+            }
+        }
+    }
+
+    private void collectVisibleLibraryGridPosters() {
+        if (content == null
+                || !content.isAttachedToWindow()
+                || content.getVisibility() != View.VISIBLE) {
+            return;
+        }
+        int scrollY = a.scroll == null ? 0 : a.scroll.getScrollY();
+        int viewportH = a.scroll == null ? 0 : a.scroll.getHeight();
+        if (!isShelfVerticallyVisible(content, scrollY, viewportH)) return;
+        for (int i = 0, n = content.getChildCount(); i < n; i++) {
+            View row = content.getChildAt(i);
+            if (!isShelfVerticallyVisible(row, scrollY, viewportH)) continue;
+            if (row instanceof android.view.ViewGroup) {
+                android.view.ViewGroup rg = (android.view.ViewGroup) row;
+                for (int j = 0, m = rg.getChildCount(); j < m; j++) {
+                    ImageView poster = TvV17PosterCard.findPosterView(rg.getChildAt(j));
+                    enqueueMissingPoster(poster);
+                }
+            }
+        }
+    }
+
     // A single trailing callback for a burst, not a posted task or a tree walk for every frame.
     private final Runnable settleNavigation =
             new Runnable() {
@@ -193,6 +466,11 @@ final class HomeScreen {
                     viewportPostersDeferred = false;
                     if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this)
                         return;
+
+                    final boolean tracePerf =
+                            android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
+                    final long t0 = tracePerf ? System.nanoTime() : 0L;
+
                     int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
                     syncBackdropScrollState(sy);
                     if (ambient != null) {
@@ -206,8 +484,60 @@ final class HomeScreen {
                             ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
                         }
                     }
-                    if (work != null) work.run();
-                    if (scan && curatedHost != null) resumeVisibleMissingPosters(curatedHost);
+
+                    final long t1 = tracePerf ? System.nanoTime() : 0L;
+
+                    // Priority 1: ensure currently focused poster card starts immediately before
+                    // any visible-shelf batching or neighbor prewarm.
+                    View focused = a.getCurrentFocus();
+                    if (focused != null && focused.isAttachedToWindow()) {
+                        ImageView focusedPoster = TvV17PosterCard.findPosterView(focused);
+                        if (focusedPoster != null && posterNeedsLoad(focusedPoster)) {
+                            if (focusedPoster instanceof AmbientPoster
+                                    && ((AmbientPoster) focusedPoster).curatedItem != null) {
+                                ((AmbientPoster) focusedPoster).requestFocusedCuratedArt();
+                            } else {
+                                triggerPosterLoad(focusedPoster);
+                            }
+                        }
+                    }
+
+                    final long t2 = tracePerf ? System.nanoTime() : 0L;
+
+                    int queuedCount = 0;
+                    if (scan) {
+                        cancelPosterBackfill();
+                        final int serial = backfillSerial;
+                        collectVisibleRegisteredShelfPosters();
+                        collectVisibleLibraryGridPosters();
+                        queuedCount = backfillQueue.size();
+                        if (queuedCount > 0) {
+                            postBackfillDeferredWork = work;
+                            pumpBackfillQueue(serial, true);
+                        } else if (work != null) {
+                            work.run();
+                        }
+                    } else if (work != null) {
+                        work.run();
+                    }
+
+                    if (tracePerf) {
+                        final long t3 = System.nanoTime();
+                        android.util.Log.i(
+                                "MarcoHomePerf",
+                                "settle sync_bg_us="
+                                        + ((t1 - t0) / 1000L)
+                                        + " focus_us="
+                                        + ((t2 - t1) / 1000L)
+                                        + " backfill_us="
+                                        + ((t3 - t2) / 1000L)
+                                        + " scan="
+                                        + scan
+                                        + " queued="
+                                        + queuedCount
+                                        + " remaining="
+                                        + backfillQueue.size());
+                    }
                 }
             };
 
@@ -217,6 +547,7 @@ final class HomeScreen {
 
     private void beginNavigation() {
         if (!a.isTvDevice() || !active()) return;
+        cancelPosterBackfill();
         navigationUntil = android.os.SystemClock.uptimeMillis() + NAVIGATION_QUIET_MS;
         if (navigationBusy) return;
         navigationBusy = true;
@@ -655,6 +986,7 @@ final class HomeScreen {
                     @Override
                     public void onViewDetachedFromWindow(View v) {
                         a.ui.removeCallbacks(settleNavigation);
+                        cancelPosterBackfill();
                         deferredFocusWork = null;
                         navigationBusy = viewportPostersDeferred = false;
                         if (ambient != null) ambient.setNavigationPaused(false);
@@ -967,6 +1299,7 @@ final class HomeScreen {
      */
     void switchSiteInPlace(Cms.Site nextSite, int anchorRelTopPx, int fallbackScrollY) {
         if (!active() || nextSite == null) return;
+        cancelPosterBackfill();
         if (libraryAction != null) libraryAction.setVisibility(View.GONE);
         detachPendingAnchorLayoutListener();
         cancelGrid();
@@ -1439,6 +1772,47 @@ final class HomeScreen {
             viewportPostersDeferred = true;
             return;
         }
+        if (rootView == curatedHost || rootView == retainedRoot) {
+            cancelPosterBackfill();
+            final int serial = backfillSerial;
+            collectVisibleRegisteredShelfPosters();
+            if (rootView == retainedRoot) {
+                collectVisibleLibraryGridPosters();
+            }
+            if (!backfillQueue.isEmpty()) {
+                pumpBackfillQueue(serial, false);
+            }
+            return;
+        }
+        for (int i = 0; i < registeredShelves.size(); i++) {
+            RegisteredShelf shelf = registeredShelves.get(i);
+            if (shelf != null && shelf.strip == rootView) {
+                int serial = backfillSerial;
+                if (shelf.viewport != null && shelf.viewport.getWidth() > 0) {
+                    int sx = shelf.viewport.getScrollX();
+                    int vw = shelf.viewport.getWidth();
+                    if (shelf.layoutDirty || shelf.range[0] == Integer.MIN_VALUE) {
+                        int[] computed =
+                                computeStripVisibleRange(
+                                        shelf.strip,
+                                        sx - shelf.overscanPx,
+                                        sx + vw + shelf.overscanPx);
+                        shelf.range[0] = computed[0];
+                        shelf.range[1] = computed[1];
+                        shelf.layoutDirty = false;
+                    }
+                    if (shelf.range[0] >= 0 && shelf.range[1] >= shelf.range[0]) {
+                        enqueueShelfRange(shelf.strip, shelf.range[0], shelf.range[1]);
+                    }
+                } else {
+                    enqueueShelfRange(shelf.strip, 0, shelf.strip.getChildCount() - 1);
+                }
+                if (!backfillQueue.isEmpty() && pendingBackfill == null) {
+                    pumpBackfillQueue(serial, false);
+                }
+                return;
+            }
+        }
         android.graphics.Rect vis = new android.graphics.Rect();
         resumeVisibleMissingPostersWalk(rootView, vis);
     }
@@ -1859,6 +2233,8 @@ final class HomeScreen {
 
     private void renderCuratedSection(final TvCuratedHome.Catalog catalog) {
         if (curatedHost == null || catalog == null) return;
+        cancelPosterBackfill();
+        registeredShelves.clear();
         cancelHeroPreview();
         pendingColdMovieShelf = null;
         curatedHost.removeAllViews();
@@ -2324,6 +2700,13 @@ final class HomeScreen {
                 selectCuratedDramas(catalog, greenHomeRecommendations());
 
         if (curatedFirstShelfHost == null) return;
+        cancelPosterBackfill();
+        for (int i = registeredShelves.size() - 1; i >= 0; i--) {
+            RegisteredShelf s = registeredShelves.get(i);
+            if (s == null || s.firstShelf || s.strip == null || !s.strip.isAttachedToWindow()) {
+                registeredShelves.remove(i);
+            }
+        }
         curatedFirstShelfHost.removeAllViews();
         curatedHistoryCards.clear();
         curatedDramaCards.clear();
@@ -2473,9 +2856,14 @@ final class HomeScreen {
                     });
             fullRowHsv.addView(strip, new android.widget.HorizontalScrollView.LayoutParams(-2, -2));
             parent.addView(fullRowHsv, new LinearLayout.LayoutParams(-1, -2));
+            int[] histRange = new int[] {Integer.MIN_VALUE, Integer.MIN_VALUE};
+            registeredShelves.add(
+                    new RegisteredShelf(fullRowHsv, strip, histRange, a.dp(48), true));
         } else {
             fullRowHsv = null;
             parent.addView(strip, new LinearLayout.LayoutParams(-2, -2));
+            registeredShelves.add(
+                    new RegisteredShelf(null, strip, new int[] {0, Integer.MAX_VALUE}, 0, true));
         }
 
         int cardW = Math.max(122, Math.min(156, posterWidth));
@@ -3680,6 +4068,7 @@ final class HomeScreen {
         final int shelfOverscanPx = a.dp(48);
         final int[] shelfRange = new int[] {Integer.MIN_VALUE, Integer.MIN_VALUE};
         final LinearLayout[] stripRef = new LinearLayout[1];
+        final RegisteredShelf[] shelfRecordRef = new RegisteredShelf[1];
         final CuratedShelfViewport hsv =
                 new CuratedShelfViewport(a) {
                     @Override
@@ -3693,21 +4082,29 @@ final class HomeScreen {
                         LinearLayout s = stripRef[0];
                         if (l == oldl || s == null || getWidth() <= 0) return;
                         beginNavigation();
-                        int visLeft = l - shelfOverscanPx;
-                        int visRight = l + getWidth() + shelfOverscanPx;
-                        int first = -1, last = -1;
-                        for (int i = 0, n = s.getChildCount(); i < n; i++) {
-                            View c = s.getChildAt(i);
-                            if (c.getVisibility() == View.GONE) continue;
-                            if (c.getRight() < visLeft || c.getLeft() > visRight) continue;
-                            if (first < 0) first = i;
-                            last = i;
-                        }
-                        if (first != shelfRange[0] || last != shelfRange[1]) {
+                        int oldFirst = shelfRange[0];
+                        int oldLast = shelfRange[1];
+                        int[] computed =
+                                computeStripVisibleRange(
+                                        s, l - shelfOverscanPx, l + getWidth() + shelfOverscanPx);
+                        int first = computed[0];
+                        int last = computed[1];
+                        if (first != oldFirst || last != oldLast) {
                             shelfRange[0] = first;
                             shelfRange[1] = last;
+                            if (shelfRecordRef[0] != null) shelfRecordRef[0].layoutDirty = false;
                             s.invalidate();
-                            resumeVisibleMissingPosters(s);
+                            if (navigationBusy) {
+                                viewportPostersDeferred = true;
+                            } else {
+                                int[] delta = newlyVisibleIndices(oldFirst, oldLast, first, last);
+                                if (delta.length > 0) {
+                                    enqueueShelfIndices(s, delta);
+                                    if (!backfillQueue.isEmpty() && pendingBackfill == null) {
+                                        pumpBackfillQueue(backfillSerial, false);
+                                    }
+                                }
+                            }
                         }
                     }
                 };
@@ -3726,6 +4123,7 @@ final class HomeScreen {
                         super.onLayout(changed, l, t, r, b);
                         shelfRange[0] = Integer.MIN_VALUE;
                         shelfRange[1] = Integer.MIN_VALUE;
+                        if (shelfRecordRef[0] != null) shelfRecordRef[0].layoutDirty = true;
                     }
 
                     @Override
@@ -3754,6 +4152,10 @@ final class HomeScreen {
                 };
         strip.setOrientation(LinearLayout.HORIZONTAL);
         stripRef[0] = strip;
+        RegisteredShelf record =
+                new RegisteredShelf(hsv, strip, shelfRange, shelfOverscanPx, firstShelf);
+        shelfRecordRef[0] = record;
+        registeredShelves.add(record);
         strip.setClipChildren(false);
         strip.setClipToPadding(false);
         strip.setPadding(
