@@ -1199,8 +1199,11 @@ public final class TvOverhaulAcceptanceChecks {
                                 "updateColumn.addView(rightCard, new LinearLayout.LayoutParams(-1, -2));")
                         && updateSrc.contains(
                                 "updateColumn.addView(bottomStrip, new LinearLayout.LayoutParams(-1, -2));")
-                        && updateSrc.contains(
-                                "donateCard, primaryBtn, secondaryActionBtn, viewAllNotesBtn, modeRow, installRow);")
+                        && updateSrc.contains("primaryBtn.setNextFocusRightId(secondaryActionBtn.getId());")
+                        && updateSrc.contains("primaryBtn.setNextFocusDownId(viewAllNotesBtn.getId());")
+                        && updateSrc.contains("viewAllNotesBtn.setNextFocusDownId(modeRow.getId());")
+                        && updateSrc.contains("modeRow.setNextFocusDownId(installRow.getId());")
+                        && updateSrc.contains("sponsorEntry.setNextFocusDownId(primaryBtn.getId());")
                         && updateSrc.contains(
                                 "leftCard.addView(leftActionRow, new LinearLayout.LayoutParams(-1, a.dp(46)));")
                         && updateSrc.contains(
