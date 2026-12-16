@@ -30,6 +30,7 @@ final class TvV17PosterCard {
     private static final int TAG_RIM_DRAWABLE = 0x5f52494d; // "RIM"
     private static final int TAG_OUTLINE_INSTALLED = 0x5f4f5554; // "OUT"
     private static final int TAG_LIFT_CTRL = 0x5f4c4654; // "LFT"
+    private static final int TAG_PLACEHOLDER_BG = 0x5f504247; // "PBG"
 
     static int focusInsetPx(int artSize, int minimum) {
         return Math.max(minimum, (int) Math.ceil(artSize * (FOCUS_SCALE - 1f) * 0.5f) + 1);
@@ -142,6 +143,7 @@ final class TvV17PosterCard {
         final TextView title;
         final TextView badge;
         final PosterRimDrawable rim;
+        final int cornerDp;
         final MotionSpring progress = new MotionSpring(0f, 17.5f, 0.002f);
         boolean reducedMotion;
         float maxTyPx;
@@ -149,12 +151,22 @@ final class TvV17PosterCard {
         MotionLoop.Step step;
 
         PosterLiftController(
-                View card, View artSurface, TextView title, TextView badge, PosterRimDrawable rim) {
+                View card,
+                View artSurface,
+                TextView title,
+                TextView badge,
+                PosterRimDrawable rim,
+                int cornerDp,
+                float maxTyPx,
+                float liftedTzPx) {
             this.card = card;
             this.artSurface = artSurface;
             this.title = title;
             this.badge = badge;
             this.rim = rim;
+            this.cornerDp = cornerDp;
+            this.maxTyPx = maxTyPx;
+            this.liftedTzPx = liftedTzPx;
         }
 
         void update(
@@ -246,9 +258,71 @@ final class TvV17PosterCard {
 
     static void artwork(MainActivity a, ImageView art) {
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        art.setBackground(
-                TvV17Surface.rounded(TvV17Theme.CARD_PLACEHOLDER, a.dp(12), Color.TRANSPARENT, 0));
+        Drawable bg =
+                TvV17Surface.rounded(TvV17Theme.CARD_PLACEHOLDER, a.dp(12), Color.TRANSPARENT, 0);
+        art.setBackground(bg);
+        art.setTag(TAG_PLACEHOLDER_BG, bg);
         art.setClipToOutline(true);
+    }
+
+    /**
+     * Returns true when {@code bitmap} is an opaque poster (RGB_565 or no alpha channel) that
+     * completely covers a {@code CENTER_CROP} artwork slot, allowing the rounded placeholder
+     * background underneath to be temporarily hidden to cut Mali GPU fragment overdraw.
+     */
+    static boolean isOpaqueCoverBitmap(android.graphics.Bitmap bitmap) {
+        if (bitmap == null || bitmap.isRecycled()) return false;
+        return bitmap.getConfig() == android.graphics.Bitmap.Config.RGB_565 || !bitmap.hasAlpha();
+    }
+
+    static boolean shouldClearPlaceholderBackground(
+            boolean opaqueBitmap, ImageView.ScaleType scaleType) {
+        return opaqueBitmap && scaleType == ImageView.ScaleType.CENTER_CROP;
+    }
+
+    /** Hides redundant rounded-rect placeholder overdraw once an opaque poster bitmap is bound. */
+    static void onPosterBitmapBound(ImageView art, android.graphics.Bitmap bitmap) {
+        if (art == null || !shouldClearPlaceholderBackground(isOpaqueCoverBitmap(bitmap), art.getScaleType())) {
+            return;
+        }
+        Drawable artBg = art.getBackground();
+        if (artBg != null) {
+            if (art.getTag(TAG_PLACEHOLDER_BG) == null) art.setTag(TAG_PLACEHOLDER_BG, artBg);
+            art.setBackground(null);
+        }
+        android.view.ViewParent parent = art.getParent();
+        if (parent instanceof View) {
+            View wrap = (View) parent;
+            if (wrap.getTag(TAG_POSTER_VIEW) == art) {
+                Drawable wrapBg = wrap.getBackground();
+                if (wrapBg != null) {
+                    if (wrap.getTag(TAG_PLACEHOLDER_BG) == null) {
+                        wrap.setTag(TAG_PLACEHOLDER_BG, wrapBg);
+                    }
+                    wrap.setBackground(null);
+                }
+            }
+        }
+    }
+
+    /** Restores the stashed placeholder background when a poster slot is cleared or unbound. */
+    static void onPosterBitmapCleared(ImageView art) {
+        if (art == null) return;
+        android.view.ViewParent parent = art.getParent();
+        if (parent instanceof View) {
+            View wrap = (View) parent;
+            if (wrap.getTag(TAG_POSTER_VIEW) == art) {
+                Object saved = wrap.getTag(TAG_PLACEHOLDER_BG);
+                if (saved instanceof Drawable && wrap.getBackground() == null) {
+                    wrap.setBackground((Drawable) saved);
+                    return;
+                }
+            }
+        }
+        Object savedArt = art.getTag(TAG_PLACEHOLDER_BG);
+        if (savedArt instanceof Drawable && art.getBackground() == null) {
+            art.setBackground((Drawable) savedArt);
+        }
     }
 
     /** Creates a consistent, sleek top-right Douban rating badge pill over poster artwork. */
@@ -364,6 +438,19 @@ final class TvV17PosterCard {
     static void focus(MainActivity a, View card, TextView title, boolean focused, int cornerDp) {
         if (card == null || a == null) return;
         Object existingCtrl = card.getTag(TAG_LIFT_CTRL);
+        if (existingCtrl instanceof PosterLiftController) {
+            PosterLiftController ctrl = (PosterLiftController) existingCtrl;
+            if (ctrl.cornerDp == cornerDp && (title == null || ctrl.title == title)) {
+                boolean immediate =
+                        Build.VERSION.SDK_INT <= 28
+                                && a.current != null
+                                && a.current.home
+                                && a.current.retainedHome != null
+                                && a.current.retainedHome.isNavigating();
+                ctrl.update(focused, a.reduced, immediate, ctrl.maxTyPx, ctrl.liftedTzPx);
+                return;
+            }
+        }
         if (existingCtrl == null) {
             card.animate().cancel();
             if (card.getScaleX() != 1f) card.setScaleX(1f);
@@ -405,8 +492,30 @@ final class TvV17PosterCard {
                 if (artSurface instanceof ViewGroup) {
                     ImageView innerArt = findPosterView(artSurface);
                     if (innerArt != null && innerArt != artSurface) {
-                        if (artSurface.getBackground() == null && innerArt.getBackground() != null) {
-                            artSurface.setBackground(innerArt.getBackground());
+                        Drawable placeholder = innerArt.getBackground();
+                        if (placeholder == null && innerArt.getTag(TAG_PLACEHOLDER_BG) instanceof Drawable) {
+                            placeholder = (Drawable) innerArt.getTag(TAG_PLACEHOLDER_BG);
+                        }
+                        if (placeholder != null && artSurface.getTag(TAG_PLACEHOLDER_BG) == null) {
+                            artSurface.setTag(TAG_PLACEHOLDER_BG, placeholder);
+                        }
+                        boolean alreadyOpaque = false;
+                        Drawable curDrawable = innerArt.getDrawable();
+                        if (curDrawable instanceof android.graphics.drawable.BitmapDrawable) {
+                            alreadyOpaque =
+                                    shouldClearPlaceholderBackground(
+                                            isOpaqueCoverBitmap(
+                                                    ((android.graphics.drawable.BitmapDrawable)
+                                                                    curDrawable)
+                                                            .getBitmap()),
+                                            innerArt.getScaleType());
+                        }
+                        if (!alreadyOpaque
+                                && artSurface.getBackground() == null
+                                && placeholder != null) {
+                            artSurface.setBackground(placeholder);
+                        } else if (alreadyOpaque && artSurface.getBackground() != null) {
+                            artSurface.setBackground(null);
                         }
                         if (innerArt.getBackground() != null) innerArt.setBackground(null);
                         if (innerArt.getClipToOutline()) innerArt.setClipToOutline(false);
@@ -443,12 +552,16 @@ final class TvV17PosterCard {
 
         boolean reduced = FocusMotion.isReducedMotion(a);
         TextView badge = findDoubanBadge(card);
+        float maxTy = a.dp(4.5f);
+        float liftedTz = a.dp(4);
         PosterLiftController ctrl =
                 (existingCtrl instanceof PosterLiftController
                                 && ((PosterLiftController) existingCtrl).artSurface == artSurface
-                                && ((PosterLiftController) existingCtrl).rim == rim)
+                                && ((PosterLiftController) existingCtrl).rim == rim
+                                && ((PosterLiftController) existingCtrl).cornerDp == cornerDp)
                         ? (PosterLiftController) existingCtrl
-                        : new PosterLiftController(card, artSurface, title, badge, rim);
+                        : new PosterLiftController(
+                                card, artSurface, title, badge, rim, cornerDp, maxTy, liftedTz);
         if (ctrl != existingCtrl) {
             if (existingCtrl instanceof PosterLiftController) {
                 ((PosterLiftController) existingCtrl).stop();
@@ -461,6 +574,6 @@ final class TvV17PosterCard {
                         && a.current.home
                         && a.current.retainedHome != null
                         && a.current.retainedHome.isNavigating();
-        ctrl.update(focused, reduced, immediate, a.dp(4.5f), a.dp(4));
+        ctrl.update(focused, reduced, immediate, maxTy, liftedTz);
     }
 }

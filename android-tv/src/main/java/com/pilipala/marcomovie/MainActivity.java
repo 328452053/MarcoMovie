@@ -2574,13 +2574,12 @@ public final class MainActivity extends Activity {
         if (!isTvDevice() && navigation)
             root.addView(homeGradient(), new FrameLayout.LayoutParams(-1, -1));
         scroll = new TvScrollView(this);
-        scroll.setClipChildren(false);
-        scroll.setClipToPadding(false);
+        scroll.setClipChildren(true);
+        scroll.setClipToPadding(true);
         scroll.setFillViewport(true);
-        body =
-                (isTvDevice() && navigation)
-                        ? new TvScrollView.ViewportLinearLayout(this, (TvScrollView) scroll)
-                        : vertical();
+        // body holds only 2 top-level sections on TV Home (curatedHost + belowHeroWrap); keep it a
+        // plain LinearLayout so TvScrollView's cullingGroups only track real multi-row lists.
+        body = vertical();
         body.setClipChildren(false);
         body.setClipToPadding(false);
         if (!isTvDevice()) {
@@ -4817,8 +4816,23 @@ public final class MainActivity extends Activity {
         markUserInteraction();
     }
 
+    static boolean isHomePerfLogEnabled() {
+        try {
+            return android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
+        if (event != null
+                && event.getAction() == KeyEvent.ACTION_DOWN
+                && current != null
+                && current.home
+                && isHomePerfLogEnabled()) {
+            perfKeyEntryNs = System.nanoTime();
+        }
         // Before quick-exit handling or focus dispatch: the matched UP must still belong to
         // the first welcome after the guide gains focus, even for OK or Back.
         if (activeOnboarding != null && activeOnboarding.interceptTvWelcomeKey(event)) return true;
@@ -4971,6 +4985,8 @@ public final class MainActivity extends Activity {
     }
 
     volatile long lastUserInteractionUptimeMs;
+    long perfKeyEntryNs;
+    long perfHomeShowNs;
     private int tvBackgroundServiceDeferCount;
 
     private final Runnable deferredTvBackgroundServices =

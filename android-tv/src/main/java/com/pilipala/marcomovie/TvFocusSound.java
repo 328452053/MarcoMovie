@@ -3,6 +3,7 @@
 package com.pilipala.marcomovie;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.os.SystemClock;
@@ -15,7 +16,7 @@ import java.util.concurrent.Executors;
 /**
  * Subtle matte Apple TV-style acoustic tick on D-pad navigation and confirm actions. Synthesized in
  * memory (~7ms PCM WAV) and cached in {@link Context#getCacheDir()}, costing zero bundled APK
- * assets and zero main-thread I/O.
+ * assets, zero main-thread I/O, and zero main-thread AudioFlinger Binder IPC during focus hops.
  */
 final class TvFocusSound {
     static final int SAMPLE_RATE_HZ = 44100;
@@ -24,11 +25,19 @@ final class TvFocusSound {
     private static final float FOCUS_VOLUME = 0.16f;
     private static final float CONFIRM_VOLUME = 0.20f;
 
-    private static SoundPool pool;
-    private static int tickSoundId;
-    private static int confirmSoundId;
+    private static volatile SoundPool pool;
+    private static volatile int tickSoundId;
+    private static volatile int confirmSoundId;
     private static volatile boolean loading;
     private static volatile boolean ready;
+    private static volatile Boolean cachedEnabled;
+    private static SharedPreferences observedPrefs;
+    private static final SharedPreferences.OnSharedPreferenceChangeListener PREF_LISTENER =
+            (prefs, key) -> {
+                if (Prefs.TV_FOCUS_SOUND.equals(key)) {
+                    cachedEnabled = Boolean.valueOf(prefs.getBoolean(Prefs.TV_FOCUS_SOUND, true));
+                }
+            };
     private static long lastTickUptimeMs;
 
     private static final ExecutorService INIT_POOL =
@@ -43,7 +52,26 @@ final class TvFocusSound {
 
     static boolean isEnabled(Context ctx) {
         if (ctx == null) return false;
-        return ctx.getSharedPreferences(Prefs.FILE, 0).getBoolean(Prefs.TV_FOCUS_SOUND, true);
+        Boolean cached = cachedEnabled;
+        if (cached != null) return cached.booleanValue();
+        try {
+            Context app = ctx.getApplicationContext();
+            SharedPreferences sp =
+                    (app != null ? app : ctx).getSharedPreferences(Prefs.FILE, 0);
+            if (observedPrefs != sp) {
+                observedPrefs = sp;
+                sp.registerOnSharedPreferenceChangeListener(PREF_LISTENER);
+            }
+            boolean enabled = sp.getBoolean(Prefs.TV_FOCUS_SOUND, true);
+            cachedEnabled = Boolean.valueOf(enabled);
+            return enabled;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    static void invalidateEnabledCache() {
+        cachedEnabled = null;
     }
 
     static boolean shouldPlayTick(
@@ -192,6 +220,20 @@ final class TvFocusSound {
         }
     }
 
+    private static void playAsync(final SoundPool targetPool, final int soundId, final float volume) {
+        if (targetPool == null || soundId == 0) return;
+        try {
+            INIT_POOL.execute(
+                    () -> {
+                        try {
+                            targetPool.play(soundId, volume, volume, 1, 0, 1.0f);
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void onFocusMoved(MainActivity a, View oldFocus, View newFocus) {
         if (a == null || oldFocus == null || newFocus == null || oldFocus == newFocus) return;
         if (!a.isTvDevice() || !isEnabled(a)) return;
@@ -200,27 +242,25 @@ final class TvFocusSound {
             return;
         }
         lastTickUptimeMs = now;
-        if (!ready || pool == null || tickSoundId == 0) {
+        SoundPool p = pool;
+        int id = tickSoundId;
+        if (!ready || p == null || id == 0) {
             ensureLoadedAsync(a);
             return;
         }
-        try {
-            pool.play(tickSoundId, FOCUS_VOLUME, FOCUS_VOLUME, 1, 0, 1.0f);
-        } catch (Throwable ignored) {
-        }
+        playAsync(p, id, FOCUS_VOLUME);
     }
 
     static void onConfirmKey(MainActivity a) {
         if (a == null || !a.isTvDevice() || !isEnabled(a)) return;
         if (isInHiddenFullscreenPlayback(a)) return;
-        if (!ready || pool == null || confirmSoundId == 0) {
+        SoundPool p = pool;
+        int id = confirmSoundId;
+        if (!ready || p == null || id == 0) {
             ensureLoadedAsync(a);
             return;
         }
         lastTickUptimeMs = SystemClock.uptimeMillis();
-        try {
-            pool.play(confirmSoundId, CONFIRM_VOLUME, CONFIRM_VOLUME, 1, 0, 1.0f);
-        } catch (Throwable ignored) {
-        }
+        playAsync(p, id, CONFIRM_VOLUME);
     }
 }

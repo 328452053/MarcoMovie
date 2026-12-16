@@ -420,8 +420,19 @@ public final class TvP0FluencyChecks {
                         && !HomeScreen.shouldPauseIncrementalGridAppend(true, true, 3, 5, 5)
                         && !HomeScreen.shouldPauseIncrementalGridAppend(true, false, 1, 8, 5)
                         && HomeScreen.NAVIGATION_QUIET_MS >= 280L
-                        && TvScrollView.ViewportLinearLayout.VIEWPORT_OVERSCAN_DP >= 200,
-                "Round4 HomeScreen defers offscreen row decodes, pauses incremental grid builds with 2-row lookahead, holds 300ms quiet window, and keeps 1-row warm ViewportLinearLayout overscan");
+                        && TvScrollView.ViewportLinearLayout.VIEWPORT_OVERSCAN_DP == 48
+                        && !TvScrollView.ViewportLinearLayout.shouldUseViewportCulling(8)
+                        && !TvScrollView.ViewportLinearLayout.shouldUseViewportCulling(
+                                TvScrollView.ViewportLinearLayout.CULL_CHILD_THRESHOLD)
+                        && TvScrollView.ViewportLinearLayout.shouldUseViewportCulling(
+                                TvScrollView.ViewportLinearLayout.CULL_CHILD_THRESHOLD + 1)
+                        && TvV17PosterCard.shouldClearPlaceholderBackground(
+                                true, android.widget.ImageView.ScaleType.CENTER_CROP)
+                        && !TvV17PosterCard.shouldClearPlaceholderBackground(
+                                false, android.widget.ImageView.ScaleType.CENTER_CROP)
+                        && !TvV17PosterCard.shouldClearPlaceholderBackground(
+                                true, android.widget.ImageView.ScaleType.FIT_CENTER),
+                "Round5 HomeScreen defers offscreen row decodes, pauses incremental grid builds, keeps small grids on native HWUI RenderNodes without invalidate churn, activates 48dp culling on tall grids, and clears placeholder overdraw only behind opaque CENTER_CROP bitmaps");
 
         // 7. Source contract checks for non-blocking UI & rollback preservation
         String homeSrc = readTvSrc("HomeScreen.java");
@@ -433,6 +444,7 @@ public final class TvP0FluencyChecks {
         String loaderSrc = readTvSrc("ImageLoader.java");
         String dockSrc = readTvSrc("HomeDock.java");
         String scrollSrc = readTvSrc("TvScrollView.java");
+        String soundSrc = readTvSrc("TvFocusSound.java");
         check(
                 homeSrc.contains("POSTER_BACKFILL_FRAME_BUDGET_NS")
                         && homeSrc.contains("pauseForOccludedPage()")
@@ -442,8 +454,13 @@ public final class TvP0FluencyChecks {
                         && homeSrc.contains("PorterDuff.Mode.DST_IN")
                         && homeSrc.contains("flushNextGridRowForFocus()")
                         && homeSrc.contains("enqueuePostNavigationUi(")
-                        && homeSrc.contains("MarcoHomePerf"),
-                "HomeScreen batches visible backfill, deduplicates Hero colors, flushes grid row on DOWN, pauses occluded work, logs MarcoHomePerf, and preserves Hero mask");
+                        && homeSrc.contains("MarcoHomePerf")
+                        && homeSrc.contains("OnDrawListener")
+                        && homeSrc.contains("draw_us=")
+                        && homeSrc.contains("grid_batch t_ms=")
+                        && homeSrc.contains("backfill_pump t_ms=")
+                        && mainSrc.contains("perfKeyEntryNs = System.nanoTime()"),
+                "HomeScreen batches visible backfill, deduplicates Hero colors, flushes grid row on DOWN, pauses occluded work, preserves Hero mask, and logs true key-entry-to-OnDrawListener MarcoHomePerf timeline");
         check(
                 ambientSrc.contains("asyncTvTextureEnabled")
                         && ambientSrc.contains("Bitmap.Config.ARGB_8888")
@@ -453,12 +470,20 @@ public final class TvP0FluencyChecks {
                 "HomeAmbient supports async ARGB_8888 exclusive rendering, opaque TV overdraw elimination, sync fallback, and memory trimming");
         check(
                 cardSrc.contains("innerArt.setClipToOutline(false)")
+                        && cardSrc.contains("onPosterBitmapBound(")
+                        && cardSrc.contains("onPosterBitmapCleared(")
                         && doubanSrc.contains("HomeScreen.isHomeNavigating(host)")
                         && loaderSrc.contains("TvBitmapCommitPacer")
-                        && loaderSrc.contains("poster_commit first=")
+                        && loaderSrc.contains("poster_commit t_ms=")
+                        && loaderSrc.contains("onPosterBitmapBound(")
                         && dockSrc.contains("nextCompact == topCompactTarget")
-                        && scrollSrc.contains("setVerticalScrollBarEnabled(false)"),
-                "Round4 eliminates double poster outline clips, defers mid-scroll Douban relayouts, paces TV bitmap commits, skips redundant HomeDock geometry, and disables TV vertical scrollbar");
+                        && dockSrc.contains("if (!newInDock && !oldInDock) return;")
+                        && scrollSrc.contains("setVerticalScrollBarEnabled(false)")
+                        && scrollSrc.contains("setClipChildren(true)")
+                        && !scrollSrc.contains("if (focusFrame != null) focusFrame.draw(canvas)")
+                        && soundSrc.contains("playAsync(")
+                        && soundSrc.contains("OnSharedPreferenceChangeListener"),
+                "Round5 eliminates double poster outline clips, placeholder background overdraw behind opaque bitmaps, TvScrollView dispatchDraw DisplayList re-record, synchronous AudioFlinger Binder IPC in TvFocusSound, redundant HomeDock focus/scroll work, and mid-scroll Douban relayouts");
         check(
                 mainSrc.contains("TvMemoryBudget.current(this)")
                         && mainSrc.contains("pauseForOccludedPage()")

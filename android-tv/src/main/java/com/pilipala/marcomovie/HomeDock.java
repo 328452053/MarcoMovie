@@ -694,24 +694,27 @@ final class HomeDock {
                     // page (e.g. History / Search / Settings) so the dock lens stays parked
                     // on its active nav item and never glides 16 frames on BACK.
                     if (a.homeDock != HomeDock.this) return;
+                    boolean newInDock = contains(newFocus);
+                    boolean oldInDock = contains(oldFocus);
+                    // Fast path: focus moving between content cards outside the dock needs zero
+                    // root-ancestor walks or dock updates.
+                    if (!newInDock && !oldInDock) return;
                     if (newFocus != null && !isDescendantOfOwnerRoot(newFocus)) return;
-                    boolean inDock = contains(newFocus);
-                    if (inDock
+                    if (newInDock
                             && oldFocus != null
-                            && !contains(oldFocus)
+                            && !oldInDock
                             && oldFocus.getTag() instanceof String
                             && a.current != null) {
                         a.current.homeReturnFocus = (String) oldFocus.getTag();
                         navigation.remember(oldFocus);
                     }
-                    if (tvLeft) setExpanded(inDock);
-                    if (tvTopLabeled && contains(oldFocus) != inDock) {
-                        updateTopFocusBoost(inDock);
+                    if (tvLeft) setExpanded(newInDock);
+                    if (tvTopLabeled && oldInDock != newInDock) {
+                        updateTopFocusBoost(newInDock);
                     }
-                    if (newFocus != null
-                            && !inDock
-                            && contains(oldFocus)
-                            && isDescendantOfOwnerRoot(newFocus)) selectLens(items[homeIndex]);
+                    if (newFocus != null && !newInDock && oldInDock) {
+                        selectLens(items[homeIndex]);
+                    }
                 };
         rail.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
@@ -821,10 +824,28 @@ final class HomeDock {
         updateTopTargetState(lastScrollY, true);
     }
 
+    private int cachedTopCollapsePx = -1;
+    private int cachedTopExpandPx = -1;
+
+    private int topCollapseThresholdPx() {
+        if (cachedTopCollapsePx < 0) cachedTopCollapsePx = a.dp(TOP_COLLAPSE_THRESHOLD_DP);
+        return cachedTopCollapsePx;
+    }
+
+    private int topExpandThresholdPx() {
+        if (cachedTopExpandPx < 0) cachedTopExpandPx = a.dp(TOP_EXPAND_THRESHOLD_DP);
+        return cachedTopExpandPx;
+    }
+
     void onScrollY(int scrollY) {
         if (!tvTopLabeled) return;
-        lastScrollY = Math.max(0, scrollY);
-        updateTopTargetState(lastScrollY, true);
+        int sy = Math.max(0, scrollY);
+        lastScrollY = sy;
+        if (!topFocused) {
+            if (topCompactTarget && sy >= topExpandThresholdPx()) return;
+            if (!topCompactTarget && sy < topCollapseThresholdPx()) return;
+        }
+        updateTopTargetState(sy, true);
     }
 
     void syncScrollYImmediate(int scrollY) {

@@ -322,6 +322,7 @@ final class ImageLoader {
         image.setTag(TAG_INFLIGHT_KEY, null);
         try {
             image.setImageDrawable(null);
+            TvV17PosterCard.onPosterBitmapCleared(image);
         } catch (Throwable ignored) {
         }
         if (keyObj instanceof String) {
@@ -1042,6 +1043,7 @@ final class ImageLoader {
                 && !normalized.startsWith("catpaw://")
                 && !isLocalArtworkAddress(normalized)) {
             image.setImageDrawable(null);
+            TvV17PosterCard.onPosterBitmapCleared(image);
             return;
         }
         address = normalized;
@@ -1071,6 +1073,7 @@ final class ImageLoader {
             image.animate().cancel();
             if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(immediate);
+            if (a.isTvDevice()) TvV17PosterCard.onPosterBitmapBound(image, immediate);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             return;
         }
@@ -1101,6 +1104,7 @@ final class ImageLoader {
             image.animate().cancel();
             if (image.getAlpha() != 1f) image.setAlpha(1f);
             image.setImageBitmap(preview);
+            if (a.isTvDevice()) TvV17PosterCard.onPosterBitmapBound(image, preview);
             if (!a.isTvDevice()) com.pilipala.glass.GlassworkSurface.invalidateBackdrop(image);
             if ((!detail && !focusSized)
                     || (preview.getWidth() >= initialW && preview.getHeight() >= initialH)) {
@@ -1230,6 +1234,7 @@ final class ImageLoader {
         boolean tv = a.isTvDevice();
         boolean navigating = isHomeNavigating(a);
         target.setImageBitmap(c.bitmap);
+        if (tv) TvV17PosterCard.onPosterBitmapBound(target, c.bitmap);
         if (tv
                 && !a.reduced
                 && target.isAttachedToWindow()
@@ -1245,13 +1250,18 @@ final class ImageLoader {
             com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
         }
         if (tv && android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
-            long waitMs = Math.max(0L, (System.nanoTime() / 1_000_000L) - c.queuedAtMs);
+            long nowNs = System.nanoTime();
+            long waitMs = Math.max(0L, (nowNs / 1_000_000L) - c.queuedAtMs);
+            long relMs =
+                    a.perfHomeShowNs > 0L ? Math.max(0L, (nowNs - a.perfHomeShowNs) / 1_000_000L) : -1L;
             boolean first = firstPosterLoggedGeneration != a.generation;
             if (first) firstPosterLoggedGeneration = a.generation;
             if (first || waitMs >= 16L) {
                 android.util.Log.d(
                         "MarcoHomePerf",
-                        "poster_commit first="
+                        "poster_commit t_ms="
+                                + relMs
+                                + " first="
                                 + first
                                 + " ms="
                                 + waitMs

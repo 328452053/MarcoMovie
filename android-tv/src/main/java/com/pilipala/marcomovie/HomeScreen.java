@@ -39,6 +39,8 @@ final class HomeScreen {
     private final List<Runnable> postNavigationUiTasks = new ArrayList<>();
     private boolean pendingGridPausedForNav;
     private boolean forceGridRowAppend;
+    private boolean pendingAutoLoadMoreOnSettle;
+    private int autoLoadMoreThresholdPx;
     private int perfKeySeq;
     static final float[] BOTTOM_FEATHER_POSITIONS = HeroBackdropStageView.BOTTOM_FEATHER_POSITIONS;
     static final float[] BOTTOM_FEATHER_ALPHAS = HeroBackdropStageView.BOTTOM_FEATHER_ALPHAS;
@@ -422,6 +424,23 @@ final class HomeScreen {
                 break;
             }
         }
+        if (dispatched > 0 && android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+            long nowNs = System.nanoTime();
+            long relMs =
+                    a.perfHomeShowNs > 0L
+                            ? Math.max(0L, (nowNs - a.perfHomeShowNs) / 1_000_000L)
+                            : -1L;
+            android.util.Log.d(
+                    "MarcoHomePerf",
+                    "backfill_pump t_ms="
+                            + relMs
+                            + " dispatched="
+                            + dispatched
+                            + " remaining="
+                            + backfillQueue.size()
+                            + " cost_us="
+                            + ((nowNs - startNs) / 1000L));
+        }
         if (!backfillQueue.isEmpty()) {
             Runnable continuation =
                     () -> {
@@ -570,12 +589,22 @@ final class HomeScreen {
 
                     flushPostNavigationUiTasks();
                     resumePausedGridIfNeeded();
+                    if (pendingAutoLoadMoreOnSettle) {
+                        pendingAutoLoadMoreOnSettle = false;
+                        maybeAutoLoadMore();
+                    }
 
                     if (tracePerf) {
                         final long t3 = System.nanoTime();
+                        long relMs =
+                                a.perfHomeShowNs > 0L
+                                        ? Math.max(0L, (t3 - a.perfHomeShowNs) / 1_000_000L)
+                                        : -1L;
                         android.util.Log.i(
                                 "MarcoHomePerf",
-                                "settle sync_bg_us="
+                                "settle t_ms="
+                                        + relMs
+                                        + " sync_bg_us="
                                         + ((t1 - t0) / 1000L)
                                         + " focus_us="
                                         + ((t2 - t1) / 1000L)
@@ -669,6 +698,11 @@ final class HomeScreen {
 
     void show() {
         final StartupCache startupCache = a.startupHomeCache;
+        if (android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+            a.perfHomeShowNs = System.nanoTime();
+            android.util.Log.d("MarcoHomePerf", "home_show t_ms=0 site=" + (site == null ? "" : site.key));
+        }
+        autoLoadMoreThresholdPx = a.dp(260);
         if (a.isTvDevice()) {
             PlaybackControls.resetTvSessionSpeed();
         }
@@ -864,10 +898,7 @@ final class HomeScreen {
         }
         LinearLayout belowHeroWrap;
         if (fullBleedTvHero) {
-            belowHeroWrap =
-                    tvScroller != null
-                            ? new TvScrollView.ViewportLinearLayout(a, tvScroller)
-                            : a.vertical();
+            belowHeroWrap = a.vertical();
             belowHeroWrap.setBackground(null);
             belowHeroWrap.setClipChildren(false);
             belowHeroWrap.setClipToPadding(false);
@@ -1029,8 +1060,12 @@ final class HomeScreen {
                     View child = a.scroll.getChildAt(0);
                     if (child == null) return;
                     int diff = child.getBottom() - (a.scroll.getHeight() + sy);
-                    if (diff <= a.dp(260)) {
-                        maybeAutoLoadMore();
+                    if (diff <= autoLoadMoreThresholdPx) {
+                        if (navigationBusy && a.isTvDevice()) {
+                            pendingAutoLoadMoreOnSettle = true;
+                        } else {
+                            maybeAutoLoadMore();
+                        }
                     }
                 };
         wireNavigation();
@@ -5868,6 +5903,29 @@ final class HomeScreen {
             end = index + 1;
             if (!forceGridRowAppend && System.nanoTime() - batchStarted >= budgetNs) break;
         }
+        if (android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG)) {
+            long nowNs = System.nanoTime();
+            long relMs =
+                    a.perfHomeShowNs > 0L
+                            ? Math.max(0L, (nowNs - a.perfHomeShowNs) / 1_000_000L)
+                            : -1L;
+            android.util.Log.d(
+                    "MarcoHomePerf",
+                    "grid_batch t_ms="
+                            + relMs
+                            + " start="
+                            + start
+                            + " end="
+                            + end
+                            + " rows="
+                            + rows.size()
+                            + " cost_us="
+                            + ((nowNs - batchStarted) / 1000L)
+                            + " nav="
+                            + navigationBusy
+                            + " forced="
+                            + forceGridRowAppend);
+        }
         if (end < windowEnd()) {
             wireGridRowsFrom(Math.max(0, (start - state.windowStart) / COLUMNS - 1));
             resolvePendingFocus(false);
@@ -5943,6 +6001,7 @@ final class HomeScreen {
             if (memHit != null && !memHit.isRecycled()) {
                 art.setTag(normalizedPoster);
                 art.setImageBitmap(memHit);
+                if (a.isTvDevice()) TvV17PosterCard.onPosterBitmapBound(art, memHit);
             } else {
                 art.setTag(normalizedPoster);
                 backfillState.markViewportChanged();
@@ -5967,13 +6026,9 @@ final class HomeScreen {
                                     ImmersivePoster.primePendingDetailArtwork(a, video);
                                     a.openListing(site, video);
                                 }));
-        final Runnable[] pendingCardPrefetch = new Runnable[1];
+        final int cardLocalRowStatic = Math.max(0, (index - state.windowStart) / Math.max(1, COLUMNS));
         card.setOnFocusChangeListener(
                 (v, f) -> {
-                    if (pendingCardPrefetch[0] != null) {
-                        v.removeCallbacks(pendingCardPrefetch[0]);
-                        pendingCardPrefetch[0] = null;
-                    }
                     if (a.isTvDevice()) TvV17PosterCard.focus(a, card, title, f);
                     else {
                         outline(card, f, 13, Color.TRANSPARENT);
@@ -5985,10 +6040,9 @@ final class HomeScreen {
                         }
                         maybeFollowCardAmbient(art);
                         collapseFiltersForBrowsing();
-                        boolean isFirstLibRow = !rows.isEmpty() && rows.get(0).contains(v);
                         if (fullBleedTvHero
                                 && heroBackdropStageHeightPx > 0
-                                && isFirstLibRow
+                                && cardLocalRowStatic == 0
                                 && !SourceController.isConfigOrNetdiskActionCard(site, video)) {
                             String libEyebrow =
                                     (site != null
@@ -5998,9 +6052,12 @@ final class HomeScreen {
                                             : "片库";
                             scheduleHeroPreview(v, video, libEyebrow, true);
                         }
-                        int localRow = (index - state.windowStart) / Math.max(1, COLUMNS);
-                        if (localRow >= Math.max(1, rows.size() - 2)) {
-                            maybeAutoLoadMore();
+                        if (cardLocalRowStatic >= Math.max(1, rows.size() - 2)) {
+                            if (navigationBusy && a.isTvDevice()) {
+                                pendingAutoLoadMoreOnSettle = true;
+                            } else {
+                                maybeAutoLoadMore();
+                            }
                         }
                         if (!(a.scroll instanceof TvScrollView)) {
                             v.requestRectangleOnScreen(
@@ -6008,15 +6065,13 @@ final class HomeScreen {
                                     false);
                         }
                         if (!a.reduced) {
-                            Runnable task =
+                            finishFocusedWork(
+                                    v,
                                     () -> {
-                                        pendingCardPrefetch[0] = null;
                                         if (v.hasFocus() && active() && !navigationBusy) {
                                             SourceController.prefetchDetail(a, site, video);
                                         }
-                                    };
-                            pendingCardPrefetch[0] = task;
-                            v.postDelayed(task, 260);
+                                    });
                         }
                     } else if (heroPreviewAnchorView == v) {
                         cancelHeroPreview();
@@ -6684,7 +6739,11 @@ final class HomeScreen {
         crossShelfTarget = target;
         final boolean tracePerf =
                 android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
-        final long keyStartNs = tracePerf ? System.nanoTime() : 0L;
+        final long beforeFocusNs = tracePerf ? System.nanoTime() : 0L;
+        final long entryNs =
+                tracePerf
+                        ? (a.perfKeyEntryNs > 0L ? a.perfKeyEntryNs : beforeFocusNs)
+                        : 0L;
         final String fromTag = tracePerf ? String.valueOf(focus.getTag()) : null;
         try {
             if (target.requestFocus() && !(a.scroll instanceof TvScrollView)) {
@@ -6696,34 +6755,136 @@ final class HomeScreen {
             crossShelfTarget = null;
         }
         if (tracePerf) {
+            final long afterFocusNs = System.nanoTime();
             final int seq = ++perfKeySeq;
-            final int[] loc = new int[2];
-            target.getLocationOnScreen(loc);
-            final int syNow = a.scroll != null ? a.scroll.getScrollY() : 0;
-            final int goalY =
-                    a.scroll instanceof TvScrollView ? ((TvScrollView) a.scroll).goal : syNow;
-            android.util.Log.d(
-                    "MarcoHomePerf",
-                    "shelf_key#"
-                            + seq
-                            + " from="
-                            + fromTag
-                            + " to="
-                            + target.getTag()
-                            + " sy="
-                            + syNow
-                            + " goal="
-                            + goalY
-                            + " rect=["
-                            + loc[0]
-                            + ","
-                            + loc[1]
-                            + ","
-                            + (loc[0] + target.getWidth())
-                            + ","
-                            + (loc[1] + target.getHeight())
-                            + "] handle_us="
-                            + ((System.nanoTime() - keyStartNs) / 1000L));
+            logKeyAndObserveTargetDraw(
+                    a,
+                    this,
+                    seq,
+                    "shelf_key",
+                    "S",
+                    fromTag,
+                    String.valueOf(target.getTag()),
+                    target == focus,
+                    target,
+                    entryNs,
+                    beforeFocusNs,
+                    afterFocusNs);
+        }
+    }
+
+    /**
+     * Records per-key timing from {@link MainActivity#dispatchKeyEvent} entry through focus
+     * transfer and observes the actual {@link android.view.ViewTreeObserver.OnDrawListener} pass
+     * on the focused target view (rather than {@code postOnAnimation}).
+     */
+    private static void logKeyAndObserveTargetDraw(
+            final MainActivity a,
+            final HomeScreen perfHome,
+            final int seq,
+            final String prefix,
+            final String keyCodeName,
+            final String fromTag,
+            final String toTag,
+            final boolean clamped,
+            final View movedTarget,
+            final long entryNs,
+            final long beforeFocusNs,
+            final long afterFocusNs) {
+        final int[] loc = new int[2];
+        movedTarget.getLocationOnScreen(loc);
+        final int syNow = a.scroll != null ? a.scroll.getScrollY() : 0;
+        final int goalY =
+                a.scroll instanceof TvScrollView ? ((TvScrollView) a.scroll).goal : syNow;
+        final long relMs =
+                a.perfHomeShowNs > 0L
+                        ? Math.max(0L, (entryNs - a.perfHomeShowNs) / 1_000_000L)
+                        : -1L;
+        final long preUs = Math.max(0L, (beforeFocusNs - entryNs) / 1000L);
+        final long focusUs = Math.max(0L, (afterFocusNs - beforeFocusNs) / 1000L);
+        final long handleUs = Math.max(0L, (afterFocusNs - entryNs) / 1000L);
+        android.util.Log.d(
+                "MarcoHomePerf",
+                prefix
+                        + "#"
+                        + seq
+                        + " t_ms="
+                        + relMs
+                        + " k="
+                        + keyCodeName
+                        + " from="
+                        + fromTag
+                        + " to="
+                        + toTag
+                        + " clamped="
+                        + clamped
+                        + " rows="
+                        + perfHome.rows.size()
+                        + " pendingGrid="
+                        + (perfHome.pendingGrid != null)
+                        + " sy="
+                        + syNow
+                        + " goal="
+                        + goalY
+                        + " rect=["
+                        + loc[0]
+                        + ","
+                        + loc[1]
+                        + ","
+                        + (loc[0] + movedTarget.getWidth())
+                        + ","
+                        + (loc[1] + movedTarget.getHeight())
+                        + "] pre_us="
+                        + preUs
+                        + " focus_us="
+                        + focusUs
+                        + " handle_us="
+                        + handleUs);
+        if (movedTarget.isAttachedToWindow()) {
+            final android.view.ViewTreeObserver vto = movedTarget.getViewTreeObserver();
+            if (vto != null && vto.isAlive()) {
+                final boolean[] done = {false};
+                final android.view.ViewTreeObserver.OnDrawListener drawObserver =
+                        new android.view.ViewTreeObserver.OnDrawListener() {
+                            @Override
+                            public void onDraw() {
+                                if (done[0]) return;
+                                done[0] = true;
+                                long drawUs = Math.max(0L, (System.nanoTime() - entryNs) / 1000L);
+                                int[] drawLoc = new int[2];
+                                movedTarget.getLocationOnScreen(drawLoc);
+                                int drawSy = a.scroll != null ? a.scroll.getScrollY() : 0;
+                                android.util.Log.d(
+                                        "MarcoHomePerf",
+                                        prefix
+                                                + "#"
+                                                + seq
+                                                + " draw_us="
+                                                + drawUs
+                                                + " draw_sy="
+                                                + drawSy
+                                                + " draw_rect=["
+                                                + drawLoc[0]
+                                                + ","
+                                                + drawLoc[1]
+                                                + ","
+                                                + (drawLoc[0] + movedTarget.getWidth())
+                                                + ","
+                                                + (drawLoc[1] + movedTarget.getHeight())
+                                                + "]");
+                                final android.view.ViewTreeObserver.OnDrawListener self = this;
+                                movedTarget.post(
+                                        () -> {
+                                            android.view.ViewTreeObserver cur =
+                                                    movedTarget.getViewTreeObserver();
+                                            if (cur != null && cur.isAlive()) {
+                                                cur.removeOnDrawListener(self);
+                                            }
+                                        });
+                            }
+                        };
+                vto.addOnDrawListener(drawObserver);
+            }
         }
     }
 
@@ -6787,9 +6948,14 @@ final class HomeScreen {
         }
         final boolean tracePerf =
                 android.util.Log.isLoggable("MarcoHomePerf", android.util.Log.DEBUG);
-        final long keyStartNs = tracePerf ? System.nanoTime() : 0L;
+        final long beforeFocusNs = tracePerf ? System.nanoTime() : 0L;
+        final long entryNs =
+                tracePerf
+                        ? (a.perfKeyEntryNs > 0L ? a.perfKeyEntryNs : beforeFocusNs)
+                        : 0L;
         final String fromTag = tracePerf ? String.valueOf(focus.getTag()) : null;
         target.requestFocus();
+        final long afterFocusNs = tracePerf ? System.nanoTime() : 0L;
         String tag = String.valueOf(target.getTag());
         if (key == android.view.KeyEvent.KEYCODE_DPAD_UP
                 && (tag.equals("home-curated-hero-play")
@@ -6804,60 +6970,25 @@ final class HomeScreen {
         if (tracePerf && a.current != null && a.current.retainedHome != null) {
             final HomeScreen perfHome = a.current.retainedHome;
             final int seq = ++perfHome.perfKeySeq;
-            final View movedTarget = target;
-            final boolean clamped = (target == focus);
             final String keyCodeName =
                     key == android.view.KeyEvent.KEYCODE_DPAD_UP
                             ? "U"
                             : key == android.view.KeyEvent.KEYCODE_DPAD_DOWN
                                     ? "D"
                                     : key == android.view.KeyEvent.KEYCODE_DPAD_LEFT ? "L" : "R";
-            final int syNow = a.scroll != null ? a.scroll.getScrollY() : 0;
-            final int goalY =
-                    a.scroll instanceof TvScrollView ? ((TvScrollView) a.scroll).goal : syNow;
-            final int[] loc = new int[2];
-            movedTarget.getLocationOnScreen(loc);
-            final long handleUs = (System.nanoTime() - keyStartNs) / 1000L;
-            android.util.Log.d(
-                    "MarcoHomePerf",
-                    "key#"
-                            + seq
-                            + " k="
-                            + keyCodeName
-                            + " from="
-                            + fromTag
-                            + " to="
-                            + tag
-                            + " clamped="
-                            + clamped
-                            + " rows="
-                            + perfHome.rows.size()
-                            + " pendingGrid="
-                            + (perfHome.pendingGrid != null)
-                            + " sy="
-                            + syNow
-                            + " goal="
-                            + goalY
-                            + " rect=["
-                            + loc[0]
-                            + ","
-                            + loc[1]
-                            + ","
-                            + (loc[0] + movedTarget.getWidth())
-                            + ","
-                            + (loc[1] + movedTarget.getHeight())
-                            + "] handle_us="
-                            + handleUs);
-            if (a.root != null && a.root.isAttachedToWindow()) {
-                a.root.postOnAnimation(
-                        () ->
-                                android.util.Log.d(
-                                        "MarcoHomePerf",
-                                        "key#"
-                                                + seq
-                                                + " commit_us="
-                                                + ((System.nanoTime() - keyStartNs) / 1000L)));
-            }
+            logKeyAndObserveTargetDraw(
+                    a,
+                    perfHome,
+                    seq,
+                    "key",
+                    keyCodeName,
+                    fromTag,
+                    tag,
+                    target == focus,
+                    target,
+                    entryNs,
+                    beforeFocusNs,
+                    afterFocusNs);
         }
         return true;
     }
