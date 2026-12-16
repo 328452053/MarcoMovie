@@ -71,7 +71,8 @@ public final class TvLiveAutoPlayChecks {
     public static void main(String[] args) throws Exception {
         testL5ConfirmedSuccessAndGuards();
         testL6IntentLifecycleAndContracts();
-        System.out.println("OK " + checks + " TV live auto-play checks (L5-L6) passed");
+        testFourSwitchCombinationMatrix();
+        System.out.println("OK " + checks + " TV live auto-play checks (L5-L6 + 4-combo matrix) passed");
     }
 
     private static void testL5ConfirmedSuccessAndGuards() throws Exception {
@@ -991,6 +992,8 @@ public final class TvLiveAutoPlayChecks {
                         && playCtrlSrc.contains("LiveController.onLiveFailoverAdvanced(")
                         && playCtrlSrc.contains("LiveController.handleAutoPlayTerminalFailure("),
                 "L6 PlaybackController and LiveController gate recording on confirmed output, preserve manual preference across failover, and exit to list on terminal failure");
+        String controlsSrc = readTvSrc("PlaybackControls.java");
+        String switcherSrc = readTvSrc("TvInPlayerSourceSwitcher.java");
         check(
                 liveScreenSrc.contains("loadAutoPlayTargetSource()")
                         && liveScreenSrc.contains("finishAutoPlayTargetLoad(")
@@ -1004,7 +1007,267 @@ public final class TvLiveAutoPlayChecks {
                         && !liveCtrlSrc.contains("memory.rememberStream(")
                         && liveCtrlSrc.contains("CatalogCache")
                         && playCtrlSrc.contains("a.pendingLiveAttempt = null;")
+                        && controlsSrc.contains("LiveController.tuneLive(a, a.liveSession.index, qChoice)")
+                        && switcherSrc.contains("LiveController.tuneLive(a, a.liveSession.index, qChoice)")
                         && !liveScreenSrc.contains("if (initial && !returning && last != null && LiveController.lineMemory(a).autoPlayLastChannel())"),
-                "L6 TvV17LiveScreen, LiveController, and PlaybackController wire off-UI session prep, pre-player failure recovery, scoped manual preference without legacy pollution, versioned cache, and exit reference release");
+                "L6 TvV17LiveScreen, LiveController, PlaybackController, PlaybackControls, and TvInPlayerSourceSwitcher wire unified tuneLive, off-UI session prep, pre-player recovery, and exit cleanup");
+    }
+
+    /**
+     * End-to-end pure-JVM behavioral verification of all 4 combinations of the two independent TV
+     * live switches: (mergeSameName: OFF/ON) x (autoPlayLastChannel: OFF/ON), covering first-ever
+     * entry, confirmed playback & line-2 persistence, Back-from-player non-looping focus restore,
+     * Home re-entry, switch toggling cross-mode survival, channel deletion/ambiguity recovery, and
+     * playback failover without clobbering manual stream preference.
+     */
+    private static void testFourSwitchCombinationMatrix() throws Exception {
+        final String rawM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 tvg-id=\"cctv11\" group-title=\"央视\",CCTV-11（1080P）\n"
+                        + "#EXTVLCOPT:http-referrer=https://ref-a.example.invalid\n"
+                        + "http://stream.example.invalid/cctv11_l1.m3u8?token=t1\n"
+                        + "#EXTINF:-1 tvg-id=\"cctv11\" group-title=\"央视\",CCTV-11（720P）\n"
+                        + "#EXTVLCOPT:http-referrer=https://ref-b.example.invalid\n"
+                        + "http://stream.example.invalid/cctv11_l2.m3u8?token=t2\n"
+                        + "#EXTINF:-1 tvg-id=\"cctv1\" group-title=\"央视\",CCTV-1\n"
+                        + "http://stream.example.invalid/cctv1.m3u8\n";
+        final LiveCatalog.Source src = mkSource("实测源", "http://feed.example.invalid/tv.m3u");
+        final List<LiveCatalog.Source> sources = Collections.singletonList(src);
+
+        boolean[][] combos = {
+            {false, false}, // Combo 1: merge=OFF, autoPlay=OFF
+            {false, true},  // Combo 2: merge=OFF, autoPlay=ON
+            {true, false},  // Combo 3: merge=ON,  autoPlay=OFF
+            {true, true}    // Combo 4: merge=ON,  autoPlay=ON
+        };
+
+        for (boolean[] combo : combos) {
+            final boolean mergeOn = combo[0];
+            final boolean autoOn = combo[1];
+            final String label = "[merge=" + (mergeOn ? "ON" : "OFF") + ", auto=" + (autoOn ? "ON" : "OFF") + "]";
+            Map<String, String> backing = new HashMap<>();
+            LiveLineMemory memory =
+                    new LiveLineMemory(
+                            new LiveLineMemory.Store() {
+                                @Override
+                                public String read(String k) {
+                                    return backing.getOrDefault(k, "");
+                                }
+
+                                @Override
+                                public void write(String k, String v) {
+                                    backing.put(k, v);
+                                }
+                            });
+            memory.mergeSameName(mergeOn);
+            memory.autoPlayLastChannel(autoOn);
+
+            LiveCatalog.Catalog cat =
+                    LiveQualityPolicy.deriveSingleSourceCatalog(
+                            LiveCatalog.parse(rawM3u, src.url, Collections.emptyMap()),
+                            src.name,
+                            src.selectionKey(),
+                            "",
+                            false,
+                            Collections.emptyMap(),
+                            true,
+                            mergeOn);
+            LiveSession session = new LiveSession(src, cat);
+            LiveCatalog.Group cctvGroup = session.displayGroups.get(0);
+
+            // (a) Verify catalog channel layout matches merge switch
+            check(
+                    mergeOn
+                            ? (cctvGroup.channels.size() == 2
+                                    && cctvGroup.channels.get(0).streams.size() == 2)
+                            : (cctvGroup.channels.size() == 3
+                                    && cctvGroup.channels.get(0).streams.size() == 1
+                                    && cctvGroup.channels.get(1).streams.size() == 1),
+                    label + " catalog structure honors mergeSameName setting without dropping lines");
+
+            // (b) First-ever entry with no saved LastSuccessRecord: never auto-plays in any combo
+            check(
+                    memory.lastSuccessRecord() == null
+                            && LiveAutoPlayPolicy.resolveTargetSourceIndex(
+                                            sources, memory.lastSuccessRecord(), memory.autoPlayLastChannel(), false)
+                                    == -1,
+                    label + " first-ever Live entry opens channel list cleanly with no auto-play");
+
+            // (c) Simulate selecting CCTV-11 Line 2 (or Row 2 when unmerged) and confirming playback
+            LiveCatalog.Channel playedChannel =
+                    mergeOn ? cctvGroup.channels.get(0) : cctvGroup.channels.get(1);
+            LiveCatalog.Stream playedStream =
+                    mergeOn ? playedChannel.streams.get(1) : playedChannel.streams.get(0);
+            String playedOrderKey =
+                    LivePreferences.channelOrderKeyAt(
+                            cctvGroup.channels, mergeOn ? 0 : 1);
+
+            // Pre-confirmation (outputShouldRecord=false) MUST NOT commit LastSuccessRecord
+            check(
+                    !LiveAutoPlayPolicy.canCommitPlaybackSuccess(
+                                    true, true, false, false, false, false, 10, 10, 1, 1, true, 1, 1)
+                            && LiveAutoPlayPolicy.canCommitPlaybackSuccess(
+                                    true, true, false, false, false, true, 10, 10, 1, 1, true, 1, 1),
+                    label + " LastSuccessRecord commits strictly after confirmed playback output");
+
+            LiveLineMemory.LastSuccessRecord rec =
+                    LiveLineMemory.buildRecord(
+                            src.selectionKey(),
+                            cctvGroup.name,
+                            playedChannel,
+                            playedStream,
+                            "",
+                            mergeOn,
+                            1_700_000_100_000L);
+            memory.recordLastSuccess(rec);
+            memory.rememberPreferredStream(
+                    src.selectionKey(), cctvGroup.name, rec.channelKey, rec.lineDigest);
+
+            // (d) BACK from player -> NO new AutoPlayIntent, return focus restores exact group & row
+            TvLiveReturnFocus.clearReturnFocus();
+            TvLiveReturnFocus.rememberReturnFocus(
+                    src.selectionKey(), cctvGroup.name, playedOrderKey, playedChannel);
+            TvV17LiveScreen.ReturnFocusMatch backFocus =
+                    TvLiveReturnFocus.resolveReturnFocus(
+                            session.displayGroups, TvLiveReturnFocus.peekReturnFocus());
+            check(
+                    backFocus != null
+                            && backFocus.groupIndex == 0
+                            && backFocus.channelIndex == (mergeOn ? 0 : 1)
+                            && playedOrderKey.equals(backFocus.channelOrderKey),
+                    label + " Back from player restores exact group & channel focus without auto-play");
+            TvLiveReturnFocus.clearReturnFocus();
+
+            // (e) Fresh Home click into Live: auto-plays exact Line 2 ONLY when autoOn==true;
+            //     when autoOn==false, opens list (sourceIdx==-1) while still able to locate focus
+            LiveAutoPlayPolicy.AutoPlayIntent homeClick =
+                    new LiveAutoPlayPolicy.AutoPlayIntent(100L, 5);
+            int targetSrc =
+                    LiveAutoPlayPolicy.resolveTargetSourceIndex(
+                            sources, memory.lastSuccessRecord(), memory.autoPlayLastChannel(), false);
+            LiveAutoPlayPolicy.ResolvedTarget resolved =
+                    LiveAutoPlayPolicy.resolveTargetChannel(
+                            src, 0, session, Collections.emptySet(), memory.lastSuccessRecord(), "", u -> u);
+            if (autoOn) {
+                check(
+                        targetSrc == 0
+                                && homeClick.consume(5)
+                                && !homeClick.consume(5)
+                                && resolved != null
+                                && resolved.channel == playedChannel
+                                && resolved.stream == playedStream
+                                && playedStream.url.contains("cctv11_l2.m3u8"),
+                        label + " Home click auto-enters exact saved channel and Line 2 once");
+            } else {
+                check(
+                        targetSrc == -1
+                                && resolved != null
+                                && resolved.channel == playedChannel
+                                && resolved.stream == playedStream,
+                        label + " Home click stays on list (no auto-play) while still resolving remembered focus target");
+            }
+
+            // (f) Toggle mergeSameName to opposite state and verify cross-mode resolution continuity
+            boolean flippedMerge = !mergeOn;
+            LiveCatalog.Catalog flippedCat =
+                    LiveQualityPolicy.deriveSingleSourceCatalog(
+                            LiveCatalog.parse(rawM3u, src.url, Collections.emptyMap()),
+                            src.name,
+                            src.selectionKey(),
+                            "",
+                            false,
+                            Collections.emptyMap(),
+                            true,
+                            flippedMerge);
+            LiveSession flippedSession = new LiveSession(src, flippedCat);
+            LiveAutoPlayPolicy.ResolvedTarget crossModeTarget =
+                    LiveAutoPlayPolicy.resolveTargetChannel(
+                            src,
+                            0,
+                            flippedSession,
+                            Collections.emptySet(),
+                            memory.lastSuccessRecord(),
+                            "",
+                            u -> u);
+            check(
+                    crossModeTarget != null
+                            && crossModeTarget.stream != null
+                            && crossModeTarget.stream.url.contains("cctv11_l2.m3u8")
+                            && (flippedMerge
+                                    ? (crossModeTarget.channel.streams.size() == 2
+                                            && crossModeTarget.streamIndex == 1)
+                                    : (crossModeTarget.channel.streams.size() == 1)),
+                    label + " flipping mergeSameName preserves exact Line 2 continuity on re-entry");
+
+            // (g) Last channel deleted from refreshed feed -> returns null (never guesses CCTV-1)
+            String deletedM3u =
+                    "#EXTM3U\n"
+                            + "#EXTINF:-1 tvg-id=\"cctv1\" group-title=\"央视\",CCTV-1\n"
+                            + "http://stream.example.invalid/cctv1.m3u8\n";
+            LiveCatalog.Catalog deletedCat =
+                    LiveQualityPolicy.deriveSingleSourceCatalog(
+                            LiveCatalog.parse(deletedM3u, src.url, Collections.emptyMap()),
+                            src.name,
+                            src.selectionKey(),
+                            "",
+                            false,
+                            Collections.emptyMap(),
+                            true,
+                            mergeOn);
+            LiveAutoPlayPolicy.ResolvedTarget deletedTarget =
+                    LiveAutoPlayPolicy.resolveTargetChannel(
+                            src,
+                            0,
+                            new LiveSession(src, deletedCat),
+                            Collections.emptySet(),
+                            memory.lastSuccessRecord(),
+                            "",
+                            u -> u);
+            check(
+                    deletedTarget == null,
+                    label + " deleted saved channel falls back to list without guessing CCTV-1");
+
+            // (h) Merge=ON failover check: Line 2 manual preference survives Line 1 -> Line 2 auto-failover
+            if (mergeOn) {
+                List<LiveQualityPolicy.QualityLine> lines =
+                        LiveQualityPolicy.selectableLines(playedChannel.streams, "", u -> u);
+                org.json.JSONObject media = new org.json.JSONObject();
+                org.json.JSONArray qualities = new org.json.JSONArray();
+                for (LiveQualityPolicy.QualityLine ql : lines) {
+                    qualities.put(new org.json.JSONObject().put("url", ql.url));
+                }
+                media.put("qualities", qualities);
+                media.put("_qualityIdx", 0);
+                media.put("_liveTried", new org.json.JSONArray().put(0));
+                int failoverNext = LiveQualityPolicy.nextLiveQuality(media);
+                media.put("_liveTried", new org.json.JSONArray().put(0).put(1));
+                int failoverExhausted = LiveQualityPolicy.nextLiveQuality(media);
+                LiveCatalog.Stream manualPrefBefore =
+                        memory.resolvePreferredStream(
+                                src.selectionKey(), cctvGroup.name, playedChannel, lines, "");
+                // Simulate failover advancing to line 0 -> manualSelection cleared;
+                // confirmed failover updates LastSuccessRecord without overwriting manual preference
+                LiveLineMemory.LastSuccessRecord failRec =
+                        LiveLineMemory.buildRecord(
+                                src.selectionKey(),
+                                cctvGroup.name,
+                                playedChannel,
+                                lines.get(0).stream,
+                                "",
+                                true,
+                                1_700_000_200_000L);
+                memory.recordLastSuccess(failRec);
+                LiveCatalog.Stream manualPrefAfter =
+                        memory.resolvePreferredStream(
+                                src.selectionKey(), cctvGroup.name, playedChannel, lines, "");
+                check(
+                        failoverNext == 1
+                                && failoverExhausted == -1
+                                && manualPrefBefore == playedStream
+                                && manualPrefAfter == playedStream
+                                && memory.lastSuccessRecord().lineDigest.equals(failRec.lineDigest),
+                        label + " bounded failover advances to healthy backup line, stops once exhausted, and updates LastSuccessRecord without clobbering manual preferred stream");
+            }
+        }
     }
 }

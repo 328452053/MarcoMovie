@@ -3346,6 +3346,14 @@ final class PlaybackControls {
                     }
                     int qChoice = i - qStart;
                     if (qChoice >= 0 && qChoice < finalQCount && finalQualities != null) {
+                        if (isLiveMode
+                                && resolved != null
+                                && resolved.media != null
+                                && resolved.media.optBoolean("live")
+                                && a.liveSession != null) {
+                            LiveController.tuneLive(a, a.liveSession.index, qChoice);
+                            return;
+                        }
                         org.json.JSONObject qObj = finalQualities.optJSONObject(qChoice);
                         if (qObj != null) {
                             String nextUrl = qObj.optString("url", "");
