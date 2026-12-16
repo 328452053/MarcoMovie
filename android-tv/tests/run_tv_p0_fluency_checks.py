@@ -115,12 +115,15 @@ public final class Bitmap {
         HARDWARE
     }
 
+    public static final int DENSITY_NONE = 0;
+
     private final int width;
     private final int height;
     private final Config config;
     private final int[] pixels;
     private boolean recycled;
     public int getPixelsCalls;
+    private int density;
 
     private Bitmap(int width, int height, Config config, int fillColor) {
         this.width = width;
@@ -162,6 +165,60 @@ public final class Bitmap {
     public Config getConfig() { return config; }
     public boolean isRecycled() { return recycled; }
     public void recycle() { recycled = true; }
+    public void setDensity(int d) { density = d; }
+    public int getDensity() { return density; }
+}
+""",
+    "android/graphics/BitmapFactory.java": """package android.graphics;
+
+public class BitmapFactory {
+    public static int decodeCalls;
+    public static int lastDecodedWidth;
+    public static int lastDecodedHeight;
+    public static int mockSourceWidth = 3840;
+    public static int mockSourceHeight = 2160;
+
+    public static void resetCounters() {
+        decodeCalls = 0;
+        lastDecodedWidth = 0;
+        lastDecodedHeight = 0;
+    }
+
+    public static class Options {
+        public boolean inJustDecodeBounds;
+        public int outWidth;
+        public int outHeight;
+        public int inSampleSize = 1;
+        public boolean inScaled;
+        public int inDensity;
+        public int inTargetDensity;
+        public Bitmap.Config inPreferredConfig;
+    }
+
+    public static Bitmap decodeByteArray(byte[] data, int offset, int length, Options opts) {
+        if (data == null || length <= 0) return null;
+        if (opts != null && opts.inJustDecodeBounds) {
+            opts.outWidth = mockSourceWidth;
+            opts.outHeight = mockSourceHeight;
+            return null;
+        }
+        decodeCalls++;
+        int sample = (opts == null || opts.inSampleSize < 1) ? 1 : opts.inSampleSize;
+        int w = Math.max(1, 1 + (mockSourceWidth - 1) / sample);
+        int h = Math.max(1, 1 + (mockSourceHeight - 1) / sample);
+        if (opts != null && opts.inScaled && opts.inDensity > 0 && opts.inTargetDensity > 0) {
+            w = Math.max(1, Math.round(w * (opts.inTargetDensity / (float) opts.inDensity)));
+            h = Math.max(1, Math.round(h * (opts.inTargetDensity / (float) opts.inDensity)));
+        }
+        lastDecodedWidth = w;
+        lastDecodedHeight = h;
+        return Bitmap.createBitmap(
+                w,
+                h,
+                opts != null && opts.inPreferredConfig != null
+                        ? opts.inPreferredConfig
+                        : Bitmap.Config.ARGB_8888);
+    }
 }
 """,
     "android/graphics/Color.java": """package android.graphics;

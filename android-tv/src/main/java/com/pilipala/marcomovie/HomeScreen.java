@@ -255,7 +255,48 @@ final class HomeScreen {
         return out;
     }
 
+    /**
+     * Pure-JVM coordinator tracking whether visible poster backfill must re-scan after navigation
+     * settles or after returning from an occluded page, even if the visible range did not move.
+     */
+    static final class PosterBackfillState {
+        boolean viewportDeferred;
+
+        void markViewportChanged() {
+            viewportDeferred = true;
+        }
+
+        void onBackfillCancelled(boolean preserveRescanIfUnfinished, boolean hadUnfinishedWork) {
+            if (preserveRescanIfUnfinished && hadUnfinishedWork) {
+                viewportDeferred = true;
+            }
+        }
+
+        boolean consumeForSettle() {
+            boolean shouldScan = viewportDeferred;
+            viewportDeferred = false;
+            return shouldScan;
+        }
+
+        boolean consumeForResume() {
+            boolean shouldScan = viewportDeferred;
+            viewportDeferred = false;
+            return shouldScan;
+        }
+
+        void reset() {
+            viewportDeferred = false;
+        }
+    }
+
+    private final PosterBackfillState backfillState = new PosterBackfillState();
+
     private void cancelPosterBackfill() {
+        cancelPosterBackfill(false);
+    }
+
+    private void cancelPosterBackfill(boolean preserveRescanIfUnfinished) {
+        boolean hadUnfinishedWork = !backfillQueue.isEmpty() || pendingBackfill != null;
         backfillSerial++;
         if (pendingBackfill != null && a != null && a.ui != null) {
             a.ui.removeCallbacks(pendingBackfill);
@@ -264,6 +305,8 @@ final class HomeScreen {
         backfillQueue.clear();
         backfillQueuedSet.clear();
         postBackfillDeferredWork = null;
+        backfillState.onBackfillCancelled(preserveRescanIfUnfinished, hadUnfinishedWork);
+        viewportPostersDeferred = backfillState.viewportDeferred;
     }
 
     private boolean isShelfVerticallyVisible(View container, int scrollY, int viewportH) {
@@ -462,7 +505,7 @@ final class HomeScreen {
                     navigationBusy = false;
                     Runnable work = deferredFocusWork;
                     deferredFocusWork = null;
-                    boolean scan = viewportPostersDeferred;
+                    boolean scan = backfillState.consumeForSettle() || viewportPostersDeferred;
                     viewportPostersDeferred = false;
                     if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this)
                         return;
@@ -547,7 +590,7 @@ final class HomeScreen {
 
     private void beginNavigation() {
         if (!a.isTvDevice() || !active()) return;
-        cancelPosterBackfill();
+        cancelPosterBackfill(true);
         navigationUntil = android.os.SystemClock.uptimeMillis() + NAVIGATION_QUIET_MS;
         if (navigationBusy) return;
         navigationBusy = true;
@@ -941,7 +984,10 @@ final class HomeScreen {
                             ambient.followHeroColors(lastHeroAmbientC0, lastHeroAmbientC1);
                         }
                     }
-                    if (curatedHost != null && scrolling) viewportPostersDeferred = true;
+                    if (curatedHost != null && scrolling) {
+                        backfillState.markViewportChanged();
+                        viewportPostersDeferred = true;
+                    }
                     if (sy <= 0) return;
                     View child = a.scroll.getChildAt(0);
                     if (child == null) return;
@@ -986,7 +1032,8 @@ final class HomeScreen {
                     @Override
                     public void onViewDetachedFromWindow(View v) {
                         a.ui.removeCallbacks(settleNavigation);
-                        cancelPosterBackfill();
+                        cancelPosterBackfill(false);
+                        backfillState.reset();
                         deferredFocusWork = null;
                         navigationBusy = viewportPostersDeferred = false;
                         if (ambient != null) ambient.setNavigationPaused(false);
@@ -1709,7 +1756,8 @@ final class HomeScreen {
                 appendCards(drawn, gridEpoch, true);
             }
         }
-        if (!alreadyAttached) {
+        if (!alreadyAttached || backfillState.consumeForResume() || viewportPostersDeferred) {
+            viewportPostersDeferred = false;
             resumeVisibleMissingPosters(retainedRoot);
         }
         final int resumeTicket = ticket;
@@ -1769,11 +1817,12 @@ final class HomeScreen {
     private void resumeVisibleMissingPosters(View rootView) {
         if (rootView == null) return;
         if (navigationBusy) {
+            backfillState.markViewportChanged();
             viewportPostersDeferred = true;
             return;
         }
         if (rootView == curatedHost || rootView == retainedRoot) {
-            cancelPosterBackfill();
+            cancelPosterBackfill(false);
             final int serial = backfillSerial;
             collectVisibleRegisteredShelfPosters();
             if (rootView == retainedRoot) {
@@ -3380,9 +3429,8 @@ final class HomeScreen {
     void pauseForOccludedPage() {
         a.ui.removeCallbacks(settleNavigation);
         navigationBusy = false;
-        viewportPostersDeferred = false;
         deferredFocusWork = null;
-        cancelPosterBackfill();
+        cancelPosterBackfill(true);
         cancelHeroPreview();
         if (pendingHeroLoad != null) {
             a.ui.removeCallbacks(pendingHeroLoad);
@@ -4188,6 +4236,7 @@ final class HomeScreen {
                             if (shelfRecordRef[0] != null) shelfRecordRef[0].layoutDirty = false;
                             s.invalidate();
                             if (navigationBusy) {
+                                backfillState.markViewportChanged();
                                 viewportPostersDeferred = true;
                             } else {
                                 int[] delta = newlyVisibleIndices(oldFirst, oldLast, first, last);

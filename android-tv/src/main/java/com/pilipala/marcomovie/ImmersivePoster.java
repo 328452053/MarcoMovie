@@ -2492,10 +2492,15 @@ final class ImmersivePoster extends FrameLayout {
                                     byte[] data =
                                             TvTmdbArtworkClient.fetchImageBytes(
                                                     a, tmdb.backdropUrl, 2400, 3000);
-                                    Bitmap bmp = decodeWideBytes(data);
-                                    if (bmp != null) {
-                                        return new CandidateWideHit(
-                                                1, tmdb.backdropUrl, tmdb.logoUrl, data, bmp);
+                                    CandidateWideHit hit =
+                                            decodeCandidateWide(
+                                                    1,
+                                                    tmdb.backdropUrl,
+                                                    tmdb.logoUrl,
+                                                    data,
+                                                    homeHeroSlot);
+                                    if (hit != null) {
+                                        return hit;
                                     }
                                 }
                                 if (tmdb.hasLogo()) {
@@ -2512,12 +2517,8 @@ final class ImmersivePoster extends FrameLayout {
                     race.submit(
                             () -> {
                                 byte[] data = downloadImageBytes(a, directBdUrl, 1900);
-                                Bitmap bmp = decodeWideBytes(data);
-                                if (bmp != null) {
-                                    return new CandidateWideHit(
-                                            directPrio, directBdUrl, "", data, bmp);
-                                }
-                                return null;
+                                return decodeCandidateWide(
+                                        directPrio, directBdUrl, "", data, homeHeroSlot);
                             }));
         }
 
@@ -2538,7 +2539,8 @@ final class ImmersivePoster extends FrameLayout {
                                         likelyTvSeries,
                                         cands);
                             }
-                            return downloadFirstValidWideParallel(a, cands, 2, 1600, 3);
+                            return downloadFirstValidWideParallel(
+                                    a, cands, 2, 1600, 3, homeHeroSlot);
                         }));
 
         // Way B: Bilibili PGC horizontal_cover
@@ -2547,7 +2549,8 @@ final class ImmersivePoster extends FrameLayout {
                         () -> {
                             Set<String> cands = new LinkedHashSet<>();
                             collectVerifiedBilibiliHorizontalCovers(cleanTitle, cleanYear, cands);
-                            return downloadFirstValidWideParallel(a, cands, 3, 1600, 2);
+                            return downloadFirstValidWideParallel(
+                                    a, cands, 3, 1600, 2, homeHeroSlot);
                         }));
 
         long raceBudgetMs = hasTmdbKey ? 3600L : 2100L;
@@ -2647,11 +2650,15 @@ final class ImmersivePoster extends FrameLayout {
                         byte[] data =
                                 TvTmdbArtworkClient.fetchImageBytes(
                                         a, tmdbAlt.backdropUrl, 2400, 3000);
-                        Bitmap bmp = decodeWideBytes(data);
-                        if (bmp != null) {
-                            bestWideHit =
-                                    new CandidateWideHit(
-                                            1, tmdbAlt.backdropUrl, resolvedLogo, data, bmp);
+                        CandidateWideHit altHit =
+                                decodeCandidateWide(
+                                        1,
+                                        tmdbAlt.backdropUrl,
+                                        resolvedLogo,
+                                        data,
+                                        homeHeroSlot);
+                        if (altHit != null) {
+                            bestWideHit = altHit;
                         }
                     }
                 }
@@ -2671,9 +2678,10 @@ final class ImmersivePoster extends FrameLayout {
             for (String u : stillCands) {
                 if (Thread.currentThread().isInterrupted()) break;
                 byte[] data = downloadImageBytes(a, u, 2000);
-                Bitmap bmp = decodeWideBytes(data);
-                if (bmp != null) {
-                    bestWideHit = new CandidateWideHit(4, u, resolvedLogo, data, bmp);
+                CandidateWideHit stillHit =
+                        decodeCandidateWide(4, u, resolvedLogo, data, homeHeroSlot);
+                if (stillHit != null) {
+                    bestWideHit = stillHit;
                     break;
                 }
             }
@@ -2684,7 +2692,8 @@ final class ImmersivePoster extends FrameLayout {
         if (bestWideHit == null && !Thread.currentThread().isInterrupted()) {
             Set<String> bingCands = new LinkedHashSet<>();
             collectBingLandscapeFallback(cleanTitle, cleanYear, bingCands);
-            CandidateWideHit bingHit = downloadFirstValidWideParallel(a, bingCands, 5, 1800, 3);
+            CandidateWideHit bingHit =
+                    downloadFirstValidWideParallel(a, bingCands, 5, 1800, 3, homeHeroSlot);
             if (bingHit != null && bingHit.wide != null && !bingHit.wide.isRecycled()) {
                 bestWideHit =
                         new CandidateWideHit(
@@ -2700,12 +2709,6 @@ final class ImmersivePoster extends FrameLayout {
             writeFileBytesAtomically(diskFile, bestWideHit.bytes);
             WIDE_DISK_INDEX.put(fileName, Boolean.TRUE);
             Bitmap slotWide = bestWideHit.wide;
-            if (homeHeroSlot && homeHeroWideMaxWidth < detailWideMaxWidth) {
-                Bitmap homeSized = decodeWideBytes(bestWideHit.bytes, true);
-                if (homeSized != null) {
-                    slotWide = homeSized;
-                }
-            }
             WIDE_MEM_CACHE.put(memCacheKey, slotWide);
             resolvedBackdrop = bestWideHit.backdropUrl;
             int[] normalColors = sampleOrGetNormalColors(slotWide);
@@ -2741,12 +2744,19 @@ final class ImmersivePoster extends FrameLayout {
         return null;
     }
 
+    static CandidateWideHit decodeCandidateWide(
+            int priority, String backdropUrl, String logoUrl, byte[] data, boolean homeHeroSlot) {
+        Bitmap bmp = decodeWideBytes(data, homeHeroSlot);
+        return bmp != null ? new CandidateWideHit(priority, backdropUrl, logoUrl, data, bmp) : null;
+    }
+
     private static CandidateWideHit downloadFirstValidWideParallel(
             final MainActivity a,
             Set<String> candidates,
             final int priority,
             final int perReqTimeoutMs,
-            int maxConcurrent) {
+            int maxConcurrent,
+            final boolean homeHeroSlot) {
         if (candidates == null || candidates.isEmpty() || Thread.currentThread().isInterrupted()) {
             return null;
         }
@@ -2761,8 +2771,7 @@ final class ImmersivePoster extends FrameLayout {
         if (urls.size() == 1) {
             String u = urls.get(0);
             byte[] data = downloadImageBytes(a, u, perReqTimeoutMs);
-            Bitmap bmp = decodeWideBytes(data);
-            return bmp != null ? new CandidateWideHit(priority, u, "", data, bmp) : null;
+            return decodeCandidateWide(priority, u, "", data, homeHeroSlot);
         }
         java.util.concurrent.CompletionService<CandidateWideHit> cs =
                 new java.util.concurrent.ExecutorCompletionService<>(SUB_PROBE_POOL);
@@ -2774,10 +2783,7 @@ final class ImmersivePoster extends FrameLayout {
                             () -> {
                                 if (Thread.currentThread().isInterrupted()) return null;
                                 byte[] data = downloadImageBytes(a, u, perReqTimeoutMs);
-                                Bitmap bmp = decodeWideBytes(data);
-                                return bmp != null
-                                        ? new CandidateWideHit(priority, u, "", data, bmp)
-                                        : null;
+                                return decodeCandidateWide(priority, u, "", data, homeHeroSlot);
                             }));
         }
         CandidateWideHit winner = null;
@@ -2829,7 +2835,7 @@ final class ImmersivePoster extends FrameLayout {
         return winner;
     }
 
-    private static final class CandidateWideHit {
+    static final class CandidateWideHit {
         final int priority;
         final String backdropUrl;
         final String logoUrl;

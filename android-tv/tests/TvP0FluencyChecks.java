@@ -120,6 +120,56 @@ public final class TvP0FluencyChecks {
                         && ImmersivePoster.wideDecodeWidth(3840, 2160, false) == 1920,
                 "Legacy ImmersivePoster.wideDecodeWidth contract remains intact");
 
+        // 2b. Behavioral check (Item 7): Home Hero candidate decode decodes ONCE directly at
+        // constrained 1280px slot cap (never 1920 -> 1280 double decode), while keeping raw
+        // network bytes intact for Detail's full 1920px decode.
+        ImmersivePoster.applyMemoryBudget(xiaomiTv);
+        byte[] fake4kPayload = new byte[16384];
+        android.graphics.BitmapFactory.class.getMethod("resetCounters").invoke(null);
+        ImmersivePoster.CandidateWideHit heroHit =
+                ImmersivePoster.decodeCandidateWide(
+                        1,
+                        "https://img.example.test/4k-hero.jpg",
+                        "",
+                        fake4kPayload,
+                        true);
+        int heroDecodeCalls =
+                android.graphics.BitmapFactory.class.getField("decodeCalls").getInt(null);
+        int heroDecodedW = heroHit == null || heroHit.wide == null ? 0 : heroHit.wide.getWidth();
+        check(
+                heroHit != null
+                        && heroHit.wide != null
+                        && heroHit.bytes == fake4kPayload
+                        && heroDecodeCalls == 1
+                        && heroDecodedW == 1280,
+                "Home Hero network candidate decodes exactly once directly at 1280px cap and preserves raw bytes");
+
+        android.graphics.BitmapFactory.class.getMethod("resetCounters").invoke(null);
+        android.graphics.Bitmap detailDecoded =
+                ImmersivePoster.decodeWideBytes(heroHit.bytes, false);
+        int detailDecodeCalls =
+                android.graphics.BitmapFactory.class.getField("decodeCalls").getInt(null);
+        check(
+                detailDecoded != null
+                        && detailDecodeCalls == 1
+                        && detailDecoded.getWidth() == 1920,
+                "Detail slot still decodes full 1920px bitmap from persisted raw bytes");
+        ImmersivePoster.applyMemoryBudget(standardTv);
+
+        String posterSrc = readTvSrc("ImmersivePoster.java");
+        int resolveIdx = posterSrc.indexOf("private static ResolvedWideResult resolveWideUncached(");
+        int resolveEnd = posterSrc.indexOf("static final class CandidateWideHit", resolveIdx);
+        String resolveSlice =
+                (resolveIdx >= 0 && resolveEnd > resolveIdx)
+                        ? posterSrc.substring(resolveIdx, resolveEnd)
+                        : "";
+        check(
+                !resolveSlice.isEmpty()
+                        && !resolveSlice.contains("decodeWideBytes(data)")
+                        && !resolveSlice.contains("decodeWideBytes(bestWideHit.bytes, true)")
+                        && resolveSlice.contains("decodeCandidateWide("),
+                "All network candidate decode paths in resolveWideUncached / downloadFirstValidWideParallel pass homeHeroSlot with no post-race re-decode");
+
         // 3. ArtworkBundle bottom-edge color round-trip persistence + zero-duplicate color cache
         Map<String, ImmersivePoster.ArtworkBundle> map = new LinkedHashMap<>();
         map.put(
@@ -200,27 +250,91 @@ public final class TvP0FluencyChecks {
                         && deltaSame.length == 0,
                 "HomeScreen visible index range & newlyVisibleIndices emit only incremental delta on forward/reverse scroll");
 
-        // 4. HomeAmbient.AsyncRenderGate bounded in-flight, coalescing, stale rejection, cancel
-        HomeAmbient.AsyncRenderGate gate = new HomeAmbient.AsyncRenderGate();
-        int s1 = gate.request(0xff111111, 0xff222222, 0.75f);
-        check(s1 > 0 && gate.isCurrent(s1), "First async ambient request starts immediately");
-        int s2 = gate.request(0xff333333, 0xff444444, 0.75f);
-        int s3 = gate.request(0xff555555, 0xff666666, 0.75f);
+        // 3c. Behavioral check (Item 10): PosterBackfillState preserves pending rescan when
+        // continuous keys or occluded navigation interrupt an unfinished backfill even if the
+        // visible range does not change afterwards.
+        HomeScreen.PosterBackfillState bf = new HomeScreen.PosterBackfillState();
+        // Completed backfill interrupted with no visible change -> no unnecessary rescan.
+        bf.onBackfillCancelled(true, false);
         check(
-                s2 < 0 && s3 < 0 && !gate.isCurrent(s1) && !gate.isCurrent(-s2) && gate.isCurrent(-s3),
+                !bf.consumeForSettle(),
+                "Completed poster backfill does not trigger redundant rescan when range is unchanged");
+        // Unfinished backfill interrupted by DPAD key without range change -> MUST rescan on settle.
+        bf.onBackfillCancelled(true, true);
+        check(
+                bf.viewportDeferred && bf.consumeForSettle() && !bf.viewportDeferred,
+                "Interrupted unfinished poster backfill marks viewportDeferred so settle rescans even when visible range is unchanged");
+        // Unfinished backfill interrupted by occluded page navigation -> MUST rescan on resume.
+        bf.onBackfillCancelled(true, true);
+        check(
+                bf.consumeForResume() && !bf.viewportDeferred,
+                "Occluded page pause during unfinished backfill preserves rescan flag until Home resumes");
+
+        // 4. HomeAmbient.AsyncRenderGate + TvTextureSyncState (Item 9): cancelled async render
+        // must NOT leave stale background stuck when same target colors or resume arrive later.
+        HomeAmbient.AsyncRenderGate gate = new HomeAmbient.AsyncRenderGate();
+        HomeAmbient.TvTextureSyncState texState = new HomeAmbient.TvTextureSyncState();
+        texState.markCommitted(0xff111111, 0xff222222, 0.75f);
+        int s1 = gate.request(0xff333333, 0xff444444, 0.75f);
+        check(
+                s1 > 0
+                        && gate.isCurrent(s1)
+                        && gate.isTargetScheduled(0xff333333, 0xff444444, 0.75f)
+                        && texState.shouldSkipTransition(
+                                0xff333333,
+                                0xff444444,
+                                0xff333333,
+                                0xff444444,
+                                0.75f,
+                                false,
+                                gate),
+                "Active uncancelled async render deduplicates identical in-flight target transition");
+        int s2 = gate.request(0xff555555, 0xff666666, 0.75f);
+        int s3 = gate.request(0xff777777, 0xff888888, 0.75f);
+        check(
+                s2 < 0
+                        && s3 < 0
+                        && !gate.isCurrent(s1)
+                        && !gate.isCurrent(-s2)
+                        && gate.isCurrent(-s3)
+                        && gate.isTargetScheduled(0xff777777, 0xff888888, 0.75f),
                 "Burst requests coalesce into single pending slot and invalidate superseded serials");
         int[] next = gate.finishAndTakePending();
         check(
                 next != null
                         && next[0] == -s3
-                        && next[1] == 0xff555555
-                        && next[2] == 0xff666666
+                        && next[1] == 0xff777777
+                        && next[2] == 0xff888888
                         && gate.isCurrent(next[0]),
                 "Completing first render dispatches only the latest coalesced target");
         gate.cancelAll();
         check(
-                !gate.isCurrent(next[0]) && gate.finishAndTakePending() == null,
-                "cancelAll rejects stale in-flight completion and clears pending slot");
+                !gate.isCurrent(next[0])
+                        && gate.finishAndTakePending() == null
+                        && !gate.isTargetScheduled(0xff777777, 0xff888888, 0.75f)
+                        && texState.needsRender(0xff777777, 0xff888888, 0.75f, false)
+                        && !texState.shouldSkipTransition(
+                                0xff777777,
+                                0xff888888,
+                                0xff777777,
+                                0xff888888,
+                                0.75f,
+                                false,
+                                gate),
+                "After cancelAll before commit, TvTextureSyncState keeps needsRender=true and refuses to skip re-rendering target colors");
+        texState.markCommitted(0xff777777, 0xff888888, 0.75f);
+        check(
+                !texState.needsRender(0xff777777, 0xff888888, 0.75f, false)
+                        && texState.shouldSkipTransition(
+                                0xff777777,
+                                0xff888888,
+                                0xff777777,
+                                0xff888888,
+                                0.75f,
+                                false,
+                                gate)
+                        && texState.needsRender(0xff777777, 0xff888888, 0.50f, false),
+                "After actual bitmap commit, identical colors+strength skip while strength change triggers re-render");
 
         // 5. MainActivity.trimNonActiveHomeSnapshots keeps active site, evicts stale sites
         Map<String, HomeScreen.Snapshot> homeData = new LinkedHashMap<>();
