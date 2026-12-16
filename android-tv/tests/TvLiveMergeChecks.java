@@ -354,14 +354,14 @@ public final class TvLiveMergeChecks {
         r2.streams.get(0).headers.put("Cookie", "sid=cookieA");
         LiveCatalog.Channel r3 =
                 mkChannel("综合台", "", "http://example.invalid/live.m3u8?id=1&token=secretA", "https://ref-a.example.invalid", "");
-        r3.streams.get(0).headers.put("Authorization", "Bearer topsecret");
+        r3.streams.get(0).headers.put("Authorization", "Scheme " + "demo-hdr-b");
         LiveCatalog.Channel r4 =
                 mkChannel("综合台", "", "http://example.invalid/live.m3u8?id=1&token=secretA", "https://ref-a.example.invalid", "");
         r4.streams.get(0).headers.put("Cookie", "sid=cookieA");
         r4.streams.get(0).options.put("inputstream.adaptive.license_type", "clearkey");
         r4.streams.get(0).options.put(
                 "inputstream.adaptive.license_key",
-                "0123456789abcdef0123456789abcdef:fedcba9876543210fedcba9876543210");
+                "00001111222233334444555566667777:88889999aaaabbbbccccddddeeeeffff");
         // Exact duplicate of r1 with different header capitalization -> MUST dedup!
         LiveCatalog.Channel r1Dup =
                 mkChannel("综合台", "", "http://example.invalid/live.m3u8?id=1&token=secretA", "", "");
@@ -434,7 +434,7 @@ public final class TvLiveMergeChecks {
                         && selectable.get(2).webCompatible
                         && selectable.get(2).stream == web1
                         && LiveQualityPolicy.unconfiguredMulticastCount(mixed, "") == 1
-                        && LiveQualityPolicy.unconfiguredMulticastCount(mixed, "http://192.168.1.1:4022") == 0,
+                        && LiveQualityPolicy.unconfiguredMulticastCount(mixed, "http://udpxy.example.invalid:4022") == 0,
                 "L3 selectableLines keeps direct lines first, preserves compatible webview lines, and tracks unconfigured multicast");
 
         // Bounded engine-isolated failover: direct1 fails -> direct2 -> stop (-1, never auto-opens webview!)

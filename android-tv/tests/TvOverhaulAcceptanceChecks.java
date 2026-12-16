@@ -150,6 +150,7 @@ public final class TvOverhaulAcceptanceChecks {
         // overexposure
         String homeSrc = readTvSrc("HomeScreen.java");
         String ambientSrc = readTvSrc("HomeAmbient.java");
+        String posterSrc = readTvSrc("ImmersivePoster.java");
         check(
                 homeSrc.contains("PorterDuff.Mode.DST_IN")
                         && !homeSrc.contains("PorterDuff.Mode.ADD")
@@ -159,7 +160,9 @@ public final class TvOverhaulAcceptanceChecks {
                         && homeSrc.contains("LEFT_SCRIM_WIDTH_RATIO = 0.48f")
                         && homeSrc.contains("home-immersive-backdrop-stage")
                         && homeSrc.contains("scheduleHeroPreview(")
-                        && homeSrc.contains("sampleHeroBottomEdge("),
+                        && (homeSrc.contains("sampleHeroBottomEdge(")
+                                || (homeSrc.contains("peekBottomEdgeColors(")
+                                        && posterSrc.contains("HomeAmbient.sampleHeroBottomEdge("))),
                 "HomeScreen uses DST_IN hardware stage, narrow 0.48w left scrim, zero opaque #ff0b0e14 bottom fill, zero clearToPlaceholder, and 180ms card-to-hero linkage");
         check(
                 ambientSrc.contains("wanted = null;")

@@ -369,9 +369,13 @@ public final class Tv063Batch3Checks {
                 "HomeScreen.loadHome avoids synchronous SharedPreferences.commit() on UI thread",
                 homeSrc.contains(
                         "putString(Prefs.LOADING_SITE, site.key == null ? \"\" : site.key).apply()"));
+        TvMemoryBudget.Profile tv192 =
+                TvMemoryBudget.resolve(false, 192, 512L * 1024 * 1024, 2048L * 1024 * 1024, 0);
         check(
                 "ImmersivePoster.applyMemoryBudget scales down caches for 192 MB TVs too",
-                posterSrc.contains("memoryClassMb > 192") && posterSrc.contains("5 * 1024 * 1024"));
+                posterSrc.contains("applyMemoryBudget(")
+                        && tv192.wideMemCacheBytes == 5 * 1024 * 1024
+                        && tv192.isLowRamTv());
     }
 
     private static void checkIssue72And73NativeSigabrtGuards() throws Exception {
