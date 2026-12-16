@@ -2,6 +2,7 @@
 // Marco Movie iOS Core — Clean-Room AI OAuth Coordinator (PKCE RFC 7636 + Device Flow RFC 8628 + Single-Flight Refresh)
 
 import CryptoKit
+import Darwin
 import Foundation
 import Security
 
@@ -147,7 +148,7 @@ public enum AiOAuthProviderKind: String, CaseIterable, Codable, Hashable, Sendab
         case .kimi:
             return "https://api.kimi.com/coding/v1"
         case .codex:
-            return "https://api.openai.com/v1"
+            return AiOAuthCoordinator.codexBackendBaseUrl
         case .claude:
             return "https://api.anthropic.com"
         case .gemini:
@@ -160,7 +161,7 @@ public enum AiOAuthProviderKind: String, CaseIterable, Codable, Hashable, Sendab
         case .openRouter: return "openai/gpt-4o-mini"
         case .githubCopilot: return "gpt-4o"
         case .kimi: return "kimi-for-coding"
-        case .codex: return "gpt-4o-mini"
+        case .codex: return "gpt-5.3-codex"
         case .claude: return "claude-3-5-haiku-latest"
         case .gemini: return "gemini-2.5-flash"
         }
@@ -171,9 +172,18 @@ public enum AiOAuthProviderKind: String, CaseIterable, Codable, Hashable, Sendab
         case .openRouter: return "openai/gpt-4o-mini"
         case .githubCopilot: return "gpt-4o-mini"
         case .kimi: return "kimi-for-coding"
-        case .codex: return "gpt-4o-mini"
+        case .codex: return "gpt-5.1-codex-mini"
         case .claude: return "claude-3-5-haiku-latest"
         case .gemini: return "gemini-2.5-flash"
+        }
+    }
+
+    public var defaultCallbackUrl: String {
+        switch self {
+        case .codex:
+            return AiOAuthCoordinator.codexRedirectUri
+        case .openRouter, .githubCopilot, .kimi, .claude, .gemini:
+            return "marcomovie://oauth/callback"
         }
     }
 
@@ -276,7 +286,12 @@ public struct AiPkceAuthorizationRequest: Equatable, Sendable {
     }
 
     public var callbackScheme: String {
-        URL(string: callbackUrl)?.scheme ?? "marcomovie"
+        if let scheme = URL(string: callbackUrl)?.scheme?.lowercased(),
+           scheme != "http" && scheme != "https" && !scheme.isEmpty
+        {
+            return scheme
+        }
+        return "marcomovie"
     }
 }
 
@@ -367,12 +382,90 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
         self.sleepProvider = sleepProvider
     }
 
+    public static let codexLoopbackPort: UInt16 = 1455
+    public static let codexRedirectUri = "http://localhost:1455/auth/callback"
+    public static let codexClientVersion = "0.180.0"
+    public static var codexBackendBaseUrl: String {
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "chatgpt.com"
+        comps.path = "/backend-api/codex"
+        return comps.string ?? ""
+    }
+
+    public struct CodexJwtClaims: Equatable, Sendable {
+        public let accountId: String
+        public let planType: String
+        public let email: String
+
+        public init(accountId: String = "", planType: String = "", email: String = "") {
+            self.accountId = accountId
+            self.planType = planType
+            self.email = email
+        }
+    }
+
     public static func copilotHeaders() -> [String: String] {
         [
-            "Editor-Version": "MarcoMovie/0.8.14",
-            "Editor-Plugin-Version": "MarcoMovie/0.8.14",
+            "Editor-Version": "MarcoMovie/0.8.15",
+            "Editor-Plugin-Version": "MarcoMovie/0.8.15",
             "Copilot-Integration-Id": "vscode-chat",
         ]
+    }
+
+    /// Extracts `chatgpt_account_id`, `chatgpt_plan_type`, and `email` from OpenAI / Codex JWT
+    /// payload claims (`id_token` or `access_token`) without logging raw token contents.
+    public static func extractCodexJwtClaims(
+        idToken: String? = nil,
+        accessToken: String? = nil
+    ) -> CodexJwtClaims {
+        func decodePayload(_ jwt: String?) -> [String: Any]? {
+            guard let trimmed = jwt?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+                return nil
+            }
+            let parts = trimmed.split(separator: ".", omittingEmptySubsequences: false)
+            guard parts.count >= 2 else { return nil }
+            var b64 = String(parts[1])
+                .replacingOccurrences(of: "-", with: "+")
+                .replacingOccurrences(of: "_", with: "/")
+            let rem = b64.count % 4
+            if rem != 0 {
+                b64 += String(repeating: "=", count: 4 - rem)
+            }
+            guard let data = Data(base64Encoded: b64),
+                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else {
+                return nil
+            }
+            return obj
+        }
+
+        var accountId = ""
+        var planType = ""
+        var email = ""
+        let authNamespace = "https://api.openai.com/auth"
+
+        for claims in [decodePayload(idToken), decodePayload(accessToken)] {
+            guard let claims = claims else { continue }
+            if email.isEmpty, let rawEmail = claims["email"] as? String {
+                email = rawEmail.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let authClaims = claims[authNamespace] as? [String: Any] {
+                if accountId.isEmpty, let aid = authClaims["chatgpt_account_id"] as? String {
+                    accountId = aid.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                if planType.isEmpty, let pt = authClaims["chatgpt_plan_type"] as? String {
+                    planType = pt.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+            if accountId.isEmpty, let aid = (claims["chatgpt_account_id"] as? String) ?? (claims["account_id"] as? String) {
+                accountId = aid.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if planType.isEmpty, let pt = claims["chatgpt_plan_type"] as? String {
+                planType = pt.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+        return CodexJwtClaims(accountId: accountId, planType: planType, email: email)
     }
 
     // MARK: - Hard Security Gates
@@ -438,7 +531,7 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
 
     public func buildPkceRequest(
         provider: AiOAuthProviderKind,
-        callbackUrl: String = "marcomovie://oauth/callback",
+        callbackUrl: String? = nil,
         clientId: String? = nil,
         termsRiskConfirmed: Bool = false,
         isPrivateSpace: Bool = false
@@ -452,7 +545,21 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
             throw MarcoError.unsupported("\(provider.displayNameZh) 使用设备码登录流程，不支持 PKCE 跳转")
         }
 
-        let cleanCallback = callbackUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedClient = clientId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let effectiveClientId = trimmedClient.isEmpty ? provider.defaultClientId : trimmedClient
+
+        let rawCallback = (callbackUrl ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanCallback: String
+        if rawCallback.isEmpty {
+            cleanCallback = provider.defaultCallbackUrl
+        } else if provider == .codex
+            && trimmedClient.isEmpty
+            && rawCallback.lowercased().hasPrefix("marcomovie://")
+        {
+            cleanCallback = Self.codexRedirectUri
+        } else {
+            cleanCallback = rawCallback
+        }
         guard !cleanCallback.isEmpty, URL(string: cleanCallback) != nil else {
             throw MarcoError.invalidFormat("OAuth 回调地址格式无效")
         }
@@ -460,8 +567,6 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
         let verifier = Self.generateCodeVerifier()
         let challenge = Self.computeS256CodeChallenge(verifier: verifier)
         let state = Self.generateStateNonce()
-        let trimmedClient = clientId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let effectiveClientId = trimmedClient.isEmpty ? provider.defaultClientId : trimmedClient
 
         var comps = Self.authorizationEndpointComponents(for: provider)
         switch provider {
@@ -480,6 +585,9 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
                 URLQueryItem(name: "code_challenge", value: challenge),
                 URLQueryItem(name: "code_challenge_method", value: "S256"),
                 URLQueryItem(name: "state", value: state),
+                URLQueryItem(name: "codex_cli_simplified_flow", value: "true"),
+                URLQueryItem(name: "originator", value: "codex_cli_rs"),
+                URLQueryItem(name: "id_token_add_organizations", value: "true"),
             ]
         case .claude:
             comps.queryItems = [
@@ -529,6 +637,94 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
             state: state,
             clientId: effectiveClientId,
             createdAtEpochSec: Int64(nowProvider().timeIntervalSince1970)
+        )
+    }
+
+    /// Completes Codex authorization from either a pasted `http://localhost:1455/auth/callback?code=...`
+    /// URL, a bare `code=...&state=...` query string, or a Codex CLI `auth.json` token payload.
+    public func completeManualCodexInput(
+        _ rawInput: String,
+        pendingRequest: AiPkceAuthorizationRequest?,
+        instanceId: String,
+        termsRiskConfirmed: Bool = false,
+        isPrivateSpace: Bool = false
+    ) async throws -> AiOAuthTokenBundle {
+        try enforceSecurityGates(
+            provider: .codex,
+            termsRiskConfirmed: termsRiskConfirmed,
+            isPrivateSpace: isPrivateSpace
+        )
+        let cleanInstanceId = instanceId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanInstanceId.isEmpty else {
+            throw MarcoError.invalidFormat("缺少目标 AI 服务实例标识")
+        }
+        let trimmed = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw MarcoError.invalidFormat("请粘贴授权回调链接（含 code= 参数）或 Codex auth.json 令牌内容")
+        }
+
+        if trimmed.hasPrefix("{") {
+            guard let data = trimmed.data(using: .utf8),
+                  let decoded = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            else {
+                throw MarcoError.invalidFormat("粘贴的 JSON 格式无效")
+            }
+            let tokensMap = (decoded["tokens"] as? [String: Any]) ?? decoded
+            let accessToken = ((tokensMap["access_token"] as? String) ?? (tokensMap["accessToken"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !accessToken.isEmpty else {
+                throw MarcoError.invalidFormat("JSON 中缺少有效的 access_token 字段")
+            }
+            let refreshToken = ((tokensMap["refresh_token"] as? String) ?? (tokensMap["refreshToken"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let idToken = ((tokensMap["id_token"] as? String) ?? (tokensMap["idToken"] as? String) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let claims = Self.extractCodexJwtClaims(idToken: idToken, accessToken: accessToken)
+            let label: String
+            if !claims.email.isEmpty && !claims.planType.isEmpty {
+                label = "\(claims.email) (\(claims.planType))"
+            } else if !claims.email.isEmpty {
+                label = claims.email
+            } else {
+                label = claims.planType
+            }
+            let bundle = AiOAuthTokenBundle(
+                providerId: AiOAuthProviderKind.codex.rawValue,
+                accessToken: accessToken,
+                refreshToken: refreshToken,
+                expiresAtEpochSec: 0,
+                tokenType: "Bearer",
+                scope: "openid profile email offline_access",
+                accountLabel: label,
+                apiBaseUrlOverride: Self.codexBackendBaseUrl,
+                updatedAtEpochSec: Int64(nowProvider().timeIntervalSince1970)
+            )
+            try storage.saveAiOAuthTokenBundle(bundle, forInstanceId: cleanInstanceId)
+            return bundle
+        }
+
+        let normalizedUrlString: String
+        if trimmed.lowercased().hasPrefix("http://")
+            || trimmed.lowercased().hasPrefix("https://")
+            || trimmed.lowercased().hasPrefix("marcomovie://")
+        {
+            normalizedUrlString = trimmed
+        } else if trimmed.contains("code=") {
+            let q = trimmed.hasPrefix("?") ? String(trimmed.dropFirst()) : trimmed
+            normalizedUrlString = "\(Self.codexRedirectUri)?\(q)"
+        } else {
+            throw MarcoError.invalidFormat("未识别到授权码（code=），请粘贴完整的 localhost:1455 回调 URL 或 auth.json")
+        }
+
+        guard let pending = pendingRequest else {
+            throw MarcoError.invalidFormat("当前没有待完成的授权会话，请先点击「打开浏览器一键授权」后再粘贴回调链接")
+        }
+        return try await completePkceAuthorization(
+            request: pending,
+            callbackUrl: normalizedUrlString,
+            instanceId: cleanInstanceId,
+            termsRiskConfirmed: termsRiskConfirmed,
+            isPrivateSpace: isPrivateSpace
         )
     }
 
@@ -661,13 +857,14 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
         let (data, resp) = try await session.marcoData(for: urlReq)
         try validateOAuthHttpResponse(resp, data: data, context: "\(request.provider.displayNameZh) OAuth 换取令牌")
 
+        let defaultApiOverride = request.provider == .codex ? Self.codexBackendBaseUrl : ""
         let bundle = try parseOAuthTokenBundle(
             from: data,
             provider: request.provider,
             fallbackRefreshToken: "",
             fallbackScope: "",
             fallbackAccountLabel: "",
-            fallbackApiBaseUrlOverride: "",
+            fallbackApiBaseUrlOverride: defaultApiOverride,
             nowSec: nowSec
         )
         try storage.saveAiOAuthTokenBundle(bundle, forInstanceId: cleanInstanceId)
@@ -1247,12 +1444,26 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
         let scope = ((obj["scope"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap {
             $0.isEmpty ? nil : $0
         } ?? fallbackScope
-        let accountLabel = (
+        var accountLabel = (
             (obj["account_label"] as? String)
                 ?? (obj["email"] as? String)
                 ?? (obj["user"] as? String)
                 ?? fallbackAccountLabel
         ).trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if provider == .codex {
+            let idToken = obj["id_token"] as? String
+            let claims = Self.extractCodexJwtClaims(idToken: idToken, accessToken: accessToken)
+            if accountLabel.isEmpty {
+                if !claims.email.isEmpty && !claims.planType.isEmpty {
+                    accountLabel = "\(claims.email) (\(claims.planType))"
+                } else if !claims.email.isEmpty {
+                    accountLabel = claims.email
+                } else if !claims.planType.isEmpty {
+                    accountLabel = claims.planType
+                }
+            }
+        }
 
         let apiOverride = ((obj["api_base_url"] as? String) ?? fallbackApiBaseUrlOverride)
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1302,3 +1513,309 @@ public final class AiOAuthCoordinator: @unchecked Sendable {
         return Data(encoded.utf8)
     }
 }
+
+// MARK: - Loopback HTTP -> Custom Scheme Bridge for Codex OAuth (`localhost:1455`)
+
+/// Lightweight loopback HTTP listener (`127.0.0.1` + `[::1]`) that accepts OpenAI Codex OAuth
+/// callbacks on `http://localhost:1455/auth/callback?code=...&state=...`, immediately delivers
+/// the callback URL to the app, and responds with `HTTP 302 Location: marcomovie://oauth/callback?...`
+/// so `ASWebAuthenticationSession` closes cleanly on iOS without manual copy/paste.
+public final class AiOAuthLoopbackCallbackServer: @unchecked Sendable {
+    private let requestedPort: UInt16
+    private let redirectToAppScheme: String
+    private let onCallback: @Sendable (URL) -> Void
+    private let queue = DispatchQueue(label: "com.pilipala.marcoMovie.ios.oauth-loopback", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(
+        label: "com.pilipala.marcoMovie.ios.oauth-loopback.client",
+        qos: .userInitiated,
+        attributes: .concurrent
+    )
+    private let lock = NSLock()
+    private let callbackOnce = MarcoOnceFlag()
+    private var sources: [DispatchSourceRead] = []
+    private var stopped = false
+    private var _boundPort: UInt16 = 0
+
+    public var boundPort: UInt16 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _boundPort
+    }
+
+    public init(
+        port: UInt16 = AiOAuthCoordinator.codexLoopbackPort,
+        redirectToAppScheme: String = "marcomovie://oauth/callback",
+        onCallback: @escaping @Sendable (URL) -> Void
+    ) {
+        self.requestedPort = port
+        self.redirectToAppScheme = redirectToAppScheme
+        self.onCallback = onCallback
+    }
+
+    deinit {
+        stop()
+    }
+
+    @discardableResult
+    public func start() -> Bool {
+        lock.lock()
+        if stopped || !sources.isEmpty {
+            let ok = !sources.isEmpty
+            lock.unlock()
+            return ok
+        }
+        lock.unlock()
+
+        var created: [(DispatchSourceRead, UInt16)] = []
+        if let v4 = makeIpv4Listener(port: requestedPort) {
+            created.append(v4)
+        }
+        let v6Port = created.first?.1 ?? requestedPort
+        if v6Port > 0, let v6 = makeIpv6Listener(port: v6Port) {
+            created.append(v6)
+        }
+
+        guard !created.isEmpty else { return false }
+
+        lock.lock()
+        if stopped {
+            lock.unlock()
+            for (src, _) in created {
+                src.cancel()
+            }
+            return false
+        }
+        _boundPort = created.first?.1 ?? requestedPort
+        sources = created.map(\.0)
+        lock.unlock()
+
+        for (src, _) in created {
+            src.resume()
+        }
+        return true
+    }
+
+    public func stop() {
+        let toCancel: [DispatchSourceRead]
+        lock.lock()
+        stopped = true
+        toCancel = sources
+        sources.removeAll()
+        lock.unlock()
+        for src in toCancel {
+            src.cancel()
+        }
+    }
+
+    private func makeIpv4Listener(port: UInt16) -> (DispatchSourceRead, UInt16)? {
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        addr.sin_addr = in_addr(s_addr: UInt32(INADDR_LOOPBACK).bigEndian)
+
+        let bindRc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bindRc == 0, Darwin.listen(fd, 16) == 0 else {
+            _ = Darwin.close(fd)
+            return nil
+        }
+
+        var boundAddr = sockaddr_in()
+        var boundLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let nameRc = withUnsafeMutablePointer(to: &boundAddr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.getsockname(fd, sa, &boundLen)
+            }
+        }
+        guard nameRc == 0 else {
+            _ = Darwin.close(fd)
+            return nil
+        }
+        let actualPort = UInt16(bigEndian: boundAddr.sin_port)
+        let source = makeAcceptSource(listenFd: fd)
+        return (source, actualPort)
+    }
+
+    private func makeIpv6Listener(port: UInt16) -> (DispatchSourceRead, UInt16)? {
+        let fd = Darwin.socket(AF_INET6, SOCK_STREAM, 0)
+        guard fd >= 0 else { return nil }
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &one, socklen_t(MemoryLayout<Int32>.size))
+        _ = Darwin.setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, socklen_t(MemoryLayout<Int32>.size))
+        let flags = Darwin.fcntl(fd, F_GETFL, 0)
+        if flags >= 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, flags | O_NONBLOCK)
+        }
+
+        var addr = sockaddr_in6()
+        addr.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        addr.sin6_family = sa_family_t(AF_INET6)
+        addr.sin6_port = port.bigEndian
+        addr.sin6_addr = in6addr_loopback
+
+        let bindRc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in6>.size))
+            }
+        }
+        guard bindRc == 0, Darwin.listen(fd, 16) == 0 else {
+            _ = Darwin.close(fd)
+            return nil
+        }
+
+        let source = makeAcceptSource(listenFd: fd)
+        return (source, port)
+    }
+
+    private func makeAcceptSource(listenFd: Int32) -> DispatchSourceRead {
+        let source = DispatchSource.makeReadSource(fileDescriptor: listenFd, queue: queue)
+        source.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            while true {
+                let clientFd = Darwin.accept(listenFd, nil, nil)
+                if clientFd < 0 {
+                    break
+                }
+                self.clientQueue.async { [weak self] in
+                    guard let self = self else {
+                        _ = Darwin.close(clientFd)
+                        return
+                    }
+                    self.handleClient(fd: clientFd)
+                }
+            }
+        }
+        source.setCancelHandler {
+            _ = Darwin.close(listenFd)
+        }
+        return source
+    }
+
+    private func handleClient(fd: Int32) {
+        var one: Int32 = 1
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        // Darwin `accept()` inherits `O_NONBLOCK` from the listening socket; switch the accepted
+        // client descriptor back to blocking mode with bounded timeouts so `recv` waits for the
+        // HTTP request bytes instead of failing immediately with EAGAIN.
+        let cFlags = Darwin.fcntl(fd, F_GETFL, 0)
+        if cFlags >= 0 && (cFlags & O_NONBLOCK) != 0 {
+            _ = Darwin.fcntl(fd, F_SETFL, cFlags & ~O_NONBLOCK)
+        }
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var requestBytes = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        let headerEndCrlf = Data([0x0D, 0x0A, 0x0D, 0x0A])
+        let headerEndLf = Data([0x0A, 0x0A])
+        while requestBytes.count < 16_384 {
+            let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if n > 0 {
+                requestBytes.append(contentsOf: chunk.prefix(n))
+                if requestBytes.range(of: headerEndCrlf) != nil || requestBytes.range(of: headerEndLf) != nil {
+                    break
+                }
+            } else if n < 0 && errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        guard !requestBytes.isEmpty else {
+            _ = Darwin.close(fd)
+            return
+        }
+        let reqStr = String(decoding: requestBytes, as: UTF8.self)
+        let firstLine = reqStr.split(separator: "\r\n", maxSplits: 1, omittingEmptySubsequences: false).first
+            ?? reqStr.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first
+            ?? ""
+        let tokens = firstLine.split(separator: " ")
+        let target = tokens.count >= 2 ? String(tokens[1]) : "/"
+
+        if target.hasPrefix("/favicon.ico") {
+            let noContent = "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            sendAll(fd: fd, data: Data(noContent.utf8))
+            _ = Darwin.shutdown(fd, SHUT_WR)
+            _ = Darwin.close(fd)
+            return
+        }
+
+        let effectivePort = boundPort > 0 ? boundPort : requestedPort
+        let fullUrlStr = target.hasPrefix("/")
+            ? "http://localhost:\(effectivePort)\(target)"
+            : "http://localhost:\(effectivePort)/\(target)"
+        let comps = URLComponents(string: fullUrlStr)
+        let rawQuery = comps?.percentEncodedQuery ?? ""
+        let redirectTarget = rawQuery.isEmpty ? redirectToAppScheme : "\(redirectToAppScheme)?\(rawQuery)"
+        let safeHtmlHref = redirectTarget
+            .replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "\"", with: "&quot;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+
+        let html = """
+        <!doctype html>
+        <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <meta http-equiv="refresh" content="0;url=\(safeHtmlHref)">
+        <title>Marco Movie 授权完成</title></head>
+        <body style="font-family:-apple-system,sans-serif;text-align:center;padding:40px 20px;background:#111;color:#fff;">
+        <h2>授权完成，正在返回 Marco Movie…</h2>
+        <p><a href="\(safeHtmlHref)" style="color:#4da3ff;">如果未自动跳转，请点击此处返回应用</a></p>
+        </body></html>
+        """
+        let bodyData = Data(html.utf8)
+        let responseHead = "HTTP/1.1 302 Found\r\nLocation: \(redirectTarget)\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: \(bodyData.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        var payload = Data(responseHead.utf8)
+        payload.append(bodyData)
+        sendAll(fd: fd, data: payload)
+        _ = Darwin.shutdown(fd, SHUT_WR)
+        var drainTv = timeval(tv_sec: 0, tv_usec: 100_000)
+        _ = Darwin.setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &drainTv, socklen_t(MemoryLayout<timeval>.size))
+        var drainBuf = [UInt8](repeating: 0, count: 256)
+        _ = Darwin.recv(fd, &drainBuf, drainBuf.count, 0)
+        _ = Darwin.close(fd)
+
+        if let cbUrl = comps?.url,
+           (target.contains("code=") || target.contains("error=")),
+           callbackOnce.tryClaim()
+        {
+            onCallback(cbUrl)
+        }
+    }
+
+    private func sendAll(fd: Int32, data: Data) {
+        data.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var sent = 0
+            let total = data.count
+            while sent < total {
+                let rc = Darwin.send(fd, base.advanced(by: sent), total - sent, 0)
+                if rc < 0 {
+                    if errno == EINTR { continue }
+                    break
+                }
+                if rc == 0 { break }
+                sent += rc
+            }
+        }
+    }
+}
+

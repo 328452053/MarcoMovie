@@ -822,11 +822,35 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     private var totalStreamedBytes: Int64 = 0
     private var listener: LoopbackTcpListener?
     private(set) public var port: UInt16 = 0
-    private let strictStreamingDelegate: LocalHeaderStreamingDelegate?
-    private let strictUrlSession: URLSession?
-    private let insecureStreamingDelegate: LocalHeaderStreamingDelegate?
-    private let insecureUrlSession: URLSession?
+    private var listenerGeneration: UInt64 = 0
+    private var hasActiveLifecycle = false
+    private var strictStreamingDelegate: LocalHeaderStreamingDelegate?
+    private var strictUrlSession: URLSession?
+    private var insecureStreamingDelegate: LocalHeaderStreamingDelegate?
+    private var insecureUrlSession: URLSession?
     private let customUpstreamFetcher: ProxyUpstreamFetcher?
+    private var networkTransitionToken: UUID?
+
+    private static func makeUpstreamSessionPair() -> (
+        strictDelegate: LocalHeaderStreamingDelegate,
+        strictSession: URLSession,
+        insecureDelegate: LocalHeaderStreamingDelegate,
+        insecureSession: URLSession
+    ) {
+        func makeConfig() -> URLSessionConfiguration {
+            let config = URLSessionConfiguration.ephemeral
+            config.timeoutIntervalForRequest = 20
+            config.timeoutIntervalForResource = 0
+            config.httpShouldSetCookies = false
+            config.httpCookieAcceptPolicy = .never
+            return config
+        }
+        let strictDelegate = LocalHeaderStreamingDelegate(allowInvalidCert: false)
+        let strictSession = URLSession(configuration: makeConfig(), delegate: strictDelegate, delegateQueue: nil)
+        let insecureDelegate = LocalHeaderStreamingDelegate(allowInvalidCert: true)
+        let insecureSession = URLSession(configuration: makeConfig(), delegate: insecureDelegate, delegateQueue: nil)
+        return (strictDelegate, strictSession, insecureDelegate, insecureSession)
+    }
 
     public init(upstreamFetcher: ProxyUpstreamFetcher? = nil) {
         if let custom = upstreamFetcher {
@@ -835,24 +859,17 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
             self.insecureStreamingDelegate = nil
             self.insecureUrlSession = nil
             self.customUpstreamFetcher = custom
+            self.networkTransitionToken = nil
         } else {
-            func makeConfig() -> URLSessionConfiguration {
-                let config = URLSessionConfiguration.ephemeral
-                config.timeoutIntervalForRequest = 20
-                config.timeoutIntervalForResource = 0
-                config.httpShouldSetCookies = false
-                config.httpCookieAcceptPolicy = .never
-                return config
-            }
-            let strictDelegate = LocalHeaderStreamingDelegate(allowInvalidCert: false)
-            let strictSession = URLSession(configuration: makeConfig(), delegate: strictDelegate, delegateQueue: nil)
-            let insecureDelegate = LocalHeaderStreamingDelegate(allowInvalidCert: true)
-            let insecureSession = URLSession(configuration: makeConfig(), delegate: insecureDelegate, delegateQueue: nil)
-            self.strictStreamingDelegate = strictDelegate
-            self.strictUrlSession = strictSession
-            self.insecureStreamingDelegate = insecureDelegate
-            self.insecureUrlSession = insecureSession
+            let pair = Self.makeUpstreamSessionPair()
+            self.strictStreamingDelegate = pair.strictDelegate
+            self.strictUrlSession = pair.strictSession
+            self.insecureStreamingDelegate = pair.insecureDelegate
+            self.insecureUrlSession = pair.insecureSession
             self.customUpstreamFetcher = nil
+            self.networkTransitionToken = NetworkPathTransitionCoordinator.shared.registerTransitionHandler { [weak self] _ in
+                self?.rotateUpstreamSessions(cancelActiveRequests: true)
+            }
         }
     }
 
@@ -861,6 +878,9 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     }
 
     deinit {
+        if let token = networkTransitionToken {
+            NetworkPathTransitionCoordinator.shared.unregisterTransitionHandler(token)
+        }
         stop()
     }
 
@@ -870,8 +890,121 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         return body()
     }
 
+    /// `true` when the loopback listener is bound and passes a non-blocking OS descriptor health check.
+    public var isListenerHealthy: Bool {
+        withLock {
+            guard let active = listener, port > 0 else { return false }
+            return active.isListeningHealthy()
+        }
+    }
+
+    public var currentListenerGeneration: UInt64 {
+        withLock { listenerGeneration }
+    }
+
+    /// Rotates upstream `URLSession` pools to drop half-open TCP/HTTP2 sockets after background
+    /// suspension or VPN/network path changes.
+    public func rotateUpstreamSessions(cancelActiveRequests: Bool = false) {
+        guard customUpstreamFetcher == nil else { return }
+        let (oldStrict, oldInsecure, handlesToCancel) = withLock { () -> (URLSession?, URLSession?, [ActiveRequestHandle]) in
+            let prevStrict = strictUrlSession
+            let prevInsecure = insecureUrlSession
+            let nextPair = Self.makeUpstreamSessionPair()
+            strictStreamingDelegate = nextPair.strictDelegate
+            strictUrlSession = nextPair.strictSession
+            insecureStreamingDelegate = nextPair.insecureDelegate
+            insecureUrlSession = nextPair.insecureSession
+            prewarmCache.removeAll()
+            prewarmAccessOrder.removeAll()
+            var handles: [ActiveRequestHandle] = []
+            if cancelActiveRequests {
+                handles = activeRequestsBySession.values.flatMap(\.values)
+                activeRequestsBySession.removeAll()
+            }
+            return (prevStrict, prevInsecure, handles)
+        }
+        for h in handlesToCancel { h.cancel() }
+        if cancelActiveRequests {
+            oldStrict?.marcoCancelTasksAndGracefullyInvalidate()
+            oldInsecure?.marcoCancelTasksAndGracefullyInvalidate()
+        } else {
+            oldStrict?.finishTasksAndInvalidate()
+            oldInsecure?.finishTasksAndInvalidate()
+        }
+    }
+
+    /// Verifies loopback listener reachability after returning from iOS background suspension.
+    /// Automatically rebinds a fresh healthy listener and rotates stale upstream `URLSession` pools
+    /// when XNU reclaimed the previous socket. Returns `true` if the listener was rebound to a new port.
+    @discardableResult
+    public func recoverAfterForegroundResume(
+        forceRebind: Bool = false,
+        rotateUpstream: Bool = true
+    ) async -> Bool {
+        let (existing, shouldKeepAlive) = withLock { (listener, hasActiveLifecycle || !sessions.isEmpty) }
+        if let activeListener = existing {
+            let reachable = !forceRebind && activeListener.verifyLoopbackReachable()
+            if reachable {
+                if rotateUpstream {
+                    rotateUpstreamSessions(cancelActiveRequests: false)
+                }
+                return false
+            }
+        } else if !shouldKeepAlive {
+            if rotateUpstream {
+                rotateUpstreamSessions(cancelActiveRequests: false)
+            }
+            return false
+        }
+
+        let (deadListener, handlesToCancel) = withLock { () -> (LoopbackTcpListener?, [ActiveRequestHandle]) in
+            let dead: LoopbackTcpListener?
+            if let activeListener = existing, (self.listener === activeListener || forceRebind) {
+                dead = self.listener
+                self.listener = nil
+                self.port = 0
+            } else if existing == nil, forceRebind, let active = self.listener {
+                dead = active
+                self.listener = nil
+                self.port = 0
+            } else {
+                dead = nil
+            }
+            prewarmCache.removeAll()
+            prewarmAccessOrder.removeAll()
+            let handles = activeRequestsBySession.values.flatMap(\.values)
+            activeRequestsBySession.removeAll()
+            return (dead, handles)
+        }
+        deadListener?.cancel()
+        for h in handlesToCancel { h.cancel() }
+        rotateUpstreamSessions(cancelActiveRequests: true)
+        _ = try? await startIfNeeded()
+        return isListenerHealthy
+    }
+
+    /// Cancels the active listener without clearing registered sessions to simulate XNU
+    /// post-background socket reclamation in deterministic unit tests.
+    internal func simulateListenerDeathForTesting() {
+        let active = withLock { listener }
+        active?.cancel()
+    }
+
     public func startIfNeeded() async throws -> UInt16 {
-        if let existingPort = withLock({ (listener != nil && port > 0) ? port : nil }) {
+        var deadListenerToCancel: LoopbackTcpListener?
+        let existingHealthyPort = withLock { () -> UInt16? in
+            if let current = listener, port > 0 {
+                if current.isListeningHealthy() {
+                    return port
+                }
+                deadListenerToCancel = current
+                listener = nil
+                port = 0
+            }
+            return nil
+        }
+        deadListenerToCancel?.cancel()
+        if let existingPort = existingHealthyPort {
             return existingPort
         }
 
@@ -883,35 +1016,60 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         }
 
         var duplicateToCancel: LoopbackTcpListener?
+        var adopted = false
         let boundPort = withLock { () -> UInt16 in
-            if self.listener != nil && self.port > 0 {
+            if let current = self.listener, self.port > 0, current.isListeningHealthy() {
                 duplicateToCancel = startedListener
                 return self.port
             }
+            if let stale = self.listener {
+                duplicateToCancel = stale
+            }
             self.listener = startedListener
             self.port = startedListener.port
+            self.listenerGeneration &+= 1
+            self.hasActiveLifecycle = true
+            adopted = true
             return startedListener.port
+        }
+        if adopted {
+            startedListener.setInvalidationHandler { [weak self, weak startedListener] in
+                guard let self = self, let dead = startedListener else { return }
+                self.withLock {
+                    if self.listener === dead {
+                        self.listener = nil
+                        self.port = 0
+                    }
+                }
+            }
         }
         duplicateToCancel?.cancel()
         return boundPort
     }
 
     public func stop() {
-        let (current, allHandles) = withLock { () -> (LoopbackTcpListener?, [ActiveRequestHandle]) in
+        let (current, allHandles, oldStrict, oldInsecure) = withLock { () -> (LoopbackTcpListener?, [ActiveRequestHandle], URLSession?, URLSession?) in
             let existing = listener
             listener = nil
             port = 0
+            hasActiveLifecycle = false
             sessions.removeAll()
             prewarmCache.removeAll()
             prewarmAccessOrder.removeAll()
             let handles = activeRequestsBySession.values.flatMap(\.values)
             activeRequestsBySession.removeAll()
-            return (existing, handles)
+            let s1 = strictUrlSession
+            let s2 = insecureUrlSession
+            strictUrlSession = nil
+            insecureUrlSession = nil
+            strictStreamingDelegate = nil
+            insecureStreamingDelegate = nil
+            return (existing, handles, s1, s2)
         }
         current?.cancel()
         for h in allHandles { h.cancel() }
-        strictUrlSession?.invalidateAndCancel()
-        insecureUrlSession?.invalidateAndCancel()
+        oldStrict?.invalidateAndCancel()
+        oldInsecure?.invalidateAndCancel()
     }
 
     public func revokeSession(_ sessionId: String) {
@@ -933,7 +1091,13 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
     }
 
     public func hasActiveSession(_ sessionId: String) -> Bool {
-        withLock { sessions[sessionId] != nil }
+        withLock {
+            guard sessions[sessionId] != nil else { return false }
+            if let active = listener {
+                return active.isListeningHealthy() && port > 0
+            }
+            return false
+        }
     }
 
     public func activeRequestCount(for sessionId: String? = nil) -> Int {
@@ -1170,8 +1334,11 @@ public final class LocalHeaderProxyServer: @unchecked Sendable {
         session streamSession: StreamSession,
         discardBodyImmediately: Bool = false
     ) async throws -> (resolvedUrl: URL, response: OpenedHeaderStreamResponse)? {
-        let selectedSession = streamSession.allowInvalidCert ? insecureUrlSession : strictUrlSession
-        let selectedDelegate = streamSession.allowInvalidCert ? insecureStreamingDelegate : strictStreamingDelegate
+        let (selectedSession, selectedDelegate) = withLock { () -> (URLSession?, LocalHeaderStreamingDelegate?) in
+            streamSession.allowInvalidCert
+                ? (insecureUrlSession, insecureStreamingDelegate)
+                : (strictUrlSession, strictStreamingDelegate)
+        }
         guard let urlSession = selectedSession, let delegate = selectedDelegate else {
             return nil
         }
@@ -2764,6 +2931,25 @@ public final class OfflineHlsLease: @unchecked Sendable {
         )
         leaseBox.attach(lease)
         return lease
+    }
+
+    public var masterFilePath: String {
+        masterFile.path
+    }
+
+    public var isHealthy: Bool {
+        lock.lock()
+        let isClosed = closed
+        lock.unlock()
+        return !isClosed && listener.isListeningHealthy()
+    }
+
+    public func verifyHealthy() -> Bool {
+        lock.lock()
+        let isClosed = closed
+        lock.unlock()
+        guard !isClosed else { return false }
+        return listener.verifyLoopbackReachable()
     }
 
     public func close() {

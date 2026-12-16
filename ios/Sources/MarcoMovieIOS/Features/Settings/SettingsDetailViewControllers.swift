@@ -1098,7 +1098,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
         case 0: return 2
         case 1: return 3
         case 2: return 6
-        case 3: return 9
+        case 3: return 10
         case 4: return 3
         default: return 0
         }
@@ -1216,7 +1216,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_position"
                 return cell
-            default:
+            case 8:
                 let pct = Int((PlaybackPreferences.clampPlayerClearLogoScale(prefs.playerClearLogoScale) * 100.0).rounded())
                 let ox = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetX).rounded())
                 let oy = Int(PlaybackPreferences.clampPlayerClearLogoOffset(prefs.playerClearLogoOffsetY).rounded())
@@ -1227,6 +1227,17 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     accessory: .disclosureIndicator
                 )
                 cell.accessibilityIdentifier = "marco.settings.playback.clear_logo_tuning"
+                return cell
+            default:
+                let fontSize = Int(PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize).rounded())
+                let offsetY = Int(PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt).rounded())
+                let posSummary = offsetY == 0 ? "默认位置" : (offsetY > 0 ? "上移 \(offsetY) pt" : "下移 \(-offsetY) pt")
+                let cell = makeValueCell(
+                    title: "字幕大小与位置（纯文字无背景框）",
+                    detail: "\(fontSize) pt · \(posSummary)",
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.playback.subtitle_appearance"
                 return cell
             }
 
@@ -1435,6 +1446,18 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
 
         case (3, 8):
             let vc = PlayerClearLogoTuningViewController(store: store) { [weak self] in
+                self?.tableView.reloadRows(at: [indexPath], with: .none)
+            }
+            let nav = UINavigationController(rootViewController: vc)
+            nav.modalPresentationStyle = .pageSheet
+            if #available(iOS 15.0, *), let sheet = nav.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+            }
+            present(nav, animated: true)
+
+        case (3, 9):
+            let vc = SubtitleAppearanceSettingsViewController(store: store) { [weak self] in
                 self?.tableView.reloadRows(at: [indexPath], with: .none)
             }
             let nav = UINavigationController(rootViewController: vc)
@@ -1693,6 +1716,249 @@ private final class PlayerClearLogoTuningViewController: UIViewController {
         scaleSlider.value = 1.0
         offsetXSlider.value = 0.0
         offsetYSlider.value = 0.0
+        handleSliderChanged()
+    }
+
+    @objc private func handleDone() {
+        dismiss(animated: true)
+    }
+}
+
+/// Interactive borderless pure-text subtitle size & vertical position sheet in Playback Settings.
+private final class SubtitleAppearanceSettingsViewController: UIViewController {
+    private let store: AppStateStore
+    private let onChanged: () -> Void
+
+    private let previewStageView = UIView()
+    private let previewSubtitleLabel = UILabel()
+    private var previewSubtitleBottomConstraint: NSLayoutConstraint?
+    private let fontSizeSlider = UISlider()
+    private let fontSizeValueLabel = UILabel()
+    private let positionSlider = UISlider()
+    private let positionValueLabel = UILabel()
+
+    init(store: AppStateStore, onChanged: @escaping () -> Void) {
+        self.store = store
+        self.onChanged = onChanged
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        title = "字幕大小与位置"
+        view.backgroundColor = .systemGroupedBackground
+
+        navigationItem.leftBarButtonItem = UIBarButtonItem(
+            title: "恢复默认",
+            style: .plain,
+            target: self,
+            action: #selector(handleReset)
+        )
+        navigationItem.rightBarButtonItem = UIBarButtonItem(
+            title: "完成",
+            style: .done,
+            target: self,
+            action: #selector(handleDone)
+        )
+
+        previewStageView.translatesAutoresizingMaskIntoConstraints = false
+        previewStageView.backgroundColor = UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1.0)
+        previewStageView.layer.cornerRadius = 16
+        previewStageView.layer.cornerCurve = .continuous
+        previewStageView.layer.borderWidth = 0.8
+        previewStageView.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        previewStageView.clipsToBounds = true
+
+        previewSubtitleLabel.translatesAutoresizingMaskIntoConstraints = false
+        previewSubtitleLabel.backgroundColor = .clear
+        previewSubtitleLabel.numberOfLines = 3
+        previewSubtitleLabel.textAlignment = .center
+        previewSubtitleLabel.accessibilityIdentifier = "marco.settings.subtitle.preview_label"
+        previewStageView.addSubview(previewSubtitleLabel)
+
+        let bottomConstraint = previewSubtitleLabel.bottomAnchor.constraint(
+            equalTo: previewStageView.bottomAnchor,
+            constant: -16
+        )
+        previewSubtitleBottomConstraint = bottomConstraint
+        NSLayoutConstraint.activate([
+            previewSubtitleLabel.centerXAnchor.constraint(equalTo: previewStageView.centerXAnchor),
+            previewSubtitleLabel.leadingAnchor.constraint(greaterThanOrEqualTo: previewStageView.leadingAnchor, constant: 12),
+            previewSubtitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: previewStageView.trailingAnchor, constant: -12),
+            bottomConstraint,
+        ])
+
+        let sizeRow = makeSliderCard(
+            title: "字体大小",
+            slider: fontSizeSlider,
+            valueLabel: fontSizeValueLabel,
+            minVal: Float(PlaybackPreferences.subtitleMinFontSize),
+            maxVal: Float(PlaybackPreferences.subtitleMaxFontSize),
+            accessibilityId: "marco.settings.subtitle.font_size_slider",
+            action: #selector(handleSliderChanged)
+        )
+        let positionRow = makeSliderCard(
+            title: "垂直位置",
+            slider: positionSlider,
+            valueLabel: positionValueLabel,
+            minVal: Float(PlaybackPreferences.subtitleMinBottomOffsetPt),
+            maxVal: Float(PlaybackPreferences.subtitleMaxBottomOffsetPt),
+            accessibilityId: "marco.settings.subtitle.position_slider",
+            action: #selector(handleSliderChanged)
+        )
+
+        let hintLabel = UILabel()
+        hintLabel.text = "字幕采用纯文字黑边投影渲染，不显示背景框；字体大小与垂直位置调整实时同步至播放器，也可在播放页「字幕/弹幕」菜单内随时微调。"
+        hintLabel.font = .preferredFont(forTextStyle: .footnote)
+        hintLabel.textColor = .secondaryLabel
+        hintLabel.numberOfLines = 0
+
+        let stack = UIStackView(arrangedSubviews: [previewStageView, sizeRow, positionRow, hintLabel])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.spacing = 14
+        view.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            previewStageView.heightAnchor.constraint(equalTo: previewStageView.widthAnchor, multiplier: 9.0 / 16.0),
+            stack.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 16),
+            stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 18),
+            stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -18),
+        ])
+
+        syncFromPreferences()
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        updatePreviewAppearance()
+    }
+
+    private func makeSliderCard(
+        title: String,
+        slider: UISlider,
+        valueLabel: UILabel,
+        minVal: Float,
+        maxVal: Float,
+        accessibilityId: String,
+        action: Selector
+    ) -> UIView {
+        let card = UIView()
+        card.backgroundColor = .secondarySystemGroupedBackground
+        card.layer.cornerRadius = 14
+        card.layer.cornerCurve = .continuous
+
+        let titleLabel = UILabel()
+        titleLabel.text = title
+        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLabel.textColor = .label
+
+        valueLabel.font = MarcoTypography.monospacedDigits(size: 13.5, weight: .semibold)
+        valueLabel.textColor = .secondaryLabel
+        valueLabel.textAlignment = .right
+
+        let topRow = UIStackView(arrangedSubviews: [titleLabel, valueLabel])
+        topRow.axis = .horizontal
+        topRow.alignment = .center
+
+        slider.minimumValue = minVal
+        slider.maximumValue = maxVal
+        slider.accessibilityIdentifier = accessibilityId
+        slider.addTarget(self, action: action, for: .valueChanged)
+
+        let vStack = UIStackView(arrangedSubviews: [topRow, slider])
+        vStack.translatesAutoresizingMaskIntoConstraints = false
+        vStack.axis = .vertical
+        vStack.spacing = 8
+        card.addSubview(vStack)
+
+        NSLayoutConstraint.activate([
+            vStack.topAnchor.constraint(equalTo: card.topAnchor, constant: 12),
+            vStack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -12),
+            vStack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            vStack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+        ])
+        return card
+    }
+
+    private func syncFromPreferences() {
+        let prefs = store.storage.preferences()
+        fontSizeSlider.value = Float(PlaybackPreferences.clampSubtitleFontSize(prefs.subtitleFontSize))
+        positionSlider.value = Float(PlaybackPreferences.clampSubtitleBottomOffset(prefs.subtitleBottomOffsetPt))
+        updateValueLabels()
+        updatePreviewAppearance()
+    }
+
+    private func updateValueLabels() {
+        let sizePt = Int(Double(fontSizeSlider.value).rounded())
+        let offsetY = Int(Double(positionSlider.value).rounded())
+        fontSizeValueLabel.text = "\(sizePt) pt"
+        if offsetY == 0 {
+            positionValueLabel.text = "默认位置"
+        } else if offsetY > 0 {
+            positionValueLabel.text = "上移 +\(offsetY) pt"
+        } else {
+            positionValueLabel.text = "下移 \(offsetY) pt"
+        }
+    }
+
+    private func updatePreviewAppearance() {
+        let stageH = max(120.0, Double(previewStageView.bounds.height))
+        let scale = min(1.0, max(0.50, stageH / 360.0))
+        let rawFontPt = PlaybackPreferences.clampSubtitleFontSize(Double(fontSizeSlider.value))
+        let previewFontPt = max(10.0, rawFontPt * scale)
+        let offsetY = PlaybackPreferences.clampSubtitleBottomOffset(Double(positionSlider.value))
+
+        let shadow = NSShadow()
+        shadow.shadowColor = UIColor.black.withAlphaComponent(0.90)
+        shadow.shadowBlurRadius = 3.5
+        shadow.shadowOffset = CGSize(width: 0, height: 1.5)
+
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineSpacing = max(2.0, CGFloat(previewFontPt) * 0.14)
+
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: UIFont.systemFont(ofSize: CGFloat(previewFontPt), weight: .semibold),
+            .foregroundColor: UIColor.white,
+            .strokeColor: UIColor.black.withAlphaComponent(0.92),
+            .strokeWidth: -3.2,
+            .shadow: shadow,
+            .paragraphStyle: paragraph,
+        ]
+        previewSubtitleLabel.attributedText = NSAttributedString(
+            string: "纯净无框字幕预览\nPure Text Borderless Subtitle",
+            attributes: attributes
+        )
+
+        let baseBottom = 18.0 * scale
+        let rawBottom = baseBottom + offsetY * scale
+        let clampedBottom = min(max(rawBottom, 4.0), max(24.0, stageH - 46.0))
+        previewSubtitleBottomConstraint?.constant = -CGFloat(clampedBottom)
+    }
+
+    @objc private func handleSliderChanged() {
+        let nextSize = PlaybackPreferences.clampSubtitleFontSize(Double(fontSizeSlider.value).rounded())
+        let nextOffset = PlaybackPreferences.clampSubtitleBottomOffset(Double(positionSlider.value).rounded())
+        updateValueLabels()
+        store.storage.updatePreferences { prefs in
+            prefs.subtitleFontSize = nextSize
+            prefs.subtitleBottomOffsetPt = nextOffset
+        }
+        NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+        updatePreviewAppearance()
+        onChanged()
+    }
+
+    @objc private func handleReset() {
+        MarcoHaptics.selection()
+        fontSizeSlider.value = Float(PlaybackPreferences.subtitleDefaultFontSize)
+        positionSlider.value = 0.0
         handleSliderChanged()
     }
 
@@ -2925,6 +3191,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private var modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
     private var oauthStatusNote = "支持官方 PKCE / 设备码，及第三方订阅账号登录"
     private var activeAuthSession: ASWebAuthenticationSession?
+    private var codexLoopbackServer: AiOAuthLoopbackCallbackServer?
     private var pendingPkceFlow: PendingPkceContext?
     private var deviceCodePollTask: Task<Void, Never>?
     private var activeDeviceFlowProvider: AiOAuthProviderKind?
@@ -2941,6 +3208,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     deinit {
         deviceCodePollTask?.cancel()
         activeAuthSession?.cancel()
+        codexLoopbackServer?.stop()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -3798,12 +4066,19 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 baseUrl: provider.defaultBaseUrl,
                 model: provider.defaultModel,
                 fastModel: provider.defaultFastModel,
-                appendV1Suffix: provider.defaultProtocol == .openaiCompatible,
+                appendV1Suffix: provider.defaultProtocol == .openaiCompatible && provider != .codex,
                 oauthProviderId: provider.rawValue
             )
         }
         target.authMode = provider.authMode
         target.oauthProviderId = provider.rawValue
+        if provider == .codex {
+            target.appendV1Suffix = false
+            let lowerBase = target.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerBase.isEmpty || lowerBase == "https://api.openai.com/v1" || lowerBase == "https://api.openai.com" {
+                target.baseUrl = provider.defaultBaseUrl
+            }
+        }
         if target.baseUrl.isEmpty { target.baseUrl = provider.defaultBaseUrl }
         if target.model.isEmpty { target.model = provider.defaultModel }
         if target.fastModel.isEmpty { target.fastModel = provider.defaultFastModel }
@@ -3961,7 +4236,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         do {
             let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
                 provider: provider,
-                callbackUrl: "marcomovie://oauth/callback",
+                callbackUrl: provider.defaultCallbackUrl,
                 clientId: customClientId ?? (instance.oauthClientId.isEmpty ? nil : instance.oauthClientId),
                 termsRiskConfirmed: termsConfirmed,
                 isPrivateSpace: store.isPrivacySpaceUnlocked
@@ -3971,6 +4246,34 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 instanceId: instance.id,
                 termsConfirmed: termsConfirmed
             )
+            codexLoopbackServer?.stop()
+            codexLoopbackServer = nil
+            if provider == .codex {
+                let bridge = AiOAuthLoopbackCallbackServer(
+                    port: AiOAuthCoordinator.codexLoopbackPort,
+                    redirectToAppScheme: "marcomovie://oauth/callback"
+                ) { [weak self] callbackURL in
+                    DispatchQueue.main.async {
+                        guard let self = self, let pending = self.pendingPkceFlow,
+                              pending.request.state == pkceReq.state
+                        else { return }
+                        self.pendingPkceFlow = nil
+                        self.activeAuthSession?.cancel()
+                        self.activeAuthSession = nil
+                        self.codexLoopbackServer?.stop()
+                        self.codexLoopbackServer = nil
+                        self.completePendingPkceCallback(
+                            url: callbackURL,
+                            request: pending.request,
+                            instanceId: pending.instanceId,
+                            termsConfirmed: pending.termsConfirmed
+                        )
+                    }
+                }
+                if bridge.start() {
+                    codexLoopbackServer = bridge
+                }
+            }
             activeAuthSession?.cancel()
             let authSession = ASWebAuthenticationSession(
                 url: pkceReq.authorizationUrl,
@@ -3979,7 +4282,10 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 DispatchQueue.main.async {
                     guard let self = self else { return }
                     self.activeAuthSession = nil
+                    self.codexLoopbackServer?.stop()
+                    self.codexLoopbackServer = nil
                     if let url = callbackURL {
+                        guard self.pendingPkceFlow?.request.state == pkceReq.state else { return }
                         self.pendingPkceFlow = nil
                         self.completePendingPkceCallback(
                             url: url,
@@ -3989,6 +4295,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                         )
                         return
                     }
+                    // If the loopback callback server already captured and consumed the code, do not prompt again.
+                    guard self.pendingPkceFlow?.request.state == pkceReq.state else { return }
                     if let authErr = error as? ASWebAuthenticationSessionError,
                        authErr.code == .canceledLogin
                     {
@@ -3998,7 +4306,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                     let errMsg = AiService.redactSecret(error?.localizedDescription ?? "未收到 OAuth 回调地址")
                     self.promptManualCallbackFallback(
                         title: "\(provider.displayNameZh) 浏览器回调未完成",
-                        message: "\(errMsg)\n\n如果您已在浏览器中获得完整回调 URL，可直接粘贴到下方完成授权。",
+                        message: provider == .codex
+                            ? "\(errMsg)\n\n如果浏览器已跳转到 localhost:1455 回调页，可复制地址栏完整 URL（或 Codex auth.json）粘贴到下方完成登录。"
+                            : "\(errMsg)\n\n如果您已在浏览器中获得完整回调 URL，可直接粘贴到下方完成授权。",
                         request: pkceReq,
                         instanceId: instance.id,
                         termsConfirmed: termsConfirmed
@@ -4032,7 +4342,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         do {
             let pkceReq = try store.aiService.oauthCoordinator.buildPkceRequest(
                 provider: provider,
-                callbackUrl: "marcomovie://oauth/callback",
+                callbackUrl: provider.defaultCallbackUrl,
                 clientId: customClientId ?? (instance.oauthClientId.isEmpty ? nil : instance.oauthClientId),
                 termsRiskConfirmed: termsConfirmed,
                 isPrivateSpace: store.isPrivacySpaceUnlocked
@@ -4042,10 +4352,38 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 instanceId: instance.id,
                 termsConfirmed: termsConfirmed
             )
+            codexLoopbackServer?.stop()
+            codexLoopbackServer = nil
+            if provider == .codex {
+                let bridge = AiOAuthLoopbackCallbackServer(
+                    port: AiOAuthCoordinator.codexLoopbackPort,
+                    redirectToAppScheme: "marcomovie://oauth/callback"
+                ) { [weak self] callbackURL in
+                    DispatchQueue.main.async {
+                        guard let self = self, let pending = self.pendingPkceFlow,
+                              pending.request.state == pkceReq.state
+                        else { return }
+                        self.pendingPkceFlow = nil
+                        self.codexLoopbackServer?.stop()
+                        self.codexLoopbackServer = nil
+                        self.completePendingPkceCallback(
+                            url: callbackURL,
+                            request: pending.request,
+                            instanceId: pending.instanceId,
+                            termsConfirmed: pending.termsConfirmed
+                        )
+                    }
+                }
+                if bridge.start() {
+                    codexLoopbackServer = bridge
+                }
+            }
             UIApplication.shared.open(pkceReq.authorizationUrl, options: [:], completionHandler: nil)
             promptManualCallbackFallback(
                 title: "粘贴 \(provider.displayNameZh) 回调 URL",
-                message: "已在浏览器打开授权页面。登录完成后，将包含 code 与 state 的完整回调 URL 粘贴到下方即可完成本地换取令牌。",
+                message: provider == .codex
+                    ? "已在浏览器打开授权页面。登录完成后若未自动返回应用，请复制浏览器地址栏完整的 http://localhost:1455/auth/callback?code=... 链接（或粘贴 Codex auth.json）到下方即可完成登录。"
+                    : "已在浏览器打开授权页面。登录完成后，将包含 code 与 state 的完整回调 URL 粘贴到下方即可完成本地换取令牌。",
                 request: pkceReq,
                 instanceId: instance.id,
                 termsConfirmed: termsConfirmed
@@ -4064,7 +4402,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     ) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addTextField {
-            $0.placeholder = "marcomovie://oauth/callback?code=...&state=..."
+            $0.placeholder = request.provider == .codex
+                ? "http://localhost:1455/auth/callback?code=... 或 auth.json"
+                : "marcomovie://oauth/callback?code=...&state=..."
             $0.keyboardType = .URL
             $0.autocapitalizationType = .none
             $0.autocorrectionType = .no
@@ -4081,15 +4421,32 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         })
         alert.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
             self?.pendingPkceFlow = nil
+            self?.codexLoopbackServer?.stop()
+            self?.codexLoopbackServer = nil
         })
         alert.addAction(UIAlertAction(title: "提交回调完成授权", style: .default) { [weak self, weak alert] _ in
             guard let self = self else { return }
             let raw = alert?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard let url = URL(string: raw), !raw.isEmpty else {
-                self.showMessage(title: "回调地址无效", message: "请粘贴包含 code 参数的完整回调 URL。")
+            guard !raw.isEmpty else {
+                self.showMessage(title: "回调内容为空", message: "请粘贴包含 code 参数的完整回调 URL。")
                 return
             }
             self.pendingPkceFlow = nil
+            self.codexLoopbackServer?.stop()
+            self.codexLoopbackServer = nil
+            if request.provider == .codex {
+                self.completeManualCodexCallback(
+                    rawInput: raw,
+                    request: request,
+                    instanceId: instanceId,
+                    termsConfirmed: termsConfirmed
+                )
+                return
+            }
+            guard let url = URL(string: raw) else {
+                self.showMessage(title: "回调地址无效", message: "请粘贴包含 code 参数的完整回调 URL。")
+                return
+            }
             self.completePendingPkceCallback(
                 url: url,
                 request: request,
@@ -4100,6 +4457,40 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         presentAlertSafely(alert)
     }
 
+    private func completeManualCodexCallback(
+        rawInput: String,
+        request: AiPkceAuthorizationRequest,
+        instanceId: String,
+        termsConfirmed: Bool
+    ) {
+        oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
+        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                let bundle = try await self.store.aiService.oauthCoordinator.completeManualCodexInput(
+                    rawInput,
+                    pendingRequest: request,
+                    instanceId: instanceId,
+                    termsRiskConfirmed: termsConfirmed,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                self.applyCompletedOAuthTokenBundle(
+                    bundle,
+                    provider: request.provider,
+                    instanceId: instanceId,
+                    termsConfirmed: termsConfirmed
+                )
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                self.oauthStatusNote = "授权失败：\(msg)"
+                MarcoHaptics.error()
+                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
+            }
+        }
+    }
+
     @objc private func handleOAuthCallbackNotification(_ note: Notification) {
         let callbackUrl: URL? = (note.object as? URL)
             ?? (note.userInfo?["url"] as? URL)
@@ -4108,6 +4499,8 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         pendingPkceFlow = nil
         activeAuthSession?.cancel()
         activeAuthSession = nil
+        codexLoopbackServer?.stop()
+        codexLoopbackServer = nil
         completePendingPkceCallback(
             url: url,
             request: pending.request,
@@ -4276,6 +4669,20 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
         if !bundle.apiBaseUrlOverride.isEmpty {
             target.baseUrl = bundle.apiBaseUrlOverride
+        }
+        if provider == .codex {
+            target.appendV1Suffix = false
+            let lowerBase = target.baseUrl.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lowerBase.isEmpty || lowerBase == "https://api.openai.com/v1" || lowerBase == "https://api.openai.com" {
+                target.baseUrl = AiOAuthCoordinator.codexBackendBaseUrl
+            }
+            let legacyPlaceholderModels: Set<String> = ["", "gpt-4o-mini", "gpt-4o", "o3-mini"]
+            if legacyPlaceholderModels.contains(target.model.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                target.model = provider.defaultModel
+            }
+            if legacyPlaceholderModels.contains(target.fastModel.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) {
+                target.fastModel = provider.defaultFastModel
+            }
         }
         if termsConfirmed && target.oauthTermsAcceptedAtMs <= 0 {
             target.oauthTermsAcceptedAtMs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -6371,14 +6778,14 @@ public final class AboutAndUpdateSettingsViewController: MarcoBaseSettingsTableC
     }
 
     private var currentVersionString: String {
-        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.14"
+        (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0.8.15"
     }
 
     private var currentBuildNumber: Int {
         if let raw = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let n = Int(raw) {
             return n
         }
-        return 121
+        return 122
     }
 
     private var isBusy: Bool {

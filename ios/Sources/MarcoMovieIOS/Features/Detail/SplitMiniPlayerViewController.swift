@@ -175,6 +175,10 @@ public final class SplitMiniPlayerViewController: UIViewController,
     private var stateObserver: NSObjectProtocol?
     private var postureObserver: NSObjectProtocol?
     private var networkObserver: NSObjectProtocol?
+    private var backgroundObserver: NSObjectProtocol?
+    private var foregroundRecoveryObserver: NSObjectProtocol?
+    private var wasMiniPlayingBeforeBackground: Bool = false
+    private var miniBackgroundPositionMs: Int64 = 0
     private var networkRecoveryDebounceTask: Task<Void, Never>?
     private weak var previousPopGestureDelegate: UIGestureRecognizerDelegate?
 
@@ -456,6 +460,12 @@ public final class SplitMiniPlayerViewController: UIViewController,
             NotificationCenter.default.removeObserver(observer)
         }
         if let observer = networkObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = backgroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        if let observer = foregroundRecoveryObserver {
             NotificationCenter.default.removeObserver(observer)
         }
         if !isSessionHandedOffToFullscreen {
@@ -843,10 +853,76 @@ public final class SplitMiniPlayerViewController: UIViewController,
             }
         }
 
+        backgroundObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self = self,
+                      !self.isSessionHandedOffToFullscreen,
+                      !self.sharedPlaybackSession.avEngine.state.isPipActive
+                else { return }
+                self.wasMiniPlayingBeforeBackground = self.isMiniPlaying || self.sharedPlaybackSession.isPlaying
+                self.miniBackgroundPositionMs = max(0, self.sharedPlaybackSession.currentPositionMs)
+            }
+        }
+
+        foregroundRecoveryObserver = NotificationCenter.default.addObserver(
+            forName: .marcoAppDidRecoverFromBackground,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            let info = note.userInfo ?? [:]
+            let bgDuration = (info["backgroundDuration"] as? TimeInterval) ?? 0
+            let anyProxyRebound = (info["anyProxyRebound"] as? Bool) ?? false
+            Task { @MainActor [weak self] in
+                self?.handleMiniAppDidRecoverFromBackground(
+                    backgroundDuration: bgDuration,
+                    anyProxyRebound: anyProxyRebound
+                )
+            }
+        }
+
         loadScrapeOverrides()
         applyInitialLineAndEpisodeSelection()
         renderAllSections()
         startStage2Pipeline()
+    }
+
+    private func handleMiniAppDidRecoverFromBackground(
+        backgroundDuration: TimeInterval,
+        anyProxyRebound: Bool
+    ) {
+        guard !isSessionHandedOffToFullscreen,
+              isViewLoaded,
+              view.window != nil,
+              !sharedPlaybackSession.avEngine.state.isPipActive
+        else {
+            return
+        }
+        let offlineDead = (sharedPlaybackSession.activeOfflineHlsLease != nil)
+            && !(sharedPlaybackSession.activeOfflineHlsLease?.verifyHealthy() ?? false)
+        let needsReload = anyProxyRebound
+            || offlineDead
+            || hasPlaybackErroredForCurrentLoad
+            || !miniPlaybackErrorGlassCard.isHidden
+            || (backgroundDuration >= 15.0 && wasMiniPlayingBeforeBackground)
+
+        if needsReload {
+            if sharedPlaybackSession.activeEngineMode == .mpv {
+                sharedPlaybackSession.mpvMetalView.resetEngineForRecovery()
+            }
+            sharedPlaybackSession.currentPositionMs = max(
+                sharedPlaybackSession.currentPositionMs,
+                miniBackgroundPositionMs
+            )
+            handleMiniPlaybackErrorRetryTapped()
+            return
+        }
+        if wasMiniPlayingBeforeBackground && !isMiniPlaying {
+            sharedPlaybackSession.play()
+        }
     }
 
     private func scheduleNetworkEnvironmentRecovery() {
@@ -3037,24 +3113,34 @@ public final class SplitMiniPlayerViewController: UIViewController,
         attemptedLineIndicesForCurrentEpisode.removeAll()
         sharedPlaybackSession.isStreamLoaded = false
         sharedPlaybackSession.loadedStreamKey = ""
-        if let line = currentActiveLine, !line.episodes.isEmpty {
-            let epIdx = targetPlaybackEpisodeIndex()
-            if line.episodes.indices.contains(epIdx) {
-                let hist = matchingWatchHistory()
-                let resumeMs: Int64 = (hist?.index == epIdx)
-                    ? Int64(max(0, hist?.resumePosition ?? 0))
-                    : max(0, sharedPlaybackSession.currentPositionMs)
-                startMiniPlaybackForEpisode(
-                    line: line,
-                    lineIndex: selectedLineIndex,
-                    episode: line.episodes[epIdx],
-                    episodeIndex: epIdx,
-                    startPositionMs: resumeMs
-                )
-                return
-            }
+        if sharedPlaybackSession.activeEngineMode == .mpv {
+            sharedPlaybackSession.mpvMetalView.resetEngineForRecovery()
         }
-        autoStartMiniPlayerIfReady()
+        PlaybackStreamPrewarmer.shared.invalidateAll()
+        let selectedLineIdx = selectedLineIndex
+        let carryPosMs = max(0, sharedPlaybackSession.currentPositionMs)
+        Task { @MainActor [weak self] in
+            await AppStateStore.shared.ensurePlaybackProxiesHealthyForReload(rotatePools: true)
+            guard let self = self, !self.isSessionHandedOffToFullscreen else { return }
+            if let line = self.currentActiveLine, !line.episodes.isEmpty {
+                let epIdx = self.targetPlaybackEpisodeIndex()
+                if line.episodes.indices.contains(epIdx) {
+                    let hist = self.matchingWatchHistory()
+                    let resumeMs: Int64 = (hist?.index == epIdx)
+                        ? max(Int64(max(0, hist?.resumePosition ?? 0)), carryPosMs)
+                        : carryPosMs
+                    self.startMiniPlaybackForEpisode(
+                        line: line,
+                        lineIndex: selectedLineIdx,
+                        episode: line.episodes[epIdx],
+                        episodeIndex: epIdx,
+                        startPositionMs: resumeMs
+                    )
+                    return
+                }
+            }
+            self.autoStartMiniPlayerIfReady()
+        }
     }
 
     @objc private func handleMiniPlaybackErrorSwitchLineTapped() {
