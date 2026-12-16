@@ -127,6 +127,48 @@ final class LiveController {
         }
     }
 
+    static final class LivePlaybackAttempt {
+        final int attemptId;
+        final LiveSession liveSession;
+        final String sourceScopeKey;
+        final String groupName;
+        final LiveCatalog.Channel channel;
+        final List<LiveQualityPolicy.QualityLine> selectableLines;
+        LiveCatalog.Stream activeStream;
+        boolean manualSelection;
+        final boolean autoPlayLaunch;
+        final boolean mergedMode;
+        final String udpxyBase;
+
+        LivePlaybackAttempt(
+                int attemptId,
+                LiveSession liveSession,
+                String sourceScopeKey,
+                String groupName,
+                LiveCatalog.Channel channel,
+                List<LiveQualityPolicy.QualityLine> selectableLines,
+                LiveCatalog.Stream activeStream,
+                boolean manualSelection,
+                boolean autoPlayLaunch,
+                boolean mergedMode,
+                String udpxyBase) {
+            this.attemptId = attemptId;
+            this.liveSession = liveSession;
+            this.sourceScopeKey = sourceScopeKey == null ? "" : sourceScopeKey;
+            this.groupName = groupName == null ? "" : groupName;
+            this.channel = channel;
+            this.selectableLines =
+                    selectableLines == null
+                            ? java.util.Collections.emptyList()
+                            : selectableLines;
+            this.activeStream = activeStream;
+            this.manualSelection = manualSelection;
+            this.autoPlayLaunch = autoPlayLaunch;
+            this.mergedMode = mergedMode;
+            this.udpxyBase = udpxyBase == null ? "" : udpxyBase;
+        }
+    }
+
     private LiveController() {}
 
     static void clearCatalogCache() {
@@ -328,7 +370,8 @@ final class LiveController {
 
     static void liveSources(MainActivity a) {
         if (a.isTvDevice()) {
-            new TvV17LiveScreen(a).show();
+            LiveAutoPlayPolicy.AutoPlayIntent entryIntent = a.consumeLiveAutoPlayIntent();
+            new TvV17LiveScreen(a, entryIntent).show();
             return;
         }
         a.renderPage("直播", "LIVE TV");
@@ -968,13 +1011,26 @@ final class LiveController {
     static void playFromCatalog(MainActivity a, LiveCatalog.Source source, LiveCatalog.Catalog catalog,
             LiveCatalog.Channel channel, LiveCatalog.Stream stream, TvSearchContext context,
             boolean manual) {
+        playFromCatalog(a, source, catalog, channel, stream, context, manual, false, "");
+    }
+
+    static boolean playFromCatalog(
+            MainActivity a,
+            LiveCatalog.Source source,
+            LiveCatalog.Catalog catalog,
+            LiveCatalog.Channel channel,
+            LiveCatalog.Stream stream,
+            TvSearchContext context,
+            boolean manual,
+            boolean autoPlayLaunch,
+            String explicitGroupName) {
         if (!context.matches(a.config, a.privateMode, a.engineEpoch)) {
             a.notice("来源已更改，请重新打开直播。");
-            return;
+            return false;
         }
         if (stream == null || !channel.streams.contains(stream)) {
             a.notice("所选线路不在当前频道中。");
-            return;
+            return false;
         }
         try {
             if (a.liveSession == null || a.liveSession.source != source || a.liveSession.catalog != catalog
@@ -983,9 +1039,10 @@ final class LiveController {
             }
         } catch (IllegalArgumentException invalid) {
             a.notice("频道列表已失效，请返回后重试。");
-            return;
+            return false;
         }
-        playLive(a, source, channel, stream, AUTO_QUALITY, manual);
+        return playLive(
+                a, source, channel, stream, AUTO_QUALITY, manual, autoPlayLaunch, explicitGroupName);
     }
 
     static void playLive(
@@ -993,21 +1050,40 @@ final class LiveController {
             LiveCatalog.Source source,
             LiveCatalog.Channel channel,
             LiveCatalog.Stream stream) {
-        playLive(a, source, channel, stream, AUTO_QUALITY, false);
+        playLive(a, source, channel, stream, AUTO_QUALITY, false, false, "");
     }
 
     static final int AUTO_QUALITY = -1;
 
-    private static void playLive(
-            MainActivity a, LiveCatalog.Source source, LiveCatalog.Channel channel,
-            LiveCatalog.Stream stream, int qualityIdx, boolean manual) {
-        if (channel == null || channel.streams.isEmpty()) return;
+    private static boolean playLive(
+            MainActivity a,
+            LiveCatalog.Source source,
+            LiveCatalog.Channel channel,
+            LiveCatalog.Stream stream,
+            int qualityIdx,
+            boolean manual) {
+        return playLive(a, source, channel, stream, qualityIdx, manual, false, "");
+    }
+
+    private static boolean playLive(
+            MainActivity a,
+            LiveCatalog.Source source,
+            LiveCatalog.Channel channel,
+            LiveCatalog.Stream stream,
+            int qualityIdx,
+            boolean manual,
+            boolean autoPlayLaunch,
+            String explicitGroupName) {
+        if (channel == null || channel.streams.isEmpty()) return false;
         cancelLiveStep(a);
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
         boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
         LiveLineMemory memory = lineMemory(a);
         String channelKey = LiveLineMemory.channelKey(channel);
-        String preferred = !manual && qualityIdx < 0 && !a.privateMode ? memory.preferredStream(channelKey) : "";
+        String preferred =
+                !manual && !autoPlayLaunch && qualityIdx < 0 && !a.privateMode
+                        ? memory.preferredStream(channelKey)
+                        : "";
         a.restoredLiveLine = null;
         if (a.config != null) {
             try {
@@ -1030,7 +1106,7 @@ final class LiveController {
         }
         LiveCatalog.Stream chosen =
                 qualityIdx >= 0 && requested >= 0 ? qualityLines.get(requested).stream : stream;
-        if (!manual && (qualityIdx < 0 || requested < 0) && a.restoredLiveLine == null) {
+        if (!manual && !autoPlayLaunch && (qualityIdx < 0 || requested < 0) && a.restoredLiveLine == null) {
             if (chosen == null || !isDirectExoLiveUrl(chosen.url)) {
                 for (LiveCatalog.Stream candidate : channel.streams) {
                     if (isDirectExoLiveUrl(candidate.url)) {
@@ -1049,7 +1125,7 @@ final class LiveController {
                 if (chosen == null) chosen = channel.streams.get(0);
             }
         }
-        if (chosen == null) return;
+        if (chosen == null) return false;
 
         String effectiveUrl = LiveQualityPolicy.rewriteMulticastUrl(chosen.url, udpxy);
         if (LiveQualityPolicy.isMulticastUrl(effectiveUrl)) {
@@ -1068,7 +1144,7 @@ final class LiveController {
                 chosen = fallback;
             } else {
                 a.toast("此频道为运营商组播源，请在设置或直播管理中配置路由器 udpxy 网关地址");
-                return;
+                return false;
             }
         }
 
@@ -1081,12 +1157,26 @@ final class LiveController {
         }
         if (a.liveWatchdog != null) a.liveWatchdog.stop();
         a.playbackResolveSerial++;
-        if (!a.privateMode) {
-            if (source != null) memory.rememberChannel(source.selectionKey(), channelKey);
-            if (manual) {
-                memory.rememberStream(channelKey, LiveQualityPolicy.metricKey(effectiveUrl));
-            }
-        }
+        int attemptId = ++a.livePlaybackAttemptSeq;
+        String resolvedGroupName =
+                resolveRealGroupNameForChannel(a.liveSession, channel, explicitGroupName);
+        boolean mergedMode =
+                a.liveSession != null
+                        && a.liveSession.catalog != null
+                        && a.liveSession.catalog.mergedSingleSource;
+        a.pendingLiveAttempt =
+                new LivePlaybackAttempt(
+                        attemptId,
+                        a.liveSession,
+                        source != null ? source.selectionKey() : "",
+                        resolvedGroupName,
+                        channel,
+                        qualityLines,
+                        chosen,
+                        manual,
+                        autoPlayLaunch,
+                        mergedMode,
+                        udpxy);
         a.activeLine = null;
         a.activeEpisode = null;
         a.resumeAt = 0;
@@ -1111,6 +1201,8 @@ final class LiveController {
         try {
             ep.media.put("live", true);
             ep.media.put("livePreferHighQuality", preferHq);
+            ep.media.put("_liveAttemptId", attemptId);
+            if (autoPlayLaunch) ep.media.put("_liveAutoPlayLaunch", true);
             if (a.restoredLiveLine != null) ep.media.put("_livePreferredStart", true);
             int playerType = resolveLivePlayerType(source, channel, chosen);
             if (playerType > 0) {
@@ -1153,6 +1245,116 @@ final class LiveController {
         } catch (Exception ignored) {
         }
         openLiveLine(a, site, video, ep, resolvedUrl);
+        return true;
+    }
+
+    private static String resolveRealGroupNameForChannel(
+            LiveSession session, LiveCatalog.Channel channel, String explicitGroupName) {
+        if (explicitGroupName != null
+                && !explicitGroupName.trim().isEmpty()
+                && !LiveSession.FAVORITES_GROUP_NAME.equals(explicitGroupName.trim())
+                && !LiveSession.SEARCH_GROUP_NAME.equals(explicitGroupName.trim())) {
+            return explicitGroupName.trim();
+        }
+        if (channel != null
+                && channel.sourceGroup != null
+                && !channel.sourceGroup.trim().isEmpty()) {
+            return channel.sourceGroup.trim();
+        }
+        if (session != null && session.displayGroups != null && channel != null) {
+            for (LiveCatalog.Group g : session.displayGroups) {
+                if (g == null
+                        || LiveSession.FAVORITES_GROUP_NAME.equals(g.name)
+                        || LiveSession.SEARCH_GROUP_NAME.equals(g.name)) {
+                    continue;
+                }
+                if (g.channels != null && g.channels.contains(channel)) {
+                    return g.name == null ? "" : g.name.trim();
+                }
+            }
+        }
+        return "";
+    }
+
+    static void onLiveFailoverAdvanced(MainActivity a, int nextQualityIdx) {
+        if (a == null || a.pendingLiveAttempt == null) return;
+        LivePlaybackAttempt attempt = a.pendingLiveAttempt;
+        // Automatic failover must never permanently overwrite the user's manual stream preference.
+        attempt.manualSelection = false;
+        if (nextQualityIdx >= 0 && nextQualityIdx < attempt.selectableLines.size()) {
+            attempt.activeStream = attempt.selectableLines.get(nextQualityIdx).stream;
+        }
+    }
+
+    /**
+     * Commits the atomic versioned {@link LiveLineMemory.LastSuccessRecord} (and manual preferred
+     * stream if manually selected) ONLY after real playback success is confirmed by {@link
+     * PlaybackController#maybeRecordLiveSuccess}.
+     */
+    static boolean commitConfirmedLiveSuccess(
+            MainActivity a,
+            Cms.Site s,
+            Cms.Episode ep,
+            int ticket,
+            int sessionId,
+            boolean outputShouldRecord) {
+        if (a == null || s == null || ep == null) return false;
+        LivePlaybackAttempt attempt = a.pendingLiveAttempt;
+        int epAttemptId = ep.media != null ? ep.media.optInt("_liveAttemptId", 0) : 0;
+        boolean ok =
+                LiveAutoPlayPolicy.canCommitPlaybackSuccess(
+                        "live".equals(s.key),
+                        ep.media != null && ep.media.optBoolean("live", false),
+                        ep.media != null && ep.media.optBoolean("catchupReplay", false),
+                        ep.media != null && ep.media.optBoolean("preview", false),
+                        a.privateMode,
+                        outputShouldRecord,
+                        a.generation,
+                        ticket,
+                        a.playbackSessionId,
+                        sessionId,
+                        attempt != null && a.liveSession != null && a.liveSession == attempt.liveSession,
+                        attempt != null ? attempt.attemptId : 0,
+                        epAttemptId);
+        if (!ok || attempt == null || attempt.activeStream == null) return false;
+        try {
+            ep.media.put("_liveAutoPlaySucceeded", true);
+        } catch (Exception ignored) {
+        }
+        LiveLineMemory.LastSuccessRecord record =
+                LiveLineMemory.buildRecord(
+                        attempt.sourceScopeKey,
+                        attempt.groupName,
+                        attempt.channel,
+                        attempt.activeStream,
+                        attempt.udpxyBase,
+                        attempt.mergedMode,
+                        System.currentTimeMillis());
+        if (record == null || !record.isValid()) return false;
+        LiveLineMemory memory = lineMemory(a);
+        memory.recordLastSuccess(record);
+        memory.rememberChannel(attempt.sourceScopeKey, record.channelKey);
+        if (attempt.manualSelection && !record.streamMetricKey.isEmpty()) {
+            memory.rememberStream(record.channelKey, record.streamMetricKey);
+        }
+        return true;
+    }
+
+    static boolean handleAutoPlayTerminalFailure(MainActivity a, Cms.Episode ep) {
+        if (a == null
+                || ep == null
+                || ep.media == null
+                || !ep.media.optBoolean("_liveAutoPlayLaunch", false)
+                || ep.media.optBoolean("_liveAutoPlaySucceeded", false)) {
+            return false;
+        }
+        ep.media.remove("_liveAutoPlayLaunch");
+        a.invalidateLiveAutoPlayIntents();
+        if (a.current != null && a.current.player) {
+            a.leavePlayback();
+        }
+        a.toast("上次观看的频道当前无法播放，已返回频道列表");
+        return true;
     }
 
     static void openLiveLine(MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep, String url) {
@@ -1294,6 +1496,7 @@ final class LiveController {
         PlaybackController.stopWeb(a);
         PlaybackController.clearPlaybackLoading(a);
         if (PlaybackController.tryAdvanceQualityOrLiveStream(a, ticket, site, video, episode)) return;
+        if (handleAutoPlayTerminalFailure(a, episode)) return;
         try {
             episode.media.put("_liveResolveFailure", reason);
         } catch (org.json.JSONException ignored) {}

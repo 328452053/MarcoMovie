@@ -62,6 +62,9 @@ final class TvV17LiveScreen {
 
 
     private final MainActivity a;
+    private final LiveAutoPlayPolicy.AutoPlayIntent entryAutoPlayIntent;
+    private LiveAutoPlayPolicy.AutoPlayIntent autoPlayIntent;
+    private LiveLineMemory.LastSuccessRecord pendingAutoPlayRecord;
     private final TvMenuAction.Release menuRelease = new TvMenuAction.Release();
     private final Runnable bindInspector = this::bindPendingInspector;
     private final SimpleDateFormat clockFormat = new SimpleDateFormat("HH:mm", Locale.ROOT);
@@ -145,18 +148,79 @@ final class TvV17LiveScreen {
     }
 
     TvV17LiveScreen(MainActivity activity) {
+        this(activity, null);
+    }
+
+    TvV17LiveScreen(MainActivity activity, LiveAutoPlayPolicy.AutoPlayIntent entryIntent) {
         a = activity;
+        entryAutoPlayIntent = entryIntent;
+    }
+
+    private void cancelAutoPlayIntent() {
+        if (autoPlayIntent != null) {
+            autoPlayIntent.invalidate();
+            autoPlayIntent = null;
+        }
+        pendingAutoPlayRecord = null;
+        if (a != null) a.invalidateLiveAutoPlayIntents();
+    }
+
+    private static boolean sourceMatchesKey(LiveCatalog.Source source, String wanted) {
+        if (source == null || wanted == null || wanted.trim().isEmpty()) return false;
+        String w = wanted.trim();
+        return w.equals(source.selectionKey()) || w.equals(source.url);
     }
 
     void show() {
         openedAt = android.os.SystemClock.elapsedRealtime();
         a.renderPage("", "");
+        if (entryAutoPlayIntent != null) {
+            autoPlayIntent =
+                    new LiveAutoPlayPolicy.AutoPlayIntent(
+                            entryAutoPlayIntent.nonce, a.generation);
+            a.registerActiveLiveAutoPlayIntent(autoPlayIntent);
+        }
         context = new TvSearchContext(a.config, a.privateMode, a.engineEpoch);
         sources = LiveController.sourcesFor(a);
         pendingReturnFocus = peekReturnFocus();
         firstCatalog = true;
-        activeSourceIdx = LivePreferences.resolveInitialSourceIndex(
-                sources, a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, ""));
+        LiveLineMemory memory = LiveController.lineMemory(a);
+        boolean autoPlayWanted =
+                autoPlayIntent != null
+                        && autoPlayIntent.isActive(a.generation)
+                        && !a.privateMode
+                        && memory.autoPlayLastChannel();
+        LiveLineMemory.LastSuccessRecord lastSuccess =
+                autoPlayWanted ? memory.lastSuccessRecord() : null;
+        int autoSrcIdx =
+                LiveAutoPlayPolicy.resolveTargetSourceIndex(
+                        sources, lastSuccess, autoPlayWanted, a.privateMode);
+        if (autoSrcIdx >= 0) {
+            activeSourceIdx = autoSrcIdx;
+            pendingAutoPlayRecord = lastSuccess;
+            pendingReturnFocus = null;
+        } else {
+            cancelAutoPlayIntent();
+            int returnSrcIdx = -1;
+            if (pendingReturnFocus != null && !pendingReturnFocus.sourceUrl.isEmpty()) {
+                for (int i = 0; i < sources.size(); i++) {
+                    if (sourceMatchesKey(sources.get(i), pendingReturnFocus.sourceUrl)) {
+                        returnSrcIdx = i;
+                        break;
+                    }
+                }
+            }
+            if (returnSrcIdx >= 0) {
+                activeSourceIdx = returnSrcIdx;
+            } else {
+                activeSourceIdx =
+                        LivePreferences.resolveInitialSourceIndex(
+                                sources,
+                                a.privateMode
+                                        ? ""
+                                        : a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, ""));
+            }
+        }
         pageRoot = a.root;
         if (a.scroll != null) pageRoot.removeView(a.scroll);
         TvLiveStyle.applyBackdrop(a, pageRoot);
@@ -194,8 +258,16 @@ final class TvV17LiveScreen {
         shellReadyAt = android.os.SystemClock.elapsedRealtime();
 
         updateHeaderStatus();
-        if (sources.isEmpty()) showMessage("尚未添加直播源", "导入 M3U、TXT 或 JSON 频道列表。", false, false);
-        else loadActiveSource(false);
+        if (sources.isEmpty()) {
+            cancelAutoPlayIntent();
+            showMessage("尚未添加直播源", "导入 M3U、TXT 或 JSON 频道列表。", false, false);
+        } else if (pendingAutoPlayRecord != null
+                && autoPlayIntent != null
+                && autoPlayIntent.isActive(a.generation)) {
+            loadAutoPlayTargetSource();
+        } else {
+            loadActiveSource(false);
+        }
     }
 
     private void buildHeader(LinearLayout shell) {
@@ -474,7 +546,116 @@ final class TvV17LiveScreen {
                 ? displayGroups.get(activeGroupIdx) : null;
     }
 
+    private void loadAutoPlayTargetSource() {
+        final LiveCatalog.Source source = activeSource();
+        final int targetSrcIdx = activeSourceIdx;
+        if (source == null || pendingAutoPlayRecord == null || autoPlayIntent == null) {
+            cancelAutoPlayIntent();
+            loadActiveSource(false);
+            return;
+        }
+        final int serial = ++loadSerial;
+        final LiveController.CatalogConfigSnapshot frozenSnap =
+                LiveController.snapshotConfig(a, source);
+        rawCatalog = null;
+        session = null;
+        failure = "";
+        loading = true;
+        updateHeaderStatus();
+        LiveCatalog.Catalog cached = LiveController.peekCachedCatalog(frozenSnap);
+        if (cached != null) {
+            finishAutoPlayTargetLoad(source, targetSrcIdx, cached);
+            return;
+        }
+        showMessage("正在直达上次频道", "按返回键可取消", false, true);
+        a.submitPage(
+                () -> {
+                    try {
+                        LiveCatalog.Catalog catalog =
+                                LiveController.loadCatalog(a, source, frozenSnap, false);
+                        a.ui.post(
+                                () -> {
+                                    if (serial != loadSerial
+                                            || !active()
+                                            || !frozenSnap.equals(
+                                                    LiveController.snapshotConfig(a, source))) {
+                                        return;
+                                    }
+                                    finishAutoPlayTargetLoad(source, targetSrcIdx, catalog);
+                                });
+                    } catch (Exception error) {
+                        a.ui.post(
+                                () -> {
+                                    if (serial != loadSerial || !active()) return;
+                                    cancelAutoPlayIntent();
+                                    loading = false;
+                                    failure = "请检查网络或直播源配置，也可以切换到其他源。";
+                                    updateHeaderStatus();
+                                    showMessage("直播源加载失败", failure, true, false);
+                                });
+                    }
+                });
+    }
+
+    private void finishAutoPlayTargetLoad(
+            LiveCatalog.Source source, int sourceIdx, LiveCatalog.Catalog catalog) {
+        LiveLineMemory.LastSuccessRecord record = pendingAutoPlayRecord;
+        LiveAutoPlayPolicy.AutoPlayIntent intent = autoPlayIntent;
+        if (record == null || intent == null || !intent.isActive(a.generation)) {
+            cancelAutoPlayIntent();
+            acceptCatalog(source, catalog);
+            return;
+        }
+        LiveSession opened = LivePreferences.openSession(a, source, catalog);
+        opened.epgGuide = LiveController.peekCachedGuide(a, source);
+        Set<String> blocked = LivePreferences.loadBlockedGroups(a);
+        String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
+        LiveAutoPlayPolicy.ResolvedTarget target =
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                        source,
+                        sourceIdx,
+                        opened,
+                        blocked,
+                        record,
+                        udpxy,
+                        LocalProxy::rewrite);
+        if (target != null && intent.consume(a.generation)) {
+            cancelAutoPlayIntent();
+            rawCatalog = catalog;
+            session = opened;
+            a.liveSession = opened;
+            loading = false;
+            firstCatalog = false;
+            loadedAt = System.currentTimeMillis();
+            activeGroupIdx = target.groupIndex;
+            activeGroupName = target.groupName;
+            pendingFocusChannelKey = target.channelOrderKey;
+            rememberReturnFocus(
+                    source.selectionKey(),
+                    target.groupName,
+                    target.channelOrderKey,
+                    target.channel);
+            boolean launched =
+                    LiveController.playFromCatalog(
+                            a,
+                            source,
+                            catalog,
+                            target.channel,
+                            target.stream,
+                            context,
+                            false,
+                            true,
+                            target.groupName);
+            if (launched) {
+                return;
+            }
+        }
+        cancelAutoPlayIntent();
+        acceptCatalog(source, catalog);
+    }
+
     private void loadActiveSource(boolean force) {
+        cancelAutoPlayIntent();
         LiveCatalog.Source source = activeSource();
         if (source == null) return;
         adapter.flushOrder();
@@ -539,7 +720,8 @@ final class TvV17LiveScreen {
         boolean initial = firstCatalog;
         firstCatalog = false;
         boolean returning = pendingReturnFocus != null
-                && (pendingReturnFocus.sourceUrl.isEmpty() || pendingReturnFocus.sourceUrl.equals(source.url));
+                && (pendingReturnFocus.sourceUrl.isEmpty()
+                        || sourceMatchesKey(source, pendingReturnFocus.sourceUrl));
         if (initial && returning) clearReturnFocus();
         rawCatalog = catalog;
         LiveSession opened = LivePreferences.openSession(a, source, catalog);
@@ -549,10 +731,7 @@ final class TvV17LiveScreen {
         loading = false;
         loadedAt = System.currentTimeMillis();
         rebuildDisplay(true, false);
-        LiveCatalog.Channel last = focusRememberedChannel(source, opened, returning);
-        if (initial && !returning && last != null && LiveController.lineMemory(a).autoPlayLastChannel()) {
-            play(last, pendingFocusChannelKey, 0);
-        }
+        focusRememberedChannel(source, opened, returning);
         LiveController.ensureEpgGuideAsync(a, opened, () -> {
             if (!active() || session != opened || a.liveSession != opened) return;
             updateHeaderStatus();
@@ -571,7 +750,39 @@ final class TvV17LiveScreen {
     private LiveCatalog.Channel focusRememberedChannel(LiveCatalog.Source source, LiveSession opened,
             boolean returning) {
         if (returning || a.privateMode) return null;
-        String key = LiveController.lineMemory(a).lastChannel(source.selectionKey());
+        LiveLineMemory memory = LiveController.lineMemory(a);
+        LiveLineMemory.LastSuccessRecord rec = memory.lastSuccessRecord();
+        if (rec != null
+                && LiveLineMemory.sourceScopeDigest(source.selectionKey())
+                        .equals(rec.sourceScopeDigest)) {
+            String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
+            LiveAutoPlayPolicy.ResolvedTarget hit =
+                    LiveAutoPlayPolicy.resolveTargetChannel(
+                            source,
+                            activeSourceIdx,
+                            opened,
+                            LivePreferences.loadBlockedGroups(a),
+                            rec,
+                            udpxy,
+                            LocalProxy::rewrite);
+            if (hit != null) {
+                for (int i = 0; i < displayGroups.size(); i++) {
+                    LiveCatalog.Group group = displayGroups.get(i);
+                    if (group == null || !hit.groupName.equals(group.name)) continue;
+                    int position = group.channels.indexOf(hit.channel);
+                    if (position >= 0) {
+                        activeGroupIdx = i;
+                        activeGroupName = group.name;
+                        pendingFocusChannelKey =
+                                LivePreferences.channelOrderKeyAt(group.channels, position);
+                        rail.setActive(i);
+                        renderChannels(true);
+                        return hit.channel;
+                    }
+                }
+            }
+        }
+        String key = memory.lastChannel(source.selectionKey());
         if (key.isEmpty()) return null;
         for (LiveCatalog.Channel remembered : opened.channels) {
             if (!key.equals(LiveLineMemory.channelKey(remembered))) continue;
@@ -641,9 +852,10 @@ final class TvV17LiveScreen {
         displayGroups = searchQuery.isEmpty() ? session.displayGroups : LivePreferences.buildDisplayGroups(
                 rawCatalog, favorites, blocked, searchQuery, orders, session.epgGuide);
         if (pendingReturnFocus != null && searchQuery.isEmpty() && !displayGroups.isEmpty()) {
-            String url = activeSource().url;
-            if (pendingReturnFocus.sourceUrl.isEmpty() || url == null || url.isEmpty()
-                    || url.equals(pendingReturnFocus.sourceUrl)) {
+            LiveCatalog.Source active = activeSource();
+            if (pendingReturnFocus.sourceUrl.isEmpty()
+                    || active == null
+                    || sourceMatchesKey(active, pendingReturnFocus.sourceUrl)) {
                 ReturnFocusMatch match = resolveReturnFocus(displayGroups, pendingReturnFocus);
                 if (match != null) {
                     activeGroupIdx = match.groupIndex;
@@ -941,13 +1153,23 @@ final class TvV17LiveScreen {
 
     private void play(LiveCatalog.Channel channel, String orderKey, int stream, boolean manual) {
         if (!active()) return;
+        cancelAutoPlayIntent();
         if (channel == null || stream < 0 || stream >= channel.streams.size()) {
             a.notice("此频道没有可播放的线路。");
             return;
         }
         LiveCatalog.Source source = activeSource();
-        rememberReturnFocus(source.url, activeGroupName, orderKey, channel);
-        LiveController.playFromCatalog(a, source, rawCatalog, channel, channel.streams.get(stream), context, manual);
+        rememberReturnFocus(source.selectionKey(), activeGroupName, orderKey, channel);
+        LiveController.playFromCatalog(
+                a,
+                source,
+                rawCatalog,
+                channel,
+                channel.streams.get(stream),
+                context,
+                manual,
+                false,
+                activeGroupName);
     }
 
     private void tuneNumber(LiveSession owner, int index) {
@@ -970,6 +1192,7 @@ final class TvV17LiveScreen {
     }
 
     private void chooseSource() {
+        cancelAutoPlayIntent();
         if (sources.isEmpty()) return;
         LinkedHashMap<String, List<Integer>> sections = new LinkedHashMap<>();
         for (int i = 0; i < sources.size(); i++) {
@@ -1030,6 +1253,7 @@ final class TvV17LiveScreen {
     }
 
     private void selectFeed(int index) {
+        cancelAutoPlayIntent();
         if (index == activeSourceIdx) return;
         activeSourceIdx = index;
         positions.clear();
@@ -1045,6 +1269,7 @@ final class TvV17LiveScreen {
     }
 
     private void showMore() {
+        cancelAutoPlayIntent();
         if (rawCatalog == null) {
             new AppDialog.Builder(a).live().setTitle("直播")
                     .setItems(new String[]{"导入与管理直播源", "订阅自带直播源", "直播设置"}, (d, which) -> {
@@ -1078,6 +1303,7 @@ final class TvV17LiveScreen {
     }
 
     private void showSettings() {
+        cancelAutoPlayIntent();
         final boolean preferQuality = a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
         final boolean mergeSources = a.prefs.getBoolean(Prefs.LIVE_MERGE_SOURCES, true);
         final LiveLineMemory memory = LiveController.lineMemory(a);
@@ -1205,6 +1431,7 @@ final class TvV17LiveScreen {
     }
 
     private void editSearch() {
+        cancelAutoPlayIntent();
         EditText input = new EditText(a);
         input.setSingleLine(true);
         input.setText(searchQuery);
@@ -1277,6 +1504,7 @@ final class TvV17LiveScreen {
 
         @Override
         protected void onDetachedFromWindow() {
+            cancelAutoPlayIntent();
             a.ui.removeCallbacks(bindInspector);
             if (adapter != null) {
                 adapter.flushOrder();

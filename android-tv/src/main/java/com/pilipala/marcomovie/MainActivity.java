@@ -123,6 +123,11 @@ public final class MainActivity extends Activity {
     Runnable pendingLiveStep;
     TvLiveOsd liveOsd;
     TvLiveWatchdog liveWatchdog;
+    LiveAutoPlayPolicy.AutoPlayIntent pendingLiveAutoPlayIntent;
+    LiveAutoPlayPolicy.AutoPlayIntent activeLiveAutoPlayIntent;
+    long liveAutoPlayNonce;
+    int livePlaybackAttemptSeq;
+    LiveController.LivePlaybackAttempt pendingLiveAttempt;
     final TvLiveInputPolicy.Step liveStepInput = new TvLiveInputPolicy.Step();
     long liveMenuLongDownTime = -1L;
     LocalProxy localProxy;
@@ -782,7 +787,7 @@ public final class MainActivity extends Activity {
         int episodeFocus = -1;
         String episodeFocusLine = "";
         final EpisodeSelection selection = new EpisodeSelection();
-        boolean player, home;
+        boolean player, home, liveScreen;
         String explicitlySelectedHomeSite;
         HomeScreen.State homeState;
         HomeScreen retainedHome;
@@ -2869,6 +2874,9 @@ public final class MainActivity extends Activity {
     }
 
     void openScreenNow(Screen s, boolean history) {
+        if (s == null || !s.liveScreen) {
+            invalidateLiveAutoPlayIntents();
+        }
         if (layoutReady && history && current != null && current.home) {
             clearStartupBootGuard(getCacheDir());
         }
@@ -3287,6 +3295,7 @@ public final class MainActivity extends Activity {
     }
 
     void refresh() {
+        invalidateLiveAutoPlayIntents();
         capture();
         Screen s = current;
         s.render.run();
@@ -3312,6 +3321,7 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        invalidateLiveAutoPlayIntents();
         if (!layoutReady && current == null) {
             super.onBackPressed();
             return;
@@ -3971,6 +3981,52 @@ public final class MainActivity extends Activity {
     void renderEpisodes(
             Cms.Site site, Cms.Video video, int lineIndex, int page, LinearLayout panel) {
         DetailScreen.renderEpisodes(this, site, video, lineIndex, page, panel, null);
+    }
+
+    void openLiveFromEntryClick() {
+        if (!isTvDevice()) {
+            open(new Screen(this::liveSources), true);
+            return;
+        }
+        if (current != null
+                && current.liveScreen
+                && activeLiveAutoPlayIntent != null
+                && activeLiveAutoPlayIntent.isActive(generation)) {
+            return;
+        }
+        invalidateLiveAutoPlayIntents();
+        pendingLiveAutoPlayIntent =
+                new LiveAutoPlayPolicy.AutoPlayIntent(++liveAutoPlayNonce, generation);
+        Screen s = new Screen(this::liveSources);
+        s.liveScreen = true;
+        open(s, true);
+    }
+
+    LiveAutoPlayPolicy.AutoPlayIntent consumeLiveAutoPlayIntent() {
+        LiveAutoPlayPolicy.AutoPlayIntent intent = pendingLiveAutoPlayIntent;
+        pendingLiveAutoPlayIntent = null;
+        if (intent != null && intent.consume(generation)) {
+            return intent;
+        }
+        return null;
+    }
+
+    void registerActiveLiveAutoPlayIntent(LiveAutoPlayPolicy.AutoPlayIntent intent) {
+        if (activeLiveAutoPlayIntent != null && activeLiveAutoPlayIntent != intent) {
+            activeLiveAutoPlayIntent.invalidate();
+        }
+        activeLiveAutoPlayIntent = intent;
+    }
+
+    void invalidateLiveAutoPlayIntents() {
+        if (pendingLiveAutoPlayIntent != null) {
+            pendingLiveAutoPlayIntent.invalidate();
+            pendingLiveAutoPlayIntent = null;
+        }
+        if (activeLiveAutoPlayIntent != null) {
+            activeLiveAutoPlayIntent.invalidate();
+            activeLiveAutoPlayIntent = null;
+        }
     }
 
     void liveSources() {

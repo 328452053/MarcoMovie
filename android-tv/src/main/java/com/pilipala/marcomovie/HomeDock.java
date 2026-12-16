@@ -508,7 +508,7 @@ final class HomeDock {
         Runnable searchAction = a::globalSearchDialog;
         Runnable sourcesAction = this::handleSourceNav;
         Runnable historyAction = () -> a.open(new MainActivity.Screen(a::historyPage), true);
-        Runnable liveAction = () -> a.open(new MainActivity.Screen(a::liveSources), true);
+        Runnable liveAction = a::openLiveFromEntryClick;
         Runnable favoriteAction =
                 () ->
                         a.open(

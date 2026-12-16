@@ -1,0 +1,438 @@
+package com.pilipala.marcomovie;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Set;
+
+/**
+ * Pure-Java state machine and target resolution policy for "Click Live -> Auto-play last
+ * confirmed successful channel". Enforces:
+ *
+ * <ul>
+ *   <li>Consume-once explicit user click intent (never captured permanently in back-stack lambdas).
+ *   <li>Confirmed-success-only recording gated by generation, playback session, attempt ID,
+ *       non-catchup, and non-privacy mode.
+ *   <li>Target source and unique channel resolution BEFORE binding the full channel list, honoring
+ *       disabled/deleted sources, hidden groups, privacy mode, and merge-mode switches.
+ *   <li>Never guessing channel 1 or an ambiguous/hidden channel on failure.
+ * </ul>
+ */
+final class LiveAutoPlayPolicy {
+    private LiveAutoPlayPolicy() {}
+
+    /**
+     * One-shot consumable intent generated ONLY by an explicit user click on "直播" / "电视直播".
+     * Invalidated immediately on back, user interaction, source switch, settings rebuild, or
+     * generation change.
+     */
+    static final class AutoPlayIntent {
+        final long nonce;
+        final int generation;
+        private boolean consumed;
+        private boolean invalidated;
+
+        AutoPlayIntent(long nonce, int generation) {
+            this.nonce = nonce;
+            this.generation = generation;
+        }
+
+        synchronized boolean isActive(int currentGeneration) {
+            return !consumed && !invalidated && generation == currentGeneration;
+        }
+
+        synchronized boolean consume(int currentGeneration) {
+            if (consumed || invalidated || generation != currentGeneration) return false;
+            consumed = true;
+            return true;
+        }
+
+        synchronized void invalidate() {
+            invalidated = true;
+        }
+
+        synchronized boolean isConsumed() {
+            return consumed;
+        }
+
+        synchronized boolean isInvalidated() {
+            return invalidated;
+        }
+    }
+
+    static final class ResolvedTarget {
+        final LiveCatalog.Source source;
+        final int sourceIndex;
+        final int groupIndex;
+        final String groupName;
+        final LiveCatalog.Channel channel;
+        final String channelOrderKey;
+        final LiveCatalog.Stream stream;
+        final int streamIndex;
+
+        ResolvedTarget(
+                LiveCatalog.Source source,
+                int sourceIndex,
+                int groupIndex,
+                String groupName,
+                LiveCatalog.Channel channel,
+                String channelOrderKey,
+                LiveCatalog.Stream stream,
+                int streamIndex) {
+            this.source = source;
+            this.sourceIndex = sourceIndex;
+            this.groupIndex = groupIndex;
+            this.groupName = groupName == null ? "" : groupName;
+            this.channel = channel;
+            this.channelOrderKey = channelOrderKey == null ? "" : channelOrderKey;
+            this.stream = stream;
+            this.streamIndex = streamIndex;
+        }
+    }
+
+    /**
+     * Resolves the exact target source index from {@code availableSources} before rendering the
+     * channel list. Returns {@code -1} when auto-play is disabled, privacy mode is active, no
+     * confirmed record exists, or the recorded source is deleted, disabled, or ambiguous.
+     */
+    static int resolveTargetSourceIndex(
+            List<LiveCatalog.Source> availableSources,
+            LiveLineMemory.LastSuccessRecord record,
+            boolean autoPlayEnabled,
+            boolean privateMode) {
+        if (!autoPlayEnabled
+                || privateMode
+                || record == null
+                || !record.isValid()
+                || availableSources == null
+                || availableSources.isEmpty()) {
+            return -1;
+        }
+        int matched = -1;
+        for (int i = 0; i < availableSources.size(); i++) {
+            LiveCatalog.Source src = availableSources.get(i);
+            if (src == null) continue;
+            String digest = LiveLineMemory.sourceScopeDigest(src.selectionKey());
+            if (record.sourceScopeDigest.equals(digest)) {
+                if (matched >= 0) {
+                    // Ambiguous duplicate source key -> refuse to guess
+                    return -1;
+                }
+                matched = i;
+            }
+        }
+        return matched;
+    }
+
+    /**
+     * Resolves the unique playable channel and best matching stream inside {@code session} for
+     * {@code record}. Respects {@code blockedGroups} (never auto-plays a hidden group's channel),
+     * refuses ambiguous matches, and prefers the exact last-succeeded stream when still available.
+     */
+    static ResolvedTarget resolveTargetChannel(
+            LiveCatalog.Source source,
+            int sourceIndex,
+            LiveSession session,
+            Set<String> blockedGroups,
+            LiveLineMemory.LastSuccessRecord record,
+            String udpxyBase,
+            LiveQualityPolicy.UrlRewriter rewriter) {
+        if (source == null
+                || session == null
+                || session.displayGroups == null
+                || session.displayGroups.isEmpty()
+                || record == null
+                || !record.isValid()) {
+            return null;
+        }
+        Set<String> blocked = blockedGroups == null ? Collections.emptySet() : blockedGroups;
+        if (!record.groupName.isEmpty() && blocked.contains(record.groupName)) {
+            return null;
+        }
+
+        // 1. Search the recorded group first (excluding synthetic Favorites/Search groups)
+        if (!record.groupName.isEmpty()) {
+            for (int gIdx = 0; gIdx < session.displayGroups.size(); gIdx++) {
+                LiveCatalog.Group g = session.displayGroups.get(gIdx);
+                if (g == null
+                        || !record.groupName.equals(g.name)
+                        || LiveSession.FAVORITES_GROUP_NAME.equals(g.name)
+                        || LiveSession.SEARCH_GROUP_NAME.equals(g.name)) {
+                    continue;
+                }
+                ResolvedTarget hit =
+                        matchUniqueInGroup(
+                                source,
+                                sourceIndex,
+                                gIdx,
+                                g,
+                                record,
+                                udpxyBase,
+                                rewriter);
+                if (hit != null) return hit;
+                // Recorded group is present, check if it had an ambiguous collision -> stop!
+                if (countLooseMatchesInGroup(g, record) > 1) return null;
+                break;
+            }
+        }
+
+        // 2. If recorded group was renamed/reorganized (and NOT blocked), accept ONLY a unique
+        //    unambiguous match across visible non-synthetic groups
+        ResolvedTarget uniqueFallback = null;
+        for (int gIdx = 0; gIdx < session.displayGroups.size(); gIdx++) {
+            LiveCatalog.Group g = session.displayGroups.get(gIdx);
+            if (g == null
+                    || LiveSession.FAVORITES_GROUP_NAME.equals(g.name)
+                    || LiveSession.SEARCH_GROUP_NAME.equals(g.name)
+                    || (!record.groupName.isEmpty() && record.groupName.equals(g.name))) {
+                continue;
+            }
+            ResolvedTarget hit =
+                    matchUniqueInGroup(
+                            source, sourceIndex, gIdx, g, record, udpxyBase, rewriter);
+            if (hit != null) {
+                if (uniqueFallback != null) return null; // Ambiguous across groups -> refuse
+                uniqueFallback = hit;
+            }
+        }
+        return uniqueFallback;
+    }
+
+    private static ResolvedTarget matchUniqueInGroup(
+            LiveCatalog.Source source,
+            int sourceIndex,
+            int gIdx,
+            LiveCatalog.Group group,
+            LiveLineMemory.LastSuccessRecord record,
+            String udpxyBase,
+            LiveQualityPolicy.UrlRewriter rewriter) {
+        if (group == null || group.channels == null || group.channels.isEmpty()) return null;
+        List<String> orderKeys = LiveSession.assignGroupChannelKeys(group.channels);
+
+        // Pass 0: If an exact lineDigest is recorded (e.g., after toggling merge ON -> OFF where
+        // the succeeded line belongs to a sibling alias row like "CCTV-1 高清"), prefer the unique
+        // channel in this group matching channelKey/mergeKey that actually owns that exact line.
+        if (!record.lineDigest.isEmpty()) {
+            List<Integer> exactLineHits = new ArrayList<>(2);
+            for (int i = 0; i < group.channels.size(); i++) {
+                LiveCatalog.Channel ch = group.channels.get(i);
+                if (ch == null) continue;
+                boolean nameMatches = record.channelKey.equals(LiveLineMemory.channelKey(ch));
+                if (!nameMatches && !record.mergeKey.isEmpty()) {
+                    String mk =
+                            ch.mergeKey != null && !ch.mergeKey.isEmpty()
+                                    ? ch.mergeKey
+                                    : LiveQualityPolicy.singleSourceMergeKey(ch.name);
+                    nameMatches = !mk.isEmpty() && record.mergeKey.equals(mk);
+                }
+                if (nameMatches && matchesExactLineDigest(ch, record, udpxyBase)) {
+                    exactLineHits.add(i);
+                }
+            }
+            if (exactLineHits.size() == 1) {
+                return pickUniqueOrDisambiguateByStream(
+                        source,
+                        sourceIndex,
+                        gIdx,
+                        group,
+                        orderKeys,
+                        exactLineHits,
+                        record,
+                        udpxyBase,
+                        rewriter);
+            }
+        }
+
+        // Pass A: Exact channelKey match (id|name or name)
+        List<Integer> exactHits = new ArrayList<>(2);
+        for (int i = 0; i < group.channels.size(); i++) {
+            LiveCatalog.Channel ch = group.channels.get(i);
+            if (ch == null) continue;
+            if (record.channelKey.equals(LiveLineMemory.channelKey(ch))) {
+                exactHits.add(i);
+            }
+        }
+        ResolvedTarget chosen =
+                pickUniqueOrDisambiguateByStream(
+                        source, sourceIndex, gIdx, group, orderKeys, exactHits, record, udpxyBase, rewriter);
+        if (chosen != null) return chosen;
+        if (exactHits.size() > 1) return null;
+
+        // Pass B: Survive merge ON <-> OFF via mergeKey (ONLY for non-conflicting channels,
+        //         or disambiguated by stream digest/metricKey)
+        if (!record.mergeKey.isEmpty()) {
+            List<Integer> mergeHits = new ArrayList<>(2);
+            for (int i = 0; i < group.channels.size(); i++) {
+                LiveCatalog.Channel ch = group.channels.get(i);
+                if (ch == null) continue;
+                String mk =
+                        ch.mergeKey != null && !ch.mergeKey.isEmpty()
+                                ? ch.mergeKey
+                                : LiveQualityPolicy.singleSourceMergeKey(ch.name);
+                if (!mk.isEmpty() && record.mergeKey.equals(mk)) {
+                    // Never cross-match a conflicting-ID channel whose non-empty ID disagrees
+                    if (ch.hasIdConflict && !matchesRecordedStream(ch, record, udpxyBase)) {
+                        continue;
+                    }
+                    mergeHits.add(i);
+                }
+            }
+            return pickUniqueOrDisambiguateByStream(
+                    source, sourceIndex, gIdx, group, orderKeys, mergeHits, record, udpxyBase, rewriter);
+        }
+        return null;
+    }
+
+    private static int countLooseMatchesInGroup(
+            LiveCatalog.Group group, LiveLineMemory.LastSuccessRecord record) {
+        if (group == null || group.channels == null) return 0;
+        int count = 0;
+        for (LiveCatalog.Channel ch : group.channels) {
+            if (ch == null) continue;
+            if (record.channelKey.equals(LiveLineMemory.channelKey(ch))) {
+                count++;
+                continue;
+            }
+            if (!record.mergeKey.isEmpty()) {
+                String mk =
+                        ch.mergeKey != null && !ch.mergeKey.isEmpty()
+                                ? ch.mergeKey
+                                : LiveQualityPolicy.singleSourceMergeKey(ch.name);
+                if (record.mergeKey.equals(mk)) count++;
+            }
+        }
+        return count;
+    }
+
+    private static ResolvedTarget pickUniqueOrDisambiguateByStream(
+            LiveCatalog.Source source,
+            int sourceIndex,
+            int gIdx,
+            LiveCatalog.Group group,
+            List<String> orderKeys,
+            List<Integer> candidates,
+            LiveLineMemory.LastSuccessRecord record,
+            String udpxyBase,
+            LiveQualityPolicy.UrlRewriter rewriter) {
+        if (candidates.isEmpty()) return null;
+        int pickedIdx = -1;
+        if (candidates.size() == 1) {
+            pickedIdx = candidates.get(0);
+        } else {
+            // Multiple candidates: accept ONLY if exactly one contains the previously succeeded stream
+            for (int idx : candidates) {
+                if (matchesRecordedStream(group.channels.get(idx), record, udpxyBase)) {
+                    if (pickedIdx >= 0) return null; // Still ambiguous -> refuse
+                    pickedIdx = idx;
+                }
+            }
+        }
+        if (pickedIdx < 0) return null;
+        LiveCatalog.Channel ch = group.channels.get(pickedIdx);
+        List<LiveQualityPolicy.QualityLine> playable =
+                LiveQualityPolicy.selectableLines(ch.streams, udpxyBase, rewriter);
+        if (playable.isEmpty()) return null;
+        LiveCatalog.Stream chosenStream = selectPreferredStream(ch, playable, record, udpxyBase);
+        if (chosenStream == null) return null;
+        int streamIdx = ch.streams.indexOf(chosenStream);
+        if (streamIdx < 0) return null;
+        String orderKey = pickedIdx < orderKeys.size() ? orderKeys.get(pickedIdx) : "";
+        return new ResolvedTarget(
+                source, sourceIndex, gIdx, group.name, ch, orderKey, chosenStream, streamIdx);
+    }
+
+    private static boolean matchesExactLineDigest(
+            LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record, String udpxyBase) {
+        if (ch == null || ch.streams == null || record == null || record.lineDigest.isEmpty()) {
+            return false;
+        }
+        for (LiveCatalog.Stream s : ch.streams) {
+            if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+            if (record.lineDigest.equals(
+                    LiveLineMemory.streamLineDigest(record.sourceScopeDigest, s, udpxyBase))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean matchesRecordedStream(
+            LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record, String udpxyBase) {
+        if (ch == null || ch.streams == null || record == null) return false;
+        for (LiveCatalog.Stream s : ch.streams) {
+            if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+            if (!record.lineDigest.isEmpty()
+                    && record.lineDigest.equals(
+                            LiveLineMemory.streamLineDigest(record.sourceScopeDigest, s, udpxyBase))) {
+                return true;
+            }
+            if (!record.streamMetricKey.isEmpty()) {
+                String eff = LiveQualityPolicy.rewriteMulticastUrl(s.url.trim(), udpxyBase);
+                if (record.streamMetricKey.equals(LiveQualityPolicy.metricKey(eff))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static LiveCatalog.Stream selectPreferredStream(
+            LiveCatalog.Channel ch,
+            List<LiveQualityPolicy.QualityLine> playable,
+            LiveLineMemory.LastSuccessRecord record,
+            String udpxyBase) {
+        // 1. Exact lineDigest match (distinguishes same-URL streams with different headers)
+        if (!record.lineDigest.isEmpty()) {
+            for (LiveQualityPolicy.QualityLine ql : playable) {
+                if (record.lineDigest.equals(
+                        LiveLineMemory.streamLineDigest(
+                                record.sourceScopeDigest, ql.stream, udpxyBase))) {
+                    return ql.stream;
+                }
+            }
+        }
+        // 2. Stable streamMetricKey match (survives volatile query token rotation)
+        if (!record.streamMetricKey.isEmpty()) {
+            for (LiveQualityPolicy.QualityLine ql : playable) {
+                String eff = LiveQualityPolicy.rewriteMulticastUrl(ql.stream.url.trim(), udpxyBase);
+                if (record.streamMetricKey.equals(LiveQualityPolicy.metricKey(eff))) {
+                    return ql.stream;
+                }
+            }
+        }
+        // 3. Fallback to highest-ranked playable direct (or compatible) line of the same channel
+        return playable.get(0).stream;
+    }
+
+    /**
+     * Pure gate determining whether a live playback callback may persist the confirmed-success
+     * record. Rejects catchup replays, previews, privacy mode, unconfirmed output, stale
+     * generations, stale playback sessions, and superseded tune attempts.
+     */
+    static boolean canCommitPlaybackSuccess(
+            boolean isLiveSite,
+            boolean isLiveMedia,
+            boolean isCatchupReplay,
+            boolean isPreview,
+            boolean privateMode,
+            boolean outputShouldRecord,
+            int currentGeneration,
+            int expectedGeneration,
+            int currentPlaybackSessionId,
+            int expectedPlaybackSessionId,
+            boolean sessionMatches,
+            int currentAttemptId,
+            int expectedAttemptId) {
+        return isLiveSite
+                && isLiveMedia
+                && !isCatchupReplay
+                && !isPreview
+                && !privateMode
+                && outputShouldRecord
+                && currentGeneration == expectedGeneration
+                && currentPlaybackSessionId == expectedPlaybackSessionId
+                && sessionMatches
+                && expectedAttemptId > 0
+                && currentAttemptId == expectedAttemptId;
+    }
+}

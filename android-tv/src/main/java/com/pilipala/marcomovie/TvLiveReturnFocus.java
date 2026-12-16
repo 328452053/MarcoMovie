@@ -45,7 +45,10 @@ final class TvLiveReturnFocus {
     static void rememberLiveChannel(
             LiveCatalog.Source source, LiveSession session, LiveCatalog.Channel channel) {
         if (channel == null) return;
-        String srcUrl = source != null && source.url != null ? source.url.trim() : "";
+        String srcUrl =
+                source != null && !source.selectionKey().isEmpty()
+                        ? source.selectionKey().trim()
+                        : (source != null && source.url != null ? source.url.trim() : "");
         ReturnFocusState prev = lastReturnFocus;
         String preferredGroup =
                 prev != null && (srcUrl.isEmpty() || srcUrl.equals(prev.sourceUrl))

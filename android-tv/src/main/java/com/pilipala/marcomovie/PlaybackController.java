@@ -3394,6 +3394,8 @@ final class PlaybackController {
                                                                             activeSurface[0]);
                                                                     maybeRecordLiveSuccess(
                                                                             a,
+                                                                            ticket,
+                                                                            sessionId,
                                                                             s,
                                                                             ep,
                                                                             ready,
@@ -3438,6 +3440,8 @@ final class PlaybackController {
                                                                             activeSurface[0]);
                                                                     maybeRecordLiveSuccess(
                                                                             a,
+                                                                            ticket,
+                                                                            sessionId,
                                                                             s,
                                                                             ep,
                                                                             ready,
@@ -3577,6 +3581,8 @@ final class PlaybackController {
                                                                         activeSurface[0]);
                                                                 maybeRecordLiveSuccess(
                                                                         a,
+                                                                        ticket,
+                                                                        sessionId,
                                                                         s,
                                                                         ep,
                                                                         ready,
@@ -3734,6 +3740,8 @@ final class PlaybackController {
                                                                     }
                                                                     maybeRecordLiveSuccess(
                                                                             a,
+                                                                            ticket,
+                                                                            sessionId,
                                                                             s,
                                                                             ep,
                                                                             ready,
@@ -4996,6 +5004,8 @@ final class PlaybackController {
 
     private static void maybeRecordLiveSuccess(
             MainActivity a,
+            int ticket,
+            int sessionId,
             Cms.Site s,
             Cms.Episode ep,
             MoviePlayer mp,
@@ -5006,6 +5016,7 @@ final class PlaybackController {
         if (recordedFlag == null || recordedFlag[0]) return;
         if (a == null || s == null || ep == null || mp == null || outputState == null) return;
         if (!"live".equals(s.key) || a.prefs == null) return;
+        if (ep.media != null && ep.media.optBoolean("catchupReplay", false)) return;
         if (!outputState.shouldRecordLiveSuccess()) return;
         if (outputState.videoTrack == PlaybackOutputState.VideoTrackPresence.PRESENT
                 && (w <= 0 || h <= 0)) {
@@ -5014,15 +5025,19 @@ final class PlaybackController {
             if (w <= 0 || h <= 0) return;
         }
         recordedFlag[0] = true;
-        String updated =
-                LiveQualityPolicy.recordStreamSuccess(
-                        a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
-                        ep.url,
-                        Math.max(0, w),
-                        Math.max(0, h),
-                        (int) Math.max(-1L, mp.getFirstFrameMs()),
-                        System.currentTimeMillis());
-        a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
+        if (!a.privateMode) {
+            String updated =
+                    LiveQualityPolicy.recordStreamSuccess(
+                            a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
+                            ep.url,
+                            Math.max(0, w),
+                            Math.max(0, h),
+                            (int) Math.max(-1L, mp.getFirstFrameMs()),
+                            System.currentTimeMillis());
+            a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
+        }
+        LiveController.commitConfirmedLiveSuccess(
+                a, s, ep, ticket, sessionId, outputState.shouldRecordLiveSuccess());
     }
 
     private static void handleRecoverablePlaybackException(
@@ -5516,6 +5531,9 @@ final class PlaybackController {
         } catch (Exception ignored) {
         }
         applyCandidateHeaders(s, ep, nextQ);
+        if ("live".equals(s.key)) {
+            LiveController.onLiveFailoverAdvanced(a, nextIndex);
+        }
         if (tvLive && a.liveOsd != null) {
             a.liveOsd.status("线路 " + LiveQualityPolicy.lineNumberLabel(qIdx)
                     + " 无响应，切换至线路 " + (nextIndex + 1));
@@ -5737,6 +5755,10 @@ final class PlaybackController {
 
     static void showLivePlaybackFailure(MainActivity a, String reason) {
         if (a.liveWatchdog != null) a.liveWatchdog.stop();
+        Cms.Episode activeEp = a.playbackControls != null ? a.playbackControls.resolved : null;
+        if (LiveController.handleAutoPlayTerminalFailure(a, activeEp)) {
+            return;
+        }
         MoviePlayer failed = a.player;
         a.player = null;
         safeReleasePlayer(failed);
