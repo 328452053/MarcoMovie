@@ -167,7 +167,10 @@ public final class LiveCatalog {
         public String sourceScopeDigest = "";
         public boolean hasIdConflict = false;
         public boolean hasDuplicateRawRow = false;
+        public boolean isUnmergedRow = false;
         public boolean hasLegacyNameAmbiguity = false;
+        public boolean hasLegacyIdAmbiguity = false;
+        public boolean hasLegacyGroupAmbiguity = false;
         public final List<Stream> streams = new ArrayList<>();
         public final Map<String, String> options = new LinkedHashMap<>();
         public final List<String> mergedRawOrderKeys = new ArrayList<>(0);

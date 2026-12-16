@@ -796,6 +796,116 @@ public final class TvLiveAutoPlayChecks {
                 "L5 Round4 2,000-channel deleted-group lookup pre-filters cheaply without hashing unrelated rows ("
                         + lookupMs
                         + " ms)");
+
+        // Round 5 P0-3 Case 1: Cross-group ambiguity must stop uniformly regardless of group order
+        // (B has 2 rows of N1 + C has 1 row of N1 -> MUST stop in BOTH B-then-C and C-then-B order!)
+        LiveCatalog.Catalog origN1UnmergedCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        false);
+        LiveCatalog.Channel origN1Unmerged = origN1UnmergedCat.groups.get(0).channels.get(0);
+        LiveLineMemory.LastSuccessRecord recN1Unmerged =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(),
+                        "A",
+                        origN1Unmerged,
+                        origN1Unmerged.streams.get(0),
+                        "",
+                        false,
+                        1000L);
+        String ambBC =
+                m3uHead
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N1\",新闻\nhttps://example.invalid/b1\n"
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N1\",新闻\nhttps://example.invalid/b2\n"
+                        + "#EXTINF:-1 group-title=\"C\" tvg-id=\"N1\",新闻\nhttps://example.invalid/c1\n";
+        String ambCB =
+                m3uHead
+                        + "#EXTINF:-1 group-title=\"C\" tvg-id=\"N1\",新闻\nhttps://example.invalid/c1\n"
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N1\",新闻\nhttps://example.invalid/b1\n"
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N1\",新闻\nhttps://example.invalid/b2\n";
+        String mirrorBC =
+                m3uHead
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N1\",新闻\nhttps://example.invalid/b1\n"
+                        + "#EXTINF:-1 group-title=\"C\" tvg-id=\"N1\",新闻\nhttps://example.invalid/c1\n";
+        String uniqueMovedB =
+                m3uHead
+                        + "#EXTINF:-1 group-title=\"B\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n";
+        LiveCatalog.Catalog ambBCCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(ambBC, idSrc.url, Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, false);
+        LiveCatalog.Catalog ambCBCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(ambCB, idSrc.url, Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, false);
+        LiveCatalog.Catalog mirrorBCCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(mirrorBC, idSrc.url, Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, false);
+        LiveCatalog.Catalog uniqueMovedBCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(uniqueMovedB, idSrc.url, Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, false);
+        LiveAutoPlayPolicy.ResolvedTarget uniqueMovedHit =
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                        idSrc, 0, new LiveSession(idSrc, uniqueMovedBCat), Collections.emptySet(), recN1Unmerged, "", u -> u);
+        check(
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc, 0, new LiveSession(idSrc, ambBCCat), Collections.emptySet(), recN1Unmerged, "", u -> u)
+                                == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc, 0, new LiveSession(idSrc, ambCBCat), Collections.emptySet(), recN1Unmerged, "", u -> u)
+                                == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc, 0, new LiveSession(idSrc, mirrorBCCat), Collections.emptySet(), recN1Unmerged, "", u -> u)
+                                == null
+                        && uniqueMovedHit != null
+                        && "B".equals(uniqueMovedHit.groupName),
+                "L5 Round5 cross-group ambiguity (B[2]+C[1], swapped C[1]+B[2], and B[1]+C[1]) strictly stops while unique moved N1 still resolves");
+
+        // Round 5 P0-3 Case 2: Merge ALWAYS ON, old ID-less channel replaced by new stable ID N2 + new URL MUST stop
+        // while volatile token rotation on the same ID-less stream and same-ID URL swap both remain playable.
+        LiveCatalog.Catalog idlessReplacedByN2 =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N2\",新闻\nhttps://example.invalid/other\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, true);
+        LiveCatalog.Catalog idlessReplacedOtherUrl =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/other\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, true);
+        LiveCatalog.Catalog idlessTokenRotated =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1?token=fresh123\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name, idSrc.selectionKey(), "", false, Collections.emptyMap(), true, true);
+        check(
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc, 0, new LiveSession(idSrc, idlessReplacedByN2), Collections.emptySet(), noIdRec, "", u -> u)
+                                == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc, 0, new LiveSession(idSrc, idlessReplacedOtherUrl), Collections.emptySet(), noIdRec, "", u -> u)
+                                == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc, 0, new LiveSession(idSrc, idlessTokenRotated), Collections.emptySet(), noIdRec, "", u -> u)
+                                != null,
+                "L5 Round5 merged ID-less channel stops on new stable ID or unrelated URL replacement while keeping volatile token rotation playable");
     }
 
     private static void testL6IntentLifecycleAndContracts() throws Exception {

@@ -125,29 +125,33 @@ final class LiveSession {
                 return rawFav;
             }
         }
-        if (!channel.hasIdConflict) {
-            String base = channelFavoriteKey(channel.name);
+        // Merged -> unmerged continuity within the exact same source + group (+ stable ID)
+        String scopedMerged = LiveQualityPolicy.scopedMergedFavoriteKey(channel);
+        if (!scopedMerged.isEmpty() && favorites.contains(scopedMerged)) {
+            return scopedMerged;
+        }
+        // Prior-candidate (5b82d6c3: base|id:<sid> and base|g:<grp>) and older bare-name legacy
+        // favorites: match ONLY when uniquely identified inside the catalog (never cross-attaching
+        // ambiguous entries or guessing across feeds).
+        String base = channelFavoriteKey(channel.name);
+        if (!base.isEmpty()) {
             String sid = LiveQualityPolicy.extractStableChannelIdForMerge(channel);
-            String grp =
-                    channel.sourceGroup == null
-                            ? ""
-                            : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
-            String src =
-                    channel.sourceScopeDigest == null ? "" : channel.sourceScopeDigest.trim();
-            // Merged -> unmerged continuity for ID-less channels within the same source & group only
-            if (sid.isEmpty() && !base.isEmpty() && !grp.isEmpty()) {
-                if (!src.isEmpty()) {
-                    String scopedGroupKey = base + "|src:" + src + "|g:" + grp;
-                    if (favorites.contains(scopedGroupKey)) return scopedGroupKey;
-                } else {
-                    String groupKey = base + "|g:" + grp;
-                    if (favorites.contains(groupKey)) return groupKey;
-                }
+            if (!sid.isEmpty() && !channel.hasLegacyIdAmbiguity) {
+                String legacyIdKey = base + "|id:" + sid;
+                if (favorites.contains(legacyIdKey)) return legacyIdKey;
             }
-            // Legacy bare-name saved favorites (upgraded users who stored plain canonical names):
-            // attach ONLY when unique across the catalog (never cross-attaching to A/N1 + B/N2).
-            if (!channel.hasLegacyNameAmbiguity && !base.isEmpty() && favorites.contains(base)) {
-                return base;
+            if (!channel.hasIdConflict) {
+                String grp =
+                        channel.sourceGroup == null
+                                ? ""
+                                : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
+                if (sid.isEmpty() && !grp.isEmpty() && !channel.hasLegacyGroupAmbiguity) {
+                    String legacyGroupKey = base + "|g:" + grp;
+                    if (favorites.contains(legacyGroupKey)) return legacyGroupKey;
+                }
+                if (!channel.hasLegacyNameAmbiguity && favorites.contains(base)) {
+                    return base;
+                }
             }
         }
         return "";

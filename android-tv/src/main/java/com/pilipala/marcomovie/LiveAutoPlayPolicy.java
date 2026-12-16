@@ -206,8 +206,8 @@ final class LiveAutoPlayPolicy {
                         || LiveSession.SEARCH_GROUP_NAME.equals(g.name)) {
                     continue;
                 }
-                ResolvedTarget hit =
-                        matchUniqueInGroup(
+                GroupMatch match =
+                        matchInGroup(
                                 source,
                                 sourceIndex,
                                 gIdx,
@@ -217,18 +217,16 @@ final class LiveAutoPlayPolicy {
                                 rewriter,
                                 mergedCatalog,
                                 false);
-                if (hit != null) return hit;
-                // Recorded group is present, check if it had an ambiguous collision -> stop!
-                if (countLooseMatchesInGroup(g, record) > 1) return null;
+                if (match.outcome == MatchOutcome.UNIQUE) return match.target;
+                if (match.outcome == MatchOutcome.AMBIGUOUS) return null;
                 break;
             }
         }
 
         // 2. Cross-group fallback when the recorded group disappeared or channel moved across
-        //    groups: NEVER match solely by display name — pre-filter by cheap stable ID / key /
-        //    mergeKey FIRST, then verify a strong identity anchor (matching non-empty
-        //    stableChannelId, or exact recorded stream continuity when ID-less) and uniqueness
-        //    across all visible non-synthetic groups.
+        //    groups: evaluate ALL visible non-synthetic groups uniformly, explicitly distinguishing
+        //    NONE, UNIQUE, and AMBIGUOUS so an ambiguous multi-row match in group B NEVER gets
+        //    silently skipped in favor of a single match in group C regardless of group ordering.
         ResolvedTarget uniqueFallback = null;
         for (int gIdx = 0; gIdx < session.displayGroups.size(); gIdx++) {
             LiveCatalog.Group g = session.displayGroups.get(gIdx);
@@ -238,8 +236,8 @@ final class LiveAutoPlayPolicy {
                     || (!record.groupName.isEmpty() && record.groupName.equals(g.name))) {
                 continue;
             }
-            ResolvedTarget hit =
-                    matchUniqueInGroup(
+            GroupMatch match =
+                    matchInGroup(
                             source,
                             sourceIndex,
                             gIdx,
@@ -249,12 +247,37 @@ final class LiveAutoPlayPolicy {
                             rewriter,
                             mergedCatalog,
                             true);
-            if (hit != null) {
+            if (match.outcome == MatchOutcome.AMBIGUOUS) {
+                return null;
+            }
+            if (match.outcome == MatchOutcome.UNIQUE) {
                 if (uniqueFallback != null) return null; // Ambiguous across groups -> refuse
-                uniqueFallback = hit;
+                uniqueFallback = match.target;
             }
         }
         return uniqueFallback;
+    }
+
+    private enum MatchOutcome {
+        NONE,
+        UNIQUE,
+        AMBIGUOUS
+    }
+
+    private static final class GroupMatch {
+        static final GroupMatch NONE = new GroupMatch(MatchOutcome.NONE, null);
+        static final GroupMatch AMBIGUOUS = new GroupMatch(MatchOutcome.AMBIGUOUS, null);
+        final MatchOutcome outcome;
+        final ResolvedTarget target;
+
+        private GroupMatch(MatchOutcome outcome, ResolvedTarget target) {
+            this.outcome = outcome;
+            this.target = target;
+        }
+
+        static GroupMatch unique(ResolvedTarget target) {
+            return target == null ? NONE : new GroupMatch(MatchOutcome.UNIQUE, target);
+        }
     }
 
     private static boolean hasFastStableIdConflict(
@@ -301,7 +324,7 @@ final class LiveAutoPlayPolicy {
         return LiveQualityPolicy.singleSourceMergeKey(ch.name);
     }
 
-    private static ResolvedTarget matchUniqueInGroup(
+    private static GroupMatch matchInGroup(
             LiveCatalog.Source source,
             int sourceIndex,
             int gIdx,
@@ -311,7 +334,9 @@ final class LiveAutoPlayPolicy {
             LiveQualityPolicy.UrlRewriter rewriter,
             boolean mergedCatalog,
             boolean crossGroupStrict) {
-        if (group == null || group.channels == null || group.channels.isEmpty()) return null;
+        if (group == null || group.channels == null || group.channels.isEmpty()) {
+            return GroupMatch.NONE;
+        }
 
         // Cheap pre-filter pass: screen candidates by stableChannelId, channelKey, and precomputed
         // mergeKey BEFORE computing any SHA-256 line digests or group order keys. Eliminates
@@ -343,11 +368,12 @@ final class LiveAutoPlayPolicy {
                 mergeKeyPre.add(i);
             }
         }
-        if (preFiltered == null) return null;
+        if (preFiltered == null) return GroupMatch.NONE;
 
-        final boolean unmergedIdless =
-                !hasRecId && (!record.wasMergedMode || !mergedCatalog);
-        final boolean crossGroupIdless = crossGroupStrict && !hasRecId;
+        // Without a recorded stableChannelId (whether merge was ON or OFF), auto-play MUST verify
+        // full stream continuity (preserving volatile token rotation while refusing unverified
+        // URL/ID replacements such as an ID-less channel replaced by a new stable ID + new URL).
+        final boolean requiresStreamContinuity = !hasRecId;
 
         // Pass 0: Exact lineDigest match on pre-filtered candidates (survives merge ON <-> OFF
         // where succeeded line lives on an alias row), strictly rejecting stableChannelId conflicts.
@@ -370,26 +396,24 @@ final class LiveAutoPlayPolicy {
                         udpxyBase,
                         rewriter);
             }
-            if (exactLineHits.size() > 1) return null;
+            if (exactLineHits.size() > 1) return GroupMatch.AMBIGUOUS;
         }
 
-        // Pass A: Exact channelKey match (id|name or name). When stable ID was dropped, in
-        // cross-group ID-less recovery, or in unmerged ID-less mode, require exact stream identity
-        // continuity so deleting an ID-less row (e.g. n2) never misplays a same-name sibling (n1).
+        // Pass A: Exact channelKey match (id|name or name). Require full stream continuity whenever
+        // stable ID is absent or dropped so unrelated same-name replacements never misplay.
         if (exactKeyPre != null) {
             List<Integer> exactHits = new ArrayList<>(exactKeyPre.size());
             for (int i : exactKeyPre) {
                 LiveCatalog.Channel ch = group.channels.get(i);
                 boolean droppedStableId = hasRecId && !candidateMatchesStableId(ch, record);
-                boolean needsStream = droppedStableId || unmergedIdless || crossGroupIdless;
+                boolean needsStream = droppedStableId || requiresStreamContinuity;
                 if (needsStream && !matchesRecordedStream(ch, record, udpxyBase)) continue;
                 exactHits.add(i);
             }
-            ResolvedTarget chosen =
+            GroupMatch match =
                     pickUniqueOrDisambiguateByStream(
                             source, sourceIndex, gIdx, group, exactHits, record, udpxyBase, rewriter);
-            if (chosen != null) return chosen;
-            if (exactHits.size() > 1) return null;
+            if (match.outcome != MatchOutcome.NONE) return match;
         }
 
         // Pass B: Survive merge ON <-> OFF via mergeKey (rejecting stableChannelId conflicts and
@@ -400,35 +424,17 @@ final class LiveAutoPlayPolicy {
                 LiveCatalog.Channel ch = group.channels.get(i);
                 boolean droppedStableId = hasRecId && !candidateMatchesStableId(ch, record);
                 boolean needsStream =
-                        droppedStableId || unmergedIdless || crossGroupIdless || ch.hasIdConflict;
+                        droppedStableId || requiresStreamContinuity || ch.hasIdConflict;
                 if (needsStream && !matchesRecordedStream(ch, record, udpxyBase)) continue;
                 mergeHits.add(i);
             }
             return pickUniqueOrDisambiguateByStream(
                     source, sourceIndex, gIdx, group, mergeHits, record, udpxyBase, rewriter);
         }
-        return null;
+        return GroupMatch.NONE;
     }
 
-    private static int countLooseMatchesInGroup(
-            LiveCatalog.Group group, LiveLineMemory.LastSuccessRecord record) {
-        if (group == null || group.channels == null) return 0;
-        int count = 0;
-        for (LiveCatalog.Channel ch : group.channels) {
-            if (ch == null) continue;
-            if (record.channelKey.equals(LiveLineMemory.channelKey(ch))) {
-                count++;
-                continue;
-            }
-            if (!record.mergeKey.isEmpty()) {
-                String mk = effectiveMergeKey(ch);
-                if (record.mergeKey.equals(mk)) count++;
-            }
-        }
-        return count;
-    }
-
-    private static ResolvedTarget pickUniqueOrDisambiguateByStream(
+    private static GroupMatch pickUniqueOrDisambiguateByStream(
             LiveCatalog.Source source,
             int sourceIndex,
             int gIdx,
@@ -437,32 +443,34 @@ final class LiveAutoPlayPolicy {
             LiveLineMemory.LastSuccessRecord record,
             String udpxyBase,
             LiveQualityPolicy.UrlRewriter rewriter) {
-        if (candidates.isEmpty()) return null;
+        if (candidates.isEmpty()) return GroupMatch.NONE;
         int pickedIdx = -1;
         if (candidates.size() == 1) {
             pickedIdx = candidates.get(0);
         } else {
-            // Multiple candidates: accept ONLY if exactly one contains the previously succeeded stream
+            // Multiple candidates: accept ONLY if exactly one contains the previously succeeded
+            // stream; otherwise explicitly report AMBIGUOUS so outer cross-group search stops!
             for (int idx : candidates) {
                 if (matchesRecordedStream(group.channels.get(idx), record, udpxyBase)) {
-                    if (pickedIdx >= 0) return null; // Still ambiguous -> refuse
+                    if (pickedIdx >= 0) return GroupMatch.AMBIGUOUS;
                     pickedIdx = idx;
                 }
             }
+            if (pickedIdx < 0) return GroupMatch.AMBIGUOUS;
         }
-        if (pickedIdx < 0) return null;
         LiveCatalog.Channel ch = group.channels.get(pickedIdx);
         List<LiveQualityPolicy.QualityLine> playable =
                 LiveQualityPolicy.selectableLines(ch.streams, udpxyBase, rewriter);
-        if (playable.isEmpty()) return null;
+        if (playable.isEmpty()) return GroupMatch.NONE;
         LiveCatalog.Stream chosenStream = selectPreferredStream(ch, playable, record, udpxyBase);
-        if (chosenStream == null) return null;
+        if (chosenStream == null) return GroupMatch.NONE;
         int streamIdx = ch.streams.indexOf(chosenStream);
-        if (streamIdx < 0) return null;
+        if (streamIdx < 0) return GroupMatch.NONE;
         List<String> orderKeys = LiveSession.assignGroupChannelKeys(group.channels);
         String orderKey = pickedIdx < orderKeys.size() ? orderKeys.get(pickedIdx) : "";
-        return new ResolvedTarget(
-                source, sourceIndex, gIdx, group.name, ch, orderKey, chosenStream, streamIdx);
+        return GroupMatch.unique(
+                new ResolvedTarget(
+                        source, sourceIndex, gIdx, group.name, ch, orderKey, chosenStream, streamIdx));
     }
 
     private static boolean matchesExactLineDigest(

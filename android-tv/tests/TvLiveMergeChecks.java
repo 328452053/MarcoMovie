@@ -794,6 +794,166 @@ public final class TvLiveMergeChecks {
                         && !auditReport.contains("http://")
                         && !auditReport.contains("https://"),
                 "L3 Round4 formatRedactedMergeAudit reports ID_CONFLICT and MERGED row mappings with zero URL or token leakage");
+
+        // Round 5 P1-4: Mixed quality suffixes inside semantic brackets merge safely & preserve line labels
+        String q1 = "CCTV-1（备选·1920×1080·隔行）";
+        String q2 = "CCTV-1（备选·720×576·隔行）";
+        String qMain = "CCTV-1（1920×1080·隔行）";
+        String q4k = "CCTV-1（备选·4K）";
+        String q5 = "CCTV-5（备选·1920×1080·隔行）";
+        String q5p = "CCTV-5+（备选·1920×1080·隔行）";
+        String qEu = "CCTV-4（欧洲·1920×1080·隔行）";
+        String qAm = "CCTV-4（美洲·1920×1080·隔行）";
+        String qYue = "CCTV-1（备选·粤语·1920×1080·隔行）";
+        String qGuo = "CCTV-1（备选·国语·1920×1080·隔行）";
+        String qShift = "CCTV-1（备选·时移·720×576·隔行）";
+        check(
+                LiveQualityPolicy.singleSourceMergeKey(q1).equals(LiveQualityPolicy.singleSourceMergeKey(q2))
+                        && !LiveQualityPolicy.singleSourceMergeKey(q1).equals(LiveQualityPolicy.singleSourceMergeKey(qMain))
+                        && !LiveQualityPolicy.singleSourceMergeKey(q1).equals(LiveQualityPolicy.singleSourceMergeKey(q4k))
+                        && !LiveQualityPolicy.singleSourceMergeKey(q5).equals(LiveQualityPolicy.singleSourceMergeKey(q5p))
+                        && !LiveQualityPolicy.singleSourceMergeKey(qEu).equals(LiveQualityPolicy.singleSourceMergeKey(qAm))
+                        && !LiveQualityPolicy.singleSourceMergeKey(qYue).equals(LiveQualityPolicy.singleSourceMergeKey(qGuo))
+                        && !LiveQualityPolicy.singleSourceMergeKey(qShift).equals(LiveQualityPolicy.singleSourceMergeKey(q1)),
+                "L2 Round5 mixed-quality brackets normalize resolution/scan tokens while preserving backup, 4K, 5+, region, language, and timeshift boundaries");
+
+        String mixedQualM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"备选线路\" tvg-id=\"same\"," + q1 + "\nhttps://example.invalid/line1\n"
+                        + "#EXTINF:-1 group-title=\"备选线路\" tvg-id=\"same\"," + q2 + "\nhttps://example.invalid/line2\n";
+        LiveCatalog.Catalog mixedQualMerged =
+                derive(LiveCatalog.parse(mixedQualM3u, "https://example.invalid/q.m3u", Collections.emptyMap()), true);
+        LiveCatalog.Channel mqCh = mixedQualMerged.groups.get(0).channels.get(0);
+        String disp1 = LiveQualityPolicy.formatStreamDisplayLabel(0, mqCh.streams.get(0), "", Collections.emptyMap());
+        String disp2 = LiveQualityPolicy.formatStreamDisplayLabel(1, mqCh.streams.get(1), "", Collections.emptyMap());
+        String mixedQualConflictM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"备选线路\" tvg-id=\"id1\"," + q1 + "\nhttps://example.invalid/line1\n"
+                        + "#EXTINF:-1 group-title=\"备选线路\" tvg-id=\"id2\"," + q2 + "\nhttps://example.invalid/line2\n";
+        LiveCatalog.Catalog mixedQualConflict =
+                derive(LiveCatalog.parse(mixedQualConflictM3u, "https://example.invalid/qc.m3u", Collections.emptyMap()), true);
+        check(
+                mixedQualMerged.channelCount() == 1
+                        && mixedQualMerged.streamCount() == 2
+                        && "CCTV-1（备选）".equals(mqCh.name)
+                        && disp1.contains("1920×1080")
+                        && disp1.contains("隔行")
+                        && !disp1.contains("1080P")
+                        && disp2.contains("720×576")
+                        && disp2.contains("隔行")
+                        && !disp2.contains("720P")
+                        && mixedQualConflict.channelCount() == 2,
+                "L2 Round5 mixed-quality backup rows merge into 1 channel/2 lines with accurate resolution+scan labels while conflicting IDs stay split");
+
+        // Round 5 P1-4: Redacted merge audit explains same-display-base rows that stayed split across merge keys
+        String splitAuditM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"央视\" tvg-id=\"main\",CCTV-1\nhttps://secret-host.invalid/m1?token=secA\n"
+                        + "#EXTINF:-1 group-title=\"央视\" tvg-id=\"bak\"," + q1 + "\nhttps://secret-host.invalid/b1?token=secB\n"
+                        + "#EXTINF:-1 group-title=\"央视\" tvg-id=\"bak\"," + q2 + "\nhttps://secret-host.invalid/b2?token=secC\n";
+        LiveCatalog.Catalog splitAuditRaw =
+                LiveCatalog.parse(splitAuditM3u, "https://secret-host.invalid/split.m3u", Collections.emptyMap());
+        LiveCatalog.Catalog splitAuditMerged = derive(splitAuditRaw, true);
+        String splitAuditReport =
+                LiveQualityPolicy.formatRedactedMergeAudit(splitAuditRaw, splitAuditMerged, "", "src://test");
+        check(
+                splitAuditMerged.channelCount() == 2
+                        && splitAuditReport.contains("splitDisplayBuckets=1")
+                        && splitAuditReport.contains("SPLIT_DISPLAY[0]=央视")
+                        && splitAuditReport.contains("reason=MAIN_VS_BACKUP_OR_QUALIFIER+ID_CONFLICT")
+                        && !splitAuditReport.contains("secret-host.invalid")
+                        && !splitAuditReport.contains("secA"),
+                "L3 Round5 redacted merge audit explains why same-display-base main vs backup stayed separate without secret leaks");
+
+        // Round 5 P1-5: Favorites continuity across same-ID split rows, duplicate deletion, reorder, toggle, and prior candidate migration
+        String sameIdSplitM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n2\n";
+        LiveCatalog.Catalog sameIdSplit =
+                derive(LiveCatalog.parse(sameIdSplitM3u, "https://example.invalid/sid.m3u", Collections.emptyMap()), false);
+        LiveCatalog.Channel sidRow0 = sameIdSplit.groups.get(0).channels.get(0);
+        LiveCatalog.Channel sidRow1 = sameIdSplit.groups.get(0).channels.get(1);
+        Set<String> favSidRow0 = LivePreferences.toggleFavoriteChannel(Collections.emptySet(), sidRow0);
+        LiveCatalog.Catalog sameIdMerged =
+                derive(LiveCatalog.parse(sameIdSplitM3u, "https://example.invalid/sid.m3u", Collections.emptyMap()), true);
+        LiveCatalog.Channel sidMergedCh = sameIdMerged.groups.get(0).channels.get(0);
+        Set<String> unfavMerged = LivePreferences.toggleFavoriteChannel(favSidRow0, sidMergedCh);
+        check(
+                LiveSession.isFavorite(favSidRow0, sidRow0)
+                        && !LiveSession.isFavorite(favSidRow0, sidRow1)
+                        && LiveSession.isFavorite(favSidRow0, sidMergedCh)
+                        && !LiveSession.isFavorite(unfavMerged, sidMergedCh)
+                        && !LiveSession.isFavorite(unfavMerged, sidRow0),
+                "L2 Round5 merge OFF same-ID split rows stay isolated in favorites and survive OFF->ON->unfavorite round-trip");
+
+        // Deleting sibling row or reordering in merge OFF must keep row identity & favorite intact
+        String twoIdlessM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n2\n";
+        String oneIdlessM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n";
+        String reorderedIdlessM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n2\n"
+                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n";
+        LiveCatalog.Catalog twoIdlessCat =
+                derive(LiveCatalog.parse(twoIdlessM3u, "https://example.invalid/dup.m3u", Collections.emptyMap()), false);
+        LiveCatalog.Catalog oneIdlessCat =
+                derive(LiveCatalog.parse(oneIdlessM3u, "https://example.invalid/dup.m3u", Collections.emptyMap()), false);
+        LiveCatalog.Catalog reorderedIdlessCat =
+                derive(LiveCatalog.parse(reorderedIdlessM3u, "https://example.invalid/dup.m3u", Collections.emptyMap()), false);
+        Set<String> favFirstDup =
+                LivePreferences.toggleFavoriteChannel(
+                        Collections.emptySet(), twoIdlessCat.groups.get(0).channels.get(0));
+        LiveCatalog.Channel survivedN1 = oneIdlessCat.groups.get(0).channels.get(0);
+        LiveCatalog.Channel reorderedN2 = reorderedIdlessCat.groups.get(0).channels.get(0);
+        LiveCatalog.Channel reorderedN1 = reorderedIdlessCat.groups.get(0).channels.get(1);
+        Set<String> unfavSurvived = LivePreferences.toggleFavoriteChannel(favFirstDup, survivedN1);
+        check(
+                LiveSession.isFavorite(favFirstDup, survivedN1)
+                        && !LiveSession.isFavorite(favFirstDup, reorderedN2)
+                        && LiveSession.isFavorite(favFirstDup, reorderedN1)
+                        && !LiveSession.isFavorite(unfavSurvived, survivedN1),
+                "L2 Round5 fixed unmerged row favorite survives sibling deletion, reordering, and clean unfavorite");
+
+        // Prior candidate (5b82d6c3) keys base|id:<sid> and base|g:<grp> restore when unique and refuse when ambiguous
+        String newsBase = LiveSession.channelFavoriteKey("新闻");
+        LiveCatalog.Channel uniqueIdCh =
+                derive(
+                                LiveCatalog.parse(
+                                        "#EXTM3U\n#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n",
+                                        "https://example.invalid/u1.m3u",
+                                        Collections.emptyMap()),
+                                true)
+                        .groups
+                        .get(0)
+                        .channels
+                        .get(0);
+        LiveCatalog.Channel uniqueGrpCh =
+                derive(
+                                LiveCatalog.parse(
+                                        "#EXTM3U\n#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n",
+                                        "https://example.invalid/u2.m3u",
+                                        Collections.emptyMap()),
+                                true)
+                        .groups
+                        .get(0)
+                        .channels
+                        .get(0);
+        Set<String> priorIdSet = Collections.singleton(newsBase + "|id:n1");
+        Set<String> priorGrpSet = Collections.singleton(newsBase + "|g:a");
+        Set<String> unfavPriorId = LivePreferences.toggleFavoriteChannel(priorIdSet, uniqueIdCh);
+        check(
+                LiveSession.isFavorite(priorIdSet, uniqueIdCh)
+                        && LiveSession.isFavorite(priorGrpSet, uniqueGrpCh)
+                        && !LiveSession.isFavorite(priorIdSet, sidRow0)
+                        && !LiveSession.isFavorite(priorIdSet, sidRow1)
+                        && !LiveSession.isFavorite(priorGrpSet, twoIdlessCat.groups.get(0).channels.get(0))
+                        && unfavPriorId.isEmpty(),
+                "L2 Round5 prior-candidate base|id and base|g favorites restore when unique, refuse when ambiguous, and unfavorite cleanly");
     }
 
     private static void testL4OrderingScaleAndContracts() throws Exception {

@@ -411,20 +411,11 @@ final class LivePreferences {
             for (String rawFav : channel.mergedRawFavoriteKeys) {
                 if (rawFav != null && !rawFav.isEmpty()) next.remove(rawFav);
             }
-            if (!channel.hasIdConflict) {
-                String base = channelFavoriteKey(channel.name);
-                String sid = LiveQualityPolicy.extractStableChannelIdForMerge(channel);
-                String grp =
-                        channel.sourceGroup == null
-                                ? ""
-                                : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
-                String src =
-                        channel.sourceScopeDigest == null ? "" : channel.sourceScopeDigest.trim();
-                if (sid.isEmpty() && !base.isEmpty() && !grp.isEmpty()) {
-                    if (!src.isEmpty()) next.remove(base + "|src:" + src + "|g:" + grp);
-                    else next.remove(base + "|g:" + grp);
-                }
-                if (!channel.hasLegacyNameAmbiguity && !base.isEmpty()) next.remove(base);
+            String scopedMerged = LiveQualityPolicy.scopedMergedFavoriteKey(channel);
+            if (!scopedMerged.isEmpty()) next.remove(scopedMerged);
+            for (int guard = 0; guard < 8; guard++) {
+                String matched = LiveSession.matchedFavoriteKey(next, channel);
+                if (matched.isEmpty() || !next.remove(matched)) break;
             }
         } else if (!exact.isEmpty()) {
             next.add(exact);

@@ -79,26 +79,45 @@ public final class LiveQualityPolicy {
     private static final Pattern SINGLE_SOURCE_NOISE_BRACKETS =
             Pattern.compile(
                     "(?i)[\\[\\(（【]\\s*(?:FHD|HD|SD|"
-                            + "(?:1920|1440|1280|1024|960|720|640)\\s*[xX×*]\\s*(?:1080|720|576|480)[PI]?|"
-                            + "1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?(?:50)?|480[PI]?|"
-                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|25帧|30帧|50I|60I|25I|50P|60P|"
+                            + "(?:1920|1440|1280|1024|960|720|704|640)\\s*[xX×*]\\s*(?:1080|720|576|480)[PI]?|"
+                            + "1080[PI]?(?:25|30|50|60)?|720[PI]?(?:25|30|50|60)?|576[PI]?(?:25|50)?|480[PI]?|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|30帧|25帧|50I|60I|25I|50P|60P|"
                             + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
                             + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|SDR|10BIT|8BIT|"
                             + "超清|高清|标清|流畅|蓝光|原画|高码率?|低码|"
-                            + "IPV6|IPV4|V6|V4|组播|单播|备用|主线|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?)"
-                            + "(?:[\\s/·×x*\\-]+(?:FHD|HD|SD|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?|480[PI]?|"
-                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|50I|60I|50P|60P|"
-                            + "隔行扫描|隔行|逐行扫描|逐行|HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|10BIT|8BIT|"
-                            + "超清|高清|标清|流畅|蓝光|原画|高码率?|低码|IPV6|IPV4|V6|V4|组播|单播|备用|主线|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?))*\\s*[\\]\\)）】]");
+                            + "IPV6|IPV4|V6|V4|组播|单播|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?)"
+                            + "(?:[\\s/·×x*\\-]+(?:FHD|HD|SD|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:25|30|50|60)?|576[PI]?(?:25|50)?|480[PI]?|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|30帧|25帧|50I|60I|25I|50P|60P|"
+                            + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|SDR|10BIT|8BIT|"
+                            + "超清|高清|标清|流畅|蓝光|原画|高码率?|低码|IPV6|IPV4|V6|V4|组播|单播|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?))*\\s*[\\]\\)）】]");
+    private static final Pattern SINGLE_SOURCE_BRACKET_GROUP =
+            Pattern.compile("([\\[\\(（【])([^\\[\\]\\(\\)（）【】]+)([\\]\\)）】])");
+    private static final Pattern RES_DIM_SPACING =
+            Pattern.compile("(\\d)\\s*([xX×*])\\s*(\\d)");
+    private static final Pattern EXPLICIT_RASTER_DIM =
+            Pattern.compile(
+                    "(?<![0-9])(?:3840|2560|1920|1440|1280|1024|960|720|704|640)\\s*[xX×*]\\s*(?:2160|1440|1080|720|576|480)[PIpi]?(?![0-9])");
+    private static final Pattern SINGLE_SOURCE_QUALITY_SEGMENT =
+            Pattern.compile(
+                    "(?i)^(?:"
+                            + "(?:1920|1440|1280|1024|960|720|704|640)[xX×*](?:1080|720|576|480)[PI]?|"
+                            + "1080[PI]?(?:25|30|50|60)?|720[PI]?(?:25|30|50|60)?|576[PI]?(?:25|50)?|480[PI]?|"
+                            + "FHD|HD|SD|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|30帧|25帧|50I|60I|25I|50P|60P|"
+                            + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
+                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|SDR|10BIT|8BIT|"
+                            + "超清|高清|标清|流畅|蓝光|原画|高码率?|低码|"
+                            + "IPV6|IPV4|V6|V4|组播|单播|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?"
+                            + ")$");
     private static final Pattern SINGLE_SOURCE_TRAILING_QUALITY =
             Pattern.compile(
                     "(?i)(?:[\\s\\-_·/|]+(?:"
-                            + "(?:1920|1440|1280|1024|960|720|640)\\s*[xX×*]\\s*(?:1080|720|576|480)[PI]?|"
-                            + "FHD|HD|SD|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?(?:50)?|480[PI]?|"
-                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|10BIT|8BIT|"
-                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|50I|60I|25I|50P|60P|"
+                            + "(?:1920|1440|1280|1024|960|720|704|640)\\s*[xX×*]\\s*(?:1080|720|576|480)[PI]?|"
+                            + "FHD|HD|SD|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:25|30|50|60)?|576[PI]?(?:25|50)?|480[PI]?|"
+                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|SDR|10BIT|8BIT|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|30帧|25帧|50I|60I|25I|50P|60P|"
                             + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
-                            + "IPV6|IPV4|V6|V4|高清|超清|标清|流畅|蓝光|原画|高码率?|主线|备用|[0-9]+M(?:BPS)?))+$");
+                            + "IPV6|IPV4|V6|V4|高清|超清|标清|流畅|蓝光|原画|高码率?|低码|[0-9]+M(?:BPS)?))+$");
     private static final Pattern SINGLE_SOURCE_ATTACHED_QUALITY =
             Pattern.compile(
                     "(?i)(?<=[\\u4e00-\\u9fff])(?:(?:1920|1280)[xX×*](?:1080|720)[PI]?|(?:1080|720|576)[PI](?:50|60|25)?|FHD|HD|SD|隔行扫描|隔行|逐行|高清|超清|标清|流畅|蓝光|原画)+$");
@@ -890,10 +909,18 @@ public final class LiveQualityPolicy {
                         .toUpperCase(Locale.ROOT);
         if (s.contains("8K")) return "8K";
         if (s.contains("4K") || s.contains("UHD") || s.contains("2160")) return "4K";
+        if (EXPLICIT_RASTER_DIM.matcher(label == null ? "" : label).find()) {
+            // Do not misclassify explicit raster labels such as 720x576 or 1920x1080 interlaced as 720P/1080P.
+            return "";
+        }
         if (s.contains("1080") || s.contains("FHD") || s.contains("蓝光") || s.contains("原画")) {
+            if (s.contains("1080I") || s.contains("隔行")) return "1080I";
             return "1080P";
         }
-        if (s.contains("720")) return "720P";
+        if (s.contains("720") && !s.contains("720×576") && !s.contains("720X576") && !s.contains("720*576")
+                && !s.contains("720×480") && !s.contains("720X480") && !s.contains("720*480")) {
+            return "720P";
+        }
         if (s.contains("超清") || s.contains("高清") || HD_TOKEN.matcher(s).find()) {
             return "HD";
         }
@@ -1489,17 +1516,155 @@ public final class LiveQualityPolicy {
     }
 
     /**
+     * Strips ONLY strictly whitelisted non-4K/8K resolution, scan-mode, frame-rate, codec, and
+     * quality tokens inside bracketed groups while preserving semantic qualifiers (such as
+     * {@code 备选}, region, language, timeshift, {@code 4K}/{@code 8K}, or unknown suffixes).
+     */
+    private static String stripQualitySegmentsFromBrackets(
+            String input, boolean preserveOriginalBrackets) {
+        if (input == null || input.isEmpty()) return "";
+        Matcher m = SINGLE_SOURCE_BRACKET_GROUP.matcher(input);
+        StringBuffer sb = new StringBuffer(input.length());
+        boolean matchedAny = false;
+        while (m.find()) {
+            matchedAny = true;
+            String open = m.group(1);
+            String inner = m.group(2);
+            String close = m.group(3);
+            String normalizedInner = RES_DIM_SPACING.matcher(inner).replaceAll("$1×$3").trim();
+            String[] parts = normalizedInner.split("[\\s·/|,、\\-]+");
+            List<String> kept = new ArrayList<>(parts.length);
+            int strippedCount = 0;
+            for (String p : parts) {
+                String t = p == null ? "" : p.trim();
+                if (t.isEmpty()) continue;
+                if (SINGLE_SOURCE_QUALITY_SEGMENT.matcher(t).matches()) {
+                    strippedCount++;
+                } else {
+                    kept.add(t);
+                }
+            }
+            if (strippedCount == 0) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
+            } else if (kept.isEmpty()) {
+                m.appendReplacement(sb, " ");
+            } else {
+                StringBuilder joined = new StringBuilder();
+                for (int i = 0; i < kept.size(); i++) {
+                    if (i > 0) joined.append('·');
+                    joined.append(kept.get(i));
+                }
+                String rebuilt =
+                        preserveOriginalBrackets
+                                ? (open + joined + close)
+                                : (" (" + joined + ") ");
+                m.appendReplacement(sb, Matcher.quoteReplacement(rebuilt));
+            }
+        }
+        if (!matchedAny) return input;
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /**
+     * Extracts explicit resolution, scan-mode, and technical quality tokens from a raw channel
+     * name (e.g. {@code CCTV-1（备选·1920×1080·隔行） -> "1920×1080 · 隔行"}) so merged line menus
+     * retain clarity and scan-mode metadata while keeping semantic qualifiers out of the line tag.
+     */
+    public static String extractTechnicalQualityLabel(String rawName) {
+        if (rawName == null || rawName.trim().isEmpty()) return "";
+        String s = normalizeWidthAndSpaces(rawName);
+        if (s.isEmpty()) return "";
+        List<String> tokens = new ArrayList<>(4);
+        Set<String> seenLower = new HashSet<>(4);
+        Matcher bm = SINGLE_SOURCE_BRACKET_GROUP.matcher(s);
+        while (bm.find()) {
+            String normalizedInner = RES_DIM_SPACING.matcher(bm.group(2)).replaceAll("$1×$3").trim();
+            for (String p : normalizedInner.split("[\\s·/|,、\\-]+")) {
+                String t = p == null ? "" : p.trim();
+                if (t.isEmpty() || !SINGLE_SOURCE_QUALITY_SEGMENT.matcher(t).matches()) continue;
+                String formatted = formatTechnicalQualityToken(t);
+                if (seenLower.add(formatted.toLowerCase(Locale.ROOT))) {
+                    tokens.add(formatted);
+                }
+            }
+        }
+        String withoutBrackets = SINGLE_SOURCE_BRACKET_GROUP.matcher(s).replaceAll(" ").trim();
+        Matcher tm = SINGLE_SOURCE_TRAILING_QUALITY.matcher(withoutBrackets);
+        if (tm.find()) {
+            String tail = RES_DIM_SPACING.matcher(tm.group(0)).replaceAll("$1×$3").trim();
+            for (String p : tail.split("[\\s\\-_·/|]+")) {
+                String t = p == null ? "" : p.trim();
+                if (t.isEmpty() || !SINGLE_SOURCE_QUALITY_SEGMENT.matcher(t).matches()) continue;
+                String formatted = formatTechnicalQualityToken(t);
+                if (seenLower.add(formatted.toLowerCase(Locale.ROOT))) {
+                    tokens.add(formatted);
+                }
+            }
+        } else {
+            Matcher am = SINGLE_SOURCE_ATTACHED_QUALITY.matcher(withoutBrackets);
+            if (am.find()) {
+                String t = RES_DIM_SPACING.matcher(am.group(0)).replaceAll("$1×$3").trim();
+                if (!t.isEmpty() && SINGLE_SOURCE_QUALITY_SEGMENT.matcher(t).matches()) {
+                    String formatted = formatTechnicalQualityToken(t);
+                    if (seenLower.add(formatted.toLowerCase(Locale.ROOT))) {
+                        tokens.add(formatted);
+                    }
+                }
+            }
+        }
+        if (tokens.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (int i = 0; i < tokens.size(); i++) {
+            if (i > 0) out.append(" · ");
+            out.append(tokens.get(i));
+        }
+        return out.toString();
+    }
+
+    private static String formatTechnicalQualityToken(String token) {
+        if (token == null) return "";
+        String t = token.trim();
+        if (EXPLICIT_RASTER_DIM.matcher(t).matches()) {
+            return t.replace('x', '×').replace('X', '×').replace('*', '×');
+        }
+        return t;
+    }
+
+    /**
+     * Produces a clean channel display title when multiple rows with differing quality suffixes
+     * merge into one channel (e.g. {@code CCTV-1（备选·1920×1080·隔行） -> CCTV-1（备选）}).
+     */
+    static String stripQualityFromDisplayName(String rawName) {
+        if (rawName == null) return "";
+        String trimmed = rawName.trim();
+        if (trimmed.isEmpty()) return "";
+        String s = stripQualitySegmentsFromBrackets(trimmed, true);
+        s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        String stripped = SINGLE_SOURCE_TRAILING_QUALITY.matcher(s).replaceAll("").trim();
+        if (!stripped.isEmpty()) s = stripped;
+        String attached = SINGLE_SOURCE_ATTACHED_QUALITY.matcher(s).replaceAll("").trim();
+        if (!attached.isEmpty()) s = attached;
+        s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        return s.isEmpty() ? trimmed : s;
+    }
+
+    /**
      * Conservative single-source merge key. Unifies spacing, fullwidth characters (including
-     * {@code ＋ -> +}), Latin case, and strictly whitelisted CCTV / trailing HD quality aliases
-     * while preserving region, language, timeshift, dedicated 4K/8K, numbers, and {@code +}.
-     * Returns {@code ""} when the title is anonymous or placeholder and must stay unmerged.
+     * {@code ＋ -> +}), Latin case, and strictly whitelisted CCTV / quality/resolution/scan-mode
+     * tokens (including mixed brackets like {@code （备选·1920×1080·隔行）}) while preserving semantic
+     * qualifiers ({@code 备选}, region, language, timeshift, dedicated 4K/8K, numbers, and
+     * {@code +}). Returns {@code ""} when the title is anonymous or placeholder and must stay
+     * unmerged.
      */
     public static String singleSourceMergeKey(String rawName) {
         if (isAnonymousOrPlaceholderName(rawName)) return "";
         String s = normalizeWidthAndSpaces(rawName);
         if (s.isEmpty()) return "";
 
-        // Strip strictly whitelisted quality brackets/tails (NEVER stripping 4K/8K/UHD/2160 or region/language/timeshift)
+        // Strip strictly whitelisted quality segments inside brackets and tails (NEVER stripping
+        // 4K/8K/UHD/2160, 备选, region, language, timeshift, or unknown semantic qualifiers).
+        s = stripQualitySegmentsFromBrackets(s, false);
         s = SINGLE_SOURCE_NOISE_BRACKETS.matcher(s).replaceAll(" ");
         s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
         String stripped = SINGLE_SOURCE_TRAILING_QUALITY.matcher(s).replaceAll("").trim();
@@ -1716,6 +1881,19 @@ public final class LiveQualityPolicy {
                 ch, groupName, ch == null ? "" : ch.sourceScopeDigest, hasIdConflict, hasDupRow);
     }
 
+    /**
+     * Computes the stable, source-scoped favorite key for {@code ch}.
+     *
+     * <ul>
+     *   <li>For unmerged rows ({@code ch.isUnmergedRow} or explicit {@code includeLineDigest}),
+     *       ALWAYS binds the first stream's non-secret {@code lineDigest} regardless of whether
+     *       duplicate rows currently exist or whether {@code sid} is present — so deleting a
+     *       sibling row NEVER alters the key and two split rows sharing {@code tvg-id} stay
+     *       strictly isolated.
+     *   <li>For merged channels, omits {@code |s:...} unless the row is an ID-less conflicted row,
+     *       while preserving every constituent raw row's fixed key in {@code mergedRawFavoriteKeys}.
+     * </ul>
+     */
     static String exactRowFavoriteKey(
             LiveCatalog.Channel ch,
             String groupName,
@@ -1728,16 +1906,16 @@ public final class LiveQualityPolicy {
         String src = sourceScopeDigest == null ? "" : sourceScopeDigest.trim();
         String grp = groupName == null ? "" : groupName.trim().toLowerCase(Locale.ROOT);
         String sid = extractStableChannelIdForMerge(ch);
-        StringBuilder sb = new StringBuilder(base.length() + 48);
+        boolean includeLineDigest =
+                ch.isUnmergedRow || hasDupRow || (hasIdConflict && sid.isEmpty());
+        StringBuilder sb = new StringBuilder(base.length() + 72);
         sb.append(base);
         if (!src.isEmpty()) sb.append("|src:").append(src);
-        if (!sid.isEmpty()) {
-            sb.append("|id:").append(sid);
-            if (!grp.isEmpty()) sb.append("|g:").append(grp);
-            return sb.toString();
-        }
+        if (!sid.isEmpty()) sb.append("|id:").append(sid);
         if (!grp.isEmpty()) sb.append("|g:").append(grp);
-        if ((hasIdConflict || hasDupRow) && ch.streams != null && !ch.streams.isEmpty()) {
+        String mk = ch.mergeKey == null ? "" : ch.mergeKey.trim();
+        if (!mk.isEmpty() && !mk.equals(base)) sb.append("|mk:").append(mk);
+        if (includeLineDigest && ch.streams != null && !ch.streams.isEmpty()) {
             LiveCatalog.Stream first = ch.streams.get(0);
             if (first != null && first.url != null && !first.url.trim().isEmpty()) {
                 String lineDig = streamLineDigest("", first, ch.options, "");
@@ -1750,17 +1928,55 @@ public final class LiveQualityPolicy {
         return sb.toString();
     }
 
+    /**
+     * Returns the source-scoped channel-level key (without per-row {@code |s:...}) for carrying
+     * favorites from merged mode back to unmerged mode within the exact same source and group.
+     */
+    static String scopedMergedFavoriteKey(LiveCatalog.Channel ch) {
+        if (ch == null) return "";
+        String base = channelFavoriteBaseKey(ch.name);
+        if (base.isEmpty()) return "";
+        String sid = extractStableChannelIdForMerge(ch);
+        if (ch.hasIdConflict && sid.isEmpty()) return "";
+        String src = ch.sourceScopeDigest == null ? "" : ch.sourceScopeDigest.trim();
+        String grp = ch.sourceGroup == null ? "" : ch.sourceGroup.trim().toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(base.length() + 48);
+        sb.append(base);
+        if (!src.isEmpty()) sb.append("|src:").append(src);
+        if (!sid.isEmpty()) sb.append("|id:").append(sid);
+        if (!grp.isEmpty()) sb.append("|g:").append(grp);
+        String mk = ch.mergeKey == null ? "" : ch.mergeKey.trim();
+        if (!mk.isEmpty() && !mk.equals(base)) sb.append("|mk:").append(mk);
+        return sb.toString();
+    }
+
     private static void markCatalogLegacyFavoriteAmbiguity(LiveCatalog.Catalog catalog) {
         if (catalog == null || catalog.groups.isEmpty()) return;
-        Map<String, Integer> counts = new java.util.HashMap<>();
+        Map<String, Integer> nameCounts = new java.util.HashMap<>();
+        Map<String, Integer> idCounts = new java.util.HashMap<>();
+        Map<String, Integer> groupCounts = new java.util.HashMap<>();
         for (LiveCatalog.Group g : catalog.groups) {
             if (g == null || g.channels == null) continue;
             for (LiveCatalog.Channel ch : g.channels) {
                 if (ch == null) continue;
                 String fb = channelFavoriteBaseKey(ch.name);
-                if (!fb.isEmpty()) {
-                    Integer prev = counts.get(fb);
-                    counts.put(fb, prev == null ? 1 : prev + 1);
+                if (fb.isEmpty()) continue;
+                Integer prevName = nameCounts.get(fb);
+                nameCounts.put(fb, prevName == null ? 1 : prevName + 1);
+                String sid = extractStableChannelIdForMerge(ch);
+                if (!sid.isEmpty()) {
+                    String idKey = fb + "|id:" + sid;
+                    Integer prevId = idCounts.get(idKey);
+                    idCounts.put(idKey, prevId == null ? 1 : prevId + 1);
+                }
+                String grp =
+                        ch.sourceGroup == null
+                                ? ""
+                                : ch.sourceGroup.trim().toLowerCase(Locale.ROOT);
+                if (!grp.isEmpty()) {
+                    String gKey = fb + "|g:" + grp;
+                    Integer prevGrp = groupCounts.get(gKey);
+                    groupCounts.put(gKey, prevGrp == null ? 1 : prevGrp + 1);
                 }
             }
         }
@@ -1769,9 +1985,27 @@ public final class LiveQualityPolicy {
             for (LiveCatalog.Channel ch : g.channels) {
                 if (ch == null) continue;
                 String fb = channelFavoriteBaseKey(ch.name);
-                Integer cnt = fb.isEmpty() ? null : counts.get(fb);
+                if (fb.isEmpty()) continue;
+                Integer cnt = nameCounts.get(fb);
                 if (cnt != null && cnt.intValue() > 1) {
                     ch.hasLegacyNameAmbiguity = true;
+                }
+                String sid = extractStableChannelIdForMerge(ch);
+                if (!sid.isEmpty()) {
+                    Integer idCnt = idCounts.get(fb + "|id:" + sid);
+                    if (idCnt != null && idCnt.intValue() > 1) {
+                        ch.hasLegacyIdAmbiguity = true;
+                    }
+                }
+                String grp =
+                        ch.sourceGroup == null
+                                ? ""
+                                : ch.sourceGroup.trim().toLowerCase(Locale.ROOT);
+                if (!grp.isEmpty()) {
+                    Integer grpCnt = groupCounts.get(fb + "|g:" + grp);
+                    if (grpCnt != null && grpCnt.intValue() > 1) {
+                        ch.hasLegacyGroupAmbiguity = true;
+                    }
                 }
             }
         }
@@ -1779,13 +2013,16 @@ public final class LiveQualityPolicy {
 
     private static final class SingleMergeBucket {
         final LiveCatalog.Channel channel;
+        final String firstRawName;
+        boolean hasMultipleDistinctRawNames;
         final Set<String> seenStreams = new HashSet<>(4);
         final Set<String> seenRawOrderKeys = new HashSet<>(4);
         final Set<String> seenRawFavKeys = new HashSet<>(4);
         final Set<String> seenRawIds = new HashSet<>(2);
 
-        SingleMergeBucket(LiveCatalog.Channel channel) {
+        SingleMergeBucket(LiveCatalog.Channel channel, String firstRawName) {
             this.channel = channel;
+            this.firstRawName = firstRawName == null ? "" : firstRawName;
         }
     }
 
@@ -1867,16 +2104,9 @@ public final class LiveQualityPolicy {
                     copy.sourceScopeDigest = scopeDigest16;
                     copy.hasIdConflict = ids != null && ids.size() > 1;
                     copy.hasDuplicateRawRow = fbCount != null && fbCount > 1;
+                    copy.isUnmergedRow = true;
                     copy.options.putAll(srcCh.options);
                     if (i < rawOrderKeys.size()) copy.mergedRawOrderKeys.add(rawOrderKeys.get(i));
-                    String rowFavKey =
-                            exactRowFavoriteKey(
-                                    srcCh,
-                                    gName,
-                                    scopeDigest16,
-                                    copy.hasIdConflict,
-                                    copy.hasDuplicateRawRow);
-                    if (!rowFavKey.isEmpty()) copy.mergedRawFavoriteKeys.add(rowFavKey);
                     if (srcCh.id != null && !srcCh.id.trim().isEmpty()) {
                         copy.mergedRawIds.add(srcCh.id.trim());
                     }
@@ -1905,6 +2135,14 @@ public final class LiveQualityPolicy {
                         copy.streams.clear();
                         copy.streams.addAll(ranked);
                     }
+                    String rowFavKey =
+                            exactRowFavoriteKey(
+                                    copy,
+                                    gName,
+                                    scopeDigest16,
+                                    copy.hasIdConflict,
+                                    true);
+                    if (!rowFavKey.isEmpty()) copy.mergedRawFavoriteKeys.add(rowFavKey);
                     if (!copy.streams.isEmpty()) dstGroup.channels.add(copy);
                 }
                 if (!dstGroup.channels.isEmpty()) out.groups.add(dstGroup);
@@ -1972,11 +2210,17 @@ public final class LiveQualityPolicy {
                     target.sourceScopeDigest = scopeDigest16;
                     target.hasIdConflict = conflict;
                     copySharedChannelDisplayOptions(target.options, srcCh.options);
-                    bucket = new SingleMergeBucket(target);
+                    bucket = new SingleMergeBucket(target, srcCh.name);
                     buckets.put(bucketKey, bucket);
                     dstGroup.channels.add(target);
                 } else {
                     target = bucket.channel;
+                    String incomingName = srcCh.name == null ? "" : srcCh.name;
+                    if (!bucket.hasMultipleDistinctRawNames && !bucket.firstRawName.equals(incomingName)) {
+                        bucket.hasMultipleDistinctRawNames = true;
+                        String cleanedTitle = stripQualityFromDisplayName(bucket.firstRawName);
+                        if (!cleanedTitle.isEmpty()) target.name = cleanedTitle;
+                    }
                     if (target.logo.isEmpty() && srcCh.logo != null && !srcCh.logo.trim().isEmpty()) {
                         target.logo = srcCh.logo;
                     }
@@ -1999,11 +2243,11 @@ public final class LiveQualityPolicy {
                         target.mergedRawOrderKeys.add(rawKey);
                     }
                 }
-                String fb = channelFavoriteBaseKey(srcCh.name);
-                Integer fbCount = fb.isEmpty() ? null : rawFavBaseCounts.get(fb);
-                boolean dupRow = fbCount != null && fbCount.intValue() > 1;
+                // Always capture the fixed per-row unmerged favorite key (with |s:<digest>) so
+                // favorites saved while merge is OFF always survive enabling merge ON, independent
+                // of how many duplicate rows existed at save time.
                 String exactRowFav =
-                        exactRowFavoriteKey(srcCh, gName, scopeDigest16, conflict, dupRow);
+                        exactRowFavoriteKey(srcCh, gName, scopeDigest16, conflict, true);
                 if (!exactRowFav.isEmpty() && bucket.seenRawFavKeys.add(exactRowFav)) {
                     target.mergedRawFavoriteKeys.add(exactRowFav);
                 }
@@ -2014,7 +2258,11 @@ public final class LiveQualityPolicy {
                     }
                 }
 
-                String rawQualityHint = extractStaticQualityTag(srcCh.name, "");
+                String techQualityLabel = extractTechnicalQualityLabel(srcCh.name);
+                String rawQualityHint =
+                        !techQualityLabel.isEmpty()
+                                ? techQualityLabel
+                                : extractStaticQualityTag(srcCh.name, "");
                 for (LiveCatalog.Stream s : srcCh.streams) {
                     if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
                     String dedupKey = streamDedupKey(s, srcCh.options, udpxyBase, scopeCtx);
@@ -2116,6 +2364,7 @@ public final class LiveQualityPolicy {
         int mergedBuckets = 0;
         int idConflictBuckets = 0;
         int anonBuckets = 0;
+        int splitDisplayBuckets = 0;
         List<String> details = new ArrayList<>();
         int rawGlobalCounter = 0;
         String cleanScope = scopeCtx == null ? "" : scopeCtx.trim();
@@ -2126,6 +2375,7 @@ public final class LiveQualityPolicy {
             String gName = srcGroup.name == null ? "" : srcGroup.name;
             List<String> rawKeys = assignGroupChannelKeys(srcGroup.channels);
             Map<String, List<Integer>> byMergeKey = new LinkedHashMap<>();
+            Map<String, List<Integer>> byDisplayBase = new LinkedHashMap<>();
             Map<String, Set<String>> idsByKey = new java.util.HashMap<>();
             int[] globalRowNumForIdx = new int[srcGroup.channels.size()];
             for (int i = 0; i < srcGroup.channels.size(); i++) {
@@ -2141,6 +2391,15 @@ public final class LiveQualityPolicy {
                     byMergeKey.put(bucketKey, idxs);
                 }
                 idxs.add(i);
+                String dispBase = auditDisplayBase(srcCh.name);
+                if (!dispBase.isEmpty()) {
+                    List<Integer> dispIdxs = byDisplayBase.get(dispBase);
+                    if (dispIdxs == null) {
+                        dispIdxs = new ArrayList<>(2);
+                        byDisplayBase.put(dispBase, dispIdxs);
+                    }
+                    dispIdxs.add(i);
+                }
                 if (!mk.isEmpty()) {
                     String sid = extractStableChannelIdForMerge(srcCh);
                     if (!sid.isEmpty()) {
@@ -2266,6 +2525,66 @@ public final class LiveQualityPolicy {
                                     + "]");
                 }
             }
+            // Second diagnostic pass: explain same display-base rows that remained split across
+            // different merge keys (e.g. main vs backup, 4 vs 4K, 5 vs 5+, region/language/timeshift).
+            for (Map.Entry<String, List<Integer>> dispEntry : byDisplayBase.entrySet()) {
+                List<Integer> rowIndices = dispEntry.getValue();
+                if (rowIndices.size() <= 1) continue;
+                Set<String> distinctKeys = new java.util.LinkedHashSet<>();
+                Set<String> distinctIds = new HashSet<>();
+                for (int ri : rowIndices) {
+                    LiveCatalog.Channel srcCh = srcGroup.channels.get(ri);
+                    String mk = singleSourceMergeKey(srcCh.name);
+                    distinctKeys.add(mk.isEmpty() ? "(anon)" : mk);
+                    String sid = extractStableChannelIdForMerge(srcCh);
+                    if (!sid.isEmpty()) distinctIds.add(sid);
+                }
+                if (distinctKeys.size() <= 1) continue;
+                splitDisplayBuckets++;
+                String reason = classifyUnmergedDisplaySplitReason(distinctKeys, distinctIds.size());
+                details.add(
+                        "SPLIT_DISPLAY["
+                                + gi
+                                + "]="
+                                + gName
+                                + " displayBase="
+                                + dispEntry.getKey()
+                                + " reason="
+                                + reason
+                                + " rawRows="
+                                + rowIndices.size()
+                                + " distinctKeys="
+                                + distinctKeys.size()
+                                + " distinctIds="
+                                + distinctIds.size());
+                for (int ri : rowIndices) {
+                    LiveCatalog.Channel srcCh = srcGroup.channels.get(ri);
+                    String mk = singleSourceMergeKey(srcCh.name);
+                    String sid = extractStableChannelIdForMerge(srcCh);
+                    String idTag =
+                            sid.isEmpty()
+                                    ? "none"
+                                    : ((sid.startsWith("emby:") ? "emby#" : "tvg#")
+                                            + sha256Hex("id:" + sid).substring(0, 8));
+                    String rk = ri < rawKeys.size() ? rawKeys.get(ri) : "";
+                    LiveCatalog.Channel dest =
+                            groupRawMap != null && !rk.isEmpty() ? groupRawMap.get(rk) : null;
+                    Integer destGlobal = dest == null ? null : mergedGlobalNum.get(dest);
+                    details.add(
+                            "  SPLIT_RAW#"
+                                    + globalRowNumForIdx[ri]
+                                    + " grpRow="
+                                    + (ri + 1)
+                                    + " name="
+                                    + srcCh.name
+                                    + " mergeKey="
+                                    + (mk.isEmpty() ? "(anon)" : mk)
+                                    + " id="
+                                    + idTag
+                                    + " -> merged#"
+                                    + (destGlobal == null ? 0 : destGlobal.intValue()));
+                }
+            }
         }
         lines.add(
                 "SUMMARY rawGroups="
@@ -2285,9 +2604,68 @@ public final class LiveQualityPolicy {
                         + " idConflictBuckets="
                         + idConflictBuckets
                         + " anonBuckets="
-                        + anonBuckets);
+                        + anonBuckets
+                        + " splitDisplayBuckets="
+                        + splitDisplayBuckets);
         lines.addAll(details);
         return lines;
+    }
+
+    private static String auditDisplayBase(String rawName) {
+        if (rawName == null || rawName.trim().isEmpty()) return "";
+        String s = normalizeWidthAndSpaces(rawName);
+        s = SINGLE_SOURCE_BRACKET_GROUP.matcher(s).replaceAll(" ");
+        s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        String stripped = SINGLE_SOURCE_TRAILING_QUALITY.matcher(s).replaceAll("").trim();
+        if (!stripped.isEmpty()) s = stripped;
+        String attached = SINGLE_SOURCE_ATTACHED_QUALITY.matcher(s).replaceAll("").trim();
+        if (!attached.isEmpty()) s = attached;
+        String canon = canonicalChannelName(s);
+        if (canon != null && !canon.trim().isEmpty() && !"未命名频道".equals(canon)) {
+            return canon.trim().toLowerCase(Locale.ROOT);
+        }
+        return MULTI_SPACE.matcher(s).replaceAll(" ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String classifyUnmergedDisplaySplitReason(
+            Set<String> distinctKeys, int distinctIdCount) {
+        boolean hasAnon = false;
+        boolean has4k8k = false;
+        boolean hasNon4k8k = false;
+        boolean hasPlus = false;
+        boolean hasNoPlus = false;
+        boolean hasBackup = false;
+        boolean hasRegionLangShift = false;
+        for (String k : distinctKeys) {
+            if ("(anon)".equals(k)) {
+                hasAnon = true;
+                continue;
+            }
+            if (k.contains("4k") || k.contains("8k") || k.contains("uhd") || k.contains("2160")) {
+                has4k8k = true;
+            } else {
+                hasNon4k8k = true;
+            }
+            if (k.contains("+")) hasPlus = true;
+            else hasNoPlus = true;
+            if (k.contains("备选") || k.contains("备用")) hasBackup = true;
+            if (k.contains("欧洲")
+                    || k.contains("美洲")
+                    || k.contains("亚洲")
+                    || k.contains("粤语")
+                    || k.contains("国语")
+                    || k.contains("时移")) {
+                hasRegionLangShift = true;
+            }
+        }
+        String baseReason;
+        if (hasAnon) baseReason = "ANONYMOUS_TITLE";
+        else if (has4k8k && hasNon4k8k) baseReason = "DEDICATED_UHD_4K_8K";
+        else if (hasPlus && hasNoPlus) baseReason = "PLUS_VARIANT";
+        else if (hasRegionLangShift) baseReason = "REGION_OR_LANGUAGE_OR_TIMESHIFT";
+        else if (hasBackup) baseReason = "MAIN_VS_BACKUP_OR_QUALIFIER";
+        else baseReason = "SEMANTIC_QUALIFIER";
+        return distinctIdCount > 1 ? (baseReason + "+ID_CONFLICT") : baseReason;
     }
 
     public static String formatRedactedMergeAudit(
