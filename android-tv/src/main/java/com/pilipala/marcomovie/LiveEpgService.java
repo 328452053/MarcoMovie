@@ -1942,7 +1942,8 @@ public final class LiveEpgService {
         if (channel == null || channel.streams == null) return false;
         for (LiveCatalog.Stream s : channel.streams) {
             if (s != null
-                    && (!s.channelOptions.isEmpty()
+                    && (s.hasOwnChannelMeta
+                            || !s.channelOptions.isEmpty()
                             || (s.rawChannelName != null && !s.rawChannelName.isEmpty()))) {
                 return true;
             }

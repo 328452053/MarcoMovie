@@ -164,8 +164,10 @@ public final class LiveCatalog {
     public static final class Channel {
         public String name = "", id = "", logo = "";
         public String mergeKey = "", sourceGroup = "";
+        public String sourceScopeDigest = "";
         public boolean hasIdConflict = false;
         public boolean hasDuplicateRawRow = false;
+        public boolean hasLegacyNameAmbiguity = false;
         public final List<Stream> streams = new ArrayList<>();
         public final Map<String, String> options = new LinkedHashMap<>();
         public final List<String> mergedRawOrderKeys = new ArrayList<>(0);
@@ -176,6 +178,7 @@ public final class LiveCatalog {
     public static final class Stream {
         public String url = "", label = "";
         public String sourceName = "", rawChannelName = "", rawChannelId = "";
+        public boolean hasOwnChannelMeta = false;
         public final Map<String, String> headers = new LinkedHashMap<>(),
                 options = new LinkedHashMap<>(),
                 channelOptions = new LinkedHashMap<>(0);

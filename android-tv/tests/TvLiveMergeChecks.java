@@ -593,6 +593,207 @@ public final class TvLiveMergeChecks {
                         && LiveSession.isFavorite(favALocal, aLocal)
                         && !LiveSession.isFavorite(favALocal, bLocal),
                 "L2 cross-group same-name channels (both with distinct IDs and without IDs) never collide on favorites");
+
+        // Round 4 P1-4: Merge OFF same-URL different Referer favorites stay isolated
+        String sameUrlDiffRef =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"A\",新闻\n"
+                        + "#EXTVLCOPT:http-referrer=https://one.example.invalid/\n"
+                        + "https://example.invalid/n1\n"
+                        + "#EXTINF:-1 group-title=\"A\",新闻\n"
+                        + "#EXTVLCOPT:http-referrer=https://two.example.invalid/\n"
+                        + "https://example.invalid/n1\n";
+        LiveCatalog.Catalog refSplit =
+                derive(
+                        LiveCatalog.parse(
+                                sameUrlDiffRef, "https://example.invalid/ref.m3u", Collections.emptyMap()),
+                        false);
+        LiveCatalog.Channel refRow0 = refSplit.groups.get(0).channels.get(0);
+        LiveCatalog.Channel refRow1 = refSplit.groups.get(0).channels.get(1);
+        Set<String> favRef0 = Collections.singleton(LiveSession.channelFavoriteKey(refRow0));
+        check(
+                LiveSession.isFavorite(favRef0, refRow0) && !LiveSession.isFavorite(favRef0, refRow1),
+                "L2 Round4 merge OFF same-URL different-Referer rows keep independent favorites");
+
+        // Round 4 P1-4: Legacy bare-name favorite does NOT attach to both A/N1 and B/N2 (migrates only when unique)
+        Set<String> legacyNewsFav = Collections.singleton(LiveSession.channelFavoriteKey("新闻"));
+        boolean attachedAN1 = LiveSession.isFavorite(legacyNewsFav, aN1);
+        boolean attachedBN2 = LiveSession.isFavorite(legacyNewsFav, bN2);
+        LiveCatalog.Catalog singleNewsCat =
+                derive(
+                        LiveCatalog.parse(
+                                "#EXTM3U\n#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n",
+                                "https://example.invalid/s1.m3u",
+                                Collections.emptyMap()),
+                        true);
+        boolean uniqueLegacyMigrates =
+                LiveSession.isFavorite(legacyNewsFav, singleNewsCat.groups.get(0).channels.get(0));
+        check(
+                !(attachedAN1 && attachedBN2) && !attachedAN1 && !attachedBN2 && uniqueLegacyMigrates,
+                "L2 Round4 legacy bare-name favorite refuses ambiguous A/N1+B/N2 attachment and migrates when unique");
+
+        // Round 4 P1-4: Different feeds reusing feed-local ID N1 do NOT share favorites
+        LiveCatalog.Catalog feedTwoN1 =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                "#EXTM3U\n#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n2\n",
+                                "https://example.invalid/s2.m3u",
+                                Collections.emptyMap()),
+                        "second",
+                        "https://example.invalid/s2.m3u",
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel origS1 = singleNewsCat.groups.get(0).channels.get(0);
+        LiveCatalog.Channel otherS2 = feedTwoN1.groups.get(0).channels.get(0);
+        check(
+                !LiveSession.isFavorite(
+                        Collections.singleton(LiveSession.channelFavoriteKey(origS1)), otherS2),
+                "L2 Round4 different feeds reusing feed-local ID N1 keep isolated favorites");
+
+        // Round 4 P0-3: Merged per-stream playerType & DASH/DRM isolation in BOTH forward AND reverse row orders
+        String ptForwardJson =
+                "[{\"name\":\"News\",\"playerType\":1,\"url\":\"https://example.invalid/live\"},"
+                        + "{\"name\":\"News\",\"url\":\"https://example.invalid/live\"}]";
+        String ptReverseJson =
+                "[{\"name\":\"News\",\"url\":\"https://example.invalid/live\"},"
+                        + "{\"name\":\"News\",\"playerType\":1,\"url\":\"https://example.invalid/live\"}]";
+        for (int dir = 0; dir < 2; dir++) {
+            LiveCatalog.Catalog ptCat =
+                    derive(
+                            LiveCatalog.parse(
+                                    dir == 0 ? ptForwardJson : ptReverseJson,
+                                    "https://example.invalid/pt-mix.json",
+                                    Collections.emptyMap()),
+                            true);
+            LiveCatalog.Channel ptCh = ptCat.groups.get(0).channels.get(0);
+            LiveCatalog.Stream explicitLine = null;
+            LiveCatalog.Stream defaultLine = null;
+            for (LiveCatalog.Stream s : ptCh.streams) {
+                if ("1".equals(s.channelOptions.get("playerType"))) explicitLine = s;
+                else defaultLine = s;
+            }
+            Map<String, String> mMap = new HashMap<>();
+            LiveLineMemory mMem =
+                    new LiveLineMemory(
+                            new LiveLineMemory.Store() {
+                                @Override
+                                public String read(String k) {
+                                    return mMap.getOrDefault(k, "");
+                                }
+
+                                @Override
+                                public void write(String k, String v) {
+                                    mMap.put(k, v);
+                                }
+                            });
+            LiveLineMemory.LastSuccessRecord defRec =
+                    LiveLineMemory.buildRecord("src://test", "默认", ptCh, defaultLine, "", true, 1000L);
+            mMem.rememberPreferredStream("src://test", "默认", defRec.channelKey, defRec.lineDigest);
+            LiveCatalog.Stream restoredDef =
+                    mMem.resolvePreferredStream(
+                            "src://test",
+                            "默认",
+                            ptCh,
+                            LiveQualityPolicy.selectableLines(ptCh.streams, "", u -> u),
+                            "");
+            check(
+                    ptCh.streams.size() == 2
+                            && explicitLine != null
+                            && defaultLine != null
+                            && "1".equals(LiveQualityPolicy.effectiveStreamOption(explicitLine, ptCh.options, "playerType"))
+                            && LiveQualityPolicy.effectiveStreamOption(defaultLine, ptCh.options, "playerType").isEmpty()
+                            && restoredDef == defaultLine,
+                    "L3 Round4 merged default playerType line does not inherit sibling playerType=1 ("
+                            + (dir == 0 ? "forward" : "reverse")
+                            + " order) and survives manual preference restore");
+        }
+
+        String drmForwardJson =
+                "[{\"name\":\"News\",\"url\":\"https://example.invalid/first\","
+                        + "\"inputstream.adaptive.manifest_type\":\"mpd\","
+                        + "\"inputstream.adaptive.license_type\":\"com.widevine.alpha\","
+                        + "\"inputstream.adaptive.license_key\":\"https://example.invalid/license\"},"
+                        + "{\"name\":\"News\",\"url\":\"https://example.invalid/plain\"}]";
+        String drmReverseJson =
+                "[{\"name\":\"News\",\"url\":\"https://example.invalid/plain\"},"
+                        + "{\"name\":\"News\",\"url\":\"https://example.invalid/first\","
+                        + "\"inputstream.adaptive.manifest_type\":\"mpd\","
+                        + "\"inputstream.adaptive.license_type\":\"com.widevine.alpha\","
+                        + "\"inputstream.adaptive.license_key\":\"https://example.invalid/license\"}]";
+        for (int dir = 0; dir < 2; dir++) {
+            LiveCatalog.Catalog drmCat =
+                    derive(
+                            LiveCatalog.parse(
+                                    dir == 0 ? drmForwardJson : drmReverseJson,
+                                    "https://example.invalid/drm-mix.json",
+                                    Collections.emptyMap()),
+                            true);
+            LiveCatalog.Channel drmCh = drmCat.groups.get(0).channels.get(0);
+            LiveCatalog.Stream dashLine = null;
+            LiveCatalog.Stream plainLine = null;
+            for (LiveCatalog.Stream s : drmCh.streams) {
+                if (s.url.endsWith("/first")) dashLine = s;
+                else if (s.url.endsWith("/plain")) plainLine = s;
+            }
+            check(
+                    drmCh.streams.size() == 2
+                            && dashLine != null
+                            && plainLine != null
+                            && "application/dash+xml".equals(LiveQualityPolicy.effectiveMime(dashLine, drmCh.options))
+                            && LiveQualityPolicy.effectiveDrm(dashLine, drmCh.options) != null
+                            && LiveQualityPolicy.effectiveMime(plainLine, drmCh.options).isEmpty()
+                            && LiveQualityPolicy.effectiveDrm(plainLine, drmCh.options) == null,
+                    "L3 Round4 plain stream does not inherit sibling DASH MIME or DRM ("
+                            + (dir == 0 ? "forward" : "reverse")
+                            + " order)");
+        }
+
+        // Round 4 P0-1: Fast table-based sha256Hex and metricKey match JDK reference byte-for-byte
+        String shaSample = "src:https://example.invalid/feed?a=1&b=2";
+        byte[] refDigest =
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(shaSample.getBytes(StandardCharsets.UTF_8));
+        StringBuilder refHex = new StringBuilder(64);
+        for (byte b : refDigest) refHex.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+        String metricUrl = "https://example.invalid/live.m3u8?ch=5&token=secret99";
+        byte[] refMetricDigest =
+                java.security.MessageDigest.getInstance("SHA-256")
+                        .digest("https://example.invalid/live.m3u8?ch=5".getBytes(StandardCharsets.UTF_8));
+        StringBuilder refMetricHex = new StringBuilder(24);
+        for (int i = 0; i < 12; i++) {
+            refMetricHex.append(String.format(Locale.ROOT, "%02x", refMetricDigest[i] & 0xFF));
+        }
+        check(
+                refHex.toString().equals(LiveQualityPolicy.sha256Hex(shaSample))
+                        && refMetricHex.toString().equals(LiveQualityPolicy.metricKey(metricUrl)),
+                "L3 Round4 table-based sha256Hex and metricKey match byte-for-byte with String.format reference");
+
+        // Round 4 P1-6: Redacted merge audit maps raw rows -> merged channels + ID conflicts with zero secret leakage
+        String auditM3u =
+                "#EXTM3U\n"
+                        + "#EXTINF:-1 group-title=\"备选线路\" tvg-id=\"b1\",CCTV-1（备选）\nhttps://secret-host.invalid/a?token=tok1\n"
+                        + "#EXTINF:-1 group-title=\"备选线路\" tvg-id=\"b2\",CCTV-1（备选）\nhttps://secret-host.invalid/b?token=tok2\n"
+                        + "#EXTINF:-1 group-title=\"央视频道\",CCTV-2\nhttps://secret-host.invalid/c1?token=tok3\n"
+                        + "#EXTINF:-1 group-title=\"央视频道\",CCTV-2 高清\nhttps://secret-host.invalid/c2?token=tok4\n";
+        LiveCatalog.Catalog auditRaw =
+                LiveCatalog.parse(auditM3u, "https://secret-host.invalid/list.m3u", Collections.emptyMap());
+        LiveCatalog.Catalog auditMerged = derive(auditRaw, true);
+        String auditReport =
+                LiveQualityPolicy.formatRedactedMergeAudit(auditRaw, auditMerged, "", "src://test");
+        check(
+                auditReport.contains("rawRows=4")
+                        && auditReport.contains("mergedChannels=3")
+                        && auditReport.contains("status=ID_CONFLICT")
+                        && auditReport.contains("status=MERGED")
+                        && auditReport.contains("CCTV-1（备选）")
+                        && !auditReport.contains("secret-host.invalid")
+                        && !auditReport.contains("tok1")
+                        && !auditReport.contains("http://")
+                        && !auditReport.contains("https://"),
+                "L3 Round4 formatRedactedMergeAudit reports ID_CONFLICT and MERGED row mappings with zero URL or token leakage");
     }
 
     private static void testL4OrderingScaleAndContracts() throws Exception {

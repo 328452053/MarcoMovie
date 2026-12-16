@@ -418,10 +418,13 @@ final class LivePreferences {
                         channel.sourceGroup == null
                                 ? ""
                                 : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
+                String src =
+                        channel.sourceScopeDigest == null ? "" : channel.sourceScopeDigest.trim();
                 if (sid.isEmpty() && !base.isEmpty() && !grp.isEmpty()) {
-                    next.remove(base + "|g:" + grp);
+                    if (!src.isEmpty()) next.remove(base + "|src:" + src + "|g:" + grp);
+                    else next.remove(base + "|g:" + grp);
                 }
-                if (!base.isEmpty()) next.remove(base);
+                if (!channel.hasLegacyNameAmbiguity && !base.isEmpty()) next.remove(base);
             }
         } else if (!exact.isEmpty()) {
             next.add(exact);

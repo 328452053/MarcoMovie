@@ -931,7 +931,7 @@ public final class LiveQualityPolicy {
         } else if (isIpv6Stream(effectiveUrl, baseLabel) && !upperBase.contains("IPV6")) {
             tags.add("IPv6");
         }
-        if (buildDrmFromKodiProps(stream.options) != null && !upperBase.contains("CLEARKEY")) {
+        if (effectiveDrm(stream, null) != null && !upperBase.contains("CLEARKEY")) {
             tags.add("DASH高清");
         }
         Metrics m = metricsMap == null ? null : metricsMap.get(metricKey(effectiveUrl));
@@ -961,6 +961,7 @@ public final class LiveQualityPolicy {
             boolean preferHighQuality) {
         LiveCatalog.Catalog merged = new LiveCatalog.Catalog();
         merged.origin = MERGED_SOURCE_URL;
+        final String mergedScopeDigest = sha256Hex("src:" + MERGED_SOURCE_URL).substring(0, 16);
         Map<String, LiveCatalog.Group> groupMap = new LinkedHashMap<>();
         for (String preset : new String[] {"央视频道", "卫视频道"}) {
             LiveCatalog.Group g = new LiveCatalog.Group();
@@ -993,7 +994,9 @@ public final class LiveQualityPolicy {
                             target.name = canon;
                             target.id = srcCh.id;
                             target.logo = srcCh.logo;
-                            target.options.putAll(srcCh.options);
+                            target.sourceGroup = targetGroupName;
+                            target.sourceScopeDigest = mergedScopeDigest;
+                            copySharedChannelDisplayOptions(target.options, srcCh.options);
                             channelByCanonical.put(canon, target);
                             seenUrlsByCanonical.put(canon, new HashSet<>());
                             LiveCatalog.Group grp = groupMap.get(targetGroupName);
@@ -1091,6 +1094,7 @@ public final class LiveQualityPolicy {
             }
             merged.groups.add(g);
         }
+        markCatalogLegacyFavoriteAmbiguity(merged);
         return merged;
     }
 
@@ -1150,9 +1154,33 @@ public final class LiveQualityPolicy {
         "inputstream.adaptive.license_key"
     };
 
+    private static boolean isPerStreamPlaybackOptionKey(String key) {
+        if (key == null || key.isEmpty()) return false;
+        return key.equalsIgnoreCase("playerType")
+                || key.equalsIgnoreCase("click")
+                || key.equalsIgnoreCase("inputstream.adaptive.manifest_type")
+                || key.equalsIgnoreCase("inputstream.adaptive.license_type")
+                || key.equalsIgnoreCase("inputstream.adaptive.license_key")
+                || key.equalsIgnoreCase("catchup")
+                || key.equalsIgnoreCase("catchup-source")
+                || key.equalsIgnoreCase("catchup-days");
+    }
+
+    private static void copySharedChannelDisplayOptions(
+            Map<String, String> targetOptions, Map<String, String> srcOptions) {
+        if (targetOptions == null || srcOptions == null || srcOptions.isEmpty()) return;
+        for (Map.Entry<String, String> entry : srcOptions.entrySet()) {
+            String k = entry.getKey();
+            if (k == null || isPerStreamPlaybackOptionKey(k)) continue;
+            targetOptions.put(k, entry.getValue());
+        }
+    }
+
     private static void copyPerStreamChannelMetadata(
             LiveCatalog.Stream targetStream, LiveCatalog.Channel srcChannel) {
-        if (targetStream == null || srcChannel == null || srcChannel.options.isEmpty()) return;
+        if (targetStream == null) return;
+        targetStream.hasOwnChannelMeta = true;
+        if (srcChannel == null || srcChannel.options.isEmpty()) return;
         for (String key : STREAM_CHANNEL_META_KEYS) {
             String val = optionIgnoreCase(srcChannel.options, key);
             if (!val.isEmpty()) {
@@ -1168,6 +1196,7 @@ public final class LiveQualityPolicy {
             if (!v.isEmpty()) return v;
             v = optionIgnoreCase(stream.channelOptions, key);
             if (!v.isEmpty()) return v;
+            if (stream.hasOwnChannelMeta && isPerStreamPlaybackOptionKey(key)) return "";
         }
         return optionIgnoreCase(fallbackChannelOptions, key);
     }
@@ -1179,6 +1208,7 @@ public final class LiveQualityPolicy {
             if (!m.isEmpty()) return m;
             m = mimeFromKodiProps(stream.channelOptions);
             if (!m.isEmpty()) return m;
+            if (stream.hasOwnChannelMeta) return "";
         }
         return mimeFromKodiProps(fallbackChannelOptions);
     }
@@ -1190,6 +1220,7 @@ public final class LiveQualityPolicy {
             if (d != null) return d;
             d = buildDrmFromKodiProps(stream.channelOptions);
             if (d != null) return d;
+            if (stream.hasOwnChannelMeta) return null;
         }
         return buildDrmFromKodiProps(fallbackChannelOptions);
     }
@@ -1377,7 +1408,7 @@ public final class LiveQualityPolicy {
         for (String ck : new String[] {"catchup", "catchup-source", "catchup-days"}) {
             String cv = optionIgnoreCase(stream.channelOptions, ck);
             if (cv.isEmpty()) cv = optionIgnoreCase(stream.options, ck);
-            if (cv.isEmpty() && stream.channelOptions.isEmpty()) {
+            if (cv.isEmpty() && !stream.hasOwnChannelMeta && stream.channelOptions.isEmpty()) {
                 cv = optionIgnoreCase(fallbackChannelOptions, ck);
             }
             if (!cv.isEmpty()) {
@@ -1387,16 +1418,44 @@ public final class LiveQualityPolicy {
         return sha256Hex(payload.toString());
     }
 
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+    private static final ThreadLocal<MessageDigest> SHA256_LOCAL =
+            new ThreadLocal<MessageDigest>() {
+                @Override
+                protected MessageDigest initialValue() {
+                    try {
+                        return MessageDigest.getInstance("SHA-256");
+                    } catch (Exception e) {
+                        return null;
+                    }
+                }
+            };
+
+    private static byte[] sha256Bytes(String text) throws Exception {
+        MessageDigest md = SHA256_LOCAL.get();
+        if (md != null) {
+            md.reset();
+            return md.digest(text.getBytes(StandardCharsets.UTF_8));
+        }
+        return MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static String bytesToHex(byte[] bytes, int byteLen) {
+        int n = Math.min(byteLen, bytes.length);
+        char[] out = new char[n * 2];
+        for (int i = 0; i < n; i++) {
+            int v = bytes[i] & 0xFF;
+            out[i * 2] = HEX_DIGITS[v >>> 4];
+            out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
+        }
+        return new String(out);
+    }
+
     static String sha256Hex(String input) {
         String text = input == null ? "" : input;
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(text.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(64);
-            for (byte b : digest) {
-                hex.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
-            }
-            return hex.toString();
+            byte[] digest = sha256Bytes(text);
+            return bytesToHex(digest, digest.length);
         } catch (Exception e) {
             return Integer.toHexString(text.hashCode());
         }
@@ -1653,25 +1712,69 @@ public final class LiveQualityPolicy {
 
     static String exactRowFavoriteKey(
             LiveCatalog.Channel ch, String groupName, boolean hasIdConflict, boolean hasDupRow) {
+        return exactRowFavoriteKey(
+                ch, groupName, ch == null ? "" : ch.sourceScopeDigest, hasIdConflict, hasDupRow);
+    }
+
+    static String exactRowFavoriteKey(
+            LiveCatalog.Channel ch,
+            String groupName,
+            String sourceScopeDigest,
+            boolean hasIdConflict,
+            boolean hasDupRow) {
         if (ch == null) return "";
         String base = channelFavoriteBaseKey(ch.name);
         if (base.isEmpty()) return "";
-        String sid = extractStableChannelIdForMerge(ch);
-        if (!sid.isEmpty()) return base + "|id:" + sid;
+        String src = sourceScopeDigest == null ? "" : sourceScopeDigest.trim();
         String grp = groupName == null ? "" : groupName.trim().toLowerCase(Locale.ROOT);
-        String streamPart = "";
+        String sid = extractStableChannelIdForMerge(ch);
+        StringBuilder sb = new StringBuilder(base.length() + 48);
+        sb.append(base);
+        if (!src.isEmpty()) sb.append("|src:").append(src);
+        if (!sid.isEmpty()) {
+            sb.append("|id:").append(sid);
+            if (!grp.isEmpty()) sb.append("|g:").append(grp);
+            return sb.toString();
+        }
+        if (!grp.isEmpty()) sb.append("|g:").append(grp);
         if ((hasIdConflict || hasDupRow) && ch.streams != null && !ch.streams.isEmpty()) {
             LiveCatalog.Stream first = ch.streams.get(0);
             if (first != null && first.url != null && !first.url.trim().isEmpty()) {
-                streamPart = metricKey(first.url);
+                String lineDig = streamLineDigest("", first, ch.options, "");
+                if (!lineDig.isEmpty()) {
+                    sb.append("|s:")
+                            .append(lineDig.length() > 24 ? lineDig.substring(0, 24) : lineDig);
+                }
             }
         }
-        if (!grp.isEmpty()) {
-            return streamPart.isEmpty()
-                    ? base + "|g:" + grp
-                    : base + "|g:" + grp + "|s:" + streamPart;
+        return sb.toString();
+    }
+
+    private static void markCatalogLegacyFavoriteAmbiguity(LiveCatalog.Catalog catalog) {
+        if (catalog == null || catalog.groups.isEmpty()) return;
+        Map<String, Integer> counts = new java.util.HashMap<>();
+        for (LiveCatalog.Group g : catalog.groups) {
+            if (g == null || g.channels == null) continue;
+            for (LiveCatalog.Channel ch : g.channels) {
+                if (ch == null) continue;
+                String fb = channelFavoriteBaseKey(ch.name);
+                if (!fb.isEmpty()) {
+                    Integer prev = counts.get(fb);
+                    counts.put(fb, prev == null ? 1 : prev + 1);
+                }
+            }
         }
-        return streamPart.isEmpty() ? base : base + "|s:" + streamPart;
+        for (LiveCatalog.Group g : catalog.groups) {
+            if (g == null || g.channels == null) continue;
+            for (LiveCatalog.Channel ch : g.channels) {
+                if (ch == null) continue;
+                String fb = channelFavoriteBaseKey(ch.name);
+                Integer cnt = fb.isEmpty() ? null : counts.get(fb);
+                if (cnt != null && cnt.intValue() > 1) {
+                    ch.hasLegacyNameAmbiguity = true;
+                }
+            }
+        }
     }
 
     private static final class SingleMergeBucket {
@@ -1713,6 +1816,10 @@ public final class LiveQualityPolicy {
 
         String cleanSourceName = sourceName == null ? "" : sourceName.trim();
         String scopeCtx = sourceScopeKey == null ? "" : sourceScopeKey.trim();
+        String scopeIdentity =
+                !scopeCtx.isEmpty() ? scopeCtx : (raw.origin == null ? "" : raw.origin.trim());
+        String scopeDigest16 =
+                scopeIdentity.isEmpty() ? "" : sha256Hex("src:" + scopeIdentity).substring(0, 16);
 
         for (LiveCatalog.Group srcGroup : raw.groups) {
             if (srcGroup == null || srcGroup.channels.isEmpty()) continue;
@@ -1757,13 +1864,18 @@ public final class LiveQualityPolicy {
                     copy.logo = srcCh.logo;
                     copy.mergeKey = mKey;
                     copy.sourceGroup = gName;
+                    copy.sourceScopeDigest = scopeDigest16;
                     copy.hasIdConflict = ids != null && ids.size() > 1;
                     copy.hasDuplicateRawRow = fbCount != null && fbCount > 1;
                     copy.options.putAll(srcCh.options);
                     if (i < rawOrderKeys.size()) copy.mergedRawOrderKeys.add(rawOrderKeys.get(i));
                     String rowFavKey =
                             exactRowFavoriteKey(
-                                    srcCh, gName, copy.hasIdConflict, copy.hasDuplicateRawRow);
+                                    srcCh,
+                                    gName,
+                                    scopeDigest16,
+                                    copy.hasIdConflict,
+                                    copy.hasDuplicateRawRow);
                     if (!rowFavKey.isEmpty()) copy.mergedRawFavoriteKeys.add(rowFavKey);
                     if (srcCh.id != null && !srcCh.id.trim().isEmpty()) {
                         copy.mergedRawIds.add(srcCh.id.trim());
@@ -1857,8 +1969,9 @@ public final class LiveQualityPolicy {
                     target.logo = srcCh.logo;
                     target.mergeKey = mKey;
                     target.sourceGroup = gName;
+                    target.sourceScopeDigest = scopeDigest16;
                     target.hasIdConflict = conflict;
-                    target.options.putAll(srcCh.options);
+                    copySharedChannelDisplayOptions(target.options, srcCh.options);
                     bucket = new SingleMergeBucket(target);
                     buckets.put(bucketKey, bucket);
                     dstGroup.channels.add(target);
@@ -1889,7 +2002,8 @@ public final class LiveQualityPolicy {
                 String fb = channelFavoriteBaseKey(srcCh.name);
                 Integer fbCount = fb.isEmpty() ? null : rawFavBaseCounts.get(fb);
                 boolean dupRow = fbCount != null && fbCount.intValue() > 1;
-                String exactRowFav = exactRowFavoriteKey(srcCh, gName, conflict, dupRow);
+                String exactRowFav =
+                        exactRowFavoriteKey(srcCh, gName, scopeDigest16, conflict, dupRow);
                 if (!exactRowFav.isEmpty() && bucket.seenRawFavKeys.add(exactRowFav)) {
                     target.mergedRawFavoriteKeys.add(exactRowFav);
                 }
@@ -1945,7 +2059,249 @@ public final class LiveQualityPolicy {
             }
             if (!dstGroup.channels.isEmpty()) out.groups.add(dstGroup);
         }
+        markCatalogLegacyFavoriteAmbiguity(out);
         return out;
+    }
+
+    /**
+     * Produces a redacted, secret-free audit mapping raw catalog rows to merged channels and per-line
+     * fates (never emitting raw URLs, hosts, tokens, headers, or private IDs). Intended for verifying
+     * why duplicate-looking channels merged or stayed separate (e.g. stable ID conflict vs anonymous).
+     */
+    public static List<String> buildRedactedMergeAuditLines(
+            LiveCatalog.Catalog raw,
+            LiveCatalog.Catalog merged,
+            String udpxyBase,
+            String scopeCtx) {
+        List<String> lines = new ArrayList<>();
+        if (raw == null || merged == null) return lines;
+        int rawRowTotal = 0;
+        int rawStreamTotal = 0;
+        for (LiveCatalog.Group g : raw.groups) {
+            if (g == null) continue;
+            for (LiveCatalog.Channel ch : g.channels) {
+                if (ch == null || ch.streams.isEmpty()) continue;
+                rawRowTotal++;
+                rawStreamTotal += ch.streams.size();
+            }
+        }
+        int mergedChTotal = merged.channelCount();
+        int mergedStreamTotal = merged.streamCount();
+
+        // Build global 1-based channel numbers and per-group order-key lookups for merged catalog
+        Map<LiveCatalog.Channel, Integer> mergedGlobalNum = new java.util.IdentityHashMap<>();
+        Map<String, Map<String, LiveCatalog.Channel>> mergedByGroupAndRawKey =
+                new java.util.HashMap<>();
+        int gSeq = 0;
+        for (LiveCatalog.Group mg : merged.groups) {
+            if (mg == null) continue;
+            String gName = mg.name == null ? "" : mg.name;
+            Map<String, LiveCatalog.Channel> rawMap = mergedByGroupAndRawKey.get(gName);
+            if (rawMap == null) {
+                rawMap = new java.util.HashMap<>();
+                mergedByGroupAndRawKey.put(gName, rawMap);
+            }
+            for (LiveCatalog.Channel mch : mg.channels) {
+                if (mch == null) continue;
+                gSeq++;
+                mergedGlobalNum.put(mch, gSeq);
+                for (String rk : mch.mergedRawOrderKeys) {
+                    if (rk != null && !rk.isEmpty() && !rawMap.containsKey(rk)) {
+                        rawMap.put(rk, mch);
+                    }
+                }
+            }
+        }
+
+        int mergedBuckets = 0;
+        int idConflictBuckets = 0;
+        int anonBuckets = 0;
+        List<String> details = new ArrayList<>();
+        int rawGlobalCounter = 0;
+        String cleanScope = scopeCtx == null ? "" : scopeCtx.trim();
+
+        for (int gi = 0; gi < raw.groups.size(); gi++) {
+            LiveCatalog.Group srcGroup = raw.groups.get(gi);
+            if (srcGroup == null || srcGroup.channels.isEmpty()) continue;
+            String gName = srcGroup.name == null ? "" : srcGroup.name;
+            List<String> rawKeys = assignGroupChannelKeys(srcGroup.channels);
+            Map<String, List<Integer>> byMergeKey = new LinkedHashMap<>();
+            Map<String, Set<String>> idsByKey = new java.util.HashMap<>();
+            int[] globalRowNumForIdx = new int[srcGroup.channels.size()];
+            for (int i = 0; i < srcGroup.channels.size(); i++) {
+                LiveCatalog.Channel srcCh = srcGroup.channels.get(i);
+                if (srcCh == null || srcCh.streams.isEmpty()) continue;
+                rawGlobalCounter++;
+                globalRowNumForIdx[i] = rawGlobalCounter;
+                String mk = singleSourceMergeKey(srcCh.name);
+                String bucketKey = mk.isEmpty() ? "__anon__" : mk;
+                List<Integer> idxs = byMergeKey.get(bucketKey);
+                if (idxs == null) {
+                    idxs = new ArrayList<>(2);
+                    byMergeKey.put(bucketKey, idxs);
+                }
+                idxs.add(i);
+                if (!mk.isEmpty()) {
+                    String sid = extractStableChannelIdForMerge(srcCh);
+                    if (!sid.isEmpty()) {
+                        Set<String> idSet = idsByKey.get(mk);
+                        if (idSet == null) {
+                            idSet = new HashSet<>(2);
+                            idsByKey.put(mk, idSet);
+                        }
+                        idSet.add(sid);
+                    }
+                }
+            }
+            Map<String, LiveCatalog.Channel> groupRawMap = mergedByGroupAndRawKey.get(gName);
+            for (Map.Entry<String, List<Integer>> entry : byMergeKey.entrySet()) {
+                List<Integer> rowIndices = entry.getValue();
+                if (rowIndices.size() <= 1) continue;
+                String mk = entry.getKey();
+                boolean anon = "__anon__".equals(mk);
+                Set<String> distinctIds = anon ? Collections.emptySet() : idsByKey.get(mk);
+                int idCount = distinctIds == null ? 0 : distinctIds.size();
+                Set<LiveCatalog.Channel> destChannels =
+                        Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+                for (int ri : rowIndices) {
+                    String rk = ri < rawKeys.size() ? rawKeys.get(ri) : "";
+                    LiveCatalog.Channel dest =
+                            groupRawMap != null && !rk.isEmpty() ? groupRawMap.get(rk) : null;
+                    if (dest != null) destChannels.add(dest);
+                }
+                String status;
+                if (anon) {
+                    status = "ANONYMOUS";
+                    anonBuckets++;
+                } else if (idCount > 1) {
+                    status = "ID_CONFLICT";
+                    idConflictBuckets++;
+                } else if (destChannels.size() == 1) {
+                    status = "MERGED";
+                    mergedBuckets++;
+                } else {
+                    status = "SEPARATE";
+                }
+                details.add(
+                        "GROUP["
+                                + gi
+                                + "]="
+                                + gName
+                                + " key="
+                                + (anon ? "(anon)" : mk)
+                                + " status="
+                                + status
+                                + " rawRows="
+                                + rowIndices.size()
+                                + " mergedChannels="
+                                + destChannels.size()
+                                + " distinctIds="
+                                + idCount);
+                Map<LiveCatalog.Channel, Map<String, Integer>> destLineIndexCache =
+                        new java.util.IdentityHashMap<>();
+                for (int ri : rowIndices) {
+                    LiveCatalog.Channel srcCh = srcGroup.channels.get(ri);
+                    String rk = ri < rawKeys.size() ? rawKeys.get(ri) : "";
+                    LiveCatalog.Channel dest =
+                            groupRawMap != null && !rk.isEmpty() ? groupRawMap.get(rk) : null;
+                    Integer destGlobal = dest == null ? null : mergedGlobalNum.get(dest);
+                    String sid = extractStableChannelIdForMerge(srcCh);
+                    String idTag;
+                    if (sid.isEmpty()) {
+                        idTag = "none";
+                    } else if (sid.startsWith("emby:")) {
+                        idTag = "emby#" + sha256Hex("id:" + sid).substring(0, 8);
+                    } else {
+                        idTag = "tvg#" + sha256Hex("id:" + sid).substring(0, 8);
+                    }
+                    Map<String, Integer> destLines = null;
+                    if (dest != null) {
+                        destLines = destLineIndexCache.get(dest);
+                        if (destLines == null) {
+                            destLines = new java.util.HashMap<>();
+                            for (int li = 0; li < dest.streams.size(); li++) {
+                                LiveCatalog.Stream ds = dest.streams.get(li);
+                                String dk =
+                                        streamDedupKey(ds, dest.options, udpxyBase, cleanScope);
+                                if (!dk.isEmpty() && !destLines.containsKey(dk)) {
+                                    destLines.put(dk, li + 1);
+                                }
+                            }
+                            destLineIndexCache.put(dest, destLines);
+                        }
+                    }
+                    StringBuilder lineDesc = new StringBuilder();
+                    Set<String> seenInRow = new HashSet<>();
+                    for (LiveCatalog.Stream s : srcCh.streams) {
+                        if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+                        if (lineDesc.length() > 0) lineDesc.append(',');
+                        String dk = streamDedupKey(s, srcCh.options, udpxyBase, cleanScope);
+                        String tag = dk.length() >= 8 ? dk.substring(0, 8) : dk;
+                        Integer keptPos = destLines == null ? null : destLines.get(dk);
+                        if (keptPos != null && seenInRow.add(dk)) {
+                            lineDesc.append(tag).append(":L").append(keptPos);
+                        } else {
+                            lineDesc.append(tag).append(":DEDUPED");
+                        }
+                    }
+                    details.add(
+                            "  RAW#"
+                                    + globalRowNumForIdx[ri]
+                                    + " grpRow="
+                                    + (ri + 1)
+                                    + " name="
+                                    + srcCh.name
+                                    + " id="
+                                    + idTag
+                                    + " rawStreams="
+                                    + srcCh.streams.size()
+                                    + " -> merged#"
+                                    + (destGlobal == null ? 0 : destGlobal.intValue())
+                                    + " ("
+                                    + (dest == null ? "?" : dest.name)
+                                    + ", totalLines="
+                                    + (dest == null ? 0 : dest.streams.size())
+                                    + ") lines=["
+                                    + lineDesc
+                                    + "]");
+                }
+            }
+        }
+        lines.add(
+                "SUMMARY rawGroups="
+                        + raw.groups.size()
+                        + " rawRows="
+                        + rawRowTotal
+                        + " rawStreams="
+                        + rawStreamTotal
+                        + " -> mergedGroups="
+                        + merged.groups.size()
+                        + " mergedChannels="
+                        + mergedChTotal
+                        + " mergedStreams="
+                        + mergedStreamTotal
+                        + " mergedBuckets="
+                        + mergedBuckets
+                        + " idConflictBuckets="
+                        + idConflictBuckets
+                        + " anonBuckets="
+                        + anonBuckets);
+        lines.addAll(details);
+        return lines;
+    }
+
+    public static String formatRedactedMergeAudit(
+            LiveCatalog.Catalog raw,
+            LiveCatalog.Catalog merged,
+            String udpxyBase,
+            String scopeCtx) {
+        List<String> lines = buildRedactedMergeAuditLines(raw, merged, udpxyBase, scopeCtx);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) sb.append('\n');
+            sb.append(lines.get(i));
+        }
+        return sb.toString();
     }
 
     /** Stable metric cache key preserving channel query identifiers while stripping volatile tokens. */
@@ -1977,13 +2333,8 @@ public final class LiveQualityPolicy {
         } catch (Exception ignored) {
         }
         try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(normalized.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(24);
-            for (int i = 0; i < 12; i++) {
-                hex.append(String.format(Locale.ROOT, "%02x", digest[i] & 0xFF));
-            }
-            return hex.toString();
+            byte[] digest = sha256Bytes(normalized);
+            return bytesToHex(digest, 12);
         } catch (Exception e) {
             return Integer.toHexString(normalized.hashCode());
         }

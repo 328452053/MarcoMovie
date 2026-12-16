@@ -688,6 +688,13 @@ final class LiveController {
                         metrics,
                         preferHq,
                         frozen.mergeSameName);
+        if (frozen.mergeSameName && android.util.Log.isLoggable("MarcoLiveMerge", android.util.Log.DEBUG)) {
+            for (String auditLine :
+                    LiveQualityPolicy.buildRedactedMergeAuditLines(
+                            raw, derived, udpxy, frozen.sourceKey)) {
+                android.util.Log.d("MarcoLiveMerge", auditLine);
+            }
+        }
         LIVE_CACHE.commitDerived(
                 loadToken, frozen.cacheKey(), derived, null, System.currentTimeMillis());
         return derived;
@@ -1373,17 +1380,12 @@ final class LiveController {
         LiveLineMemory memory = lineMemory(a);
         memory.recordLastSuccess(record);
         memory.rememberChannel(attempt.sourceScopeKey, record.channelKey);
-        if (attempt.manualSelection) {
-            if (!record.lineDigest.isEmpty()) {
-                memory.rememberPreferredStream(
-                        attempt.sourceScopeKey,
-                        attempt.groupName,
-                        record.channelKey,
-                        record.lineDigest);
-            }
-            if (!record.streamMetricKey.isEmpty()) {
-                memory.rememberStream(record.channelKey, record.streamMetricKey);
-            }
+        if (attempt.manualSelection && !record.lineDigest.isEmpty()) {
+            memory.rememberPreferredStream(
+                    attempt.sourceScopeKey,
+                    attempt.groupName,
+                    record.channelKey,
+                    record.lineDigest);
         }
         return true;
     }

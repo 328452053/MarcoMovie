@@ -132,13 +132,23 @@ final class LiveSession {
                     channel.sourceGroup == null
                             ? ""
                             : channel.sourceGroup.trim().toLowerCase(Locale.ROOT);
-            // Merged -> unmerged continuity for ID-less channels within the same group only
+            String src =
+                    channel.sourceScopeDigest == null ? "" : channel.sourceScopeDigest.trim();
+            // Merged -> unmerged continuity for ID-less channels within the same source & group only
             if (sid.isEmpty() && !base.isEmpty() && !grp.isEmpty()) {
-                String groupKey = base + "|g:" + grp;
-                if (favorites.contains(groupKey)) return groupKey;
+                if (!src.isEmpty()) {
+                    String scopedGroupKey = base + "|src:" + src + "|g:" + grp;
+                    if (favorites.contains(scopedGroupKey)) return scopedGroupKey;
+                } else {
+                    String groupKey = base + "|g:" + grp;
+                    if (favorites.contains(groupKey)) return groupKey;
+                }
             }
-            // Legacy bare-name saved favorites (upgraded users who stored plain canonical names)
-            if (!base.isEmpty() && favorites.contains(base)) return base;
+            // Legacy bare-name saved favorites (upgraded users who stored plain canonical names):
+            // attach ONLY when unique across the catalog (never cross-attaching to A/N1 + B/N2).
+            if (!channel.hasLegacyNameAmbiguity && !base.isEmpty() && favorites.contains(base)) {
+                return base;
+            }
         }
         return "";
     }

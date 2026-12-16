@@ -518,6 +518,284 @@ public final class TvLiveAutoPlayChecks {
                         && "https://two.example.invalid/".equals(resolvedManual.headers.get("Referer"))
                         && resolvedOtherGroup == null,
                 "L5 production LiveLineMemory.resolvePreferredStream restores exact same-URL Referer line independently per source+group");
+
+        // Round 4 P0-2: Legacy v1 JSON missing "cid" but having "ck": "N1|新闻" MUST NOT misplay A/N2/n2
+        String legacyV1Json =
+                "{\"mm\":true,\"cd\":\"9d3ed130cabd65a35a6c8e588dcab21b52e5e9257cec6020d7aa9737f7705497\","
+                        + "\"s\":\""
+                        + LiveLineMemory.sourceScopeDigest(idSrc.selectionKey())
+                        + "\",\"v\":1,\"g\":\"A\",\"ck\":\"N1|新闻\","
+                        + "\"ld\":\"bef4bad6931a0099c95c0034c9074de086e8bd030f77dfb906a80047ac18c03d\","
+                        + "\"sm\":\"9ab11ce9e850ebaa70cdc75c\",\"mk\":\"新闻\",\"ts\":1000}";
+        LiveLineMemory.LastSuccessRecord v1Rec =
+                LiveLineMemory.LastSuccessRecord.fromJson(legacyV1Json);
+        LiveCatalog.Catalog n2OnlyCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N2\",新闻\nhttps://example.invalid/n2\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Catalog n1RotatedCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1_new\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        check(
+                v1Rec != null
+                        && "n1".equals(v1Rec.stableChannelId)
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc,
+                                        0,
+                                        new LiveSession(idSrc, n2OnlyCat),
+                                        Collections.emptySet(),
+                                        v1Rec,
+                                        "",
+                                        u -> u)
+                                == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc,
+                                        0,
+                                        new LiveSession(idSrc, n1RotatedCat),
+                                        Collections.emptySet(),
+                                        v1Rec,
+                                        "",
+                                        u -> u)
+                                != null,
+                "L5 Round4 legacy v1 record missing cid infers N1 from ck, stops on N2, and still resolves N1");
+
+        // Round 4 P0-2: Merge OFF, watched ID-less n2 removed while unrelated same-name n1 remains -> MUST stop
+        LiveCatalog.Catalog twoUnmerged =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n"
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n2\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        false);
+        LiveCatalog.Channel unmergedN2 = twoUnmerged.groups.get(0).channels.get(1);
+        LiveLineMemory.LastSuccessRecord recUnmergedN2 =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(),
+                        "A",
+                        unmergedN2,
+                        unmergedN2.streams.get(0),
+                        "",
+                        false,
+                        1000L);
+        LiveCatalog.Catalog onlyN1Unmerged =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        false);
+        LiveCatalog.Catalog rotatedN2Unmerged =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"\",新闻\nhttps://example.invalid/n2?token=rotated999\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        false);
+        check(
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc,
+                                        0,
+                                        new LiveSession(idSrc, onlyN1Unmerged),
+                                        Collections.emptySet(),
+                                        recUnmergedN2,
+                                        "",
+                                        u -> u)
+                                == null
+                        && LiveAutoPlayPolicy.resolveTargetChannel(
+                                        idSrc,
+                                        0,
+                                        new LiveSession(idSrc, rotatedN2Unmerged),
+                                        Collections.emptySet(),
+                                        recUnmergedN2,
+                                        "",
+                                        u -> u)
+                                != null,
+                "L5 Round4 merge OFF stops when watched ID-less n2 is removed (never plays n1) while still allowing volatile token rotation on n2");
+
+        // Round 4 P0-2: ID-less A -> B same URL different Referer MUST stop (never relax digest mismatch to metricKey)
+        LiveCatalog.Catalog grpARef1 =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\",新闻\n"
+                                        + "#EXTVLCOPT:http-referrer=https://one.example.invalid/\n"
+                                        + "https://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel chARef1 = grpARef1.groups.get(0).channels.get(0);
+        LiveLineMemory.LastSuccessRecord recARef1 =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(), "A", chARef1, chARef1.streams.get(0), "", true, 1000L);
+        LiveCatalog.Catalog grpBRef2 =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"B\",新闻\n"
+                                        + "#EXTVLCOPT:http-referrer=https://two.example.invalid/\n"
+                                        + "https://example.invalid/n1\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        check(
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                                idSrc,
+                                0,
+                                new LiveSession(idSrc, grpBRef2),
+                                Collections.emptySet(),
+                                recARef1,
+                                "",
+                                u -> u)
+                        == null,
+                "L5 Round4 ID-less cross-group same URL with different Referer strictly stops without relaxing to URL metricKey");
+
+        // Round 4 P1-4: New manual preference saved on Feed A MUST NOT leak onto Feed B sharing channelKey + one URL
+        LiveCatalog.Catalog feedAB =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n1\n"
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n2\n",
+                                idSrc.url,
+                                Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel chAB = feedAB.groups.get(0).channels.get(0);
+        LiveLineMemory.LastSuccessRecord prefRecA =
+                LiveLineMemory.buildRecord(
+                        idSrc.selectionKey(), "A", chAB, chAB.streams.get(1), "", true, 1000L);
+        prefMem.rememberPreferredStream(
+                idSrc.selectionKey(), "A", prefRecA.channelKey, prefRecA.lineDigest);
+        prefMem.rememberStream(prefRecA.channelKey, prefRecA.streamMetricKey);
+        String feedBUrl = "https://example.invalid/feed-b";
+        LiveCatalog.Catalog feedBCat =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(
+                                m3uHead
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/otherFirst\n"
+                                        + "#EXTINF:-1 group-title=\"A\" tvg-id=\"N1\",新闻\nhttps://example.invalid/n2\n",
+                                feedBUrl,
+                                Collections.emptyMap()),
+                        "second",
+                        feedBUrl,
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        true);
+        LiveCatalog.Channel chFeedB = feedBCat.groups.get(0).channels.get(0);
+        LiveCatalog.Stream leakedToB =
+                prefMem.resolvePreferredStream(
+                        feedBUrl,
+                        "A",
+                        chFeedB,
+                        LiveQualityPolicy.selectableLines(chFeedB.streams, "", u -> u),
+                        "");
+        LiveCatalog.Stream intactOnA =
+                prefMem.resolvePreferredStream(
+                        idSrc.selectionKey(),
+                        "A",
+                        chAB,
+                        LiveQualityPolicy.selectableLines(chAB.streams, "", u -> u),
+                        "");
+        check(
+                leakedToB == null && intactOnA == chAB.streams.get(1),
+                "L5 Round4 v2 manual preference on Feed A does not leak onto Feed B sharing N1 and one URL");
+
+        // Round 4 P0-1: 2,000-channel unmatched lookup with old group present AND deleted must stay sub-millisecond/fast
+        StringBuilder bigM3u = new StringBuilder(m3uHead);
+        for (int i = 0; i < 2000; i++) {
+            bigM3u.append("#EXTINF:-1 group-title=\"B\" tvg-id=\"\",Station ")
+                    .append(i)
+                    .append("\nhttps://example.invalid/n")
+                    .append(i)
+                    .append('\n');
+        }
+        LiveCatalog.Catalog bigUnmatched =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        LiveCatalog.parse(bigM3u.toString(), idSrc.url, Collections.emptyMap()),
+                        idSrc.name,
+                        idSrc.selectionKey(),
+                        "",
+                        false,
+                        Collections.emptyMap(),
+                        true,
+                        false);
+        LiveSession bigSession = new LiveSession(idSrc, bigUnmatched);
+        for (int w = 0; w < 3; w++) {
+            LiveAutoPlayPolicy.resolveTargetChannel(
+                    idSrc, 0, bigSession, Collections.emptySet(), noIdRec, "", u -> u);
+        }
+        long lookupStart = System.nanoTime();
+        LiveAutoPlayPolicy.ResolvedTarget bigMiss =
+                LiveAutoPlayPolicy.resolveTargetChannel(
+                        idSrc, 0, bigSession, Collections.emptySet(), noIdRec, "", u -> u);
+        long lookupMs = (System.nanoTime() - lookupStart) / 1_000_000L;
+        check(
+                bigMiss == null && lookupMs < 15L,
+                "L5 Round4 2,000-channel deleted-group lookup pre-filters cheaply without hashing unrelated rows ("
+                        + lookupMs
+                        + " ms)");
     }
 
     private static void testL6IntentLifecycleAndContracts() throws Exception {
@@ -607,14 +885,16 @@ public final class TvLiveAutoPlayChecks {
                 liveScreenSrc.contains("loadAutoPlayTargetSource()")
                         && liveScreenSrc.contains("finishAutoPlayTargetLoad(")
                         && liveScreenSrc.contains("recoverListAfterAutoPlayFailure(")
+                        && liveScreenSrc.contains("prepareCatalogOffUi(")
                         && liveScreenSrc.contains("setLiveAutoPlayRecovery(")
                         && liveScreenSrc.contains("正在直达上次频道")
                         && liveScreenSrc.contains("cancelAutoPlayIntent()")
                         && liveCtrlSrc.contains("rememberPreferredStream(")
                         && liveCtrlSrc.contains("resolvePreferredStream(")
+                        && !liveCtrlSrc.contains("memory.rememberStream(")
                         && liveCtrlSrc.contains("CatalogCache")
                         && playCtrlSrc.contains("a.pendingLiveAttempt = null;")
                         && !liveScreenSrc.contains("if (initial && !returning && last != null && LiveController.lineMemory(a).autoPlayLastChannel())"),
-                "L6 TvV17LiveScreen, LiveController, and PlaybackController wire pre-player failure recovery, scoped manual preference, versioned cache, and exit reference release");
+                "L6 TvV17LiveScreen, LiveController, and PlaybackController wire off-UI session prep, pre-player failure recovery, scoped manual preference without legacy pollution, versioned cache, and exit reference release");
     }
 }

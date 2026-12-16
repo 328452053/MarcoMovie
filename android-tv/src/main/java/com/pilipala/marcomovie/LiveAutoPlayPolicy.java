@@ -193,6 +193,9 @@ final class LiveAutoPlayPolicy {
             return null;
         }
 
+        final boolean mergedCatalog =
+                session.catalog != null && session.catalog.mergedSingleSource;
+
         // 1. Search the recorded group first (excluding synthetic Favorites/Search groups)
         if (!record.groupName.isEmpty()) {
             for (int gIdx = 0; gIdx < session.displayGroups.size(); gIdx++) {
@@ -212,6 +215,7 @@ final class LiveAutoPlayPolicy {
                                 record,
                                 udpxyBase,
                                 rewriter,
+                                mergedCatalog,
                                 false);
                 if (hit != null) return hit;
                 // Recorded group is present, check if it had an ambiguous collision -> stop!
@@ -221,9 +225,10 @@ final class LiveAutoPlayPolicy {
         }
 
         // 2. Cross-group fallback when the recorded group disappeared or channel moved across
-        //    groups: NEVER match solely by display name — require a strong identity anchor
-        //    (matching non-empty stableChannelId, or recorded stream continuity when ID-less)
-        //    and uniqueness across all visible non-synthetic groups.
+        //    groups: NEVER match solely by display name — pre-filter by cheap stable ID / key /
+        //    mergeKey FIRST, then verify a strong identity anchor (matching non-empty
+        //    stableChannelId, or exact recorded stream continuity when ID-less) and uniqueness
+        //    across all visible non-synthetic groups.
         ResolvedTarget uniqueFallback = null;
         for (int gIdx = 0; gIdx < session.displayGroups.size(); gIdx++) {
             LiveCatalog.Group g = session.displayGroups.get(gIdx);
@@ -242,6 +247,7 @@ final class LiveAutoPlayPolicy {
                             record,
                             udpxyBase,
                             rewriter,
+                            mergedCatalog,
                             true);
             if (hit != null) {
                 if (uniqueFallback != null) return null; // Ambiguous across groups -> refuse
@@ -251,44 +257,48 @@ final class LiveAutoPlayPolicy {
         return uniqueFallback;
     }
 
-    private static boolean hasConflictingStableId(
-            LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record, String udpxyBase) {
+    private static boolean hasFastStableIdConflict(
+            LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record) {
         if (ch == null || record == null) return true;
         String recId = record.stableChannelId;
+        if (recId.isEmpty()) return false;
         String curId = LiveQualityPolicy.extractStableChannelIdForMerge(ch);
-        if (!recId.isEmpty()) {
-            // Historical channel had a stable ID: any channel carrying a DIFFERENT stable ID is
-            // strictly rejected across ALL branches (even with identical name or identical URL).
-            if (!curId.isEmpty()) {
-                return !recId.equals(curId);
-            }
-            if (!ch.mergedRawIds.isEmpty()) {
-                for (String rawId : ch.mergedRawIds) {
-                    if (rawId != null
-                            && recId.equals(rawId.trim().toLowerCase(java.util.Locale.ROOT))) {
-                        return false;
-                    }
+        if (!curId.isEmpty()) {
+            return !recId.equals(curId);
+        }
+        if (!ch.mergedRawIds.isEmpty()) {
+            for (String rawId : ch.mergedRawIds) {
+                if (rawId != null
+                        && recId.equals(rawId.trim().toLowerCase(java.util.Locale.ROOT))) {
+                    return false;
                 }
-                return true;
             }
-            // Historical stable ID was dropped on the candidate row: require stream continuity
-            return !matchesRecordedStream(ch, record, udpxyBase);
+            return true;
         }
         return false;
     }
 
-    private static boolean satisfiesCrossGroupAnchor(
-            LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record, String udpxyBase) {
-        if (ch == null || record == null) return false;
-        if (hasConflictingStableId(ch, record, udpxyBase)) return false;
+    private static boolean candidateMatchesStableId(
+            LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record) {
+        if (ch == null || record == null || record.stableChannelId.isEmpty()) return false;
         String recId = record.stableChannelId;
         String curId = LiveQualityPolicy.extractStableChannelIdForMerge(ch);
-        if (!recId.isEmpty()) {
+        if (!curId.isEmpty()) {
             return recId.equals(curId);
         }
-        // ID-less record: NEVER match cross-group solely by display name; require recorded stream
-        // continuity.
-        return matchesRecordedStream(ch, record, udpxyBase);
+        for (String rawId : ch.mergedRawIds) {
+            if (rawId != null
+                    && recId.equals(rawId.trim().toLowerCase(java.util.Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String effectiveMergeKey(LiveCatalog.Channel ch) {
+        if (ch == null) return "";
+        if (ch.mergeKey != null && !ch.mergeKey.isEmpty()) return ch.mergeKey;
+        return LiveQualityPolicy.singleSourceMergeKey(ch.name);
     }
 
     private static ResolvedTarget matchUniqueInGroup(
@@ -299,27 +309,53 @@ final class LiveAutoPlayPolicy {
             LiveLineMemory.LastSuccessRecord record,
             String udpxyBase,
             LiveQualityPolicy.UrlRewriter rewriter,
+            boolean mergedCatalog,
             boolean crossGroupStrict) {
         if (group == null || group.channels == null || group.channels.isEmpty()) return null;
-        List<String> orderKeys = LiveSession.assignGroupChannelKeys(group.channels);
 
-        // Pass 0: Exact lineDigest match (survives merge ON <-> OFF where succeeded line lives on
-        // an alias row), strictly rejecting any stableChannelId conflict.
+        // Cheap pre-filter pass: screen candidates by stableChannelId, channelKey, and precomputed
+        // mergeKey BEFORE computing any SHA-256 line digests or group order keys. Eliminates
+        // O(N) digest work on unrelated channels when a group disappeared.
+        List<Integer> preFiltered = null;
+        List<Integer> exactKeyPre = null;
+        List<Integer> mergeKeyPre = null;
+        final boolean hasRecId = !record.stableChannelId.isEmpty();
+        final boolean hasMergeKey = !record.mergeKey.isEmpty();
+        for (int i = 0; i < group.channels.size(); i++) {
+            LiveCatalog.Channel ch = group.channels.get(i);
+            if (ch == null || hasFastStableIdConflict(ch, record)) continue;
+            if (crossGroupStrict && hasRecId && !candidateMatchesStableId(ch, record)) continue;
+            boolean keyMatch = record.channelKey.equals(LiveLineMemory.channelKey(ch));
+            boolean mergeMatch = false;
+            if (hasMergeKey) {
+                String mk = effectiveMergeKey(ch);
+                mergeMatch = !mk.isEmpty() && record.mergeKey.equals(mk);
+            }
+            if (!keyMatch && !mergeMatch) continue;
+            if (preFiltered == null) preFiltered = new ArrayList<>(2);
+            preFiltered.add(i);
+            if (keyMatch) {
+                if (exactKeyPre == null) exactKeyPre = new ArrayList<>(2);
+                exactKeyPre.add(i);
+            }
+            if (mergeMatch) {
+                if (mergeKeyPre == null) mergeKeyPre = new ArrayList<>(2);
+                mergeKeyPre.add(i);
+            }
+        }
+        if (preFiltered == null) return null;
+
+        final boolean unmergedIdless =
+                !hasRecId && (!record.wasMergedMode || !mergedCatalog);
+        final boolean crossGroupIdless = crossGroupStrict && !hasRecId;
+
+        // Pass 0: Exact lineDigest match on pre-filtered candidates (survives merge ON <-> OFF
+        // where succeeded line lives on an alias row), strictly rejecting stableChannelId conflicts.
         if (!record.lineDigest.isEmpty()) {
             List<Integer> exactLineHits = new ArrayList<>(2);
-            for (int i = 0; i < group.channels.size(); i++) {
+            for (int i : preFiltered) {
                 LiveCatalog.Channel ch = group.channels.get(i);
-                if (ch == null || hasConflictingStableId(ch, record, udpxyBase)) continue;
-                if (crossGroupStrict && !satisfiesCrossGroupAnchor(ch, record, udpxyBase)) continue;
-                boolean nameMatches = record.channelKey.equals(LiveLineMemory.channelKey(ch));
-                if (!nameMatches && !record.mergeKey.isEmpty()) {
-                    String mk =
-                            ch.mergeKey != null && !ch.mergeKey.isEmpty()
-                                    ? ch.mergeKey
-                                    : LiveQualityPolicy.singleSourceMergeKey(ch.name);
-                    nameMatches = !mk.isEmpty() && record.mergeKey.equals(mk);
-                }
-                if (nameMatches && matchesExactLineDigest(ch, record, udpxyBase)) {
+                if (matchesExactLineDigest(ch, record, udpxyBase)) {
                     exactLineHits.add(i);
                 }
             }
@@ -329,7 +365,6 @@ final class LiveAutoPlayPolicy {
                         sourceIndex,
                         gIdx,
                         group,
-                        orderKeys,
                         exactLineHits,
                         record,
                         udpxyBase,
@@ -338,44 +373,39 @@ final class LiveAutoPlayPolicy {
             if (exactLineHits.size() > 1) return null;
         }
 
-        // Pass A: Exact channelKey match (id|name or name), rejecting stableChannelId conflicts
-        // and requiring a cross-group anchor when searching outside the original group.
-        List<Integer> exactHits = new ArrayList<>(2);
-        for (int i = 0; i < group.channels.size(); i++) {
-            LiveCatalog.Channel ch = group.channels.get(i);
-            if (ch == null || hasConflictingStableId(ch, record, udpxyBase)) continue;
-            if (crossGroupStrict && !satisfiesCrossGroupAnchor(ch, record, udpxyBase)) continue;
-            if (record.channelKey.equals(LiveLineMemory.channelKey(ch))) {
+        // Pass A: Exact channelKey match (id|name or name). When stable ID was dropped, in
+        // cross-group ID-less recovery, or in unmerged ID-less mode, require exact stream identity
+        // continuity so deleting an ID-less row (e.g. n2) never misplays a same-name sibling (n1).
+        if (exactKeyPre != null) {
+            List<Integer> exactHits = new ArrayList<>(exactKeyPre.size());
+            for (int i : exactKeyPre) {
+                LiveCatalog.Channel ch = group.channels.get(i);
+                boolean droppedStableId = hasRecId && !candidateMatchesStableId(ch, record);
+                boolean needsStream = droppedStableId || unmergedIdless || crossGroupIdless;
+                if (needsStream && !matchesRecordedStream(ch, record, udpxyBase)) continue;
                 exactHits.add(i);
             }
+            ResolvedTarget chosen =
+                    pickUniqueOrDisambiguateByStream(
+                            source, sourceIndex, gIdx, group, exactHits, record, udpxyBase, rewriter);
+            if (chosen != null) return chosen;
+            if (exactHits.size() > 1) return null;
         }
-        ResolvedTarget chosen =
-                pickUniqueOrDisambiguateByStream(
-                        source, sourceIndex, gIdx, group, orderKeys, exactHits, record, udpxyBase, rewriter);
-        if (chosen != null) return chosen;
-        if (exactHits.size() > 1) return null;
 
         // Pass B: Survive merge ON <-> OFF via mergeKey (rejecting stableChannelId conflicts and
-        // requiring a cross-group anchor when outside the original group)
-        if (!record.mergeKey.isEmpty()) {
-            List<Integer> mergeHits = new ArrayList<>(2);
-            for (int i = 0; i < group.channels.size(); i++) {
+        // requiring stream continuity whenever identity cannot be proven solely by stable ID).
+        if (mergeKeyPre != null) {
+            List<Integer> mergeHits = new ArrayList<>(mergeKeyPre.size());
+            for (int i : mergeKeyPre) {
                 LiveCatalog.Channel ch = group.channels.get(i);
-                if (ch == null || hasConflictingStableId(ch, record, udpxyBase)) continue;
-                if (crossGroupStrict && !satisfiesCrossGroupAnchor(ch, record, udpxyBase)) continue;
-                String mk =
-                        ch.mergeKey != null && !ch.mergeKey.isEmpty()
-                                ? ch.mergeKey
-                                : LiveQualityPolicy.singleSourceMergeKey(ch.name);
-                if (!mk.isEmpty() && record.mergeKey.equals(mk)) {
-                    if (ch.hasIdConflict && !matchesRecordedStream(ch, record, udpxyBase)) {
-                        continue;
-                    }
-                    mergeHits.add(i);
-                }
+                boolean droppedStableId = hasRecId && !candidateMatchesStableId(ch, record);
+                boolean needsStream =
+                        droppedStableId || unmergedIdless || crossGroupIdless || ch.hasIdConflict;
+                if (needsStream && !matchesRecordedStream(ch, record, udpxyBase)) continue;
+                mergeHits.add(i);
             }
             return pickUniqueOrDisambiguateByStream(
-                    source, sourceIndex, gIdx, group, orderKeys, mergeHits, record, udpxyBase, rewriter);
+                    source, sourceIndex, gIdx, group, mergeHits, record, udpxyBase, rewriter);
         }
         return null;
     }
@@ -391,10 +421,7 @@ final class LiveAutoPlayPolicy {
                 continue;
             }
             if (!record.mergeKey.isEmpty()) {
-                String mk =
-                        ch.mergeKey != null && !ch.mergeKey.isEmpty()
-                                ? ch.mergeKey
-                                : LiveQualityPolicy.singleSourceMergeKey(ch.name);
+                String mk = effectiveMergeKey(ch);
                 if (record.mergeKey.equals(mk)) count++;
             }
         }
@@ -406,7 +433,6 @@ final class LiveAutoPlayPolicy {
             int sourceIndex,
             int gIdx,
             LiveCatalog.Group group,
-            List<String> orderKeys,
             List<Integer> candidates,
             LiveLineMemory.LastSuccessRecord record,
             String udpxyBase,
@@ -433,6 +459,7 @@ final class LiveAutoPlayPolicy {
         if (chosenStream == null) return null;
         int streamIdx = ch.streams.indexOf(chosenStream);
         if (streamIdx < 0) return null;
+        List<String> orderKeys = LiveSession.assignGroupChannelKeys(group.channels);
         String orderKey = pickedIdx < orderKeys.size() ? orderKeys.get(pickedIdx) : "";
         return new ResolvedTarget(
                 source, sourceIndex, gIdx, group.name, ch, orderKey, chosenStream, streamIdx);
@@ -457,15 +484,15 @@ final class LiveAutoPlayPolicy {
     private static boolean matchesRecordedStream(
             LiveCatalog.Channel ch, LiveLineMemory.LastSuccessRecord record, String udpxyBase) {
         if (ch == null || ch.streams == null || record == null) return false;
-        for (LiveCatalog.Stream s : ch.streams) {
-            if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
-            if (!record.lineDigest.isEmpty()
-                    && record.lineDigest.equals(
-                            LiveLineMemory.streamLineDigest(
-                                    record.sourceScopeDigest, s, ch.options, udpxyBase))) {
-                return true;
-            }
-            if (!record.streamMetricKey.isEmpty()) {
+        // When a full lineDigest (which already strips volatile query tokens while preserving
+        // Referer/headers/playerType/DRM/MIME) was recorded, NEVER relax a digest mismatch down
+        // to URL-only streamMetricKey.
+        if (!record.lineDigest.isEmpty()) {
+            return matchesExactLineDigest(ch, record, udpxyBase);
+        }
+        if (!record.streamMetricKey.isEmpty()) {
+            for (LiveCatalog.Stream s : ch.streams) {
+                if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
                 String eff = LiveQualityPolicy.rewriteMulticastUrl(s.url.trim(), udpxyBase);
                 if (record.streamMetricKey.equals(LiveQualityPolicy.metricKey(eff))) {
                     return true;
@@ -486,7 +513,7 @@ final class LiveAutoPlayPolicy {
                         record.sourceScopeDigest,
                         ch == null ? null : ch.options,
                         record.lineDigest,
-                        record.streamMetricKey,
+                        record.lineDigest.isEmpty() ? record.streamMetricKey : "",
                         udpxyBase);
         if (preferred != null) return preferred;
         // 3. Fallback to highest-ranked playable direct (or compatible) line of the same channel

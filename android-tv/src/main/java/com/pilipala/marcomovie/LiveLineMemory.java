@@ -80,12 +80,36 @@ final class LiveLineMemory {
             this.groupName = safe(groupName);
             this.channelStableDigest = safe(channelStableDigest);
             this.channelKey = safe(channelKey);
-            this.stableChannelId = safe(stableChannelId).toLowerCase(java.util.Locale.ROOT);
             this.mergeKey = safe(mergeKey);
+            String cleanId = safe(stableChannelId).toLowerCase(java.util.Locale.ROOT);
+            this.stableChannelId =
+                    cleanId.isEmpty() ? inferLegacyStableId(this.channelKey, this.mergeKey) : cleanId;
             this.lineDigest = safe(lineDigest);
             this.streamMetricKey = safe(streamMetricKey);
             this.wasMergedMode = wasMergedMode;
             this.confirmedAtMs = Math.max(0L, confirmedAtMs);
+        }
+
+        private static String inferLegacyStableId(String channelKey, String mergeKey) {
+            if (channelKey == null || channelKey.isEmpty()) return "";
+            int pipe = channelKey.indexOf('|');
+            if (pipe <= 0 || pipe >= channelKey.length() - 1) return "";
+            String idPart = channelKey.substring(0, pipe).trim();
+            String namePart = channelKey.substring(pipe + 1).trim();
+            if (idPart.isEmpty() || namePart.isEmpty()) return "";
+            if (mergeKey != null && !mergeKey.isEmpty()) {
+                // If the whole channelKey itself normalizes to mergeKey (e.g. an ID-less channel
+                // literally named "CCTV-1|高清" or "新闻|直播"), '|' belonged to the channel title.
+                if (mergeKey.equals(channelKey)
+                        || mergeKey.equals(LiveQualityPolicy.singleSourceMergeKey(channelKey))) {
+                    return "";
+                }
+                if (mergeKey.equals(namePart)
+                        || mergeKey.equals(LiveQualityPolicy.singleSourceMergeKey(namePart))) {
+                    return idPart.toLowerCase(java.util.Locale.ROOT);
+                }
+            }
+            return idPart.toLowerCase(java.util.Locale.ROOT);
         }
 
         boolean isValid() {
@@ -209,13 +233,14 @@ final class LiveLineMemory {
         String ld = safe(lineDigest);
         if (ck.isEmpty() || ld.isEmpty()) return;
         store.write(key("stream_v2", scopedPreferredStreamKey(sourceSelectionKey, groupName, ck)), ld);
+        store.write(key("stream_v2_owned", ck), "1");
     }
 
     /**
      * Production manual-preference resolver used by {@link LiveController#playLive}. Resolves by
      * exact source-scoped {@link #streamLineDigest} first (preserving same-URL lines with distinct
      * Referer / headers / playerType / DRM), falling back to legacy URL-only {@link
-     * #preferredStream} only when unambiguous.
+     * #preferredStream} only when unambiguous and not superseded by a v2 scoped preference.
      */
     LiveCatalog.Stream resolvePreferredStream(
             String sourceSelectionKey,
@@ -227,7 +252,8 @@ final class LiveLineMemory {
         String scopeDigest = sourceScopeDigest(sourceSelectionKey);
         String chKey = channelKey(channel);
         String digest = preferredStreamDigest(sourceSelectionKey, groupName, chKey);
-        String legacy = digest.isEmpty() ? preferredStream(chKey) : "";
+        boolean v2Owned = "1".equals(store.read(key("stream_v2_owned", chKey)));
+        String legacy = (digest.isEmpty() && !v2Owned) ? preferredStream(chKey) : "";
         return LiveQualityPolicy.resolvePreferredStream(
                 qualityLines, scopeDigest, channel.options, digest, legacy, udpxyBase);
     }
