@@ -80,7 +80,7 @@ public final class MobileDetailOverhaulChecks {
             s.key = "site_" + i;
             s.name = "片源" + i;
             s.type = 1;
-            s.api = "https://src" + i + ".example/api.php/provide/vod";
+            s.api = "https://example.invalid/src" + i + "/api.php/provide/vod";
             s.searchable = true;
             s.quickSearch = (i % 2 == 0);
             s.changeable = (i < 4); // only 4 changeable, 20 non-changeable searchable!
