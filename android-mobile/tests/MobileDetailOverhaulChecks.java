@@ -1,5 +1,6 @@
 package com.pilipala.marcomovie;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -51,6 +52,8 @@ public final class MobileDetailOverhaulChecks {
         test2_BorderlessRatingsAndCompleteMetadata(srcRoot);
         test3_CeramicTopBarAndSmoothInlineTransition(srcRoot);
         test4_IndependentHudSlotsToggleAndSearchResilience(srcRoot);
+        test5_MpvSigabrtHardeningAndTombstoneTruncation(srcRoot);
+        test6_BlurayIsoDetectionUdf250ProactiveMpvAndBdavExtractor(srcRoot);
         System.out.println(
                 "MobileDetailOverhaulChecks summary: passed=" + passed + " failed=" + failed);
         if (failed > 0) System.exit(1);
@@ -489,5 +492,656 @@ public final class MobileDetailOverhaulChecks {
                         && cmsSrc.contains("RequestScope.boundedTimeoutMs(9000, 2000)")
                         && searchSrc.contains("if (shouldCacheSiteSearchResult(immutable))"),
                 "#4C wiring: Cms searchFast preserves TVBOX_USER_AGENT & 9s read budget, MobileSearchPage guards SITE_SEARCH_CACHE");
+    }
+
+    private static void writeProtoVarint(ByteArrayOutputStream out, long value) {
+        long v = value;
+        while ((v & ~0x7fL) != 0L) {
+            out.write((int) ((v & 0x7fL) | 0x80L));
+            v >>>= 7;
+        }
+        out.write((int) v);
+    }
+
+    private static void writeProtoTag(ByteArrayOutputStream out, int field, int wire) {
+        writeProtoVarint(out, ((long) field << 3) | (wire & 0x7L));
+    }
+
+    private static void writeProtoBytes(ByteArrayOutputStream out, int field, byte[] payload) {
+        writeProtoTag(out, field, 2);
+        writeProtoVarint(out, payload.length);
+        out.write(payload, 0, payload.length);
+    }
+
+    private static void writeProtoString(ByteArrayOutputStream out, int field, String value) {
+        writeProtoBytes(out, field, value.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private static void test5_MpvSigabrtHardeningAndTombstoneTruncation(File srcRoot)
+            throws Exception {
+        // 5A. Truncated Android 16 protobuf tombstone preserves Signal, AbortMessage, and
+        // CrashingThread instead of discarding everything and emitting garbled binary tokens.
+        ByteArrayOutputStream sig = new ByteArrayOutputStream();
+        writeProtoString(sig, 2, "SIGABRT");
+        writeProtoString(sig, 4, "SI_TKILL");
+
+        ByteArrayOutputStream frame = new ByteArrayOutputStream();
+        writeProtoTag(frame, 1, 0);
+        writeProtoVarint(frame, 0x3a20L);
+        writeProtoString(frame, 4, "_Z12event_threadPv");
+        writeProtoString(
+                frame, 6, "/data/app/~~hash==/com.pilipala.marcomovie/lib/arm64/libplayer.so");
+
+        ByteArrayOutputStream thr = new ByteArrayOutputStream();
+        writeProtoTag(thr, 1, 0);
+        writeProtoVarint(thr, 4242L);
+        writeProtoString(thr, 2, "mpv-event");
+        writeProtoBytes(thr, 4, frame.toByteArray());
+
+        ByteArrayOutputStream mapEntry = new ByteArrayOutputStream();
+        writeProtoTag(mapEntry, 1, 0);
+        writeProtoVarint(mapEntry, 4242L);
+        writeProtoBytes(mapEntry, 2, thr.toByteArray());
+
+        ByteArrayOutputStream tombstone = new ByteArrayOutputStream();
+        writeProtoTag(tombstone, 6, 0);
+        writeProtoVarint(tombstone, 4242L);
+        writeProtoBytes(tombstone, 10, sig.toByteArray());
+        writeProtoString(
+                tombstone,
+                14,
+                "JNI DETECTED ERROR IN APPLICATION: input is not valid Modified UTF-8");
+        writeProtoBytes(tombstone, 16, mapEntry.toByteArray());
+        // Simulate truncation inside a large trailing memory_mappings (field 17) entry:
+        // declare length 4096 bytes but only write 12 bytes before EOF.
+        writeProtoTag(tombstone, 17, 2);
+        writeProtoVarint(tombstone, 4096L);
+        tombstone.write(new byte[12], 0, 12);
+
+        String decoded = CrashReportStore.extractSanitizedNativeTrace(tombstone.toByteArray());
+        check(
+                decoded.contains("Signal: SIGABRT (SI_TKILL)")
+                        && decoded.contains("AbortMessage: JNI DETECTED ERROR IN APPLICATION")
+                        && decoded.contains("CrashingThread: tid=4242 (mpv-event)")
+                        && decoded.contains("libplayer.so")
+                        && decoded.contains("_Z12event_threadPv"),
+                "#5A: parseTombstoneProto preserves Signal, AbortMessage, and CrashingThread when trailing fields truncate");
+
+        byte[] invalidProto = new byte[] {(byte) 0xff, (byte) 0xff, 0x00, 0x7f, 0x10, 0x20};
+        check(
+                CrashReportStore.parseTombstoneProto(invalidProto).isEmpty(),
+                "#5A: parseTombstoneProto still returns empty on non-protobuf binary noise");
+
+        // 5B. 64-bit MPV lavc thread cap & demuxer buffer cap prevent 1.3GB+ native RSS bloat
+        check(
+                "6".equals(MpvPlayer.resolveLavcDecodeThreads(true))
+                        && "4".equals(MpvPlayer.resolveLavcDecodeThreads(false))
+                        && MpvPlayer.mpvBufferBytes(256L * 1024L * 1024L, true) <= 96 * 1024 * 1024
+                        && MpvPlayer.mpvBufferBytes(512L * 1024L * 1024L, true) <= 128 * 1024 * 1024
+                        && MpvPlayer.mpvBufferBytes(256L * 1024L * 1024L, false)
+                                <= 64 * 1024 * 1024,
+                "#5B: MpvPlayer caps 64-bit lavc decode threads (6) and demuxer-max-bytes (<=96MB/128MB)");
+
+        // 5C. Static wiring checks for MPV JNI safety, surface teardown order, and ANativeWindow
+        // ownership across VideoOutput, MobileInlinePlayer, PlaybackController, and
+        // CrashReportStore
+        String mpvSrc = readUtf8(new File(srcRoot, "MpvPlayer.java"));
+        int releaseIdx = mpvSrc.indexOf("private void releaseInternal()");
+        String releaseBody = releaseIdx >= 0 ? mpvSrc.substring(releaseIdx, releaseIdx + 1200) : "";
+        int detachIdx = releaseBody.indexOf("MPVLib.detachSurface()");
+        int stopIdx = releaseBody.indexOf("MPVLib.command(new String[] {\"stop\"})");
+        check(
+                !mpvSrc.contains("MPVLib.observeProperty(\"sub-text\"")
+                        && mpvSrc.contains("resolveLavcDecodeThreads(is64Bit)")
+                        && mpvSrc.contains("catch (Throwable ignored)")
+                        && detachIdx >= 0
+                        && stopIdx > detachIdx,
+                "#5C wiring: MpvPlayer removes unvalidated sub-text JNI string observer, guards callbacks, and detaches surface before stop");
+
+        String videoOutputSrc = readUtf8(new File(srcRoot, "VideoOutput.java"));
+        int ctorIdx =
+                videoOutputSrc.indexOf(
+                        "VideoOutput(Context context, boolean compatible, RetainedSurface adopted)");
+        int detachHandoffIdx = videoOutputSrc.indexOf("RetainedSurface detachTextureForHandoff()");
+        String ctorBody =
+                ctorIdx >= 0 && detachHandoffIdx > ctorIdx
+                        ? videoOutputSrc.substring(ctorIdx, detachHandoffIdx)
+                        : "";
+        String handoffBody =
+                detachHandoffIdx >= 0
+                        ? videoOutputSrc.substring(detachHandoffIdx, detachHandoffIdx + 800)
+                        : "";
+        check(
+                videoOutputSrc.contains("boolean isConsumed()")
+                        && !ctorBody.contains("adopted.releaseIfUnconsumed()")
+                        && handoffBody.contains("Listener prevListener = listener;")
+                        && handoffBody.contains("listener = prevListener;"),
+                "#5C wiring: VideoOutput preserves listener on failed handoff and defers unconsumed surface release to player owner");
+
+        String inlineSrc = readUtf8(new File(srcRoot, "MobileInlinePlayer.java"));
+        String playbackCtrlSrc = readUtf8(new File(srcRoot, "PlaybackController.java"));
+        String crashStoreSrc = readUtf8(new File(srcRoot, "CrashReportStore.java"));
+        check(
+                inlineSrc.contains(
+                                "private void replaceSurfaceOutput(\n            VideoOutput replacement, boolean preserveAttachedSurface)")
+                        || inlineSrc.contains(
+                                "private void replaceSurfaceOutput(VideoOutput replacement, boolean preserveAttachedSurface)"),
+                "#5C wiring: MobileInlinePlayer.replaceSurfaceOutput accepts preserveAttachedSurface");
+        check(
+                inlineSrc.contains("if (!preserveAttachedSurface && player != null)")
+                        && inlineSrc.contains(
+                                "closingWithTransition = false;\n        if (container != null) {\n            container.animate().cancel();")
+                        && playbackCtrlSrc.contains(
+                                "if (adoptedSurface != null && !adoptedSurface.isConsumed())")
+                        && crashStoreSrc.contains("int limit = 512 * 1024;"),
+                "#5C wiring: Inline/fullscreen surface handoff detaches player before releasing surfaces & CrashReportStore reads 512KB tombstones");
+    }
+
+    private static void writeU16LE(byte[] buf, int off, int val) {
+        buf[off] = (byte) (val & 0xFF);
+        buf[off + 1] = (byte) ((val >>> 8) & 0xFF);
+    }
+
+    private static void writeU32LE(byte[] buf, int off, long val) {
+        buf[off] = (byte) (val & 0xFF);
+        buf[off + 1] = (byte) ((val >>> 8) & 0xFF);
+        buf[off + 2] = (byte) ((val >>> 16) & 0xFF);
+        buf[off + 3] = (byte) ((val >>> 24) & 0xFF);
+    }
+
+    private static void writeU64LE(byte[] buf, int off, long val) {
+        writeU32LE(buf, off, val & 0xFFFFFFFFL);
+        writeU32LE(buf, off + 4, (val >>> 32) & 0xFFFFFFFFL);
+    }
+
+    private static byte[] buildUdf250WithBlock0MetadataAndUnusedMirror(byte[] m2tsData) {
+        int sec = 2048;
+        int totalSectors = 280;
+        byte[] img = new byte[totalSectors * sec];
+        int avdp = 256 * sec;
+        writeU16LE(img, avdp, 2);
+        writeU32LE(img, avdp + 16, 4 * sec);
+        writeU32LE(img, avdp + 20, 260);
+
+        int pd = 260 * sec;
+        writeU16LE(img, pd, 5);
+        writeU16LE(img, pd + 22, 0);
+        writeU32LE(img, pd + 188, 264);
+        writeU32LE(img, pd + 192, 16);
+
+        int lvd = 261 * sec;
+        writeU16LE(img, lvd, 6);
+        writeU32LE(img, lvd + 212, sec);
+        writeU32LE(img, lvd + 248, sec);
+        writeU32LE(img, lvd + 252, 0);
+        writeU16LE(img, lvd + 256, 1);
+        writeU32LE(img, lvd + 264, 6 + 64);
+        writeU32LE(img, lvd + 268, 2);
+        img[lvd + 440] = 1;
+        img[lvd + 441] = 6;
+        writeU16LE(img, lvd + 444, 0);
+        int pm1 = lvd + 446;
+        img[pm1] = 2;
+        img[pm1 + 1] = 64;
+        byte[] metaId = "*UDF Metadata Partition".getBytes(StandardCharsets.ISO_8859_1);
+        System.arraycopy(metaId, 0, img, pm1 + 5, metaId.length);
+        writeU16LE(img, pm1 + 38, 0);
+        writeU32LE(img, pm1 + 40, 0L); // block 0 inside physical partition
+        writeU32LE(img, pm1 + 44, 0xFFFFFFFFL); // unused mirror sentinel
+
+        writeU16LE(img, 262 * sec, 8);
+
+        int metaFe = 264 * sec;
+        writeU16LE(img, metaFe, 266);
+        img[metaFe + 27] = (byte) 250;
+        writeU16LE(img, metaFe + 34, 0);
+        writeU64LE(img, metaFe + 56, 8L * sec);
+        writeU32LE(img, metaFe + 208, 0);
+        writeU32LE(img, metaFe + 212, 8);
+        writeU32LE(img, metaFe + 216, 8L * sec);
+        writeU32LE(img, metaFe + 220, 1L);
+
+        int fsd = 265 * sec;
+        writeU16LE(img, fsd, 256);
+        writeU32LE(img, fsd + 404, 1L);
+        writeU16LE(img, fsd + 408, 1);
+
+        writeUdfInlineDir(img, 266 * sec, "BDMV", true, 2L, 1);
+        writeUdfInlineDir(img, 267 * sec, "STREAM", true, 3L, 1);
+        writeUdfInlineDir(img, 268 * sec, "00001.m2ts", false, 4L, 1);
+
+        int fileFe = 269 * sec;
+        writeU16LE(img, fileFe, 266);
+        img[fileFe + 27] = 5;
+        writeU16LE(img, fileFe + 34, 1);
+        writeU64LE(img, fileFe + 56, m2tsData.length);
+        writeU32LE(img, fileFe + 208, 0);
+        writeU32LE(img, fileFe + 212, 16);
+        writeU32LE(img, fileFe + 216, m2tsData.length);
+        writeU32LE(img, fileFe + 220, 10L);
+        writeU16LE(img, fileFe + 224, 0);
+
+        System.arraycopy(m2tsData, 0, img, 274 * sec, m2tsData.length);
+        return img;
+    }
+
+    private static void writeUdfInlineDir(
+            byte[] img, int feOff, String childName, boolean isDir, long childBlock, int partRef) {
+        byte[] nameBytes = childName.getBytes(StandardCharsets.ISO_8859_1);
+        int lFi = 1 + nameBytes.length;
+        int fidLen = ((38 + lFi + 3) / 4) * 4;
+        writeU16LE(img, feOff, 266);
+        img[feOff + 27] = 4;
+        writeU16LE(img, feOff + 34, 3);
+        writeU64LE(img, feOff + 56, fidLen);
+        writeU32LE(img, feOff + 208, 0);
+        writeU32LE(img, feOff + 212, fidLen);
+        int fid = feOff + 216;
+        writeU16LE(img, fid, 257);
+        img[fid + 18] = (byte) (isDir ? 0x02 : 0x00);
+        img[fid + 19] = (byte) lFi;
+        writeU32LE(img, fid + 24, childBlock);
+        writeU16LE(img, fid + 28, partRef);
+        writeU16LE(img, fid + 36, 0);
+        img[fid + 38] = 8;
+        System.arraycopy(nameBytes, 0, img, fid + 39, nameBytes.length);
+    }
+
+    private static int crc32Mpeg(byte[] data, int off, int len) {
+        int crc = 0xFFFFFFFF;
+        for (int i = off; i < off + len; i++) {
+            crc ^= (data[i] & 0xFF) << 24;
+            for (int b = 0; b < 8; b++) {
+                crc = (crc & 0x80000000) != 0 ? ((crc << 1) ^ 0x04C11DB7) : (crc << 1);
+            }
+        }
+        return crc;
+    }
+
+    private static byte[] buildSyntheticBdavM2tsStream(int repeatCount) {
+        byte[] pat = new byte[188];
+        Arrays.fill(pat, (byte) 0xFF);
+        pat[0] = 0x47;
+        pat[1] = 0x40;
+        pat[2] = 0x00;
+        pat[3] = 0x10;
+        pat[4] = 0x00;
+        pat[5] = 0x00;
+        pat[6] = (byte) 0xB0;
+        pat[7] = 0x0D;
+        pat[8] = 0x00;
+        pat[9] = 0x01;
+        pat[10] = (byte) 0xC1;
+        pat[11] = 0x00;
+        pat[12] = 0x00;
+        pat[13] = 0x00;
+        pat[14] = 0x01;
+        pat[15] = (byte) 0xE1;
+        pat[16] = 0x00;
+        int patCrc = crc32Mpeg(pat, 5, 12);
+        pat[17] = (byte) ((patCrc >>> 24) & 0xFF);
+        pat[18] = (byte) ((patCrc >>> 16) & 0xFF);
+        pat[19] = (byte) ((patCrc >>> 8) & 0xFF);
+        pat[20] = (byte) (patCrc & 0xFF);
+
+        byte[] pmt = new byte[188];
+        Arrays.fill(pmt, (byte) 0xFF);
+        pmt[0] = 0x47;
+        pmt[1] = 0x41;
+        pmt[2] = 0x00;
+        pmt[3] = 0x10;
+        pmt[4] = 0x00;
+        pmt[5] = 0x02;
+        pmt[6] = (byte) 0xB0;
+        pmt[7] = 0x12;
+        pmt[8] = 0x00;
+        pmt[9] = 0x01;
+        pmt[10] = (byte) 0xC1;
+        pmt[11] = 0x00;
+        pmt[12] = 0x00;
+        pmt[13] = (byte) 0xF0;
+        pmt[14] = 0x11;
+        pmt[15] = (byte) 0xF0;
+        pmt[16] = 0x00;
+        pmt[17] = 0x1B;
+        pmt[18] = (byte) 0xF0;
+        pmt[19] = 0x11;
+        pmt[20] = (byte) 0xF0;
+        pmt[21] = 0x00;
+        int pmtCrc = crc32Mpeg(pmt, 5, 17);
+        pmt[22] = (byte) ((pmtCrc >>> 24) & 0xFF);
+        pmt[23] = (byte) ((pmtCrc >>> 16) & 0xFF);
+        pmt[24] = (byte) ((pmtCrc >>> 8) & 0xFF);
+        pmt[25] = (byte) (pmtCrc & 0xFF);
+
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int pktSeq = 0;
+        for (int r = 0; r < repeatCount; r++) {
+            out.write((pktSeq >>> 24) & 0x3F);
+            out.write((pktSeq >>> 16) & 0xFF);
+            out.write((pktSeq >>> 8) & 0xFF);
+            out.write(pktSeq & 0xFF);
+            pat[3] = (byte) (0x10 | (r & 0x0F));
+            out.write(pat, 0, 188);
+            pktSeq++;
+
+            out.write((pktSeq >>> 24) & 0x3F);
+            out.write((pktSeq >>> 16) & 0xFF);
+            out.write((pktSeq >>> 8) & 0xFF);
+            out.write(pktSeq & 0xFF);
+            pmt[3] = (byte) (0x10 | (r & 0x0F));
+            out.write(pmt, 0, 188);
+            pktSeq++;
+
+            byte[] vid = new byte[188];
+            vid[0] = 0x47;
+            vid[1] = 0x50;
+            vid[2] = 0x11;
+            vid[3] = (byte) (0x30 | (r & 0x0F));
+            vid[4] = 0x07;
+            vid[5] = 0x10;
+            long pcrBase = 90000L * (r + 1);
+            vid[6] = (byte) ((pcrBase >>> 25) & 0xFF);
+            vid[7] = (byte) ((pcrBase >>> 17) & 0xFF);
+            vid[8] = (byte) ((pcrBase >>> 9) & 0xFF);
+            vid[9] = (byte) ((pcrBase >>> 1) & 0xFF);
+            vid[10] = (byte) (((pcrBase & 1L) << 7) | 0x7E);
+            vid[11] = 0x00;
+            vid[12] = 0x00;
+            vid[13] = 0x00;
+            vid[14] = 0x01;
+            vid[15] = (byte) 0xE0;
+            vid[16] = 0x00;
+            vid[17] = 0x00;
+            vid[18] = (byte) 0x80;
+            vid[19] = (byte) 0x80;
+            vid[20] = 0x05;
+            long pts = 90000L * (r + 1);
+            vid[21] = (byte) (0x21 | (((pts >>> 30) & 0x07) << 1));
+            vid[22] = (byte) ((pts >>> 22) & 0xFF);
+            vid[23] = (byte) (0x01 | (((pts >>> 15) & 0x7F) << 1));
+            vid[24] = (byte) ((pts >>> 7) & 0xFF);
+            vid[25] = (byte) (0x01 | ((pts & 0x7F) << 1));
+            vid[26] = 0x00;
+            vid[27] = 0x00;
+            vid[28] = 0x00;
+            vid[29] = 0x01;
+            vid[30] = 0x09;
+            vid[31] = (byte) 0xF0;
+            vid[32] = 0x00;
+            vid[33] = 0x00;
+            vid[34] = 0x00;
+            vid[35] = 0x01;
+            vid[36] = 0x65;
+
+            out.write((pktSeq >>> 24) & 0x3F);
+            out.write((pktSeq >>> 16) & 0xFF);
+            out.write((pktSeq >>> 8) & 0xFF);
+            out.write(pktSeq & 0xFF);
+            out.write(vid, 0, 188);
+            pktSeq++;
+        }
+        return out.toByteArray();
+    }
+
+    private static void test6_BlurayIsoDetectionUdf250ProactiveMpvAndBdavExtractor(File srcRoot)
+            throws Exception {
+        // 6A. Comprehensive ISO detection across Quark CDN query params, spider /proxy, and
+        // episode names (while excluding explicit MKV/Remux files)
+        Cms.Episode quarkIsoEp = new Cms.Episode();
+        quarkIsoEp.name = "[63.7GB][K-POP_猎魔女团][CC标准收藏版][4K.DV.HDR10.TrueHD].iso";
+        Cms.Episode quarkRawDiscEp = new Cms.Episode();
+        quarkRawDiscEp.name = "[63.7GB][K-POP_猎魔女团][CC标准收藏版][4K原盘]";
+        Cms.Episode mkvRemuxEp = new Cms.Episode();
+        mkvRemuxEp.name = "[63.7GB][K-POP_猎魔女团][蓝光原盘Remux].mkv";
+        check(
+                BlurayIsoProxy.isIsoTarget(
+                                "https://dl-pc.example.invalid/download/opaque-token?filename=%5B63.7GB%5D%5BK-POP%5D.iso&auth_key=abc",
+                                null)
+                        && BlurayIsoProxy.isIsoTarget(
+                                "http://127.0.0.1:9978/proxy?do=quark&type=download&id=42",
+                                quarkIsoEp)
+                        && BlurayIsoProxy.isIsoTarget(
+                                "https://dl-pc.example.invalid/file/opaque-hash-99", quarkRawDiscEp)
+                        && !BlurayIsoProxy.isIsoTarget(
+                                "https://dl-pc.example.invalid/file/opaque-hash-99", mkvRemuxEp)
+                        && !BlurayIsoProxy.isIsoTarget(
+                                "https://cdn.example.invalid/movie.mkv", quarkIsoEp),
+                "#6A: BlurayIsoProxy.isIsoTarget detects Quark CDN query params, spider /proxy, and disc episode names while ignoring MKV/Remux");
+
+        // 6B. UDF 2.50 mount with metadataFileLoc=0 and unused mirror sentinel 0xFFFFFFFF
+        byte[] bdavPayload = buildSyntheticBdavM2tsStream(12);
+        byte[] udfImg = buildUdf250WithBlock0MetadataAndUnusedMirror(bdavPayload);
+        try (BlurayIsoProxy proxy = new BlurayIsoProxy()) {
+            BlurayIsoProxy.Lease lease =
+                    proxy.openWithReader(
+                            new BlurayIsoProxy.IsoRangeReader() {
+                                @Override
+                                public long totalLength() {
+                                    return udfImg.length;
+                                }
+
+                                @Override
+                                public byte[] readAt(long offset, int length) {
+                                    if (offset < 0 || offset >= udfImg.length) return new byte[0];
+                                    int end = (int) Math.min(udfImg.length, offset + length);
+                                    return Arrays.copyOfRange(udfImg, (int) offset, end);
+                                }
+
+                                @Override
+                                public void streamRange(
+                                        long isoOffset,
+                                        long length,
+                                        java.io.OutputStream out,
+                                        java.util.concurrent.atomic.AtomicBoolean cancelled,
+                                        java.util.Set<java.net.HttpURLConnection> activeConns)
+                                        throws java.io.IOException {
+                                    if (isoOffset < 0 || isoOffset >= udfImg.length) return;
+                                    int take = (int) Math.min(length, udfImg.length - isoOffset);
+                                    out.write(udfImg, (int) isoOffset, take);
+                                }
+
+                                @Override
+                                public void close() {}
+                            },
+                            5000L);
+            check(
+                    lease != null
+                            && "00001.m2ts".equalsIgnoreCase(lease.resolution.playlistName)
+                            && lease.resolution.totalBytes == bdavPayload.length,
+                    "#6B: UDF 2.50 mounts block-0 Metadata File FE when metadataMirrorLoc is 0xFFFFFFFF");
+            if (lease != null) proxy.releaseLease(lease.id);
+        }
+
+        // 6C. Proactive MPV routing for mounted Blu-ray .m2ts / .vob / raw .iso even when user
+        // defaults to Media3 on a native-Dolby-Vision flagship phone
+        Cms.Episode mountedM2tsEp = new Cms.Episode();
+        mountedM2tsEp.url = "https://dl-pc.example.invalid/file/xyz";
+        mountedM2tsEp.media = new JSONObject();
+        mountedM2tsEp.media.put("_blurayLeaseId", "lease123");
+        boolean markedM2ts =
+                PlaybackController.annotateBlurayIsoPreflight(
+                        mountedM2tsEp.url,
+                        "http://127.0.0.1:45123/bluray/lease123/tok/stream.m2ts",
+                        mountedM2tsEp);
+        PlaybackController.EnginePlan m2tsPlan =
+                PlaybackController.planEngine(
+                        PlaybackController.ENGINE_MEDIA3, mountedM2tsEp.media, true);
+        Cms.Episode mountedMp4Ep = new Cms.Episode();
+        mountedMp4Ep.url = "https://cdn.example.invalid/data.iso";
+        mountedMp4Ep.media = new JSONObject();
+        mountedMp4Ep.media.put("_blurayLeaseId", "lease456");
+        boolean markedMp4 =
+                PlaybackController.annotateBlurayIsoPreflight(
+                        mountedMp4Ep.url,
+                        "http://127.0.0.1:45123/bluray/lease456/tok/stream.mp4",
+                        mountedMp4Ep);
+        PlaybackController.EnginePlan mp4Plan =
+                PlaybackController.planEngine(
+                        PlaybackController.ENGINE_MEDIA3, mountedMp4Ep.media, true);
+        check(
+                markedM2ts
+                        && m2tsPlan.engine == PlaybackController.ENGINE_MPV
+                        && !markedMp4
+                        && mp4Plan.engine == PlaybackController.ENGINE_MEDIA3,
+                "#6C: annotateBlurayIsoPreflight proactively routes Blu-ray .m2ts to MPV while keeping data-ISO .mp4 on Media3");
+
+        // 6D. BdavM2tsExtractor sniffing, 192->188 byte stripping, SeekMap & RESULT_SEEK 192-byte
+        // alignment, and MediaContentProbe BDAV classification
+        final ByteArrayOutputStream strippedPackets = new ByteArrayOutputStream();
+        final boolean[] emittedSeek = new boolean[1];
+        final long[] seenLogicalLength = new long[1];
+        androidx.media3.extractor.Extractor mockTsDelegate =
+                new androidx.media3.extractor.Extractor() {
+                    private androidx.media3.extractor.ExtractorOutput out;
+
+                    @Override
+                    public boolean sniff(androidx.media3.extractor.ExtractorInput input) {
+                        return false;
+                    }
+
+                    @Override
+                    public void init(androidx.media3.extractor.ExtractorOutput output) {
+                        this.out = output;
+                    }
+
+                    @Override
+                    public int read(
+                            androidx.media3.extractor.ExtractorInput input,
+                            androidx.media3.extractor.PositionHolder seekPosition)
+                            throws java.io.IOException {
+                        seenLogicalLength[0] = input.getLength();
+                        if (!emittedSeek[0]) {
+                            emittedSeek[0] = true;
+                            out.seekMap(
+                                    new androidx.media3.extractor.SeekMap() {
+                                        @Override
+                                        public boolean isSeekable() {
+                                            return true;
+                                        }
+
+                                        @Override
+                                        public long getDurationUs() {
+                                            return 12_000_000L;
+                                        }
+
+                                        @Override
+                                        public SeekPoints getSeekPoints(long timeUs) {
+                                            return new SeekPoints(
+                                                    new androidx.media3.extractor.SeekPoint(
+                                                            timeUs, 3L * 188L));
+                                        }
+                                    });
+                            seekPosition.position = 3L * 188L;
+                            return RESULT_SEEK;
+                        }
+                        byte[] buf = new byte[100];
+                        int n = input.read(buf, 0, buf.length);
+                        if (n == androidx.media3.common.C.RESULT_END_OF_INPUT) {
+                            return RESULT_END_OF_INPUT;
+                        }
+                        strippedPackets.write(buf, 0, n);
+                        return RESULT_CONTINUE;
+                    }
+
+                    @Override
+                    public void seek(long position, long timeUs) {}
+
+                    @Override
+                    public void release() {}
+                };
+
+        BdavM2tsExtractor bdavExtractor = new BdavM2tsExtractor(mockTsDelegate);
+        boolean bdavMatched = bdavExtractor.sniff(newMemoryExtractorInput(bdavPayload, 0));
+
+        byte[] ts188 = new byte[188 * 6];
+        for (int i = 0; i < 6; i++) ts188[i * 188] = 0x47;
+        boolean bdavRejected188 = !bdavExtractor.sniff(newMemoryExtractorInput(ts188, 0));
+
+        final androidx.media3.extractor.SeekMap[] capturedSeekMap =
+                new androidx.media3.extractor.SeekMap[1];
+        bdavExtractor.init(
+                new androidx.media3.extractor.ExtractorOutput() {
+                    @Override
+                    public androidx.media3.extractor.TrackOutput track(int id, int type) {
+                        return new androidx.media3.extractor.DiscardingTrackOutput();
+                    }
+
+                    @Override
+                    public void endTracks() {}
+
+                    @Override
+                    public void seekMap(androidx.media3.extractor.SeekMap seekMap) {
+                        capturedSeekMap[0] = seekMap;
+                    }
+                });
+        long readPos = 0L;
+        androidx.media3.extractor.PositionHolder posHolder =
+                new androidx.media3.extractor.PositionHolder();
+        int safety = 0;
+        long firstSeekTarget = -1L;
+        while (safety++ < 256 && readPos < bdavPayload.length) {
+            androidx.media3.extractor.DefaultExtractorInput in =
+                    newMemoryExtractorInput(bdavPayload, (int) readPos);
+            int res = androidx.media3.extractor.Extractor.RESULT_CONTINUE;
+            while (res == androidx.media3.extractor.Extractor.RESULT_CONTINUE && safety++ < 256) {
+                res = bdavExtractor.read(in, posHolder);
+            }
+            if (res == androidx.media3.extractor.Extractor.RESULT_SEEK) {
+                readPos = posHolder.position;
+                if (firstSeekTarget < 0L) firstSeekTarget = readPos;
+            } else {
+                break;
+            }
+        }
+        byte[] stripped = strippedPackets.toByteArray();
+        int totalPackets = bdavPayload.length / 192;
+        int expectedStrippedPackets = totalPackets - 3;
+        boolean allSyncOk = stripped.length == expectedStrippedPackets * 188;
+        for (int p = 0; allSyncOk && p < expectedStrippedPackets; p++) {
+            if ((stripped[p * 188] & 0xFF) != 0x47) {
+                allSyncOk = false;
+            }
+        }
+        check(
+                bdavMatched
+                        && bdavRejected188
+                        && seenLogicalLength[0] == (long) totalPackets * 188L
+                        && firstSeekTarget == 3L * 192L
+                        && allSyncOk
+                        && capturedSeekMap[0] != null
+                        && capturedSeekMap[0].getSeekPoints(500_000L).first.position == 3L * 192L
+                        && "video/mp2t"
+                                .equals(
+                                        MediaContentProbe.classify(
+                                                bdavPayload,
+                                                Math.min(512, bdavPayload.length),
+                                                "")),
+                "#6D: BdavM2tsExtractor sniffs 192-byte BDAV (rejecting 188-byte TS), strips 4-byte headers cleanly, and aligns SeekMap & RESULT_SEEK to 192-byte boundaries");
+
+        String moviePlayerSrc = readUtf8(new File(srcRoot, "MoviePlayer.java"));
+        String playbackSrc = readUtf8(new File(srcRoot, "PlaybackController.java"));
+        String inlineSrc = readUtf8(new File(srcRoot, "MobileInlinePlayer.java"));
+        check(
+                moviePlayerSrc.contains("appendBdavM2tsExtractor(")
+                        && playbackSrc.contains("annotateBlurayIsoPreflight(")
+                        && inlineSrc.contains("PlaybackController.annotateBlurayIsoPreflight("),
+                "#6E wiring: BdavM2tsExtractor wired into Media3 and annotateBlurayIsoPreflight wired into both inline & fullscreen playback");
+    }
+
+    private static androidx.media3.extractor.DefaultExtractorInput newMemoryExtractorInput(
+            final byte[] data, final int startPos) {
+        final int[] cursor = new int[] {startPos};
+        androidx.media3.common.DataReader reader =
+                (buffer, offset, length) -> {
+                    if (cursor[0] >= data.length) {
+                        return androidx.media3.common.C.RESULT_END_OF_INPUT;
+                    }
+                    int take = Math.min(length, data.length - cursor[0]);
+                    System.arraycopy(data, cursor[0], buffer, offset, take);
+                    cursor[0] += take;
+                    return take;
+                };
+        return new androidx.media3.extractor.DefaultExtractorInput(reader, startPos, data.length);
     }
 }

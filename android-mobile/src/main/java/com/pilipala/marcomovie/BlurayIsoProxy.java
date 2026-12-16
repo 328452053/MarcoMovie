@@ -60,8 +60,8 @@ import java.util.regex.Pattern;
 final class BlurayIsoProxy implements Closeable {
     static final int SECTOR_SIZE = 2048;
     static final int MOUNT_BLOCK_SIZE = 256 * 1024;
-    static final int MAX_CACHED_MOUNT_BLOCKS = 16;
-    static final long DEFAULT_MOUNT_TIMEOUT_MS = 12_000L;
+    static final int MAX_CACHED_MOUNT_BLOCKS = 64;
+    static final long DEFAULT_MOUNT_TIMEOUT_MS = 25_000L;
     private static final int STREAM_COPY_BUFFER_BYTES = 64 * 1024;
     private static final int MAX_CONCURRENT_REQUESTS = 16;
     private static final int MAX_REDIRECTS = 8;
@@ -341,8 +341,11 @@ final class BlurayIsoProxy implements Closeable {
                     initialUri.getHost() == null
                             ? ""
                             : initialUri.getHost().toLowerCase(Locale.ROOT);
-            boolean sameQuarkRoot =
-                    initHost.endsWith(".quark.cn") && targetHost.endsWith(".quark.cn");
+            boolean sameCloudRoot =
+                    ((initHost.endsWith(".quark.cn") || allowPrivateOrigin)
+                                    && targetHost.endsWith(".quark.cn"))
+                            || ((initHost.endsWith(".uc.cn") || allowPrivateOrigin)
+                                    && targetHost.endsWith(".uc.cn"));
             for (Map.Entry<String, String> entry : headers.entrySet()) {
                 String k = entry.getKey();
                 String v = entry.getValue();
@@ -361,7 +364,7 @@ final class BlurayIsoProxy implements Closeable {
                                 || "proxy-authorization".equals(lower))) {
                     continue;
                 }
-                if (!sameOrigin && !sameQuarkRoot && ORIGIN_BOUND_HEADERS.contains(lower)) {
+                if (!sameOrigin && !sameCloudRoot && ORIGIN_BOUND_HEADERS.contains(lower)) {
                     continue;
                 }
                 conn.setRequestProperty(k, v);
@@ -374,7 +377,29 @@ final class BlurayIsoProxy implements Closeable {
 
         private HttpURLConnection openRangeConnection(
                 String range, int connectTimeoutMs, int readTimeoutMs) throws IOException {
-            URI current = resolvedUri != null ? resolvedUri : initialUri;
+            boolean usedCachedRedirect = resolvedUri != null;
+            HttpURLConnection conn =
+                    openRangeConnectionFrom(
+                            usedCachedRedirect ? resolvedUri : initialUri,
+                            range,
+                            connectTimeoutMs,
+                            readTimeoutMs);
+            if (usedCachedRedirect) {
+                int status = conn.getResponseCode();
+                if (status == 401 || status == 403 || status == 410) {
+                    conn.disconnect();
+                    resolvedUri = null;
+                    return openRangeConnectionFrom(
+                            initialUri, range, connectTimeoutMs, readTimeoutMs);
+                }
+            }
+            return conn;
+        }
+
+        private HttpURLConnection openRangeConnectionFrom(
+                URI startUri, String range, int connectTimeoutMs, int readTimeoutMs)
+                throws IOException {
+            URI current = startUri;
             for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
                 if (closed) throw new IOException("ISO reader closed");
                 HttpURLConnection conn =
@@ -459,7 +484,8 @@ final class BlurayIsoProxy implements Closeable {
                             : offset + length - 1L;
             int expected = (int) Math.max(0L, end - offset + 1L);
             if (expected <= 0) return new byte[0];
-            HttpURLConnection conn = openRangeConnection("bytes=" + offset + "-" + end, 5000, 9000);
+            HttpURLConnection conn =
+                    openRangeConnection("bytes=" + offset + "-" + end, 6000, 15000);
             try {
                 int status = conn.getResponseCode();
                 if (status == 416) return new byte[0];
@@ -782,55 +808,25 @@ final class BlurayIsoProxy implements Closeable {
 
             long mvdsLength = u32LE(avdp, 16);
             long mvdsLocation = u32LE(avdp, 20);
-            if (mvdsLength < SECTOR_SIZE || mvdsLocation <= 0L) return null;
+            long rvdsLength = u32LE(avdp, 24);
+            long rvdsLocation = u32LE(avdp, 28);
 
-            int mvdsSectors = (int) Math.min((mvdsLength + SECTOR_SIZE - 1L) / SECTOR_SIZE, 64L);
             Map<Integer, UdfPartition> physParts = new LinkedHashMap<>();
             List<UdfPartitionMap> rawMaps = new ArrayList<>();
-            int lvdBlockSize = 0;
-            long fsdLength = 0L;
-            long fsdBlock = 0L;
-            int fsdPartRef = 0;
-
-            for (int i = 0; i < mvdsSectors; i++) {
-                byte[] sec = reader.readSector(mvdsLocation + i);
-                if (sec.length < 16) break;
-                int tagId = u16LE(sec, 0);
-                if (tagId == 8) break; // Terminating Descriptor
-                if (tagId == 5 && sec.length >= 196) {
-                    int partNum = u16LE(sec, 22);
-                    long startSec = u32LE(sec, 188);
-                    long lenSec = u32LE(sec, 192);
-                    physParts.put(partNum, new UdfPartition(startSec, lenSec));
-                } else if (tagId == 6 && sec.length >= 440) {
-                    long bs = u32LE(sec, 212);
-                    lvdBlockSize = bs > 0L && bs <= 65536L ? (int) bs : SECTOR_SIZE;
-                    fsdLength = u32LE(sec, 248);
-                    fsdBlock = u32LE(sec, 252);
-                    fsdPartRef = u16LE(sec, 256);
-                    long mapTableLen = u32LE(sec, 264);
-                    long numMaps = u32LE(sec, 268);
-                    int mapOff = 440;
-                    int mapLimit = (int) Math.min(sec.length, 440L + mapTableLen);
-                    for (int m = 0; m < numMaps && mapOff + 2 <= mapLimit; m++) {
-                        int mType = sec[mapOff] & 0xFF;
-                        int mLen = sec[mapOff + 1] & 0xFF;
-                        if (mLen < 2 || mapOff + mLen > mapLimit) break;
-                        if (mType == 1 && mLen >= 6) {
-                            int pNum = u16LE(sec, mapOff + 4);
-                            rawMaps.add(UdfPartitionMap.physical(pNum));
-                        } else if (mType == 2 && mLen >= 64) {
-                            int pNum = u16LE(sec, mapOff + 38);
-                            long metaLoc = u32LE(sec, mapOff + 40);
-                            long metaMirrorLoc = u32LE(sec, mapOff + 44);
-                            rawMaps.add(UdfPartitionMap.metadata(pNum, metaLoc, metaMirrorLoc));
-                        } else {
-                            rawMaps.add(UdfPartitionMap.physical(0));
-                        }
-                        mapOff += mLen;
-                    }
-                }
+            long[] lvdMeta = new long[4]; // [blockSize, fsdLength, fsdBlock, fsdPartRef]
+            parseUdfVds(reader, mvdsLocation, mvdsLength, physParts, rawMaps, lvdMeta);
+            if ((physParts.isEmpty() || lvdMeta[0] <= 0L || lvdMeta[1] == 0L)
+                    && rvdsLength >= SECTOR_SIZE
+                    && rvdsLocation > 0L) {
+                physParts.clear();
+                rawMaps.clear();
+                Arrays.fill(lvdMeta, 0L);
+                parseUdfVds(reader, rvdsLocation, rvdsLength, physParts, rawMaps, lvdMeta);
             }
+            int lvdBlockSize = (int) lvdMeta[0];
+            long fsdLength = lvdMeta[1];
+            long fsdBlock = lvdMeta[2];
+            int fsdPartRef = (int) lvdMeta[3];
 
             if (physParts.isEmpty() || lvdBlockSize <= 0 || fsdLength == 0L) {
                 return null;
@@ -854,7 +850,9 @@ final class BlurayIsoProxy implements Closeable {
                 if (phys == null) continue;
                 long[] locs = new long[] {map.metadataFileLoc, map.metadataMirrorLoc};
                 for (long candidateLoc : locs) {
-                    if (candidateLoc == 0L && map.metadataMirrorLoc != 0L) continue;
+                    // In UDF 2.50, 0xFFFFFFFF indicates an unused metadata file/mirror slot;
+                    // block 0 inside the physical partition is valid and commonly used!
+                    if (candidateLoc == 0xFFFFFFFFL) continue;
                     long feOffset = (phys.startSector + candidateLoc) * (long) lvdBlockSize;
                     byte[] feBytes = reader.readBytes(feOffset, lvdBlockSize);
                     ParsedUdfFileEntry parsed =
@@ -875,6 +873,85 @@ final class BlurayIsoProxy implements Closeable {
             mounted.udfRootBlock = u32LE(fsdBytes, 404);
             mounted.udfRootPartRef = u16LE(fsdBytes, 408);
             return mounted;
+        }
+
+        private static void parseUdfVds(
+                BlockCachedReader reader,
+                long vdsLocation,
+                long vdsLength,
+                Map<Integer, UdfPartition> physParts,
+                List<UdfPartitionMap> rawMaps,
+                long[] lvdMeta)
+                throws IOException {
+            if (vdsLength < SECTOR_SIZE || vdsLocation <= 0L) return;
+            long curLoc = vdsLocation;
+            long curLen = vdsLength;
+            for (int chain = 0; chain < 4; chain++) {
+                int sectors = (int) Math.min((curLen + SECTOR_SIZE - 1L) / SECTOR_SIZE, 64L);
+                boolean jumped = false;
+                for (int i = 0; i < sectors; i++) {
+                    byte[] sec = reader.readSector(curLoc + i);
+                    if (sec.length < 16) break;
+                    int tagId = u16LE(sec, 0);
+                    if (tagId == 8) return; // Terminating Descriptor
+                    if (tagId == 3 && sec.length >= 28) {
+                        // Volume Descriptor Pointer: continue scanning at next VDS extent
+                        long nextLen = u32LE(sec, 20);
+                        long nextLoc = u32LE(sec, 24);
+                        if (nextLen >= SECTOR_SIZE && nextLoc > 0L) {
+                            curLen = nextLen;
+                            curLoc = nextLoc;
+                            jumped = true;
+                        }
+                        break;
+                    }
+                    if (tagId == 5 && sec.length >= 196) {
+                        int partNum = u16LE(sec, 22);
+                        long startSec = u32LE(sec, 188);
+                        long lenSec = u32LE(sec, 192);
+                        physParts.put(partNum, new UdfPartition(startSec, lenSec));
+                    } else if (tagId == 6 && sec.length >= 440) {
+                        long bs = u32LE(sec, 212);
+                        lvdMeta[0] = bs > 0L && bs <= 65536L ? bs : SECTOR_SIZE;
+                        lvdMeta[1] = u32LE(sec, 248);
+                        lvdMeta[2] = u32LE(sec, 252);
+                        lvdMeta[3] = u16LE(sec, 256);
+                        long mapTableLen = u32LE(sec, 264);
+                        long numMaps = u32LE(sec, 268);
+                        rawMaps.clear();
+                        int mapOff = 440;
+                        int mapLimit = (int) Math.min(sec.length, 440L + mapTableLen);
+                        for (int m = 0; m < numMaps && mapOff + 2 <= mapLimit; m++) {
+                            int mType = sec[mapOff] & 0xFF;
+                            int mLen = sec[mapOff + 1] & 0xFF;
+                            if (mLen < 2 || mapOff + mLen > mapLimit) break;
+                            if (mType == 1 && mLen >= 6) {
+                                int pNum = u16LE(sec, mapOff + 4);
+                                rawMaps.add(UdfPartitionMap.physical(pNum));
+                            } else if (mType == 2 && mLen >= 64) {
+                                int pNum = u16LE(sec, mapOff + 38);
+                                String typeId =
+                                        new String(
+                                                sec, mapOff + 4, 32, StandardCharsets.ISO_8859_1);
+                                boolean nonMetadataType2 =
+                                        typeId.contains("Sparable") || typeId.contains("Virtual");
+                                if (!nonMetadataType2) {
+                                    long metaLoc = u32LE(sec, mapOff + 40);
+                                    long metaMirrorLoc = u32LE(sec, mapOff + 44);
+                                    rawMaps.add(
+                                            UdfPartitionMap.metadata(pNum, metaLoc, metaMirrorLoc));
+                                } else {
+                                    rawMaps.add(UdfPartitionMap.physical(pNum));
+                                }
+                            } else {
+                                rawMaps.add(UdfPartitionMap.physical(0));
+                            }
+                            mapOff += mLen;
+                        }
+                    }
+                }
+                if (!jumped) return;
+            }
         }
 
         private long resolveUdfBlockOffset(int partitionRef, long logicalBlock) {
@@ -974,7 +1051,9 @@ final class BlurayIsoProxy implements Closeable {
                         isoOff = resolveUdfBlockOffset(defaultPartRef, blk);
                     }
                     if (extType == 3 && isoOff >= 0L) {
-                        byte[] aed = reader.readBytes(isoOff, blockSize);
+                        int aedReadLen =
+                                (int) Math.min(Math.max(len, (long) blockSize), 256L * 1024L);
+                        byte[] aed = reader.readBytes(isoOff, aedReadLen);
                         if (aed.length >= 24 && u16LE(aed, 0) == 258) {
                             long nextLAd = u32LE(aed, 20);
                             parseUdfAdList(
@@ -1003,7 +1082,42 @@ final class BlurayIsoProxy implements Closeable {
                     if (len == 0L) continue;
                     long isoOff = resolveUdfBlockOffset(pRef, blk);
                     if (extType == 3 && isoOff >= 0L) {
-                        byte[] aed = reader.readBytes(isoOff, blockSize);
+                        int aedReadLen =
+                                (int) Math.min(Math.max(len, (long) blockSize), 256L * 1024L);
+                        byte[] aed = reader.readBytes(isoOff, aedReadLen);
+                        if (aed.length >= 24 && u16LE(aed, 0) == 258) {
+                            long nextLAd = u32LE(aed, 20);
+                            parseUdfAdList(
+                                    aed,
+                                    24,
+                                    (int) Math.min(aed.length, 24L + nextLAd),
+                                    allocType,
+                                    defaultPartRef,
+                                    forcePhysicalPartNum,
+                                    extents,
+                                    depth + 1);
+                        }
+                    } else if (extType == 0 && isoOff >= 0L) {
+                        extents.add(new IsoExtent(isoOff, len));
+                    }
+                }
+            } else if (allocType == 2) {
+                // ext_ad (20 bytes)
+                while (pos + 20 <= end) {
+                    long rawLen = u32LE(buf, pos);
+                    int extType = (int) ((rawLen >>> 30) & 0x03L);
+                    long extLen = rawLen & 0x3FFFFFFFL;
+                    long infoLen = u32LE(buf, pos + 8) & 0x3FFFFFFFL;
+                    long blk = u32LE(buf, pos + 12);
+                    int pRef = u16LE(buf, pos + 16);
+                    pos += 20;
+                    long len = infoLen > 0L ? infoLen : extLen;
+                    if (len == 0L) continue;
+                    long isoOff = resolveUdfBlockOffset(pRef, blk);
+                    if (extType == 3 && isoOff >= 0L) {
+                        int aedReadLen =
+                                (int) Math.min(Math.max(extLen, (long) blockSize), 256L * 1024L);
+                        byte[] aed = reader.readBytes(isoOff, aedReadLen);
                         if (aed.length >= 24 && u16LE(aed, 0) == 258) {
                             long nextLAd = u32LE(aed, 20);
                             parseUdfAdList(
@@ -1438,31 +1552,53 @@ final class BlurayIsoProxy implements Closeable {
         }
 
         if (!m2tsByClip.isEmpty()) {
-            List<IsoDirEntry> playlistDir = fs.listDirectory("BDMV", "PLAYLIST");
             List<MplsCandidate> candidates = new ArrayList<>();
-            for (IsoDirEntry entry : playlistDir) {
-                if (entry.isDir || entry.file == null) continue;
-                if (!entry.name.toUpperCase(Locale.ROOT).endsWith(".MPLS")) continue;
-                byte[] mplsBytes = fs.readFileBytes(entry.file, 2 * 1024 * 1024);
-                ParsedMplsPlaylist parsed = ParsedMplsPlaylist.parse(entry.name, mplsBytes);
-                if (parsed == null) continue;
-                List<IsoFileEntry> files = new ArrayList<>();
-                boolean valid = true;
-                long totalBytes = 0L;
-                for (ParsedMplsPlayItem item : parsed.playItems) {
-                    IsoFileEntry f = m2tsByClip.get(item.clipName.toUpperCase(Locale.ROOT));
-                    if (f == null || f.size <= 0L) {
-                        valid = false;
-                        break;
+            try {
+                List<IsoDirEntry> playlistDir = fs.listDirectory("BDMV", "PLAYLIST");
+                List<IsoDirEntry> mplsEntries = new ArrayList<>();
+                for (IsoDirEntry entry : playlistDir) {
+                    if (entry.isDir || entry.file == null) continue;
+                    if (!entry.name.toUpperCase(Locale.ROOT).endsWith(".MPLS")) continue;
+                    mplsEntries.add(entry);
+                }
+                if (mplsEntries.size() > 64) {
+                    Collections.sort(
+                            mplsEntries,
+                            new Comparator<IsoDirEntry>() {
+                                @Override
+                                public int compare(IsoDirEntry a, IsoDirEntry b) {
+                                    return Long.compare(b.file.size, a.file.size);
+                                }
+                            });
+                    mplsEntries = mplsEntries.subList(0, 64);
+                }
+                for (IsoDirEntry entry : mplsEntries) {
+                    byte[] mplsBytes = fs.readFileBytes(entry.file, 2 * 1024 * 1024);
+                    ParsedMplsPlaylist parsed = ParsedMplsPlaylist.parse(entry.name, mplsBytes);
+                    if (parsed == null) continue;
+                    List<IsoFileEntry> files = new ArrayList<>();
+                    boolean valid = true;
+                    long totalBytes = 0L;
+                    for (ParsedMplsPlayItem item : parsed.playItems) {
+                        IsoFileEntry f = m2tsByClip.get(item.clipName.toUpperCase(Locale.ROOT));
+                        if (f == null || f.size <= 0L) {
+                            valid = false;
+                            break;
+                        }
+                        files.add(f);
+                        totalBytes += f.size;
                     }
-                    files.add(f);
-                    totalBytes += f.size;
+                    if (valid && !files.isEmpty() && totalBytes > 0L) {
+                        candidates.add(
+                                new MplsCandidate(
+                                        parsed, files, totalBytes, parsed.isSuspectedFakeLoop()));
+                    }
                 }
-                if (valid && !files.isEmpty() && totalBytes > 0L) {
-                    candidates.add(
-                            new MplsCandidate(
-                                    parsed, files, totalBytes, parsed.isSuspectedFakeLoop()));
-                }
+            } catch (IOException playlistErr) {
+                AppLog.w(
+                        "BlurayIsoProxy",
+                        "BDMV/PLAYLIST scan partial/failed; using best available stream",
+                        playlistErr);
             }
 
             if (!candidates.isEmpty()) {
@@ -1672,6 +1808,35 @@ final class BlurayIsoProxy implements Closeable {
         return isIsoTarget(rawUrlOrPath, null);
     }
 
+    private static final Pattern EXPLICIT_NON_ISO_EXT_PATTERN =
+            Pattern.compile(
+                    "(?i)\\.(?:m3u8|m3u|mpd|mp4|mkv|m4v|webm|flv|ts|m2ts|mts|avi|mov|wmv|rmvb|mp3|aac|flac)(?:$|[^a-z0-9])");
+    private static final Pattern ISO_QUERY_TOKEN_PATTERN =
+            Pattern.compile("(?i)\\.iso(?:$|[&\"';\\s\\)\\]])");
+    private static final Pattern ISO_EPISODE_TOKEN_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:\\.iso(?:$|[^a-z0-9])|(?:^|[^a-z0-9])(?:bdiso|bd[-_.]?iso|dvd[-_.]?iso)(?![a-z0-9])|[\\[\\(【（._\\-\\s]iso[\\]\\)】）])");
+
+    private static String decodePercentUtf8(String input) {
+        if (input == null || input.indexOf('%') < 0) return input == null ? "" : input;
+        ByteArrayOutputStream out = new ByteArrayOutputStream(input.length());
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            if (c == '%' && i + 2 < input.length()) {
+                int hi = Character.digit(input.charAt(i + 1), 16);
+                int lo = Character.digit(input.charAt(i + 2), 16);
+                if (hi >= 0 && lo >= 0) {
+                    out.write((hi << 4) | lo);
+                    i += 2;
+                    continue;
+                }
+            }
+            byte[] utf8 = String.valueOf(c).getBytes(StandardCharsets.UTF_8);
+            out.write(utf8, 0, utf8.length);
+        }
+        return new String(out.toByteArray(), StandardCharsets.UTF_8);
+    }
+
     static boolean isIsoTarget(String rawUrlOrPath, Cms.Episode ep) {
         if (ep != null && ep.media != null && ep.media.optBoolean("_isoHint", false)) {
             return true;
@@ -1684,38 +1849,71 @@ final class BlurayIsoProxy implements Closeable {
                 || lower.startsWith("file://")) {
             try {
                 URI uri = URI.create(ProxyAddress.normalizeMediaHttpUrl(trimmed));
-                String path = uri.getPath();
-                if (path != null && path.toLowerCase(Locale.ROOT).endsWith(".iso")) {
+                String rawPath = uri.getRawPath();
+                String path =
+                        rawPath != null && !rawPath.isEmpty()
+                                ? decodePercentUtf8(rawPath)
+                                : uri.getPath();
+                String lowerPath = path == null ? "" : path.toLowerCase(Locale.ROOT);
+                if (lowerPath.endsWith(".iso")) {
                     return true;
                 }
-                // CloudMediaProxy recovered Quark/UC lease URLs have opaque /cloud/<id> paths;
-                // inspect episode name when the lease originates from our own loopback proxy.
-                if (ep != null
-                        && ProxyAddress.isLoopbackHost(uri.getHost())
-                        && path != null
-                        && path.startsWith("/cloud/")
-                        && hasIsoEpisodeName(ep.name)) {
+                if (EXPLICIT_NON_ISO_EXT_PATTERN.matcher(lowerPath).find()) {
+                    return false;
+                }
+                String rawQuery = uri.getRawQuery();
+                if (rawQuery != null && !rawQuery.isEmpty()) {
+                    String decodedQuery = decodePercentUtf8(rawQuery);
+                    if (ISO_QUERY_TOKEN_PATTERN.matcher(decodedQuery).find()) {
+                        return true;
+                    }
+                }
+                // Cloud-drive CDN URLs (Quark/UC/115/Ali/Baidu) and spider local proxies
+                // (/proxy?do=quark&..., /cloud/<id>) frequently use opaque token paths without a
+                // .iso suffix; fall back to episode name detection safely because open() fast-paths
+                // non-ISO containers on the first 2 KiB probe.
+                if (ep != null && hasIsoEpisodeName(ep.name)) {
                     return true;
                 }
                 return false;
             } catch (IllegalArgumentException ignored) {
                 int q = lower.indexOf('?');
                 String clean = q >= 0 ? lower.substring(0, q) : lower;
-                return clean.endsWith(".iso");
+                if (decodePercentUtf8(clean).toLowerCase(Locale.ROOT).endsWith(".iso")) {
+                    return true;
+                }
+                if (q >= 0) {
+                    String decodedQuery = decodePercentUtf8(trimmed.substring(q + 1));
+                    if (ISO_QUERY_TOKEN_PATTERN.matcher(decodedQuery).find()) {
+                        return true;
+                    }
+                }
+                return ep != null
+                        && !EXPLICIT_NON_ISO_EXT_PATTERN.matcher(clean).find()
+                        && hasIsoEpisodeName(ep.name);
             }
         }
-        String cleanPath = trimmed.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+        String cleanPath = decodePercentUtf8(trimmed.split("[?#]", 2)[0]).toLowerCase(Locale.ROOT);
         return cleanPath.endsWith(".iso");
     }
 
+    private static final Pattern NON_ISO_RELEASE_TAG_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:^|[^a-z0-9])(?:remux|bdrip|brrip|web[-_.]?dl|webrip|hdtv)(?![a-z0-9])");
+    private static final Pattern BLURAY_DISC_HINT_PATTERN =
+            Pattern.compile("(?i)(?:蓝光原盘|uhd原盘|4k原盘|原盘|(?:^|[^a-z0-9])bdmv(?![a-z0-9]))");
+
     static boolean hasIsoEpisodeName(String episodeName) {
         if (episodeName == null || episodeName.trim().isEmpty()) return false;
-        String clean = episodeName.trim().toLowerCase(Locale.ROOT);
-        if (clean.endsWith(".iso")) return true;
-        int space = clean.lastIndexOf(".iso");
-        return space > 0
-                && space + 4 < clean.length()
-                && !Character.isLetterOrDigit(clean.charAt(space + 4));
+        String clean = episodeName.trim();
+        if (EXPLICIT_NON_ISO_EXT_PATTERN.matcher(clean).find()) {
+            return false;
+        }
+        if (ISO_EPISODE_TOKEN_PATTERN.matcher(clean).find()) {
+            return true;
+        }
+        return !NON_ISO_RELEASE_TAG_PATTERN.matcher(clean).find()
+                && BLURAY_DISC_HINT_PATTERN.matcher(clean).find();
     }
 
     private static volatile BlurayIsoProxy sharedInstance;

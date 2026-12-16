@@ -43,6 +43,7 @@ final class MediaContentProbe {
         if (at(b, n, 0, "ID3"))
             return BINARY; // ID3 is also legal before other media, not proof of MP3.
         if (n >= 377 && b[0] == 0x47 && b[188] == 0x47 && b[376] == 0x47) return "video/mp2t";
+        if (n >= 389 && b[4] == 0x47 && b[196] == 0x47 && b[388] == 0x47) return "video/mp2t";
         String text = new String(b, 0, n, StandardCharsets.UTF_8).replaceFirst("^\\s+", "");
         if (text.startsWith("\ufeff")) text = text.substring(1).replaceFirst("^\\s+", "");
         // The prefix can end midway through the first line. Wait for its delimiter so

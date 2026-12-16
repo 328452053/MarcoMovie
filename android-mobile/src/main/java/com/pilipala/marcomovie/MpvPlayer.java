@@ -497,9 +497,19 @@ public final class MpvPlayer extends MoviePlayer {
         }
     }
 
+    static String resolveLavcDecodeThreads(boolean is64Bit) {
+        // Bound FFmpeg frame-threading decode pools instead of "0" (auto-detect), which spawns
+        // 9-16 concurrent 4K 10-bit frame buffers inside libavcodec.so on 8-core flagship SoCs
+        // (e.g. Snapdragon 8 Elite) and drives total process RSS past 1.3 GB.
+        return is64Bit ? "6" : "4";
+    }
+
     static int mpvBufferBytes(long maxHeapBytes, boolean is64Bit) {
         int base = safeBufferBytes(maxHeapBytes);
-        if (is64Bit) return base;
+        if (is64Bit) {
+            int cap64 = maxHeapBytes <= 256L * 1024L * 1024L ? 96 * 1024 * 1024 : 128 * 1024 * 1024;
+            return Math.min(base, cap64);
+        }
         int cap = maxHeapBytes <= 256L * 1024L * 1024L ? 32 * 1024 * 1024 : 48 * 1024 * 1024;
         return Math.min(base, cap);
     }
@@ -747,123 +757,148 @@ public final class MpvPlayer extends MoviePlayer {
             new MPVLib.EventObserver() {
                 @Override
                 public void eventProperty(String property) {
-                    if ("demuxer-cache-time".equals(property)) cacheEndMs = 0;
+                    try {
+                        if ("demuxer-cache-time".equals(property)) cacheEndMs = 0;
+                    } catch (Throwable ignored) {
+                        // Never allow Java exceptions to unwind into libplayer.so event_thread
+                        // JNI, which lacks ExceptionCheck() and triggers ART SIGABRT.
+                    }
                 }
 
                 @Override
                 public void eventProperty(String property, long value) {
-                    if (released) return;
-                    if ("dwidth".equals(property)) {
-                        width = (int) Math.max(0L, value);
-                        outputRefresh.request();
-                    } else if ("dheight".equals(property)) {
-                        height = (int) Math.max(0L, value);
-                        outputRefresh.request();
-                    } else if ("frame-drop-count".equals(property)) {
-                        displayDrops = value;
-                    } else if ("decoder-frame-drop-count".equals(property)) {
-                        decoderDrops = value;
-                    } else if ("vo-delayed-frame-count".equals(property)) {
-                        voDelayedFrames = Math.max(0L, value);
-                    } else if ("current-tracks/video/dolby-vision-profile".equals(property)) {
-                        int nextProfile = (int) value;
-                        boolean wasHdr = isHdrVideo();
-                        dolbyVisionProfile = nextProfile;
-                        colorRefresh.request();
-                        boolean nowHdr = isHdrVideo();
-                        if (nowHdr != wasHdr) {
-                            notifyHdrChanged(nowHdr);
+                    try {
+                        if (released) return;
+                        if ("dwidth".equals(property)) {
+                            width = (int) Math.max(0L, value);
+                            outputRefresh.request();
+                        } else if ("dheight".equals(property)) {
+                            height = (int) Math.max(0L, value);
+                            outputRefresh.request();
+                        } else if ("frame-drop-count".equals(property)) {
+                            displayDrops = value;
+                        } else if ("decoder-frame-drop-count".equals(property)) {
+                            decoderDrops = value;
+                        } else if ("vo-delayed-frame-count".equals(property)) {
+                            voDelayedFrames = Math.max(0L, value);
+                        } else if ("current-tracks/video/dolby-vision-profile".equals(property)) {
+                            int nextProfile = (int) value;
+                            boolean wasHdr = isHdrVideo();
+                            dolbyVisionProfile = nextProfile;
+                            colorRefresh.request();
+                            boolean nowHdr = isHdrVideo();
+                            if (nowHdr != wasHdr) {
+                                notifyHdrChanged(nowHdr);
+                            }
                         }
+                    } catch (Throwable ignored) {
                     }
                 }
 
                 @Override
                 public void eventProperty(String property, double value) {
-                    if (released) return;
-                    if ("time-pos".equals(property) && value >= 0) {
-                        positionSec = value;
-                    } else if ("estimated-vf-fps".equals(property) && !Double.isNaN(value)) {
-                        estimatedVfFps = Math.max(0.0, value);
-                        estimatedVfFpsKnown = true;
-                    } else if ("demuxer-cache-time".equals(property)) {
-                        cacheEndMs = HudBuffer.cacheEnd(value);
-                    } else if ("duration".equals(property) && value > 0) {
-                        durationSec = value;
+                    try {
+                        if (released) return;
+                        if ("time-pos".equals(property) && value >= 0) {
+                            positionSec = value;
+                        } else if ("estimated-vf-fps".equals(property) && !Double.isNaN(value)) {
+                            estimatedVfFps = Math.max(0.0, value);
+                            estimatedVfFpsKnown = true;
+                        } else if ("demuxer-cache-time".equals(property)) {
+                            cacheEndMs = HudBuffer.cacheEnd(value);
+                        } else if ("duration".equals(property) && value > 0) {
+                            durationSec = value;
+                        }
+                    } catch (Throwable ignored) {
                     }
                 }
 
                 @Override
                 public void eventProperty(String property, boolean value) {
-                    if (released) return;
-                    if ("pause".equals(property)) {
-                        paused = value;
-                        if (value) {
-                            main.removeCallbacks(freezeWatchdogTick);
-                            freezeWatchdog.resetStallWindow();
-                        } else if (prepared) {
-                            scheduleFreezeWatchdog();
+                    try {
+                        if (released) return;
+                        if ("pause".equals(property)) {
+                            paused = value;
+                            final boolean isPaused = value;
+                            main.post(
+                                    () -> {
+                                        if (released) return;
+                                        if (isPaused) {
+                                            main.removeCallbacks(freezeWatchdogTick);
+                                            freezeWatchdog.resetStallWindow();
+                                        } else if (prepared) {
+                                            scheduleFreezeWatchdog();
+                                        }
+                                    });
+                        } else if ("eof-reached".equals(property)) {
+                            eofReached = value;
                         }
-                    } else if ("eof-reached".equals(property)) {
-                        eofReached = value;
+                    } catch (Throwable ignored) {
                     }
                 }
 
                 @Override
                 public void eventProperty(String property, String value) {
-                    if (released) return;
-                    String text = value == null ? "" : value;
-                    if ("video-codec".equals(property)) {
-                        videoCodec = text;
-                    } else if ("audio-codec-name".equals(property)) {
-                        audioCodec = text;
-                    } else if ("video-params/gamma".equals(property)) {
-                        boolean wasHdr = isHdrVideo();
-                        videoGamma = text;
-                        outputRefresh.request();
-                        boolean nowHdr = isHdrVideo();
-                        if (nowHdr != wasHdr) {
-                            notifyHdrChanged(nowHdr);
+                    try {
+                        if (released) return;
+                        String text = value == null ? "" : value;
+                        if ("video-codec".equals(property)) {
+                            videoCodec = text;
+                        } else if ("audio-codec-name".equals(property)) {
+                            audioCodec = text;
+                        } else if ("video-params/gamma".equals(property)) {
+                            boolean wasHdr = isHdrVideo();
+                            videoGamma = text;
+                            outputRefresh.request();
+                            boolean nowHdr = isHdrVideo();
+                            if (nowHdr != wasHdr) {
+                                notifyHdrChanged(nowHdr);
+                            }
+                        } else if ("video-params/colormatrix".equals(property)) {
+                            boolean wasHdr = isHdrVideo();
+                            videoColorMatrix = text;
+                            colorRefresh.request();
+                            boolean nowHdr = isHdrVideo();
+                            if (nowHdr != wasHdr) {
+                                notifyHdrChanged(nowHdr);
+                            }
+                        } else if ("video-params/primaries".equals(property)) {
+                            videoPrimaries = text;
+                            outputRefresh.request();
+                        } else if ("video-params/colorlevels".equals(property)) {
+                            videoColorLevels = text;
+                            outputRefresh.request();
+                        } else if ("video-params/pixelformat".equals(property)) {
+                            videoPixelFormat = text;
+                            outputRefresh.request();
+                        } else if ("hwdec-current".equals(property)) {
+                            hwdecCurrent = text;
+                            colorRefresh.request();
+                        } else if ("sub-text".equals(property)) {
+                            final SubtitleListener listener = subtitleListener;
+                            if (listener != null) {
+                                main.post(
+                                        () -> {
+                                            if (!released) listener.text(text);
+                                        });
+                            }
                         }
-                    } else if ("video-params/colormatrix".equals(property)) {
-                        boolean wasHdr = isHdrVideo();
-                        videoColorMatrix = text;
-                        colorRefresh.request();
-                        boolean nowHdr = isHdrVideo();
-                        if (nowHdr != wasHdr) {
-                            notifyHdrChanged(nowHdr);
-                        }
-                    } else if ("video-params/primaries".equals(property)) {
-                        videoPrimaries = text;
-                        outputRefresh.request();
-                    } else if ("video-params/colorlevels".equals(property)) {
-                        videoColorLevels = text;
-                        outputRefresh.request();
-                    } else if ("video-params/pixelformat".equals(property)) {
-                        videoPixelFormat = text;
-                        outputRefresh.request();
-                    } else if ("hwdec-current".equals(property)) {
-                        hwdecCurrent = text;
-                        colorRefresh.request();
-                    } else if ("sub-text".equals(property)) {
-                        final SubtitleListener listener = subtitleListener;
-                        if (listener != null) {
-                            main.post(
-                                    () -> {
-                                        if (!released) listener.text(text);
-                                    });
-                        }
+                    } catch (Throwable ignored) {
                     }
                 }
 
                 @Override
                 public void event(int eventId) {
-                    if (released) return;
-                    if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
-                        main.post(MpvPlayer.this::handleFileLoaded);
-                    } else if (eventId == MPVLib.MPV_EVENT_VIDEO_RECONFIG) {
-                        outputRefresh.request();
-                    } else if (eventId == MPVLib.MPV_EVENT_END_FILE) {
-                        main.post(MpvPlayer.this::handleEndFile);
+                    try {
+                        if (released) return;
+                        if (eventId == MPVLib.MPV_EVENT_FILE_LOADED) {
+                            main.post(MpvPlayer.this::handleFileLoaded);
+                        } else if (eventId == MPVLib.MPV_EVENT_VIDEO_RECONFIG) {
+                            outputRefresh.request();
+                        } else if (eventId == MPVLib.MPV_EVENT_END_FILE) {
+                            main.post(MpvPlayer.this::handleEndFile);
+                        }
+                    } catch (Throwable ignored) {
                     }
                 }
             };
@@ -929,7 +964,7 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setOptionString("ao", "audiotrack,opensles");
             MPVLib.setOptionString("hwdec", configuredHwdec);
             MPVLib.setOptionString("hwdec-codecs", "all");
-            MPVLib.setOptionString("vd-lavc-threads", is64Bit ? "0" : "4");
+            MPVLib.setOptionString("vd-lavc-threads", resolveLavcDecodeThreads(is64Bit));
             MPVLib.setOptionString("cache", "yes");
             MPVLib.setOptionString("cache-pause", "yes");
             MPVLib.setOptionString("cache-pause-wait", "1");
@@ -1001,7 +1036,10 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.observeProperty(
                     "current-tracks/video/dolby-vision-profile", MPVLib.MPV_FORMAT_INT64);
             MPVLib.observeProperty("hwdec-current", MPVLib.MPV_FORMAT_STRING);
-            MPVLib.observeProperty("sub-text", MPVLib.MPV_FORMAT_STRING);
+            // Do NOT observe "sub-text" as MPV_FORMAT_STRING: libmpv renders subtitles natively
+            // on GPU, and prebuilt libplayer.so passes MPV_FORMAT_STRING property changes straight
+            // to JNI NewStringUTF() without Modified-UTF-8 validation or ExceptionCheck(), so any
+            // malformed UTF-8 or non-BMP subtitle cue can trigger an immediate ART SIGABRT.
         } catch (Throwable error) {
             releaseInternal();
             if (error instanceof RuntimeException) throw (RuntimeException) error;
@@ -1246,8 +1284,7 @@ public final class MpvPlayer extends MoviePlayer {
     void armSurfaceReattachOnResize() {
         onMain(
                 () -> {
-                    surfaceReattachWindowUntilMs =
-                            android.os.SystemClock.uptimeMillis() + 2500L;
+                    surfaceReattachWindowUntilMs = android.os.SystemClock.uptimeMillis() + 2500L;
                     return null;
                 });
     }
@@ -2299,10 +2336,6 @@ public final class MpvPlayer extends MoviePlayer {
                 MPVLib.setPropertyBoolean("pause", Boolean.TRUE);
             } catch (Throwable ignored) {
             }
-            try {
-                MPVLib.command(new String[] {"stop"});
-            } catch (Throwable ignored) {
-            }
             if (surfaceAttached) {
                 surfaceAttached = false;
                 attachedSurface = null;
@@ -2314,6 +2347,10 @@ public final class MpvPlayer extends MoviePlayer {
                     MPVLib.detachSurface();
                 } catch (Throwable ignored) {
                 }
+            }
+            try {
+                MPVLib.command(new String[] {"stop"});
+            } catch (Throwable ignored) {
             }
         }
         // Only invoke MPVLib.destroy() if MPVLib.init() actually started the native event thread;

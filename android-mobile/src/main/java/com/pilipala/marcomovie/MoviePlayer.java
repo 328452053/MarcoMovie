@@ -1202,7 +1202,8 @@ public class MoviePlayer {
                                         .FLAG_IGNORE_SPLICE_INFO_STREAM);
             }
             mediaSourceFactory =
-                    new DefaultMediaSourceFactory(data, wrapDisguisedMp3Extractors(extractors))
+                    new DefaultMediaSourceFactory(
+                                    data, wrapDisguisedMp3Extractors(extractors, subtitleParsers))
                             .setSubtitleParserFactory(subtitleParsers)
                             .setLoadErrorHandlingPolicy(
                                     new ResilientLoadErrorPolicy(
@@ -1293,6 +1294,16 @@ public class MoviePlayer {
 
     static androidx.media3.extractor.ExtractorsFactory wrapDisguisedMp3Extractors(
             final androidx.media3.extractor.DefaultExtractorsFactory base) {
+        return wrapDisguisedMp3Extractors(base, null);
+    }
+
+    static androidx.media3.extractor.ExtractorsFactory wrapDisguisedMp3Extractors(
+            final androidx.media3.extractor.DefaultExtractorsFactory base,
+            final androidx.media3.extractor.text.SubtitleParser.Factory initialSubtitleParsers) {
+        final androidx.media3.extractor.text.SubtitleParser.Factory[] parserRef =
+                new androidx.media3.extractor.text.SubtitleParser.Factory[] {
+                    initialSubtitleParsers
+                };
         return new androidx.media3.extractor.ExtractorsFactory() {
             @Override
             public androidx.media3.extractor.ExtractorsFactory
@@ -1304,21 +1315,53 @@ public class MoviePlayer {
             @Override
             public androidx.media3.extractor.ExtractorsFactory setSubtitleParserFactory(
                     androidx.media3.extractor.text.SubtitleParser.Factory subtitleParserFactory) {
+                parserRef[0] = subtitleParserFactory;
                 base.setSubtitleParserFactory(subtitleParserFactory);
                 return this;
             }
 
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors() {
-                return reorderDisguisedMp3Extractors(base.createExtractors());
+                return reorderDisguisedMp3Extractors(
+                        appendBdavM2tsExtractor(base.createExtractors(), parserRef[0]));
             }
 
             @Override
             public androidx.media3.extractor.Extractor[] createExtractors(
                     Uri uri, Map<String, java.util.List<String>> responseHeaders) {
-                return reorderDisguisedMp3Extractors(base.createExtractors(uri, responseHeaders));
+                return reorderDisguisedMp3Extractors(
+                        appendBdavM2tsExtractor(
+                                base.createExtractors(uri, responseHeaders), parserRef[0]));
             }
         };
+    }
+
+    private static androidx.media3.extractor.Extractor[] appendBdavM2tsExtractor(
+            androidx.media3.extractor.Extractor[] list,
+            androidx.media3.extractor.text.SubtitleParser.Factory subtitleParsers) {
+        if (list == null) {
+            return new androidx.media3.extractor.Extractor[] {
+                new BdavM2tsExtractor(subtitleParsers)
+            };
+        }
+        int insertAt = list.length;
+        for (int i = 0; i < list.length; i++) {
+            String name = list[i].getClass().getSimpleName();
+            if ("TsExtractor".equals(name)) {
+                insertAt = i + 1;
+                break;
+            }
+            if (name.contains("Mp3")) {
+                insertAt = i;
+                break;
+            }
+        }
+        androidx.media3.extractor.Extractor[] out =
+                new androidx.media3.extractor.Extractor[list.length + 1];
+        System.arraycopy(list, 0, out, 0, insertAt);
+        out[insertAt] = new BdavM2tsExtractor(subtitleParsers);
+        System.arraycopy(list, insertAt, out, insertAt + 1, list.length - insertAt);
+        return out;
     }
 
     /**
@@ -1344,7 +1387,8 @@ public class MoviePlayer {
                     || name.contains("Matroska")
                     || name.contains("Mkv")
                     || name.contains("Flv")
-                    || name.contains("Avi")) {
+                    || name.contains("Avi")
+                    || name.contains("BdavM2ts")) {
                 strictVideo.add(ex);
             } else {
                 rest.add(ex);

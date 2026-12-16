@@ -598,7 +598,7 @@ final class CrashReportStore {
                 java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
                 byte[] buf = new byte[4096];
                 int n;
-                int limit = 128 * 1024;
+                int limit = 512 * 1024;
                 while ((n = in.read(buf)) > 0 && out.size() < limit) {
                     int keep = Math.min(n, limit - out.size());
                     out.write(buf, 0, keep);
@@ -796,68 +796,83 @@ final class CrashReportStore {
             java.util.Map<Integer, TombstoneThread> threads = new java.util.LinkedHashMap<>();
 
             while (root.hasMore()) {
-                long tag = root.readVarint();
-                int field = (int) (tag >>> 3);
-                int wire = (int) (tag & 0x7L);
-                if (field <= 0) return "";
-                if (field == 6 && wire == 0) {
-                    crashingTid = (int) root.readVarint();
-                } else if (field == 10 && wire == 2) {
-                    int[] s = root.readLengthSlice();
-                    ProtoCursor sc = new ProtoCursor(rawTrace, s[0], s[1]);
-                    while (sc.hasMore()) {
-                        long st = sc.readVarint();
-                        int sf = (int) (st >>> 3);
-                        int sw = (int) (st & 0x7L);
-                        if (sf == 2 && sw == 2) sigName = sc.readUtf8String();
-                        else if (sf == 4 && sw == 2) sigCode = sc.readUtf8String();
-                        else if (sf == 7 && sw == 0) hasFaultAddr = sc.readVarint() != 0L;
-                        else if (sf == 8 && sw == 0) faultAddr = sc.readVarint();
-                        else sc.skip(sw);
-                    }
-                } else if (field == 14 && wire == 2) {
-                    abortMessage = root.readUtf8String();
-                } else if (field == 15 && wire == 2) {
-                    int[] c = root.readLengthSlice();
-                    ProtoCursor cc = new ProtoCursor(rawTrace, c[0], c[1]);
-                    while (cc.hasMore()) {
-                        long ct = cc.readVarint();
-                        int cf = (int) (ct >>> 3);
-                        int cw = (int) (ct & 0x7L);
-                        if (cf == 1 && cw == 2) {
-                            String hr = cc.readUtf8String();
-                            if (!hr.isEmpty()) causes.add(hr);
-                        } else {
-                            cc.skip(cw);
+                try {
+                    long tag = root.readVarint();
+                    int field = (int) (tag >>> 3);
+                    int wire = (int) (tag & 0x7L);
+                    if (field <= 0) {
+                        if (sigName.isEmpty() && abortMessage.isEmpty() && threads.isEmpty()) {
+                            return "";
                         }
+                        break;
                     }
-                } else if (field == 16 && wire == 2) {
-                    int[] me = root.readLengthSlice();
-                    ProtoCursor mc = new ProtoCursor(rawTrace, me[0], me[1]);
-                    int mapTid = 0;
-                    TombstoneThread thr = null;
-                    while (mc.hasMore()) {
-                        long mt = mc.readVarint();
-                        int mf = (int) (mt >>> 3);
-                        int mw = (int) (mt & 0x7L);
-                        if (mf == 1 && mw == 0) {
-                            mapTid = (int) mc.readVarint();
-                        } else if (mf == 2 && mw == 2) {
-                            int[] ts = mc.readLengthSlice();
-                            thr = parseTombstoneThread(rawTrace, ts[0], ts[1]);
-                        } else {
-                            mc.skip(mw);
+                    if (field == 6 && wire == 0) {
+                        crashingTid = (int) root.readVarint();
+                    } else if (field == 10 && wire == 2) {
+                        int[] s = root.readLengthSlice();
+                        ProtoCursor sc = new ProtoCursor(rawTrace, s[0], s[1]);
+                        while (sc.hasMore()) {
+                            long st = sc.readVarint();
+                            int sf = (int) (st >>> 3);
+                            int sw = (int) (st & 0x7L);
+                            if (sf == 2 && sw == 2) sigName = sc.readUtf8String();
+                            else if (sf == 4 && sw == 2) sigCode = sc.readUtf8String();
+                            else if (sf == 7 && sw == 0) hasFaultAddr = sc.readVarint() != 0L;
+                            else if (sf == 8 && sw == 0) faultAddr = sc.readVarint();
+                            else sc.skip(sw);
                         }
-                    }
-                    if (thr != null) {
-                        if (thr.id == 0 && mapTid != 0) thr.id = mapTid;
-                        int key = mapTid != 0 ? mapTid : thr.id;
-                        if (threads.size() < 256 || key == crashingTid) {
-                            threads.put(key, thr);
+                    } else if (field == 14 && wire == 2) {
+                        abortMessage = root.readUtf8String();
+                    } else if (field == 15 && wire == 2) {
+                        int[] c = root.readLengthSlice();
+                        ProtoCursor cc = new ProtoCursor(rawTrace, c[0], c[1]);
+                        while (cc.hasMore()) {
+                            long ct = cc.readVarint();
+                            int cf = (int) (ct >>> 3);
+                            int cw = (int) (ct & 0x7L);
+                            if (cf == 1 && cw == 2) {
+                                String hr = cc.readUtf8String();
+                                if (!hr.isEmpty()) causes.add(hr);
+                            } else {
+                                cc.skip(cw);
+                            }
                         }
+                    } else if (field == 16 && wire == 2) {
+                        int[] me = root.readLengthSlice();
+                        ProtoCursor mc = new ProtoCursor(rawTrace, me[0], me[1]);
+                        int mapTid = 0;
+                        TombstoneThread thr = null;
+                        while (mc.hasMore()) {
+                            long mt = mc.readVarint();
+                            int mf = (int) (mt >>> 3);
+                            int mw = (int) (mt & 0x7L);
+                            if (mf == 1 && mw == 0) {
+                                mapTid = (int) mc.readVarint();
+                            } else if (mf == 2 && mw == 2) {
+                                int[] ts = mc.readLengthSlice();
+                                thr = parseTombstoneThread(rawTrace, ts[0], ts[1]);
+                            } else {
+                                mc.skip(mw);
+                            }
+                        }
+                        if (thr != null) {
+                            if (thr.id == 0 && mapTid != 0) thr.id = mapTid;
+                            int key = mapTid != 0 ? mapTid : thr.id;
+                            if (threads.size() < 256 || key == crashingTid) {
+                                threads.put(key, thr);
+                            }
+                        }
+                    } else {
+                        root.skip(wire);
                     }
-                } else {
-                    root.skip(wire);
+                } catch (IllegalArgumentException | IndexOutOfBoundsException truncatedField) {
+                    // Android 12–16 tombstones with large memory_mappings/logs frequently exceed
+                    // the bounded stream buffer. Preserve all already-decoded header, abort
+                    // message, causes, and thread stacks instead of discarding everything.
+                    if (sigName.isEmpty() && abortMessage.isEmpty() && threads.isEmpty()) {
+                        return "";
+                    }
+                    break;
                 }
             }
 

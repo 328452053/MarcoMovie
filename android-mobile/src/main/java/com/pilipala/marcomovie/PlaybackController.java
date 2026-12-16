@@ -764,8 +764,7 @@ final class PlaybackController {
                                                 if (url.isEmpty()) {
                                                     a.changingMiniEpisode = false;
                                                     if (SourceController.isConfigOrNetdiskSite(s)) {
-                                                        String rawPlayJson =
-                                                                finalResult.toString();
+                                                        String rawPlayJson = finalResult.toString();
                                                         if (ConfigActionDialog.tryShowFromPayload(
                                                                 a, s, rawPlayJson, 0)) {
                                                             return;
@@ -1864,6 +1863,10 @@ final class PlaybackController {
         } finally {
             if (!handedOff && livePlayer != null) {
                 try {
+                    livePlayer.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+                try {
                     livePlayer.release();
                 } catch (Throwable ignored) {
                 }
@@ -2096,7 +2099,10 @@ final class PlaybackController {
                                 || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
                                 || ep.media.optBoolean(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI)
                                 || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
-                                || proactiveDoviMpv);
+                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV)
+                                || proactiveDoviMpv
+                                || (initialEngPref == ENGINE_MEDIA3
+                                        && BlurayIsoProxy.isIsoTarget(ep.url, ep)));
         VideoOutput.RetainedSurface adoptedSurface =
                 liveHandoff != null ? liveHandoff.retainedSurface : null;
         boolean useCompatibleOutput =
@@ -2108,6 +2114,15 @@ final class PlaybackController {
                                 softwareVideoActive,
                                 mpvPlanned);
         VideoOutput surface = new VideoOutput(a, useCompatibleOutput, adoptedSurface);
+        if (adoptedSurface != null && !adoptedSurface.isConsumed()) {
+            if (liveHandoff != null && liveHandoff.player != null) {
+                try {
+                    liveHandoff.player.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+            }
+            adoptedSurface.releaseIfUnconsumed();
+        }
         VideoOutput.setWindowHdrMode(a, false);
         a.playbackLayer = new FrameLayout(a);
         UiCompat.setDefaultFocusHighlightEnabled(a.playbackLayer, false);
@@ -2332,7 +2347,8 @@ final class PlaybackController {
                         && (a.prefs.getInt(Prefs.PLAYER_ENGINE, 0) == ENGINE_MPV
                                 || ep.media.optBoolean(MEDIA_KEY_TRY_MPV_FALLBACK)
                                 || ep.media.optBoolean(MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI)
-                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV));
+                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
+                                || ep.media.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV));
         boolean useCompatibleOutput =
                 shouldUseCompatibleVideoOutput(
                         a.prefs.getInt(Prefs.VIDEO_OUTPUT, 0), softwareVideoActive, mpvPlanned);
@@ -2480,6 +2496,7 @@ final class PlaybackController {
                                     int engPref = a.prefs.getInt(Prefs.PLAYER_ENGINE, 0);
                                     final String playUrl = preparePlayUrl(a, s, ep, mediaHeaders);
                                     annotateLocalHlsMpvCompatibility(playUrl, ep.media);
+                                    annotateBlurayIsoPreflight(ep.url, playUrl, ep);
                                     annotateDolbyVisionPreflight(
                                             playUrl,
                                             ep.name,
@@ -3607,6 +3624,7 @@ final class PlaybackController {
     static final String MEDIA_KEY_TRY_MPV_FALLBACK = "_tryMpvFallback";
     static final String MEDIA_KEY_FORCE_MPV_SOFTWARE_DOVI = "_mpvSoftwareDovi";
     static final String MEDIA_KEY_PROACTIVE_DOVI_MPV = "_proactiveDoviMpv";
+    static final String MEDIA_KEY_PROACTIVE_BLURAY_MPV = "_proactiveBlurayMpv";
     private static final java.util.regex.Pattern DOLBY_VISION_TOKEN_PATTERN =
             java.util.regex.Pattern.compile(
                     "(?:杜比视界|Dolby[\\s._\\-]*Vision|\\bDoVi\\b|\\bdvhe\\b|\\bdvh1\\b|"
@@ -3641,6 +3659,44 @@ final class PlaybackController {
         if (context == null) return false;
         return DecoderRenderersFactory.hasDisplayDolbyVisionSupport(context)
                 && DecoderRenderersFactory.hasNativeDolbyVisionDecoder();
+    }
+
+    static boolean requiresMpvForBlurayOrM2ts(String rawUrl, String preparedUrl, Cms.Episode ep) {
+        String target =
+                preparedUrl != null && !preparedUrl.trim().isEmpty()
+                        ? preparedUrl.trim()
+                        : (rawUrl == null ? "" : rawUrl.trim());
+        if (target.isEmpty()) return false;
+        String lowerNoQuery = target.split("[?#]", 2)[0].toLowerCase(Locale.ROOT);
+        if (lowerNoQuery.contains("/bluray/")) {
+            return lowerNoQuery.endsWith(".m2ts")
+                    || lowerNoQuery.endsWith(".vob")
+                    || lowerNoQuery.endsWith(".iso");
+        }
+        if (lowerNoQuery.endsWith(".m2ts")
+                || lowerNoQuery.endsWith(".vob")
+                || lowerNoQuery.endsWith(".iso")) {
+            return true;
+        }
+        if (ep != null && ep.media != null && !ep.media.optString("_blurayLeaseId", "").isEmpty()) {
+            return lowerNoQuery.endsWith(".m2ts") || lowerNoQuery.endsWith(".vob");
+        }
+        return ep != null && ep.media != null && ep.media.optBoolean("_isoHint", false);
+    }
+
+    static boolean annotateBlurayIsoPreflight(String rawUrl, String preparedUrl, Cms.Episode ep) {
+        boolean proactive = requiresMpvForBlurayOrM2ts(rawUrl, preparedUrl, ep);
+        if (ep != null && ep.media != null) {
+            try {
+                if (proactive) {
+                    ep.media.put(MEDIA_KEY_PROACTIVE_BLURAY_MPV, true);
+                } else {
+                    ep.media.remove(MEDIA_KEY_PROACTIVE_BLURAY_MPV);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return proactive;
     }
 
     static boolean annotateDolbyVisionPreflight(
@@ -4013,7 +4069,8 @@ final class PlaybackController {
                 && mpvAvailable
                 && drmScheme.isEmpty()
                 && !m.optBoolean(MEDIA_KEY_MPV_INCOMPATIBLE_LOCAL_HLS)
-                && m.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)) {
+                && (m.optBoolean(MEDIA_KEY_PROACTIVE_DOVI_MPV)
+                        || m.optBoolean(MEDIA_KEY_PROACTIVE_BLURAY_MPV))) {
             return new EnginePlan(ENGINE_MPV, false, 0, false, "MPV", "");
         }
         return new EnginePlan(ENGINE_MEDIA3, false, 0, false, "Media3", "");
@@ -4507,7 +4564,9 @@ final class PlaybackController {
         String playUrl = rawPlayUrl;
         boolean isLiveStream = ep.media != null && ep.media.optBoolean("live");
         String declaredMime = MediaOptions.mime(ep.media);
-        if (!isLiveStream && BlurayIsoProxy.isIsoTarget(rawPlayUrl, ep)) {
+        boolean isoTarget = !isLiveStream && BlurayIsoProxy.isIsoTarget(rawPlayUrl, ep);
+        boolean isoMountFailed = false;
+        if (isoTarget) {
             try {
                 BlurayIsoProxy isoProxy = BlurayIsoProxy.shared();
                 BlurayIsoProxy.Lease isoLease = isoProxy.open(rawPlayUrl, mediaHeaders);
@@ -4523,6 +4582,13 @@ final class PlaybackController {
             } catch (BlurayIsoProxy.BlurayIsoException isoErr) {
                 throw isoErr;
             } catch (Exception isoErr) {
+                isoMountFailed = true;
+                if (ep.media != null) {
+                    try {
+                        ep.media.put("_isoHint", true);
+                    } catch (Exception ignored) {
+                    }
+                }
                 AppLog.w("PlaybackController", "Blu-ray ISO proxy fallback to direct URL", isoErr);
             }
         }
@@ -4539,7 +4605,9 @@ final class PlaybackController {
             } catch (Exception proxyErr) {
                 AppLog.w("PlaybackController", "HLS proxy fallback to direct URL", proxyErr);
             }
-        } else if (!isLiveStream) {
+        } else if (!isLiveStream
+                && !isoMountFailed
+                && !rawPlayUrl.toLowerCase(Locale.ROOT).split("[?#]", 2)[0].endsWith(".iso")) {
             int cacheMb = a.prefs.getInt(Prefs.MEDIA_CACHE_MB, 256);
             if (cacheMb > 0 && MediaDiskCache.isCacheableDirectUrl(rawPlayUrl, declaredMime)) {
                 try {

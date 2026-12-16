@@ -1460,9 +1460,10 @@ final class PersonalNetdiskLibrary {
                     validatedAddress = validatedFmp4;
                     media = buildQuarkMediaHeaders(validatedAddress, cookies);
                 } else if (headerBytes.length == 0) {
+                    isDiscImage = true;
                     AppLog.i(
                             "CloudPlayback",
-                            "Quark share .iso header probe unavailable; attempting original stream");
+                            "Quark share .iso header probe unavailable; attempting original stream for BlurayIsoProxy");
                 } else {
                     AppLog.i(
                             "CloudPlayback",
@@ -2167,8 +2168,8 @@ final class PersonalNetdiskLibrary {
         return refreshed;
     }
 
-    private JSONObject callUcTvFileApi(
-            NetdiskStore.UcTvCredential cred, String method, String fid) throws IOException {
+    private JSONObject callUcTvFileApi(NetdiskStore.UcTvCredential cred, String method, String fid)
+            throws IOException {
         String pathname = "/file";
         NetdiskAuthService.UcTvSign sign =
                 NetdiskAuthService.signUcTvRequest(
@@ -2184,7 +2185,8 @@ final class PersonalNetdiskLibrary {
                         + "&group_by=source&fid="
                         + urlEncode(fid)
                         + "&resolution=low,normal,high,super,2k,4k&support=dolby_vision";
-        HttpRes res = httpRequest("GET", url, NetdiskAuthService.buildUcTvHeaders(sign), null, null);
+        HttpRes res =
+                httpRequest("GET", url, NetdiskAuthService.buildUcTvHeaders(sign), null, null);
         return parseJsonSafe(res.body);
     }
 

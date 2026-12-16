@@ -662,19 +662,39 @@ final class MobileInlinePlayer {
             return;
         }
         if (retained.isReadyForAdoption()) {
-            replaceSurfaceOutput(new VideoOutput(a, true, retained));
-            if (surfaceView != null) {
-                surfaceView.setHdrContent(player.isHdrVideo());
+            VideoOutput adopted = new VideoOutput(a, true, retained);
+            if (retained.isConsumed()) {
+                replaceSurfaceOutput(adopted, true);
+                if (surfaceView != null) {
+                    surfaceView.setHdrContent(player.isHdrVideo());
+                }
+            } else {
+                try {
+                    player.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+                retained.releaseIfUnconsumed();
+                replaceSurfaceOutput(adopted, false);
             }
         } else {
+            try {
+                player.setSurface(null);
+            } catch (Throwable ignored) {
+            }
             retained.releaseIfUnconsumed();
         }
     }
 
-    private void replaceSurfaceOutput(VideoOutput replacement) {
+    private void replaceSurfaceOutput(VideoOutput replacement, boolean preserveAttachedSurface) {
         if (replacement == null || videoArea == null) return;
         VideoOutput old = surfaceView;
         if (old != null) {
+            if (!preserveAttachedSurface && player != null) {
+                try {
+                    player.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+            }
             old.listen(null);
             if (old.getParent() == videoArea) {
                 videoArea.removeView(old);
@@ -1283,14 +1303,15 @@ final class MobileInlinePlayer {
                 && MpvPlayer.isAvailable()
                 && (inlineEngPref == PlaybackController.ENGINE_MEDIA3
                         || inlineEngPref == PlaybackController.ENGINE_MPV)
-                && !PlaybackController.deviceSupportsNativeDolbyVision(a)
-                && PlaybackController.isLikelyDolbyVisionMedia(
-                        ep != null ? ep.url : "",
-                        ep != null ? ep.name : "",
-                        line != null ? line.name : "",
-                        v != null ? v.title : "",
-                        v != null ? v.remarks : "")) {
-            replaceSurfaceOutput(new VideoOutput(a, true));
+                && (BlurayIsoProxy.isIsoTarget(ep != null ? ep.url : "", ep)
+                        || (!PlaybackController.deviceSupportsNativeDolbyVision(a)
+                                && PlaybackController.isLikelyDolbyVisionMedia(
+                                        ep != null ? ep.url : "",
+                                        ep != null ? ep.name : "",
+                                        line != null ? line.name : "",
+                                        v != null ? v.title : "",
+                                        v != null ? v.remarks : "")))) {
+            replaceSurfaceOutput(new VideoOutput(a, true), false);
         }
 
         EpisodeNameCleaner.CleanedEpisode cleaned =
@@ -1454,15 +1475,29 @@ final class MobileInlinePlayer {
             ((MpvPlayer) livePlayer).armSurfaceReattachOnResize();
         }
         if (retainedSurface != null && retainedSurface.isReadyForAdoption()) {
-            replaceSurfaceOutput(new VideoOutput(a, true, retainedSurface));
+            VideoOutput adopted = new VideoOutput(a, true, retainedSurface);
+            if (retainedSurface.isConsumed()) {
+                replaceSurfaceOutput(adopted, true);
+            } else {
+                try {
+                    livePlayer.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+                retainedSurface.releaseIfUnconsumed();
+                replaceSurfaceOutput(adopted, false);
+            }
         } else {
             if (retainedSurface != null) {
+                try {
+                    livePlayer.setSurface(null);
+                } catch (Throwable ignored) {
+                }
                 retainedSurface.releaseIfUnconsumed();
             }
             if (livePlayer instanceof MpvPlayer
                     && surfaceView != null
                     && surfaceView.usesSurfaceView()) {
-                replaceSurfaceOutput(new VideoOutput(a, true));
+                replaceSurfaceOutput(new VideoOutput(a, true), false);
             }
             if (renderSurface != null && renderSurface.isValid()) {
                 int liveW =
@@ -1622,6 +1657,7 @@ final class MobileInlinePlayer {
                         final String effective =
                                 PlaybackController.preparePlayUrl(a, site, ep, headers);
                         PlaybackController.annotateLocalHlsMpvCompatibility(effective, ep.media);
+                        PlaybackController.annotateBlurayIsoPreflight(ep.url, effective, ep);
                         PlaybackController.annotateDolbyVisionPreflight(
                                 effective,
                                 ep.name,
@@ -1691,7 +1727,7 @@ final class MobileInlinePlayer {
                                     if (mp instanceof MpvPlayer
                                             && surfaceView != null
                                             && surfaceView.usesSurfaceView()) {
-                                        replaceSurfaceOutput(new VideoOutput(a, true));
+                                        replaceSurfaceOutput(new VideoOutput(a, true), false);
                                     }
                                     if (renderSurface != null && renderSurface.isValid()) {
                                         int liveW =
@@ -2329,6 +2365,14 @@ final class MobileInlinePlayer {
             return;
         }
         closingWithTransition = true;
+        if (player != null) {
+            try {
+                if (player.isPlaying()) {
+                    player.pause();
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         container.animate().cancel();
         container
                 .animate()
@@ -2369,6 +2413,10 @@ final class MobileInlinePlayer {
     private void detach(boolean preserveLeasesForHandoff) {
         flushHistoryProgress();
         closed = true;
+        closingWithTransition = false;
+        if (container != null) {
+            container.animate().cancel();
+        }
         pendingExpandFullscreen = false;
         pendingExpandShortDrama = false;
         if (a.playbackLoading != null) {

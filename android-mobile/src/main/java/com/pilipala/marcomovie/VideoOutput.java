@@ -60,6 +60,10 @@ final class VideoOutput extends FrameLayout
             this.consumed = true;
         }
 
+        boolean isConsumed() {
+            return consumed;
+        }
+
         void releaseIfUnconsumed() {
             if (consumed || released) return;
             released = true;
@@ -241,13 +245,9 @@ final class VideoOutput extends FrameLayout
                             "VideoOutput",
                             "Failed to adopt retained SurfaceTexture; using fresh surface",
                             error);
-                    adopted.releaseIfUnconsumed();
                 }
             }
         } else {
-            if (adopted != null) {
-                adopted.releaseIfUnconsumed();
-            }
             texture = null;
             SurfaceView surface = new SurfaceView(context);
             surfaceView = surface;
@@ -283,6 +283,7 @@ final class VideoOutput extends FrameLayout
         if (st == null) return null;
         if (Build.VERSION.SDK_INT >= 26 && st.isReleased()) return null;
         RetainedSurface retained = new RetainedSurface(st, current);
+        Listener prevListener = listener;
         outgoingHandoff = retained;
         listener = null;
         ViewParent parent = getParent();
@@ -291,6 +292,7 @@ final class VideoOutput extends FrameLayout
         }
         if (!retained.isReadyForAdoption()) {
             outgoingHandoff = null;
+            listener = prevListener;
             return null;
         }
         return retained;
