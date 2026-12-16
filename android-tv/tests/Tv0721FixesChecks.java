@@ -23,8 +23,7 @@ public final class Tv0721FixesChecks {
     private static String readTvSource(String fileName) throws Exception {
         return new String(
                 Files.readAllBytes(
-                        Paths.get(
-                                "android-tv/src/main/java/com/pilipala/marcomovie/" + fileName)),
+                        Paths.get("android-tv/src/main/java/com/pilipala/marcomovie/" + fileName)),
                 StandardCharsets.UTF_8);
     }
 
@@ -40,7 +39,8 @@ public final class Tv0721FixesChecks {
     }
 
     private static void testBuiltInDanmakuAndSteplessControls() throws Exception {
-        // 1. DanmakuData multi-format parsing (5-tuple dmku/DPlayer, 3-tuple, XML 3-field, JSON obj)
+        // 1. DanmakuData multi-format parsing (5-tuple dmku/DPlayer, 3-tuple, XML 3-field, JSON
+        // obj)
         String dmkuJson =
                 "{\"code\":0,\"data\":["
                         + "[12.5,\"right\",\"#ff8800\",\"u1\",\"弹幕五元组\"],"
@@ -49,7 +49,9 @@ public final class Tv0721FixesChecks {
                         + "{\"timepoint\":8.2,\"type\":\"bottom\",\"color\":\"rgb(255,0,0)\",\"txt\":\"对象弹幕\"}"
                         + "]}";
         List<DanmakuData.Comment> parsedJson = DanmakuData.parse(dmkuJson);
-        check(parsedJson.size() == 4, "Item 2: DanmakuData parses 5-tuple, DPlayer, 3-tuple, object JSON");
+        check(
+                parsedJson.size() == 4,
+                "Item 2: DanmakuData parses 5-tuple, DPlayer, 3-tuple, object JSON");
         check(
                 parsedJson.get(0).time == 8200L
                         && parsedJson.get(0).mode == 4
@@ -85,7 +87,8 @@ public final class Tv0721FixesChecks {
                                 new JSONObject()
                                         .put("danmu_url", "https://dm.example.test/ep1.xml"));
         check(
-                "https://dm.example.test/ep1.xml".equals(MediaOptions.extractDanmakuUrl(nestedPayload)),
+                "https://dm.example.test/ep1.xml"
+                        .equals(MediaOptions.extractDanmakuUrl(nestedPayload)),
                 "Item 2: MediaOptions extracts nested data.danmu_url");
 
         Cms.Site site = new Cms.Site();
@@ -116,10 +119,12 @@ public final class Tv0721FixesChecks {
         check(
                 parsedCfg.danmakuUrls.contains("https://danmu.example.test/api/v2")
                         && parsedCfg.danmakuUrls.contains("https://dm2.example.test")
-                        && "https://site-dm.example.test/d.xml".equals(parsedCfg.sites.get(0).danmakuUrl),
+                        && "https://site-dm.example.test/d.xml"
+                                .equals(parsedCfg.sites.get(0).danmakuUrl),
                 "Item 2: Cms.parseConfig captures root, video-wrapper, and site danmaku URLs");
 
-        // 4. DanmuOwnership active resolve call allows LocalProxy /action push during playerContent (#272)
+        // 4. DanmuOwnership active resolve call allows LocalProxy /action push during playerContent
+        // (#272)
         DanmuOwnership.Coordinator coord = new DanmuOwnership.Coordinator();
         DanmuOwnership.RequestContext ep1 =
                 coord.beginResolve("s1", "v1", "l1", "第1集", "ep1", 0, false);
@@ -238,7 +243,8 @@ public final class Tv0721FixesChecks {
     }
 
     private static void testEpisodeScrapingAndSeekPreview() throws Exception {
-        // Item 4: public netdisk catalog spider allowed for episode metadata, local/private still blocked
+        // Item 4: public netdisk catalog spider allowed for episode metadata, local/private still
+        // blocked
         Cms.Site netdiskCatalog = new Cms.Site();
         netdiskCatalog.key = "wogg";
         netdiskCatalog.name = "玩偶哥哥";
@@ -482,7 +488,8 @@ public final class Tv0721FixesChecks {
                         "https://iptv.example.test/sub/config.json");
         LiveCatalog.Catalog loadedCat = LiveCatalog.load(liveSources.get(0));
         check(
-                "https://iptv.example.test/sub/epg.xml.gz".equals(LiveCatalog.declaredEpgUrl(loadedCat)),
+                "https://iptv.example.test/sub/epg.xml.gz"
+                        .equals(LiveCatalog.declaredEpgUrl(loadedCat)),
                 "LiveCatalog inherits TVBox JSON epg field and resolves relative URL");
 
         long epgNow = LiveEpgService.parseXmltvTime("20261214111500Z");
@@ -598,13 +605,11 @@ public final class Tv0721FixesChecks {
         // 3. ClearLogo artistic title release & line modifier filtering
         check(
                 "疾风劲草".equals(ImmersivePoster.normalizeTitleForBackdrop("疾风劲草 2026 4K 臻彩"))
-                        && "2026".equals(ImmersivePoster.extractYearFallback("", "疾风劲草 2026 4K 臻彩")),
+                        && "2026"
+                                .equals(ImmersivePoster.extractYearFallback("", "疾风劲草 2026 4K 臻彩")),
                 "ClearLogo normalizer strips 2026 4K 臻彩 and extracts fallback year 2026");
         check(
-                "疾风劲草"
-                                .equals(
-                                        ImmersivePoster.normalizeTitleForBackdrop(
-                                                "疾风劲草 2026 4K 臻彩视听 杜比全景声"))
+                "疾风劲草".equals(ImmersivePoster.normalizeTitleForBackdrop("疾风劲草 2026 4K 臻彩视听 杜比全景声"))
                         && "疾风劲草"
                                 .equals(
                                         ImmersivePoster.normalizeTitleForBackdrop(
@@ -623,10 +628,7 @@ public final class Tv0721FixesChecks {
                                                 "【4K臻彩】庆余年 第二季 2024 HDR10+ 60帧 臻享 高码 更新至36集")),
                 "ClearLogo normalizer strips branded quality, codec, cloud-drive, and line modifiers while keeping season");
         check(
-                "请回答1988"
-                                .equals(
-                                        ImmersivePoster.normalizeTitleForBackdrop(
-                                                "请回答1988 1080P 蓝光 中字"))
+                "请回答1988".equals(ImmersivePoster.normalizeTitleForBackdrop("请回答1988 1080P 蓝光 中字"))
                         && "唐人街探案1900"
                                 .equals(
                                         ImmersivePoster.normalizeTitleForBackdrop(
@@ -639,8 +641,7 @@ public final class Tv0721FixesChecks {
                                 .equals(
                                         ImmersivePoster.normalizeTitleForBackdrop(
                                                 "极速追杀 2014 4K 蓝光"))
-                        && "原声带"
-                                .equals(ImmersivePoster.normalizeTitleForBackdrop("原声带 2022 1080P"))
+                        && "原声带".equals(ImmersivePoster.normalizeTitleForBackdrop("原声带 2022 1080P"))
                         && "FROM 第二季".equals(ImmersivePoster.normalizeTitleForBackdrop("FROM 第二季"))
                         && "1923".equals(ImmersivePoster.normalizeTitleForBackdrop("1923")),
                 "ClearLogo normalizer preserves integral year titles and real words inside titles");
@@ -650,8 +651,7 @@ public final class Tv0721FixesChecks {
         String initBanner = TvInPlayerSourceSwitcher.buildStatusBanner(true, 0, true, false, false);
         String progressBanner =
                 TvInPlayerSourceSwitcher.buildStatusBanner(true, 3, true, false, false);
-        String doneBanner =
-                TvInPlayerSourceSwitcher.buildStatusBanner(true, 3, false, true, false);
+        String doneBanner = TvInPlayerSourceSwitcher.buildStatusBanner(true, 3, false, true, false);
         String emptyDoneBanner =
                 TvInPlayerSourceSwitcher.buildStatusBanner(true, 0, false, true, false);
         String idleAltBanner =
@@ -667,21 +667,30 @@ public final class Tv0721FixesChecks {
         List<PlayerBubble.Row> rowsA = new ArrayList<>();
         rowsA.add(PlayerBubble.Row.header("本片线路"));
         rowsA.add(PlayerBubble.Row.itemWithKey(0, "line:0", "B超高清 · 36集（当前）", true, true));
-        rowsA.add(PlayerBubble.Row.itemWithKey(1, "action:scan-more", "↻ 刷新 / 扫描更多同名片源", false, false));
+        rowsA.add(
+                PlayerBubble.Row.itemWithKey(
+                        1, "action:scan-more", "↻ 刷新 / 扫描更多同名片源", false, false));
 
         List<PlayerBubble.Row> rowsSame = new ArrayList<>();
         rowsSame.add(PlayerBubble.Row.header("本片线路"));
         rowsSame.add(PlayerBubble.Row.itemWithKey(0, "line:0", "B超高清 · 36集（当前）", true, true));
-        rowsSame.add(PlayerBubble.Row.itemWithKey(1, "action:scan-more", "↻ 刷新 / 扫描更多同名片源", false, false));
+        rowsSame.add(
+                PlayerBubble.Row.itemWithKey(
+                        1, "action:scan-more", "↻ 刷新 / 扫描更多同名片源", false, false));
 
         List<PlayerBubble.Row> rowsAdded = new ArrayList<>(rowsA);
-        rowsAdded.add(2, PlayerBubble.Row.itemWithKey(2, "alt:siteA", "某4K源 · 4K · 36集", false, true));
+        rowsAdded.add(
+                2, PlayerBubble.Row.itemWithKey(2, "alt:siteA", "某4K源 · 4K · 36集", false, true));
 
-        String sigA = TvInPlayerSourceSwitcher.computeMenuSignature("换源 / 线路 / 画质", progressBanner, rowsA);
+        String sigA =
+                TvInPlayerSourceSwitcher.computeMenuSignature(
+                        "换源 / 线路 / 画质", progressBanner, rowsA);
         String sigSame =
-                TvInPlayerSourceSwitcher.computeMenuSignature("换源 / 线路 / 画质", progressBanner, rowsSame);
+                TvInPlayerSourceSwitcher.computeMenuSignature(
+                        "换源 / 线路 / 画质", progressBanner, rowsSame);
         String sigAdded =
-                TvInPlayerSourceSwitcher.computeMenuSignature("换源 / 线路 / 画质", progressBanner, rowsAdded);
+                TvInPlayerSourceSwitcher.computeMenuSignature(
+                        "换源 / 线路 / 画质", progressBanner, rowsAdded);
         check(
                 sigA.equals(sigSame)
                         && !sigA.equals(sigAdded)
@@ -778,8 +787,7 @@ public final class Tv0721FixesChecks {
         cjkReport.stackTrace = hugeCjk.toString();
         cjkReport.recentLogs = hugeCjk.toString();
         String qrSafeUrl =
-                CrashReportStore.buildQrSafeGithubIssueUrl(
-                        Collections.singletonList(cjkReport));
+                CrashReportStore.buildQrSafeGithubIssueUrl(Collections.singletonList(cjkReport));
         check(
                 qrSafeUrl.startsWith(CrashReportStore.GITHUB_ISSUES_NEW_URL)
                         && qrSafeUrl.length() <= CrashReportStore.MAX_QR_URL_ENCODED_CHARS,
@@ -797,15 +805,23 @@ public final class Tv0721FixesChecks {
         check(
                 crashDlgSrc.contains("prepareQrFallbackOnWorker(")
                         && !crashDlgSrc
-                                .substring(crashDlgSrc.indexOf("private static void showQrFallbackDialog("))
+                                .substring(
+                                        crashDlgSrc.indexOf(
+                                                "private static void showQrFallbackDialog("))
                                 .contains("new CrashReportShareServer(")
                         && !settingsSrc.contains(
                                 "int pendingCrashes = CrashReportStore.loadUnsubmittedReports(")
                         && mainSrc.contains("cachedDisplayWatchHistoryEntries")
                         && mainSrc.contains("startExternalActivitySafely(")
                         && gallerySrc.contains("TvTitleNormalizer.normalizeTitleForBackdrop(")
-                        && "疾风劲草".equals(TvTitleNormalizer.normalizeTitleForBackdrop("疾风劲草 2026 4K 臻彩"))
-                        && "2026".equals(TvTitleNormalizer.extractYearFallback("", "疾风劲草 2026 4K 臻彩"))
+                        && "疾风劲草"
+                                .equals(
+                                        TvTitleNormalizer.normalizeTitleForBackdrop(
+                                                "疾风劲草 2026 4K 臻彩"))
+                        && "2026"
+                                .equals(
+                                        TvTitleNormalizer.extractYearFallback(
+                                                "", "疾风劲草 2026 4K 臻彩"))
                         && "foo".equals(CspEngine.rawSpiderSiteKey("foo::1234abcd")),
                 "CrashReportDialog offloads QR/server to worker, SettingsScreen loads async, MainActivity caches displayWatchHistory & TvTitleNormalizer decouples LruCache");
     }
@@ -901,7 +917,9 @@ public final class Tv0721FixesChecks {
         } finally {
             release.countDown();
         }
-        check(timedOut, "SingleFlight.get(..., timeoutMs) times out cleanly instead of blocking 30s+");
+        check(
+                timedOut,
+                "SingleFlight.get(..., timeoutMs) times out cleanly instead of blocking 30s+");
 
         String homeSrc = readTvSource("HomeScreen.java");
         String queuedSrc = readTvSource("QueuedSourceEngine.java");
@@ -922,10 +940,12 @@ public final class Tv0721FixesChecks {
         File staleFile = new File(staleRoot, "tokenm.json");
         File freshFile = new File(freshRoot, "tokenm.json");
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(staleFile)) {
-            out.write("{\"quark_cookie\":\"old\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(
+                    "{\"quark_cookie\":\"old\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         try (java.io.FileOutputStream out = new java.io.FileOutputStream(freshFile)) {
-            out.write("{\"quark_cookie\":\"new\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(
+                    "{\"quark_cookie\":\"new\"}".getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         staleFile.setLastModified(1_700_000_000_000L);
         freshFile.setLastModified(1_700_000_500_000L);
@@ -936,7 +956,8 @@ public final class Tv0721FixesChecks {
                 picked != null && picked.getCanonicalPath().equals(freshFile.getCanonicalPath()),
                 "LocalProxy.resolveSandboxedTvFile prefers newer /sdcard/TV credential file over stale internal copy");
 
-        // 4. NetdiskCookieSync relocates 9978 loopback port even with empty vault & handles $$$ PG ext
+        // 4. NetdiskCookieSync relocates 9978 loopback port even with empty vault & handles $$$ PG
+        // ext
         Object portOnly =
                 NetdiskCookieSync.rewriteSiteExtForRuntime(
                         "http://127.0.0.1:9978/file/TV/tokenm.json+4k|auto$$$https://wogg.example.test/",
@@ -949,7 +970,8 @@ public final class Tv0721FixesChecks {
                         .equals(portOnly),
                 "NetdiskCookieSync relocates explicit 9978 /file/ port even when vault is empty");
 
-        // 5. Cms.resolveConfigExt resolves all $$$ segments and does not turn relative cookie keys into remote HTTP URLs
+        // 5. Cms.resolveConfigExt resolves all $$$ segments and does not turn relative cookie keys
+        // into remote HTTP URLs
         String multiSegCfg =
                 "{\"sites\":[{\"key\":\"wogg\",\"name\":\"玩偶哥哥\",\"type\":3,\"api\":\"csp_Wexwogg\","
                         + "\"ext\":\"./lib/tokenm.json$$$https://wogg.example.test/$$$noproxy$$$1$$$./lib/wogg.json$$$WOGG\"},"
@@ -968,7 +990,8 @@ public final class Tv0721FixesChecks {
                         && "https://repo.example.test/pg/pan.json".equals(panExt.optString("site")),
                 "Cms.resolveConfigExt resolves all $$$ segments, preserves local ./quark_cookie.txt on HTTP origins, and recognizes csp_Wexwogg as netdisk");
 
-        // 6. NetdiskCookieSync never harvests spUtils ciphertext or oversized tokens, and detects poisoned spUtils plain cookies
+        // 6. NetdiskCookieSync never harvests spUtils ciphertext or oversized tokens, and detects
+        // poisoned spUtils plain cookies
         StringBuilder oversizedToken = new StringBuilder();
         for (int i = 0; i < 386; i++) oversizedToken.append('a');
         check(
@@ -990,11 +1013,10 @@ public final class Tv0721FixesChecks {
                                 "sEncryptedSpUtilsCiphertextWithoutEqualsSign"),
                 "NetdiskCookieSync isolates encrypted spUtils prefs, rejects ciphertext/non-ASCII/oversized tokens, and detects poisoned plain spUtils cookies");
 
-        // 7. Dual-stack IPv4-first preference for HttpURLConnection & Spider fallback, preserving IPv6-only hosts
-        java.net.InetAddress v6 =
-                java.net.InetAddress.getByName("2408:4001:f00::12e4");
-        java.net.InetAddress v4 =
-                java.net.InetAddress.getByName("203.119.174.87");
+        // 7. Dual-stack IPv4-first preference for HttpURLConnection & Spider fallback, preserving
+        // IPv6-only hosts
+        java.net.InetAddress v6 = java.net.InetAddress.getByName("2408:4001:f00::12e4");
+        java.net.InetAddress v4 = java.net.InetAddress.getByName("203.119.174.87");
         check(
                 v4.equals(Cms.pickPreferredIpv4IfIpv6First(new java.net.InetAddress[] {v6, v4}))
                         && Cms.pickPreferredIpv4IfIpv6First(new java.net.InetAddress[] {v4, v6})
@@ -1009,8 +1031,7 @@ public final class Tv0721FixesChecks {
         spiderPreferV4.setAccessible(true);
         @SuppressWarnings("unchecked")
         List<java.net.InetAddress> reordered =
-                (List<java.net.InetAddress>)
-                        spiderPreferV4.invoke(null, Arrays.asList(v6, v4));
+                (List<java.net.InetAddress>) spiderPreferV4.invoke(null, Arrays.asList(v6, v4));
         @SuppressWarnings("unchecked")
         List<java.net.InetAddress> v6Only =
                 (List<java.net.InetAddress>)
@@ -1023,12 +1044,14 @@ public final class Tv0721FixesChecks {
                         && v6.equals(v6Only.get(0)),
                 "Spider.preferIpv4First orders IPv4 ahead of IPv6 for dual-stack hosts without dropping IPv6-only addresses");
 
-        // 8. OkHttp 5 Happy Eyeballs (fastFallback) is enabled by default for host and spider OkHttpClients
+        // 8. OkHttp 5 Happy Eyeballs (fastFallback) is enabled by default for host and spider
+        // OkHttpClients
         check(
                 new okhttp3.OkHttpClient.Builder().build().fastFallback(),
                 "Pinned OkHttp enables RFC 8305 Happy Eyeballs fastFallback by default");
 
-        // 9. PhoneticSearchIndex rejects spider count placeholders and deduplicates bracketed variants
+        // 9. PhoneticSearchIndex rejects spider count placeholders and deduplicates bracketed
+        // variants
         check(
                 !PhoneticSearchIndex.isValidLearnedTitle("疾风劲草的搜索有2条")
                         && !PhoneticSearchIndex.isValidLearnedTitle("疾风劲草 剧集更新")
@@ -1047,9 +1070,7 @@ public final class Tv0721FixesChecks {
         psi.learn("疾风劲草（臻彩）");
         List<String> sug = psi.suggestTitles("疾风劲草", 8, false);
         check(
-                sug.size() == 2
-                        && "疾风劲草".equals(sug.get(0))
-                        && "疾风劲草（臻彩）".equals(sug.get(1)),
+                sug.size() == 2 && "疾风劲草".equals(sug.get(0)) && "疾风劲草（臻彩）".equals(sug.get(1)),
                 "PhoneticSearchIndex.suggestTitles deduplicates bracketed duplicates and filters junk suggestions");
 
         // 10. Strict CJK title relevance rejects unrelated compound titles (顶楼的大象 / 顶楼俱乐部)
@@ -1087,7 +1108,8 @@ public final class Tv0721FixesChecks {
                         && railSrc.contains("setClipToOutline(true)"),
                 "Search focused cards avoid top-edge clipping, Live TV widens inspector panel, and group rail clips overflow");
 
-        // 12. Live EPG accuracy (tvg-id collision guard, CCTV-5+, schedule de-interleaving, 4K/local fallback) & fast time parser
+        // 12. Live EPG accuracy (tvg-id collision guard, CCTV-5+, schedule de-interleaving,
+        // 4K/local fallback) & fast time parser
         check(
                 "CCTV-5+".equals(LiveQualityPolicy.canonicalChannelName("CCTV-5+"))
                         && "CCTV-5+".equals(LiveQualityPolicy.canonicalChannelName("CCTV5＋"))
@@ -1133,8 +1155,10 @@ public final class Tv0721FixesChecks {
                         + "<programme channel=\"bt\" start=\"20261215100000 +0800\" stop=\"20261215110000 +0800\"><title>兵团新闻</title></programme>"
                         + "</tv>";
         LiveEpgService.Guide complexGuide = LiveEpgService.parseXmltvString(complexXml, epgNow);
-        LiveEpgService.Program cctv5PlusNow = complexGuide.currentProgram("18", "CCTV-5+", "CCTV-5+", epgNow);
-        List<LiveEpgService.Program> c1Upcoming = complexGuide.upcomingPrograms("", "CCTV-1", "CCTV-1", epgNow, 5);
+        LiveEpgService.Program cctv5PlusNow =
+                complexGuide.currentProgram("18", "CCTV-5+", "CCTV-5+", epgNow);
+        List<LiveEpgService.Program> c1Upcoming =
+                complexGuide.upcomingPrograms("", "CCTV-1", "CCTV-1", epgNow, 5);
         List<LiveEpgService.Program> sxProgs = complexGuide.programsFor("", "山西卫视", "山西卫视", epgNow);
         LiveEpgService.Program df4kNow = complexGuide.currentProgram("", "", "东方卫视4K", epgNow);
         LiveEpgService.Program cqNow = complexGuide.currentProgram("", "", "重庆都市", epgNow);
@@ -1156,7 +1180,8 @@ public final class Tv0721FixesChecks {
                         && cctv4kNow == null,
                 "LiveEpgService prevents tvg-id collision, deduplicates & de-interleaves schedules, and resolves 4K/local channel aliases");
 
-        // 13. MpvPlayer offloads setSurface & setSurfaceSize off the Android main thread with bounded detach wait
+        // 13. MpvPlayer offloads setSurface & setSurfaceSize off the Android main thread with
+        // bounded detach wait
         String mpvSrc = readTvSource("MpvPlayer.java");
         int setSurfStart = mpvSrc.indexOf("public void setSurface(Surface surface)");
         int setSurfEnd = mpvSrc.indexOf("private void applyNativeSurfaceAttach(", setSurfStart);
@@ -1183,8 +1208,10 @@ public final class Tv0721FixesChecks {
         MpvPlayer.NativeLifecycleCoordinator coord = new MpvPlayer.NativeLifecycleCoordinator(lock);
         long gen = coord.tryAcquireCreateLeaseImmediate();
         java.util.concurrent.Executor directExec = Runnable::run;
-        java.util.concurrent.atomic.AtomicInteger ran = new java.util.concurrent.atomic.AtomicInteger();
-        java.util.concurrent.atomic.AtomicInteger completed = new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger ran =
+                new java.util.concurrent.atomic.AtomicInteger();
+        java.util.concurrent.atomic.AtomicInteger completed =
+                new java.util.concurrent.atomic.AtomicInteger();
         coord.enqueueCommand(gen, directExec, ran::incrementAndGet, completed::incrementAndGet);
         coord.abortCreateLease(gen);
         coord.enqueueCommand(gen, directExec, ran::incrementAndGet, completed::incrementAndGet);
@@ -1205,10 +1232,7 @@ public final class Tv0721FixesChecks {
         int brightR = (brightCenter >> 16) & 0xff;
         int darkB = darkCenter & 0xff;
         check(
-                brightGlass.length == w * h
-                        && brightR < 175
-                        && darkB > 28
-                        && darkB < 120,
+                brightGlass.length == w * h && brightR < 175 && darkB > 28 && darkB < 120,
                 "TvLiveLiquidGlass.renderRefractedStrip adapts veil over pure-white frames while keeping dark scenes translucent");
 
         List<String> specs4k =
@@ -1372,9 +1396,7 @@ public final class Tv0721FixesChecks {
         int keptGreen = 0;
         for (Cms.Video v : preserved) if (TvCuratedHome.isGreenEligible(v)) keptGreen++;
         check(
-                preserved.size() == 10
-                        && "悬疑犯罪片0".equals(preserved.get(0).title)
-                        && keptGreen == 4,
+                preserved.size() == 10 && "悬疑犯罪片0".equals(preserved.get(0).title) && keptGreen == 4,
                 "TvCuratedHome.interleavePreservingGreenQuota preserves top trending order while pulling deeper Green-eligible titles");
 
         // 17. Cross-source netdisk cookie sync: DuoDuo pan caches, legacy .quark_user/.baidu_user,
@@ -1387,13 +1409,15 @@ public final class Tv0721FixesChecks {
         panDir.mkdirs();
         try (java.io.FileOutputStream out =
                 new java.io.FileOutputStream(new File(tvDir, ".quark_user"))) {
-            out.write("{\"cookie\":\"__pus=expired_old_token\",\"cookie_time\":1}"
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(
+                    "{\"cookie\":\"__pus=expired_old_token\",\"cookie_time\":1}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         try (java.io.FileOutputStream out =
                 new java.io.FileOutputStream(new File(panDir, ".quark"))) {
-            out.write("{\"user\":{\"cookie\":\"__pus=expired_old_token\"}}"
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(
+                    "{\"user\":{\"cookie\":\"__pus=expired_old_token\"}}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         String freshQuark = "__pus=fresh_quark_sync_001; __puus=fresh_puus_sync_002";
         String freshBaidu = "BAIDUID=id99; BDUSS=fresh_bduss_12345; STOKEN=fresh_stoken_67890";
@@ -1437,10 +1461,8 @@ public final class Tv0721FixesChecks {
                         && freshBaidu.equals(pgBaiduUser.optString("cookie"))
                         && "fresh_bduss_12345".equals(pgBaiduUser.optString("bduss"))
                         && "fresh_stoken_67890".equals(pgBaiduUser.optString("stoken"))
-                        && freshQuark.equals(
-                                panQuark.getJSONObject("user").optString("cookie"))
-                        && freshBaidu.equals(
-                                panBaidu.getJSONObject("user").optString("cookie"))
+                        && freshQuark.equals(panQuark.getJSONObject("user").optString("cookie"))
+                        && freshBaidu.equals(panBaidu.getJSONObject("user").optString("cookie"))
                         && "fresh_bduss_12345"
                                 .equals(panBaidu.getJSONObject("user").optString("bduss"))
                         && "fresh_stoken_67890"
@@ -1481,10 +1503,12 @@ public final class Tv0721FixesChecks {
                         && cspSrc.contains("panOnlyExt")
                         && srcCtlSrc.contains("a.detailCache.clear()")
                         && srcCtlSrc.contains("CspEngine.evictPureDexLoadersForCookieSync()")
-                        && srcCtlSrc.contains("CspEngine.syncAllPluginProxyPorts(ProxyAddress.port)"),
+                        && srcCtlSrc.contains(
+                                "CspEngine.syncAllPluginProxyPorts(ProxyAddress.port)"),
                 "CspEngine and SourceController refresh non-JSON Pan singletons, evict pure-DEX loaders, sync proxy ports, and clear detailCache on cookie sync");
 
-        // 18. Full 11-drive sync matrix + FTY Guard Quark/UC/Baidu session sync & direct share recovery
+        // 18. Full 11-drive sync matrix + FTY Guard Quark/UC/Baidu session sync & direct share
+        // recovery
         check(
                 "quark".equals(TvCloudShareResolver.detectDriveFromLineName("夸父原1"))
                         && "quark".equals(TvCloudShareResolver.detectDriveFromLineName("夸克4K"))
@@ -1521,8 +1545,7 @@ public final class Tv0721FixesChecks {
                                 "http://127.0.0.1:6677/proxy/play/quark")
                         && !TvCloudShareResolver.isFtyLocalProxyUrl(
                                 "http://127.0.0.1:9978/proxy?do=mm_cloud_share")
-                        && TvFtyBaiduStream.matches(
-                                "嘟嘟原画", "http://127.0.0.1:6677/proxy/play/bd")
+                        && TvFtyBaiduStream.matches("嘟嘟原画", "http://127.0.0.1:6677/proxy/play/bd")
                         && TvFtyQuarkSession.validQuarkServiceTicket("ST_fixture_ticket_123456")
                         && !TvFtyQuarkSession.validQuarkServiceTicket("__pus=not_a_ticket"),
                 "TvCloudShareResolver, TvFtyBaiduStream, and TvFtyQuarkSession parse FTY share specs, proxy URLs, and mobile tickets");
@@ -1533,13 +1556,15 @@ public final class Tv0721FixesChecks {
         // Plant poisoned ciphertext in .uc_user.pg and tokenm.json to verify self-healing.
         try (java.io.FileOutputStream out =
                 new java.io.FileOutputStream(new File(fullTv, ".uc_user.pg"))) {
-            out.write("{\"cookie\":\"EncryptedCiphertextBlobWithoutEquals1234567890\"}"
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(
+                    "{\"cookie\":\"EncryptedCiphertextBlobWithoutEquals1234567890\"}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         try (java.io.FileOutputStream out =
                 new java.io.FileOutputStream(new File(fullTv, "tokenm.json"))) {
-            out.write("{\"uc_cookie\":\"EncryptedCiphertextBlobWithoutEquals1234567890\"}"
-                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.write(
+                    "{\"uc_cookie\":\"EncryptedCiphertextBlobWithoutEquals1234567890\"}"
+                            .getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         Map<String, String> matrixVault = new LinkedHashMap<>();
         matrixVault.put("quark", freshQuark);
@@ -1608,7 +1633,8 @@ public final class Tv0721FixesChecks {
                 !new File(fullTv, ".uc_user.pg").exists()
                         && "".equals(tokenmCleaned.optString("uc_cookie"))
                         && freshQuark.equals(cloudDriveObj.optString("quarkCookie"))
-                        && "0123456789abcdef0123456789abcdef".equals(cloudDriveObj.optString("token"))
+                        && "0123456789abcdef0123456789abcdef"
+                                .equals(cloudDriveObj.optString("token"))
                         && new File(fullTv, "wexfnwconfig.json").isFile()
                         && new File(fullTv, "config_center.json").isFile()
                         && matrixVault.get("115").equals(pg115.optString("cookie"))
@@ -1616,7 +1642,8 @@ public final class Tv0721FixesChecks {
                         && "u189".equals(pg189.optString("username"))
                         && "u123".equals(pg123.optString("username"))
                         && "uxl".equals(pgXl.optString("username"))
-                        && "0123456789abcdef0123456789abcdef".equals(pgAli.optString("refresh_token"))
+                        && "0123456789abcdef0123456789abcdef"
+                                .equals(pgAli.optString("refresh_token"))
                         && !NetdiskCookieSync.isExcludedAppPrefName(
                                 "com.pilipala.marcomovie_preferences.xml"),
                 "NetdiskCookieSync scrubs poisoned ciphertext, writes cloud-drive/wex/config_center JSONs and all PG caches, and allows default *_preferences");
@@ -1655,7 +1682,10 @@ public final class Tv0721FixesChecks {
         // 1. TvUcTvOpenApi signature, token exchange parsing, bundle parsing & variant ranking
         TvUcTvOpenApi.SignedHeaders signed =
                 TvUcTvOpenApi.buildSignedHeaders(
-                        "GET", "/oauth/authorize", "0123456789abcdef0123456789abcdef", 1700000000000L);
+                        "GET",
+                        "/oauth/authorize",
+                        "0123456789abcdef0123456789abcdef",
+                        1700000000000L);
         check(
                 signed.reqId.length() == 32
                         && signed.headers.get("x-pan-token") != null
@@ -1712,10 +1742,7 @@ public final class Tv0721FixesChecks {
                         false);
         TvUcTvOpenApi.PollResult okPoll =
                 TvUcTvOpenApi.interpretPollCodeResponse(
-                        200,
-                        "{\"status\":0,\"code\":\"auth_code_12345\"}",
-                        "devid",
-                        false);
+                        200, "{\"status\":0,\"code\":\"auth_code_12345\"}", "devid", false);
         check(
                 waitPoll.state == TvUcTvOpenApi.PollState.WAITING
                         && expiredPoll.state == TvUcTvOpenApi.PollState.EXPIRED
@@ -1771,7 +1798,8 @@ public final class Tv0721FixesChecks {
                         && !new File(ucTvDir, "uc_token.txt").exists(),
                 "Mirroring uc web cookie scrubs stale web cookie from uc_token and never writes uc_token.txt");
 
-        // Syncing both uc and uc_tv writes distinct files and JSON fields without overwriting each other
+        // Syncing both uc and uc_tv writes distinct files and JSON fields without overwriting each
+        // other
         java.util.Map<String, String> dualVault = new java.util.LinkedHashMap<>();
         dualVault.put("uc", ucWebCookie);
         dualVault.put("uc_tv", canonicalUcTvJson);
@@ -1839,9 +1867,7 @@ public final class Tv0721FixesChecks {
                                 .startsWith("unsupported:")
                         && panCfg
                                 == AccountPanel.selectBestConfigSiteForDrive(
-                                        java.util.Arrays.asList(myDrive, panCfg),
-                                        myDrive,
-                                        "uc_tv"),
+                                        java.util.Arrays.asList(myDrive, panCfg), myDrive, "uc_tv"),
                 "AccountPanel routes uc_tv directly to PanConfig(uctoken)/WexConfig(uctvpancookie) and skips MyDriveGuard");
 
         check(
@@ -1855,7 +1881,10 @@ public final class Tv0721FixesChecks {
                                 .equals(
                                         PluginDialogStyler.detectDriveKeyFromLabel(
                                                 "UC TV · 扫码② 双端加速"))
-                        && "uc_tv".equals(PluginDialogStyler.detectDriveKeyFromLabel("uctvpancookie")),
+                        && "uc_tv"
+                                .equals(
+                                        PluginDialogStyler.detectDriveKeyFromLabel(
+                                                "uctvpancookie")),
                 "PluginDialogStyler distinguishes UC Web Cookie① from UC TV Token② labels");
 
         Cms.Video ucCookieCard = new Cms.Video();
@@ -1950,9 +1979,7 @@ public final class Tv0721FixesChecks {
                         ex.getResponseHeaders().add("Content-Type", "video/x-matroska");
                         ex.getResponseHeaders().add("Accept-Ranges", "bytes");
                         ex.getResponseHeaders()
-                                .add(
-                                        "Content-Range",
-                                        "bytes " + from + "-" + to + "/" + totalLen);
+                                .add("Content-Range", "bytes " + from + "-" + to + "/" + totalLen);
                         ex.sendResponseHeaders(206, len);
                         ex.getResponseBody().write(payload, (int) from, len);
                     } finally {
@@ -2053,7 +2080,8 @@ public final class Tv0721FixesChecks {
             srvPool.shutdownNow();
         }
 
-        // 2. Seek preview: loopback Origin rewrite, Pages header+EOF pinning, lower-res variant picker
+        // 2. Seek preview: loopback Origin rewrite, Pages header+EOF pinning, lower-res variant
+        // picker
         Map<String, String> rawPreviewHdrs = new LinkedHashMap<>();
         rawPreviewHdrs.put("Origin", "https://pan.quark.cn");
         rawPreviewHdrs.put("Referer", "https://pan.quark.cn/");
@@ -2112,7 +2140,8 @@ public final class Tv0721FixesChecks {
                                         .put("url", "https://cdn.example.test/720p.mp4")
                                         .put(
                                                 "headers",
-                                                new JSONObject().put("Referer", "https://ref.test/")));
+                                                new JSONObject()
+                                                        .put("Referer", "https://ref.test/")));
         TvSeekFramePreview.PreviewVariant picked =
                 TvSeekFramePreview.selectPreviewVariant(
                         "https://cdn.example.test/4k.mkv",
@@ -2125,7 +2154,8 @@ public final class Tv0721FixesChecks {
                         && "https://ref.test/".equals(picked.headers.get("Referer")),
                 "TvSeekFramePreview picks lowest-res non-4K variant for seek preview decoding");
 
-        // 3. Search speed: canonical route dedup, per-JAR lock, fast-fail WebView guard, 8-thread cap
+        // 3. Search speed: canonical route dedup, per-JAR lock, fast-fail WebView guard, 8-thread
+        // cap
         Cms.Config cfg = new Cms.Config();
         cfg.spider = "https://repo.example.test/spider.jar";
         Cms.Site s1 = new Cms.Site();
@@ -2155,15 +2185,15 @@ public final class Tv0721FixesChecks {
                 "CspEngine.lockForArtifactSha isolates DexClassLoader init locks per artifact SHA");
         check(
                 !SourceController.shouldTryWebViewFallback(
-                        true, true, new RuntimeException("js error"))
+                                true, true, new RuntimeException("js error"))
                         && SearchCoordinator.computePoolCapacity(8, 0, 16) == 8
                         && SearchCoordinator.computePoolCapacity(3, 50, 6) == 6,
                 "SourceController skips WebView fallback during fast-fail search and SearchCoordinator supports 8 base threads");
 
-        // 4. Episode summaries & stills: TMDB placeholder filter, Douban matcher & stills, dotted ep files
+        // 4. Episode summaries & stills: TMDB placeholder filter, Douban matcher & stills, dotted
+        // ep files
         check(
-                TvEpisodeMetadata.isTmdbPlaceholderOverview(
-                                "暂无英文版的简介，请添加内容帮助我们完善数据库。")
+                TvEpisodeMetadata.isTmdbPlaceholderOverview("暂无英文版的简介，请添加内容帮助我们完善数据库。")
                         && TvEpisodeMetadata.isTmdbPlaceholderOverview(
                                 "We don't have an overview translated in English.")
                         && !TvEpisodeMetadata.isTmdbPlaceholderOverview("沈放收到神秘来电后展开调查。"),
@@ -2187,9 +2217,14 @@ public final class Tv0721FixesChecks {
                                                         .put("title", "疾风劲草")
                                                         .put("year", "1987")));
         check(
-                "37463990".equals(TvEpisodeMetadata.matchDoubanSubject(doubanSearch, "疾风劲草", "2026"))
+                "37463990"
+                                .equals(
+                                        TvEpisodeMetadata.matchDoubanSubject(
+                                                doubanSearch, "疾风劲草", "2026"))
                         && "37463990"
-                                .equals(TvEpisodeMetadata.matchDoubanSubject(doubanSearch, "疾风劲草", "")),
+                                .equals(
+                                        TvEpisodeMetadata.matchDoubanSubject(
+                                                doubanSearch, "疾风劲草", "")),
                 "TvEpisodeMetadata.matchDoubanSubject resolves 2026 疾风劲草 over 1987 namesake");
 
         JSONObject doubanDetail =
@@ -2235,7 +2270,8 @@ public final class Tv0721FixesChecks {
         Cms.Episode dottedEp = new Cms.Episode();
         dottedEp.name = "疾风劲草.01.4K.mkv";
         TvSeriesScraper.ScrapedEpisode scrapedDotted =
-                TvSeriesScraper.scrapeLine("疾风劲草", "夸克4K", Collections.singletonList(dottedEp), null)
+                TvSeriesScraper.scrapeLine(
+                                "疾风劲草", "夸克4K", Collections.singletonList(dottedEp), null)
                         .atSourceIndex(0);
         check(
                 Arrays.equals(
@@ -2243,7 +2279,8 @@ public final class Tv0721FixesChecks {
                         TvEpisodeMetadata.episodeNumbers(dottedEp, scrapedDotted)),
                 "TvEpisodeMetadata.episodeNumbers accepts dotted Quark/UC 4K filenames");
 
-        // 5. Quark smart 4K H.264 60fps -> HEVC 原画 hardware promotion & HTTP CMS dedup across sub-depots
+        // 5. Quark smart 4K H.264 60fps -> HEVC 原画 hardware promotion & HTTP CMS dedup across
+        // sub-depots
         JSONObject avc4k60 =
                 new JSONObject()
                         .put("resolution", "4k")
@@ -2277,8 +2314,10 @@ public final class Tv0721FixesChecks {
         check(
                 TvCloudShareResolver.shouldPreferOriginalOverTranscoded4k(avc4k60, false)
                         && !TvCloudShareResolver.shouldPreferOriginalOverTranscoded4k(avc4k60, true)
-                        && !TvCloudShareResolver.shouldPreferOriginalOverTranscoded4k(hevc4k60, false)
-                        && !TvCloudShareResolver.shouldPreferOriginalOverTranscoded4k(avc1080, false),
+                        && !TvCloudShareResolver.shouldPreferOriginalOverTranscoded4k(
+                                hevc4k60, false)
+                        && !TvCloudShareResolver.shouldPreferOriginalOverTranscoded4k(
+                                avc1080, false),
                 "TvCloudShareResolver promotes HEVC 原画 over transcoded H.264 4K60 on TVs lacking HW AVC 4K60");
 
         Cms.Site h1 = new Cms.Site();
@@ -2326,7 +2365,8 @@ public final class Tv0721FixesChecks {
                         && pbSrc.contains("a.ui.postDelayed(a.seekPulse, 50)"),
                 "Seek pulse ticks at 50ms for smooth high-speed scrubbing");
 
-        // 2. Top-level com.tencent.smtt.sdk.TbsListener compatibility stub for third-party spider JARs
+        // 2. Top-level com.tencent.smtt.sdk.TbsListener compatibility stub for third-party spider
+        // JARs
         Class<?> tbsListener = Class.forName("com.tencent.smtt.sdk.TbsListener");
         check(
                 tbsListener.isInterface()
@@ -2334,7 +2374,8 @@ public final class Tv0721FixesChecks {
                                 com.tencent.smtt.sdk.QbSdk.TbsListener.class),
                 "Top-level com.tencent.smtt.sdk.TbsListener resolves cleanly for Init$1 spider classes");
 
-        // 3. TvSourceHealthTools isolates direct HTTP vs plugin pools, uses RequestScope, and interleaves JARs
+        // 3. TvSourceHealthTools isolates direct HTTP vs plugin pools, uses RequestScope, and
+        // interleaves JARs
         String healthSrc = readTvSource("TvSourceHealthTools.java");
         check(
                 healthSrc.contains("HTTP_PROBES")
@@ -2426,7 +2467,8 @@ public final class Tv0721FixesChecks {
                         && cspSrc.contains("PlaybackFailure.requiresNetdiskLogin(playerMsg)"),
                 "NetdiskCookieSync + CspEngine + MainActivity include AiWex/TVData dirs, observe activity prefs safely, and recover approved Quark/UC login failures");
 
-        // 2. PluginDialogStyler: AlertDialogLayout horizontal-padding fix, uniform option rows, synthetic ID guard
+        // 2. PluginDialogStyler: AlertDialogLayout horizontal-padding fix, uniform option rows,
+        // synthetic ID guard
         check(
                 !PluginDialogStyler.isValidFrameworkOrAppResourceId(-1)
                         && !PluginDialogStyler.isValidFrameworkOrAppResourceId(0x0000053b)
@@ -2435,7 +2477,8 @@ public final class Tv0721FixesChecks {
                 "PluginDialogStyler skips synthetic non-package resource IDs (0x0000053b) instead of logging Invalid ID");
         check(
                 PluginDialogStyler.isLabelWithTrailingHintRow(3, true, true, true, false)
-                        && PluginDialogStyler.isLabelWithTrailingHintRow(2, false, true, true, false)
+                        && PluginDialogStyler.isLabelWithTrailingHintRow(
+                                2, false, true, true, false)
                         && !PluginDialogStyler.isLabelWithTrailingHintRow(3, true, true, true, true)
                         && PluginDialogStyler.resolveOptionTitleMaxWidth(1240, 240) == 595,
                 "PluginDialogStyler recognizes option label+hint rows uniformly regardless of title length");
@@ -2446,7 +2489,8 @@ public final class Tv0721FixesChecks {
                         && stylerSrc.contains("isDirectAlertChild"),
                 "PluginDialogStyler avoids horizontal padding on AOSP AlertDialogLayout to prevent right-edge badge clipping");
 
-        // 3. AccountPanel: zero synchronous disk/XML scanning on UI thread + single-pass background scan
+        // 3. AccountPanel: zero synchronous disk/XML scanning on UI thread + single-pass background
+        // scan
         String accountSrc = readTvSource("AccountPanel.java");
         check(
                 !accountSrc.contains("hasNonEmptyCookieFile(")
@@ -2467,7 +2511,8 @@ public final class Tv0721FixesChecks {
         File scanSpDir = new File(tempRoot, "account_single_pass/shared_prefs");
         scanDir.mkdirs();
         scanSpDir.mkdirs();
-        try (java.io.FileOutputStream out = new java.io.FileOutputStream(new File(scanDir, "quark.txt"))) {
+        try (java.io.FileOutputStream out =
+                new java.io.FileOutputStream(new File(scanDir, "quark.txt"))) {
             out.write(fakeQuarkCookie.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         String xmlSample =
@@ -2486,13 +2531,18 @@ public final class Tv0721FixesChecks {
                         && Boolean.FALSE.equals(scanned.get("115")),
                 "AccountPanel.scanAllDrivesDiskLoginInSinglePass detects loose files and spider prefs in one pass");
 
-        // 4. Emby 4K Dolby Vision Profile 5 / HDR color corruption fix: Emby DV5 detection, transcode-first, hwdec=no SW RPU reshape, block SystemPlayer
+        // 4. Emby 4K Dolby Vision Profile 5 / HDR color corruption fix: Emby DV5 detection,
+        // transcode-first, hwdec=no SW RPU reshape, block SystemPlayer
         check(
                 PlaybackController.shouldRouteUnsupportedDvToMpv(true, false, false, true, true)
-                        && !PlaybackController.shouldRouteUnsupportedDvToMpv(false, false, false, true, true)
-                        && !PlaybackController.shouldRouteUnsupportedDvToMpv(true, true, false, true, true)
-                        && PlaybackController.shouldAutoFallbackToMpvBeforeSystem(true, false, false, true, true)
-                        && !PlaybackController.shouldAutoFallbackToMpvBeforeSystem(false, false, false, true, true)
+                        && !PlaybackController.shouldRouteUnsupportedDvToMpv(
+                                false, false, false, true, true)
+                        && !PlaybackController.shouldRouteUnsupportedDvToMpv(
+                                true, true, false, true, true)
+                        && PlaybackController.shouldAutoFallbackToMpvBeforeSystem(
+                                true, false, false, true, true)
+                        && !PlaybackController.shouldAutoFallbackToMpvBeforeSystem(
+                                false, false, false, true, true)
                         && PlaybackController.shouldBlockSystemPlayerFallback(true, false, 0)
                         && PlaybackController.shouldBlockSystemPlayerFallback(false, true, 0)
                         && !PlaybackController.shouldBlockSystemPlayerFallback(false, false, 0),
@@ -2570,17 +2620,22 @@ public final class Tv0721FixesChecks {
                 EmbyEngine.extractEmbyItemAndSourceId(
                         "https://emby.example.test/emby/Videos/98765/stream?Static=true&MediaSourceId=ms_42&PlaySessionId=abc");
         check(
-                embyIds != null && "98765".equals(embyIds[0]) && "ms_42".equals(embyIds[1])
-                        && EmbyEngine.extractEmbyItemAndSourceId("https://other.example.test/video.mp4")
+                embyIds != null
+                        && "98765".equals(embyIds[0])
+                        && "ms_42".equals(embyIds[1])
+                        && EmbyEngine.extractEmbyItemAndSourceId(
+                                        "https://other.example.test/video.mp4")
                                 == null,
                 "EmbyEngine extracts ItemId and MediaSourceId from Emby stream URLs");
 
         Cms.Episode embyEp = new Cms.Episode();
-        embyEp.url = "https://emby.example.test/emby/Videos/123/stream?Static=true&MediaSourceId=123";
+        embyEp.url =
+                "https://emby.example.test/emby/Videos/123/stream?Static=true&MediaSourceId=123";
         Cms.Episode staleActive = new Cms.Episode();
         staleActive.url = "https://emby.example.test/emby/Videos/999/stream?Static=true";
         check(
-                embyEp.url.equals(PlaybackController.resolveEmbySourceEpisodeUrl(embyEp, staleActive))
+                embyEp.url.equals(
+                                PlaybackController.resolveEmbySourceEpisodeUrl(embyEp, staleActive))
                         && staleActive.url.equals(
                                 PlaybackController.resolveEmbySourceEpisodeUrl(
                                         new Cms.Episode(), staleActive)),
@@ -2592,7 +2647,8 @@ public final class Tv0721FixesChecks {
         check(
                 dv5ShaderFile.isFile()
                         && mpvSrc.contains("DV5_IPT_To_SDR.glsl")
-                        && mpvSrc.contains("format=colormatrix=bt.709:primaries=bt.709:gamma=bt.1886:colorlevels=full")
+                        && mpvSrc.contains(
+                                "format=colormatrix=bt.709:primaries=bt.709:gamma=bt.1886:colorlevels=full")
                         && mpvSrc.contains("MPVLib.setOptionString(\"vf\", \"format=yuv420p\")")
                         && embySrc.contains("\"EnableDirectStream\", false")
                         && embySrc.contains("\"AllowVideoStreamCopy\", false"),
@@ -2601,7 +2657,8 @@ public final class Tv0721FixesChecks {
 
     private static void testV23ZeroCopyDvGlCookieSyncDialogAndStartupAnr(File tempRoot)
             throws Exception {
-        // 1. Zero-copy 60fps OpenGL ES hardware DV5 renderer (Media3 HEVC -> SurfaceTexture -> GLSL)
+        // 1. Zero-copy 60fps OpenGL ES hardware DV5 renderer (Media3 HEVC -> SurfaceTexture ->
+        // GLSL)
         byte[] fakeHvcc = new byte[] {1, 2, 3, 4, 5, 6, 7, 8};
         byte[] fakeDvcc = new byte[24];
         fakeDvcc[0] = 1; // major version 1, minor 0, profile 5
@@ -2645,7 +2702,8 @@ public final class Tv0721FixesChecks {
                         && pbSrc.contains("_dvGlFallback"),
                 "Zero-copy DV5 GL bridge is wired through MoviePlayer, EmbyEngine, and PlaybackController with MPV fallback");
 
-        // 2. Cross-source cookie sync expansion (CatPaw, DRPY, Native CPython, Guard, LocalProxy, clan:// & ?query)
+        // 2. Cross-source cookie sync expansion (CatPaw, DRPY, Native CPython, Guard, LocalProxy,
+        // clan:// & ?query)
         File syncFilesDir = new File(tempRoot, "v23_cookie_sync_files");
         File drpyLocal = new File(syncFilesDir, "catpaw/drpy-state/demo_site/local.json");
         drpyLocal.getParentFile().mkdirs();
@@ -2779,6 +2837,382 @@ public final class Tv0721FixesChecks {
         testSeekHintFramelessSpeedAndSourceHealthVerifier();
         testAiWexSyncPluginDialogNetdiskLagAndDvColor(tempRoot);
         testV23ZeroCopyDvGlCookieSyncDialogAndStartupAnr(tempRoot);
+        testFtyHarvestNativeQrCatPawAndEmptyFolderFallback(tempRoot);
         System.out.println("Tv0721FixesChecks OK: " + passed + " checks passed");
+    }
+
+    private static void testFtyHarvestNativeQrCatPawAndEmptyFolderFallback(File tempRoot)
+            throws Exception {
+        // 1. TvFtyCredentialHarvester parsing & strict validation (never admits encrypted garbage)
+        String bdFromJson =
+                TvFtyCredentialHarvester.parseBaiduJsonOrCookie(
+                        "{\"bduss\":\"fixtureBduss123456\",\"stoken\":\"fixtureStoken789\",\"ptoken\":\"fixturePtoken\"}");
+        check(
+                bdFromJson.contains("BDUSS=fixtureBduss123456")
+                        && bdFromJson.contains("STOKEN=fixtureStoken789")
+                        && bdFromJson.contains("PTOKEN=fixturePtoken")
+                        && TvFtyCredentialHarvester.parseBaiduJsonOrCookie("encryptedBlobNoEquals")
+                                .isEmpty(),
+                "TvFtyCredentialHarvester translates FTY mybd_cookie JSON into a plain Baidu Cookie header and rejects non-cookie ciphertext");
+
+        check(
+                "quark".equals(TvFtyCredentialHarvester.detectPrefDrive("quark_ck"))
+                        && "uc".equals(TvFtyCredentialHarvester.detectPrefDrive("uc_ck"))
+                        && "baidu".equals(TvFtyCredentialHarvester.detectPrefDrive("bd_cookie"))
+                        && "ali".equals(TvFtyCredentialHarvester.detectPrefDrive("ali_tk"))
+                        && TvFtyCredentialHarvester.detectPrefDrive("quark_mobile_ticket") == null,
+                "TvFtyCredentialHarvester maps spider preference keys accurately without confusing tickets for cookies");
+
+        String aliHex = "0123456789abcdef0123456789abcdef";
+        check(
+                "__pus=fixture_pus; __puus=fixture_puus"
+                                .equals(
+                                        TvFtyCredentialHarvester.normalizeExtractedValue(
+                                                "quark",
+                                                "{\"user\":{\"cookie\":\"__pus=fixture_pus; __puus=fixture_puus\"}}"))
+                        && TvFtyCredentialHarvester.normalizeExtractedValue(
+                                        "uc", "not_a_real_cookie_blob")
+                                .isEmpty()
+                        && "ali".equals(TvFtyCredentialHarvester.detectPrefDrive("ali_info"))
+                        && TvFtyCredentialHarvester.detectPrefDrive("quarkSt") == null
+                        && TvFtyCredentialHarvester.detectPrefDrive("lastQuarkDownUrl") == null
+                        && TvFtyCredentialHarvester.detectPrefDrive("ucSt") == null
+                        && TvFtyCredentialHarvester.isQuarkTicketKey("quarkSt")
+                        && !TvFtyCredentialHarvester.isQuarkTicketKey("lastQuarkDownUrl")
+                        && TvFtyCredentialHarvester.isUcTicketKey("ucSt")
+                        && aliHex.equals(
+                                TvFtyCredentialHarvester.normalizeExtractedValue(
+                                        "ali", "{\"refresh_token\":\"" + aliHex + "\"}"))
+                        && aliHex.equals(
+                                TvFtyCredentialHarvester.normalizeExtractedValue(
+                                        "ali",
+                                        "{\"data\":{\"oauth\":{\"refreshToken\":\""
+                                                + aliHex
+                                                + "\"}}}"))
+                        && "AlipanOAuth_RefreshToken_2026_FixtureVal"
+                                .equals(
+                                        TvFtyCredentialHarvester.normalizeExtractedValue(
+                                                "ali",
+                                                "{\"info\":{\"refresh_token\":\"AlipanOAuth_RefreshToken_2026_FixtureVal\"}}"))
+                        && aliHex.equals(
+                                TvFtyCredentialHarvester.normalizeExtractedValue(
+                                        "ali",
+                                        java.util.Base64.getEncoder()
+                                                .encodeToString(
+                                                        ("{\"refresh_token\":\"" + aliHex + "\"}")
+                                                                .getBytes(
+                                                                        java.nio.charset
+                                                                                .StandardCharsets
+                                                                                .UTF_8))))
+                        && TvFtyCredentialHarvester.normalizeExtractedValue("ali", "short_bad_tok")
+                                .isEmpty(),
+                "TvFtyCredentialHarvester strictly validates Quark/UC/Ali extracted credentials and FTY quarkSt/ucSt/ali_info shapes");
+
+        // 1b. UC TV canonical JSON must never be downgraded by bare mirrored uc_refresh_token
+        String ucTvBareRt = "uc_refresh_token_fixture_1234567890abcdef";
+        String ucTvFullJson =
+                "{\"access_token\":\"uc_access_fixture_99\",\"refresh_token\":\""
+                        + ucTvBareRt
+                        + "\",\"device_id\":\"dev_fixture_01\",\"expires_at_ms\":4102444800000}";
+        File ucTvDir = new File(tempRoot, "uctv-no-downgrade");
+        ucTvDir.mkdirs();
+        File dotUcToken = new File(ucTvDir, ".uctoken");
+        File panCfg = new File(ucTvDir, "pan_config.json");
+        java.nio.file.Files.write(
+                dotUcToken.toPath(),
+                ucTvFullJson.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(
+                panCfg.toPath(),
+                ("{\"uc_refresh_token\":\"" + ucTvBareRt + "\"}")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        dotUcToken.setLastModified(System.currentTimeMillis() - 10_000L);
+        panCfg.setLastModified(System.currentTimeMillis() + 10_000L);
+        Map<String, String> harvestedUcTv =
+                NetdiskCookieSync.harvestDirectorySet(
+                        Collections.singletonList(ucTvDir), Collections.emptyList());
+        check(
+                NetdiskCookieSync.isRedundantUcTvDowngrade(ucTvFullJson, ucTvBareRt)
+                        && !NetdiskCookieSync.isRedundantUcTvDowngrade(
+                                ucTvFullJson, "different_refresh_token_9999999999999")
+                        && ucTvFullJson.equals(harvestedUcTv.get("uc_tv")),
+                "NetdiskCookieSync prevents bare mirrored uc_refresh_token from downgrading canonical uc_tv JSON");
+
+        // 1c. Unified JSON with uc_refresh_token + Wex_ucpan_device_id reconstructs device_id-bound
+        // uc_tv JSON
+        File ucTvPairDir = new File(tempRoot, "uctv-recover-devid");
+        ucTvPairDir.mkdirs();
+        java.nio.file.Files.write(
+                new File(ucTvPairDir, ".uctoken").toPath(),
+                ucTvBareRt.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        java.nio.file.Files.write(
+                new File(ucTvPairDir, "wexfnwconfig.json").toPath(),
+                ("{\"uc_refresh_token\":\""
+                                + ucTvBareRt
+                                + "\",\"Wex_ucpan_device_id\":\"orig_dev_id_9988\"}")
+                        .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        Map<String, String> recoveredUcTv =
+                NetdiskCookieSync.harvestDirectorySet(
+                        Collections.singletonList(ucTvPairDir), Collections.emptyList());
+        String recoveredUcTvVal = recoveredUcTv.get("uc_tv");
+        check(
+                recoveredUcTvVal != null
+                        && recoveredUcTvVal.startsWith("{")
+                        && recoveredUcTvVal.contains("orig_dev_id_9988")
+                        && recoveredUcTvVal.contains(ucTvBareRt)
+                        && NetdiskCookieSync.isRedundantUcTvDowngrade(recoveredUcTvVal, ucTvBareRt)
+                        && NetdiskCookieSync.isRedundantUcTvDowngrade(
+                                ucTvFullJson, recoveredUcTvVal),
+                "NetdiskCookieSync recovers Wex_ucpan_device_id into uc_tv JSON and enforces richness ordering");
+
+        // 1d. TvCloudShareResolver parses drive.uc.cn share URLs and SourcePreferences prefers
+        // logged-in netdisk lines
+        TvCloudShareResolver.QuarkShareSpec ucUrlSpec =
+                TvCloudShareResolver.parseQuarkShareSpec(
+                        "{\"url\":\"https://drive.uc.cn/s/ab12cd34ef56\",\"fid\":\"0123456789abcdef0123456789abcdef\"}");
+        List<Cms.Line> smartLines = new ArrayList<>();
+        Cms.Line thunderLine = new Cms.Line();
+        thunderLine.name = "迅雷原画";
+        Cms.Episode ep1 = new Cms.Episode();
+        ep1.name = "01";
+        ep1.url = "ep1";
+        thunderLine.episodes.add(ep1);
+        Cms.Line pendingLine = new Cms.Line();
+        pendingLine.name = "待补链";
+        Cms.Episode epP = new Cms.Episode();
+        epP.name = "播放";
+        epP.url = "ep_p";
+        pendingLine.episodes.add(epP);
+        Cms.Line quarkLine = new Cms.Line();
+        quarkLine.name = "夸克原画";
+        Cms.Episode ep2 = new Cms.Episode();
+        ep2.name = "01";
+        ep2.url = "ep2";
+        quarkLine.episodes.add(ep2);
+        smartLines.add(thunderLine);
+        smartLines.add(pendingLine);
+        smartLines.add(quarkLine);
+        java.util.Set<String> logged =
+                new java.util.HashSet<>(java.util.Arrays.asList("quark", "uc"));
+        check(
+                ucUrlSpec != null
+                        && "ab12cd34ef56".equals(ucUrlSpec.shareId)
+                        && SourcePreferences.pickDefaultLineIndex(smartLines, "", logged) == 2
+                        && SourcePreferences.pickDefaultLineIndex(smartLines, "迅雷原画", logged) == 0
+                        && "quark".equals(SourcePreferences.detectLineProviderToken("夸父原1"))
+                        && "uc".equals(SourcePreferences.detectLineProviderToken("优汐智"))
+                        && "baidu".equals(SourcePreferences.detectLineProviderToken("嘟嘟原画"))
+                        && "ali".equals(SourcePreferences.detectLineProviderToken("阿狸原画")),
+                "TvCloudShareResolver parses drive.uc.cn URLs and SourcePreferences prioritizes logged-in netdisk lines");
+
+        // 1e. TvUcTvOpenApi rejects UC non-VIP 1-minute nag clip by MD5/size/duration and promotes
+        // real streams
+        org.json.JSONObject nagDl =
+                new org.json.JSONObject(
+                        "{\"data\":{\"download_url\":\"https://drive.uc.cn/v.mp4\",\"md5\":\""
+                                + TvUcTvOpenApi.UC_NON_VIP_NAG_MD5
+                                + "\",\"size\":3500000}}");
+        org.json.JSONObject realDl =
+                new org.json.JSONObject(
+                        "{\"data\":{\"download_url\":\"https://drive.uc.cn/real.mkv\",\"md5\":\"0123456789abcdef0123456789abcdef\",\"size\":713000000}}");
+        org.json.JSONObject streamMix =
+                new org.json.JSONObject(
+                        "{\"data\":{\"video_info\":["
+                                + "{\"resolution\":\"4k\",\"video_info\":{\"url\":\"https://drive.uc.cn/nag4k.mp4\",\"height\":2160,\"duration\":60}},"
+                                + "{\"resolution\":\"super\",\"video_info\":{\"url\":\"https://drive.uc.cn/real1080.m3u8\",\"height\":1080,\"duration\":2529}}"
+                                + "]}}");
+        List<TvUcTvOpenApi.StreamVariant> filteredStreams =
+                TvUcTvOpenApi.extractStreamingVariants(streamMix);
+        check(
+                TvUcTvOpenApi.extractDownloadUrl(nagDl, 713_000_000L).isEmpty()
+                        && "https://drive.uc.cn/real.mkv"
+                                .equals(TvUcTvOpenApi.extractDownloadUrl(realDl, 713_000_000L))
+                        && filteredStreams.size() == 1
+                        && "https://drive.uc.cn/real1080.m3u8".equals(filteredStreams.get(0).url)
+                        && TvCloudShareResolver.isHlsStreamUrl(
+                                "https://drive.uc.cn/hls/index.m3u8?auth=1")
+                        && !TvCloudShareResolver.isHlsStreamUrl(
+                                "https://drive.uc.cn/video/file.mp4?auth=1"),
+                "TvUcTvOpenApi rejects UC non-VIP 1-minute nag clips, keeps real full-length streams, and detects HLS playlists");
+
+        // 2. TvNetdiskDirectQr provider coverage, GBK Ali bizExt decoding, and mock Quark QR flow
+        check(
+                TvNetdiskDirectQr.supports("quark")
+                        && TvNetdiskDirectQr.supports("uc")
+                        && TvNetdiskDirectQr.supports("baidu")
+                        && TvNetdiskDirectQr.supports("ali")
+                        && !TvNetdiskDirectQr.supports("uc_tv")
+                        && !TvNetdiskDirectQr.supports("115"),
+                "TvNetdiskDirectQr enables native direct QR for Quark, UC Web, Baidu, and Ali");
+
+        byte[] gbkBizExt =
+                ("{\"pds_login_result\":{\"nickName\":\"测试用户\",\"refreshToken\":\""
+                                + aliHex
+                                + "\"}}")
+                        .getBytes(java.nio.charset.Charset.forName("GBK"));
+        String gbkB64 = java.util.Base64.getEncoder().encodeToString(gbkBizExt);
+        check(
+                aliHex.equals(TvNetdiskDirectQr.parseAliRefreshTokenFromBizExt(gbkB64))
+                        && "ok"
+                                .equals(
+                                        TvNetdiskDirectQr.parseJsonpOrJson(
+                                                        "tangram_guid_1({\"status\":\"ok\"})")
+                                                .optString("status")),
+                "TvNetdiskDirectQr decodes GBK Ali bizExt payloads and Baidu JSONP callbacks safely");
+
+        com.sun.net.httpserver.HttpServer mockQr =
+                com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        try {
+            mockQr.createContext(
+                    "/cas/ajax/getTokenForQrcodeLogin",
+                    ex -> {
+                        byte[] body =
+                                "{\"status\":2000000,\"data\":{\"members\":{\"token\":\"fixture_tok_1\"}}}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) {
+                            os.write(body);
+                        }
+                    });
+            mockQr.createContext(
+                    "/cas/ajax/getServiceTicketByQrcodeToken",
+                    ex -> {
+                        byte[] body =
+                                "{\"status\":2000000,\"data\":{\"members\":{\"service_ticket\":\"fixture_st_99\"}}}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) {
+                            os.write(body);
+                        }
+                    });
+            mockQr.createContext(
+                    "/account/info",
+                    ex -> {
+                        ex.getResponseHeaders().add("Set-Cookie", "__pus=fixture_pus_val; Path=/");
+                        byte[] body =
+                                "{\"data\":{\"uid\":\"1001\"}}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) {
+                            os.write(body);
+                        }
+                    });
+            mockQr.createContext(
+                    "/account/mobileinfo",
+                    ex -> {
+                        byte[] body =
+                                "{\"success\":true,\"data\":{\"serviceTicket\":\"fixtureMobileTicket88\"}}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) {
+                            os.write(body);
+                        }
+                    });
+            mockQr.createContext(
+                    "/1/clouddrive/member",
+                    ex -> {
+                        ex.getResponseHeaders()
+                                .add("Set-Cookie", "__puus=fixture_puus_val; Path=/");
+                        byte[] body =
+                                "{\"status\":200,\"data\":{\"member_id\":\"1001\"}}"
+                                        .getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, body.length);
+                        try (java.io.OutputStream os = ex.getResponseBody()) {
+                            os.write(body);
+                        }
+                    });
+            mockQr.start();
+            String base = "http://127.0.0.1:" + mockQr.getAddress().getPort();
+            TvNetdiskDirectQr.Endpoints eps = new TvNetdiskDirectQr.Endpoints();
+            eps.quarkUopBase = base;
+            eps.quarkSuBase = base;
+            eps.quarkPanBase = base;
+            eps.quarkDriveBase = base;
+            TvNetdiskDirectQr qrClient = new TvNetdiskDirectQr(eps);
+            TvNetdiskDirectQr.QrSession session = qrClient.startSession("quark");
+            TvNetdiskDirectQr.PollResult poll = qrClient.pollSession(session);
+            TvFtyCredentialHarvester.HarvestResult ticketHarvest =
+                    new TvFtyCredentialHarvester.HarvestResult();
+            ticketHarvest.quarkMobileTicket = "fixture_st_99";
+            TvFtyCredentialHarvester.exchangeHarvestedTicketsIfNeeded(ticketHarvest, qrClient);
+            String exchangedQuark = ticketHarvest.credentials.get("quark");
+            check(
+                    session.qrUrl.contains("token=fixture_tok_1")
+                            && poll.state == TvNetdiskDirectQr.PollState.CONFIRMED
+                            && poll.credential.contains("__pus=fixture_pus_val")
+                            && poll.credential.contains("__puus=fixture_puus_val")
+                            && "fixtureMobileTicket88".equals(poll.quarkMobileTicket)
+                            && exchangedQuark != null
+                            && exchangedQuark.contains("__pus=fixture_pus_val")
+                            && exchangedQuark.contains("__puus=fixture_puus_val")
+                            && "fixtureMobileTicket88".equals(ticketHarvest.quarkMobileTicket),
+                    "TvNetdiskDirectQr Quark flow and FTY quarkSt ticket exchange capture full web cookie (__pus + __puus) and mobile serviceTicket");
+        } finally {
+            mockQr.stop(0);
+        }
+
+        // 3. Empty vod_tag="folder" detail fallback clears folder tag to avoid redirect loops
+        SourceEngine mockFolderEngine =
+                new SourceEngine() {
+                    @Override
+                    public String home() {
+                        return "{\"list\":[]}";
+                    }
+
+                    @Override
+                    public String homeVideos() {
+                        return "{\"list\":[]}";
+                    }
+
+                    @Override
+                    public String category(String id, int page) {
+                        return "{\"list\":[]}";
+                    }
+
+                    @Override
+                    public String detail(String id) {
+                        return "{\"list\":[{\"vod_id\":\""
+                                + id
+                                + "\",\"vod_name\":\"疾风劲草\",\"vod_tag\":\"folder\","
+                                + "\"vod_play_from\":\"夸克原画\",\"vod_play_url\":\"第01集$fixture_play_1\"}]}";
+                    }
+
+                    @Override
+                    public String search(String keyword, int page) {
+                        return "{\"list\":[]}";
+                    }
+
+                    @Override
+                    public String player(String flag, String id) {
+                        return "{\"url\":\"\"}";
+                    }
+
+                    @Override
+                    public boolean requiresExternalRuntime() {
+                        return false;
+                    }
+                };
+        Cms.Video recoveredFolder =
+                CatalogScreen.probeEmptyFolderDetail(mockFolderEngine, "pk_100", "疾风劲草");
+        check(
+                recoveredFolder != null
+                        && "pk_100".equals(recoveredFolder.id)
+                        && "".equals(recoveredFolder.tag)
+                        && recoveredFolder.lines.size() == 1
+                        && "夸克原画".equals(recoveredFolder.lines.get(0).name),
+                "CatalogScreen.probeEmptyFolderDetail recovers playable detail from empty vod_tag=folder cards and clears folder tag");
+
+        // 4. CatPawEngine, AccountPanel, and NetdiskCookieSync wiring verification
+        String catpawSrc = readTvSource("CatPawEngine.java");
+        String acctSrc = readTvSource("AccountPanel.java");
+        String syncSrc = readTvSource("NetdiskCookieSync.java");
+        check(
+                catpawSrc.contains("tryDirectNetdiskFallback(")
+                        && catpawSrc.contains("buildNetdiskPlayFailureMessage(")
+                        && acctSrc.contains("showNativeDirectQrBubble(")
+                        && acctSrc.contains("NetdiskCookieSync.hasVaultCredential(")
+                        && syncSrc.contains("restoreFtyCenterLogins(")
+                        && syncSrc.contains("clearDriveFromCatPawConfig("),
+                "CatPawEngine, AccountPanel, and NetdiskCookieSync wire FTY harvesting, native direct QR, CatPaw fallback, and CatPaw logout cleanup");
     }
 }

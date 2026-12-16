@@ -38,6 +38,7 @@ final class TvUcTvOpenApi {
     static final String SIGN_KEY = "l3srvtd7p42l0d0x1u8d7yc8ye9kki4d";
     static final String APP_VER = "1.6.8";
     static final String CHANNEL = "UCTVOFFICIALWEB";
+    static final String UC_NON_VIP_NAG_MD5 = "ffc6341c056de41cf4ab95343d9c22fe";
     static final String TV_UA =
             "Mozilla/5.0 (Linux; U; Android 13; zh-cn; M2004J7AC Build/UKQ1.231108.001) "
                     + "AppleWebKit/533.1 (KHTML, like Gecko) Mobile Safari/533.1";
@@ -126,13 +127,19 @@ final class TvUcTvOpenApi {
         final int rank;
         final int height;
         final long size;
+        final int durationSec;
 
         StreamVariant(String url, String label, int rank, int height, long size) {
+            this(url, label, rank, height, size, 0);
+        }
+
+        StreamVariant(String url, String label, int rank, int height, long size, int durationSec) {
             this.url = url;
             this.label = label;
             this.rank = rank;
             this.height = height;
             this.size = size;
+            this.durationSec = Math.max(0, durationSec);
         }
     }
 
@@ -218,8 +225,7 @@ final class TvUcTvOpenApi {
 
         if (accessToken.isEmpty() && refreshToken.isEmpty()) {
             String errMsg = optCleanString(root, "message", "error_info", "msg");
-            throw new IOException(
-                    errMsg.isEmpty() ? "UC TV 令牌换取或刷新失败，请重新扫码授权" : errMsg);
+            throw new IOException(errMsg.isEmpty() ? "UC TV 令牌换取或刷新失败，请重新扫码授权" : errMsg);
         }
         return new TokenBundle(accessToken, refreshToken, deviceId, expiresAtMs);
     }
@@ -250,7 +256,11 @@ final class TvUcTvOpenApi {
 
             String accessToken =
                     firstValidToken(
-                            dicts, "access_token", "accessToken", "tv_access_token", "tvAccessToken");
+                            dicts,
+                            "access_token",
+                            "accessToken",
+                            "tv_access_token",
+                            "tvAccessToken");
             String refreshToken =
                     firstValidToken(
                             dicts,
@@ -354,8 +364,7 @@ final class TvUcTvOpenApi {
         JSONObject root = parseJsonSafe(rawBody);
         if (root == null) {
             if (httpCode < 200 || httpCode >= 300) {
-                return new PollResult(
-                        PollState.ERROR, "UC TV 扫码状态查询失败（HTTP " + httpCode + "）", "");
+                return new PollResult(PollState.ERROR, "UC TV 扫码状态查询失败（HTTP " + httpCode + "）", "");
             }
             return new PollResult(PollState.ERROR, "UC TV 扫码响应异常", "");
         }
@@ -373,9 +382,7 @@ final class TvUcTvOpenApi {
             }
             TokenBundle exchanged = exchangeCodeForToken(deviceId, code);
             return new PollResult(
-                    PollState.CONFIRMED,
-                    "UC TV 原画极速令牌已授权",
-                    exchanged.toCanonicalJson());
+                    PollState.CONFIRMED, "UC TV 原画极速令牌已授权", exchanged.toCanonicalJson());
         }
         // UC OpenAPI returns HTTP 400 with errno=11003 ("用户未确认授权") while awaiting QR scan.
         if (errno == 11003
@@ -390,9 +397,7 @@ final class TvUcTvOpenApi {
         if (httpCode < 200 || httpCode >= 300) {
             return new PollResult(
                     PollState.ERROR,
-                    errorInfo.isEmpty()
-                            ? ("UC TV 扫码状态查询失败（HTTP " + httpCode + "）")
-                            : errorInfo,
+                    errorInfo.isEmpty() ? ("UC TV 扫码状态查询失败（HTTP " + httpCode + "）") : errorInfo,
                     "");
         }
         return new PollResult(
@@ -475,14 +480,18 @@ final class TvUcTvOpenApi {
                     current = refreshToken(current.refreshToken, current.deviceId);
                     REFRESHED_CACHE.put(cacheKey, current);
                     didRefresh = true;
-                } catch (IOException ignored) {
+                } catch (IOException refreshErr) {
+                    AppLog.w(
+                            "CloudPlayback",
+                            "UC TV token initial refresh failed: " + refreshErr.getMessage());
                 }
             }
         }
         for (int attempt = 0; attempt < 2; attempt++) {
             if (current.accessToken.isEmpty()) return null;
             SignedHeaders signed =
-                    buildSignedHeaders("GET", "/file", current.deviceId, System.currentTimeMillis());
+                    buildSignedHeaders(
+                            "GET", "/file", current.deviceId, System.currentTimeMillis());
             Map<String, String> query = new LinkedHashMap<>();
             query.put("method", method);
             query.put("group_by", "source");
@@ -495,7 +504,8 @@ final class TvUcTvOpenApi {
             JSONObject parsed = parseJsonSafe(res.body);
             int status = parsed != null ? parsed.optInt("status", 0) : -1;
             int errno = parsed != null ? parsed.optInt("errno", parsed.optInt("code", 0)) : -1;
-            String errInfo = parsed != null ? optCleanString(parsed, "error_info", "message", "msg") : "";
+            String errInfo =
+                    parsed != null ? optCleanString(parsed, "error_info", "message", "msg") : "";
             String lowerErr = errInfo.toLowerCase(Locale.ROOT);
             boolean expired =
                     res.code == 401
@@ -510,9 +520,18 @@ final class TvUcTvOpenApi {
                 continue;
             }
             if (res.code < 200 || res.code >= 300 || parsed == null) {
+                AppLog.w("CloudPlayback", "UC TV /file(" + method + ") failed http=" + res.code);
                 return null;
             }
             if (status != 0 && status != 200) {
+                AppLog.w(
+                        "CloudPlayback",
+                        "UC TV /file("
+                                + method
+                                + ") rejected status="
+                                + status
+                                + " errno="
+                                + errno);
                 return null;
             }
             return parsed;
@@ -521,16 +540,20 @@ final class TvUcTvOpenApi {
     }
 
     static String extractDownloadUrl(JSONObject payload) {
+        return extractDownloadUrl(payload, 0L);
+    }
+
+    static String extractDownloadUrl(JSONObject payload, long expectedSize) {
         if (payload == null) return "";
         JSONObject dataObj = payload.optJSONObject("data");
         if (dataObj != null) {
-            String direct = normalizeHttpsOrHttpUrl(optCleanString(dataObj, "download_url", "url"));
+            String direct = extractCleanDownloadCandidate(dataObj, expectedSize);
             if (!direct.isEmpty()) return direct;
             JSONArray list = dataObj.optJSONArray("list");
             if (list != null && list.length() > 0) {
                 JSONObject first = list.optJSONObject(0);
                 if (first != null) {
-                    direct = normalizeHttpsOrHttpUrl(optCleanString(first, "download_url", "url"));
+                    direct = extractCleanDownloadCandidate(first, expectedSize);
                     if (!direct.isEmpty()) return direct;
                 }
             }
@@ -539,12 +562,31 @@ final class TvUcTvOpenApi {
         if (dataArr != null && dataArr.length() > 0) {
             JSONObject first = dataArr.optJSONObject(0);
             if (first != null) {
-                String direct =
-                        normalizeHttpsOrHttpUrl(optCleanString(first, "download_url", "url"));
+                String direct = extractCleanDownloadCandidate(first, expectedSize);
                 if (!direct.isEmpty()) return direct;
             }
         }
-        return normalizeHttpsOrHttpUrl(payload.optString("download_url", ""));
+        return extractCleanDownloadCandidate(payload, expectedSize);
+    }
+
+    private static String extractCleanDownloadCandidate(JSONObject obj, long expectedSize) {
+        if (obj == null) return "";
+        String url = normalizeHttpsOrHttpUrl(optCleanString(obj, "download_url", "url"));
+        if (url.isEmpty()) return "";
+        String md5 = optCleanString(obj, "md5");
+        if (UC_NON_VIP_NAG_MD5.equalsIgnoreCase(md5)
+                || url.toLowerCase(Locale.ROOT).contains(UC_NON_VIP_NAG_MD5)) {
+            return "";
+        }
+        long actualSize = obj.optLong("size", 0L);
+        if (actualSize > 0L && expectedSize > 0L && actualSize != expectedSize) {
+            return "";
+        }
+        int duration = obj.optInt("duration", 0);
+        if (duration > 0 && duration <= 75 && expectedSize >= 50_000_000L) {
+            return "";
+        }
+        return url;
     }
 
     static List<StreamVariant> extractStreamingVariants(JSONObject payload) {
@@ -565,14 +607,36 @@ final class TvUcTvOpenApi {
             String url = normalizeHttpsOrHttpUrl(optCleanString(nested, "url"));
             if (url.isEmpty()) url = normalizeHttpsOrHttpUrl(optCleanString(row, "url"));
             if (url.isEmpty()) continue;
+            String md5 = optCleanString(nested, "md5");
+            if (md5.isEmpty()) md5 = optCleanString(row, "md5");
+            if (UC_NON_VIP_NAG_MD5.equalsIgnoreCase(md5)
+                    || url.toLowerCase(Locale.ROOT).contains(UC_NON_VIP_NAG_MD5)) {
+                continue;
+            }
             String res = optCleanString(row, "resolution");
             if (res.isEmpty()) res = optCleanString(nested, "resolution");
             String lowerRes = res.toLowerCase(Locale.ROOT);
             int height = nested.optInt("height", row.optInt("height", 0));
             long size = nested.optLong("size", row.optLong("size", 0L));
+            int duration = nested.optInt("duration", row.optInt("duration", 0));
             int rank = resolutionRank(lowerRes, height);
             String label = resolutionLabel(lowerRes, height);
-            out.add(new StreamVariant(url, label, rank, height, size));
+            out.add(new StreamVariant(url, label, rank, height, size, duration));
+        }
+        boolean hasLongVariant = false;
+        for (StreamVariant v : out) {
+            if (v.durationSec >= 180) {
+                hasLongVariant = true;
+                break;
+            }
+        }
+        if (hasLongVariant) {
+            List<StreamVariant> filtered = new ArrayList<>();
+            for (StreamVariant v : out) {
+                if (v.durationSec > 0 && v.durationSec <= 75) continue;
+                filtered.add(v);
+            }
+            if (!filtered.isEmpty()) out = filtered;
         }
         Collections.sort(
                 out,

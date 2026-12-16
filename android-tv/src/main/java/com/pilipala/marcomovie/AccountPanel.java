@@ -224,15 +224,9 @@ final class AccountPanel {
 
     static final DriveSpec[] DRIVES = {
         new DriveSpec("quark", "我的夸父", "夸克网盘", "对应线路：夸父 / 夸克4K", "quark", "quarkcookie"),
+        new DriveSpec("uc", "扫码① 优汐", "UC网盘", "第1次扫码 · 优汐 / UC4K 分享转存", "uccookie", "ucpancookie"),
         new DriveSpec(
-                "uc", "扫码① 优汐", "UC网盘", "第1次扫码 · 优汐 / UC4K 分享转存", "uccookie", "ucpancookie"),
-        new DriveSpec(
-                "uc_tv",
-                "扫码② 双端加速",
-                "UC TV",
-                "第2次扫码 · 免会员满速原画加速",
-                "uctoken",
-                "uctvpancookie"),
+                "uc_tv", "扫码② 双端加速", "UC TV", "第2次扫码 · 免会员满速原画加速", "uctoken", "uctvpancookie"),
         new DriveSpec("baidu", "我的嘟嘟", "百度网盘", "对应线路：嘟嘟 / 百度原画", "baidu", "baidupanlogin"),
         new DriveSpec("ali", "我的阿狸", "阿里云盘", "对应线路：阿狸 / 阿里原画", "LoginShow", "aliyuntoken"),
         new DriveSpec("115", "115网盘", "115网盘", "对应线路：115原画 / 115盘", "pan115", "115pancookie"),
@@ -373,8 +367,8 @@ final class AccountPanel {
 
     private static final java.util.concurrent.ConcurrentHashMap<String, Integer>
             LIVE_SPIDER_DRIVE_STATUS = new java.util.concurrent.ConcurrentHashMap<>();
-    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean>
-            CACHED_DISK_LOGIN = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> CACHED_DISK_LOGIN =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicBoolean DISK_SCAN_IN_FLIGHT =
             new java.util.concurrent.atomic.AtomicBoolean(false);
     private static volatile long cachedDiskScanAtMs = 0L;
@@ -700,11 +694,7 @@ final class AccountPanel {
                 return new String[] {"uc_cookie", "uccookie", "ucpan", "\"uc\""};
             case "uc_tv":
                 return new String[] {
-                    "uc_token",
-                    "uctoken",
-                    "uc_tv_token",
-                    "wex_ucpan_token",
-                    "uc_refresh_token"
+                    "uc_token", "uctoken", "uc_tv_token", "wex_ucpan_token", "uc_refresh_token"
                 };
             case "baidu":
                 return new String[] {
@@ -1199,6 +1189,15 @@ final class AccountPanel {
                                                         a, driveCard, afterChange);
                                                 return;
                                             }
+                                            if (TvNetdiskDirectQr.supports(drive.key)) {
+                                                NetdiskQrBubble.showNativeDirectQrBubble(
+                                                        a,
+                                                        driveCard,
+                                                        drive.key,
+                                                        drive.providerName,
+                                                        afterChange);
+                                                return;
+                                            }
                                             NetdiskQrBubble.arm(
                                                     a,
                                                     driveCard,
@@ -1273,23 +1272,31 @@ final class AccountPanel {
                         android.widget.Button btn = driveButtons.get(drive.key);
                         if (btn == null) continue;
                         boolean loggedIn = isDriveLoggedIn(a, drive.key);
+                        boolean inVault = NetdiskCookieSync.hasVaultCredential(a, drive.key);
                         String titleLine =
                                 drive.providerName.equals(drive.tvAlias)
                                         ? drive.providerName
                                         : (drive.providerName + " · " + drive.tvAlias);
                         String stateBadge;
                         if ("uc".equals(drive.key)) {
-                            stateBadge =
-                                    loggedIn
-                                            ? (ucTvLogged ? "已配置 · 双端加速已就绪" : "已配置 · 可扫②开启加速")
-                                            : "未登录 · 点击扫码①登录";
+                            if (inVault) {
+                                stateBadge = ucTvLogged ? "已入库 · 双端加速已就绪" : "已入库 · 可扫②开启加速";
+                            } else if (loggedIn) {
+                                stateBadge = "当前源已登录 · 点「同步到全部源」";
+                            } else {
+                                stateBadge = "未登录 · 点击扫码①登录";
+                            }
                         } else if ("uc_tv".equals(drive.key)) {
                             stateBadge =
                                     loggedIn
-                                            ? (ucWebLogged ? "已配置 · 双端加速已就绪" : "已配置 · 请同时扫①优汐")
+                                            ? (ucWebLogged ? "已入库 · 双端加速已就绪" : "已入库 · 请同时扫①优汐")
                                             : "未配置 · 点击扫码②加速";
+                        } else if (inVault) {
+                            stateBadge = "已入库 · 可同步全源";
+                        } else if (loggedIn) {
+                            stateBadge = "当前源已登录 · 点「同步到全部源」";
                         } else {
-                            stateBadge = loggedIn ? "已配置 · 点击重新扫码" : "未登录 · 点击扫码登录";
+                            stateBadge = "未登录 · 点击扫码登录";
                         }
                         android.text.SpannableString label =
                                 new android.text.SpannableString(titleLine + "\n" + stateBadge);
@@ -2125,6 +2132,7 @@ final class AccountPanel {
         final boolean logged = isDriveLoggedIn(a, drive.key);
         final boolean isUcTv = "uc_tv".equals(drive.key);
         final boolean isUcWeb = "uc".equals(drive.key);
+        final boolean hasNativeQr = TvNetdiskDirectQr.supports(drive.key);
         final String[] options;
         if (isUcTv) {
             options =
@@ -2136,23 +2144,35 @@ final class AccountPanel {
                                 "清除 UC TV 双端加速凭据"
                             }
                             : new String[] {
-                                "UC TV 原画扫码（内置双端加速）",
-                                "通过配置中心扫码（uctoken）",
-                                "手机扫码粘贴 TV Token"
+                                "UC TV 原画扫码（内置双端加速）", "通过配置中心扫码（uctoken）", "手机扫码粘贴 TV Token"
                             };
         } else if (isUcWeb) {
             options =
                     logged
                             ? new String[] {
-                                "扫码① 登录 UC 网盘 Cookie",
+                                "扫码① 官方登录 UC 网盘（推荐 · 全源同步）",
                                 "扫码② UC TV 双端加速（免会员原画）",
+                                "通过配置中心扫码（当前插件）",
                                 "手机扫码粘贴 Cookie / Token",
                                 "清除该网盘登录凭据"
                             }
                             : new String[] {
-                                "扫码① 登录 UC 网盘 Cookie",
+                                "扫码① 官方登录 UC 网盘（推荐 · 全源同步）",
                                 "扫码② UC TV 双端加速（免会员原画）",
+                                "通过配置中心扫码（当前插件）",
                                 "手机扫码粘贴 Cookie / Token"
+                            };
+        } else if (hasNativeQr) {
+            options =
+                    logged
+                            ? new String[] {
+                                "官方扫码登录（推荐 · 支持全源同步）",
+                                "通过配置中心扫码（当前插件）",
+                                "手机扫码粘贴 Cookie / Token",
+                                "清除该网盘登录凭据"
+                            }
+                            : new String[] {
+                                "官方扫码登录（推荐 · 支持全源同步）", "通过配置中心扫码（当前插件）", "手机扫码粘贴 Cookie / Token"
                             };
         } else {
             options =
@@ -2188,7 +2208,8 @@ final class AccountPanel {
                                                         drive.providerName,
                                                         activeSite,
                                                         afterChange);
-                                                dispatchDriveLoginAction(a, activeSite, drive, false);
+                                                dispatchDriveLoginAction(
+                                                        a, activeSite, drive, false);
                                             });
                                 } else if (idx == 2) {
                                     a.ensureStoragePermissionForNetdisk(
@@ -2208,6 +2229,20 @@ final class AccountPanel {
                             if (isUcWeb) {
                                 if (idx == 0) {
                                     a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showNativeDirectQrBubble(
+                                                            a,
+                                                            driveCard,
+                                                            drive.key,
+                                                            drive.providerName,
+                                                            afterChange));
+                                } else if (idx == 1) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showNativeUcTvQrBubble(
+                                                            a, driveCard, afterChange));
+                                } else if (idx == 2) {
+                                    a.ensureStoragePermissionForNetdisk(
                                             () -> {
                                                 NetdiskQrBubble.arm(
                                                         a,
@@ -2216,13 +2251,47 @@ final class AccountPanel {
                                                         drive.providerName,
                                                         activeSite,
                                                         afterChange);
-                                                dispatchDriveLoginAction(a, activeSite, drive, false);
+                                                dispatchDriveLoginAction(
+                                                        a, activeSite, drive, false);
                                             });
-                                } else if (idx == 1) {
+                                } else if (idx == 3) {
                                     a.ensureStoragePermissionForNetdisk(
                                             () ->
-                                                    NetdiskQrBubble.showNativeUcTvQrBubble(
-                                                            a, driveCard, afterChange));
+                                                    NetdiskQrBubble.showLanCookieBubble(
+                                                            a,
+                                                            driveCard,
+                                                            drive.key,
+                                                            drive.providerName,
+                                                            afterChange));
+                                } else if (idx == 4 && logged) {
+                                    NetdiskCookieSync.purgeDriveCredentialsEverywhere(
+                                            a, drive.key, afterChange);
+                                }
+                                return;
+                            }
+                            if (hasNativeQr) {
+                                if (idx == 0) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () ->
+                                                    NetdiskQrBubble.showNativeDirectQrBubble(
+                                                            a,
+                                                            driveCard,
+                                                            drive.key,
+                                                            drive.providerName,
+                                                            afterChange));
+                                } else if (idx == 1) {
+                                    a.ensureStoragePermissionForNetdisk(
+                                            () -> {
+                                                NetdiskQrBubble.arm(
+                                                        a,
+                                                        driveCard,
+                                                        drive.key,
+                                                        drive.providerName,
+                                                        activeSite,
+                                                        afterChange);
+                                                dispatchDriveLoginAction(
+                                                        a, activeSite, drive, false);
+                                            });
                                 } else if (idx == 2) {
                                     a.ensureStoragePermissionForNetdisk(
                                             () ->

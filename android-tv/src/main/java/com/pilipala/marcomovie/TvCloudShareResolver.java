@@ -215,7 +215,10 @@ final class TvCloudShareResolver {
     static String detectDriveFromLineName(String flag) {
         if (flag == null || flag.trim().isEmpty()) return "";
         String lower = flag.trim().toLowerCase(Locale.ROOT);
-        if (lower.contains("夸父") || lower.contains("夸克") || lower.contains("quark") || lower.contains("kuake")) {
+        if (lower.contains("夸父")
+                || lower.contains("夸克")
+                || lower.contains("quark")
+                || lower.contains("kuake")) {
             return "quark";
         }
         if (lower.contains("优汐")
@@ -232,17 +235,25 @@ final class TvCloudShareResolver {
         if (lower.contains("嘟嘟") || lower.contains("百度") || lower.contains("baidu")) {
             return "baidu";
         }
-        if (lower.contains("阿狸") || lower.contains("阿里") || lower.contains("aliyun") || lower.contains("alipan")) {
+        if (lower.contains("阿狸")
+                || lower.contains("阿里")
+                || lower.contains("aliyun")
+                || lower.contains("alipan")) {
             return "ali";
         }
         if (lower.contains("115")) return "115";
         if (lower.contains("天翼") || lower.contains("189") || lower.contains("tianyi")) return "189";
-        if (lower.contains("移动") || lower.contains("139") || lower.contains("和彩云") || lower.contains("ydyun")) {
+        if (lower.contains("移动")
+                || lower.contains("139")
+                || lower.contains("和彩云")
+                || lower.contains("ydyun")) {
             return "139";
         }
         if (lower.contains("123")) return "123";
-        if (lower.contains("迅雷") || lower.contains("thunder") || lower.contains("xunlei")) return "thunder";
-        if (lower.contains("光鸭") || lower.contains("pikpak") || lower.contains("guangya")) return "pikpak";
+        if (lower.contains("迅雷") || lower.contains("thunder") || lower.contains("xunlei"))
+            return "thunder";
+        if (lower.contains("光鸭") || lower.contains("pikpak") || lower.contains("guangya"))
+            return "pikpak";
         return "";
     }
 
@@ -293,6 +304,24 @@ final class TvCloudShareResolver {
         if (rawId == null) return null;
         String trimmed = rawId.trim();
         if (trimmed.isEmpty()) return null;
+
+        if ((trimmed.startsWith("%7B") || trimmed.startsWith("%7b")) && trimmed.length() <= 8192) {
+            try {
+                String decoded = URLDecoder.decode(trimmed, "UTF-8").trim();
+                if (decoded.startsWith("{")) trimmed = decoded;
+            } catch (Exception ignored) {
+            }
+        } else if (trimmed.startsWith("eyJ")
+                && trimmed.indexOf('.') < 0
+                && trimmed.length() >= 16) {
+            try {
+                byte[] decoded = decodeBase64Loose(trimmed);
+                if (decoded.length >= 2 && decoded[0] == '{') {
+                    trimmed = new String(decoded, StandardCharsets.UTF_8).trim();
+                }
+            } catch (Exception ignored) {
+            }
+        }
 
         if (trimmed.startsWith("{")) {
             try {
@@ -376,85 +405,111 @@ final class TvCloudShareResolver {
             return null;
         }
 
-        String delimiterRegex = null;
-        if (trimmed.contains("++")) {
-            delimiterRegex = "\\+\\+";
-        } else if (trimmed.contains("*")) {
-            delimiterRegex = "\\*";
-        } else if (trimmed.contains("|")
-                && !trimmed.regionMatches(true, 0, "http://", 0, 7)
-                && !trimmed.regionMatches(true, 0, "https://", 0, 8)) {
-            delimiterRegex = "\\|";
-        }
-        if (delimiterRegex != null) {
+        String[] delimiterRegexes = {"\\+\\+", "\\*\\*\\*", "\\*", "\\|", "&&"};
+        for (String delimiterRegex : delimiterRegexes) {
+            if ("\\|".equals(delimiterRegex)
+                    && (trimmed.regionMatches(true, 0, "http://", 0, 7)
+                            || trimmed.regionMatches(true, 0, "https://", 0, 8))) {
+                continue;
+            }
             String[] rawParts = trimmed.split(delimiterRegex, -1);
-            if (rawParts.length >= 3) {
-                String[] parts = new String[rawParts.length];
-                for (int i = 0; i < rawParts.length; i++) {
-                    parts[i] = rawParts[i] == null ? "" : rawParts[i].trim();
-                }
-                for (int i = 0; i + 2 < parts.length; i++) {
-                    if (isHex32(parts[i]) && isQuarkFileToken(parts[i + 1])) {
-                        String sid =
-                                isQuarkShareIdToken(parts[i + 2])
-                                        ? parts[i + 2]
-                                        : extractQuarkShareIdFromUrl(parts[i + 2]);
-                        if (!sid.isEmpty()) {
-                            String st =
-                                    i + 3 < parts.length
-                                            ? decodeUrlTokenIfEncoded(parts[i + 3])
-                                            : "";
-                            return new QuarkShareSpec(
-                                    sid,
-                                    parts[i],
-                                    st,
-                                    parts[i + 1],
-                                    "0",
-                                    "",
-                                    0L,
-                                    isHex32(parts[i + 1]));
-                        }
-                    }
-                }
-                for (int i = 0; i + 3 < parts.length; i++) {
+            if (rawParts.length < 3) continue;
+            String[] parts = new String[rawParts.length];
+            for (int i = 0; i < rawParts.length; i++) {
+                parts[i] = rawParts[i] == null ? "" : rawParts[i].trim();
+            }
+            for (int i = 0; i + 2 < parts.length; i++) {
+                if (isHex32(parts[i]) && isQuarkFileToken(parts[i + 1])) {
                     String sid =
-                            isQuarkShareIdToken(parts[i])
-                                    ? parts[i]
-                                    : extractQuarkShareIdFromUrl(parts[i]);
-                    if (!sid.isEmpty() && isHex32(parts[i + 2]) && isQuarkFileToken(parts[i + 3])) {
-                        String middle = decodeUrlTokenIfEncoded(parts[i + 1]);
-                        String pass = middle.matches("[A-Za-z0-9]{4}") ? middle : "";
-                        String st = pass.isEmpty() ? middle : "";
-                        return new QuarkShareSpec(
-                                sid,
-                                parts[i + 2],
-                                st,
-                                parts[i + 3],
-                                "0",
-                                pass,
-                                0L,
-                                isHex32(parts[i + 3]));
-                    }
-                }
-                for (int i = 0; i + 2 < parts.length; i++) {
-                    String sid =
-                            isQuarkShareIdToken(parts[i])
-                                    ? parts[i]
-                                    : extractQuarkShareIdFromUrl(parts[i]);
-                    if (!sid.isEmpty() && isHex32(parts[i + 1]) && isQuarkFileToken(parts[i + 2])) {
+                            isQuarkShareIdToken(parts[i + 2])
+                                    ? parts[i + 2]
+                                    : extractQuarkShareIdFromUrl(parts[i + 2]);
+                    if (!sid.isEmpty()) {
                         String st =
                                 i + 3 < parts.length ? decodeUrlTokenIfEncoded(parts[i + 3]) : "";
                         return new QuarkShareSpec(
                                 sid,
-                                parts[i + 1],
+                                parts[i],
                                 st,
-                                parts[i + 2],
+                                parts[i + 1],
                                 "0",
                                 "",
                                 0L,
-                                isHex32(parts[i + 2]));
+                                isHex32(parts[i + 1]));
                     }
                 }
+            }
+            for (int i = 0; i + 3 < parts.length; i++) {
+                String sid =
+                        isQuarkShareIdToken(parts[i])
+                                ? parts[i]
+                                : extractQuarkShareIdFromUrl(parts[i]);
+                if (!sid.isEmpty() && isHex32(parts[i + 2]) && isQuarkFileToken(parts[i + 3])) {
+                    String middle = decodeUrlTokenIfEncoded(parts[i + 1]);
+                    String pass = middle.matches("[A-Za-z0-9]{4}") ? middle : "";
+                    String st = pass.isEmpty() ? middle : "";
+                    return new QuarkShareSpec(
+                            sid,
+                            parts[i + 2],
+                            st,
+                            parts[i + 3],
+                            "0",
+                            pass,
+                            0L,
+                            isHex32(parts[i + 3]));
+                }
+            }
+            for (int i = 0; i + 2 < parts.length; i++) {
+                String sid =
+                        isQuarkShareIdToken(parts[i])
+                                ? parts[i]
+                                : extractQuarkShareIdFromUrl(parts[i]);
+                if (!sid.isEmpty() && isHex32(parts[i + 1]) && isQuarkFileToken(parts[i + 2])) {
+                    String st = i + 3 < parts.length ? decodeUrlTokenIfEncoded(parts[i + 3]) : "";
+                    return new QuarkShareSpec(
+                            sid,
+                            parts[i + 1],
+                            st,
+                            parts[i + 2],
+                            "0",
+                            "",
+                            0L,
+                            isHex32(parts[i + 2]));
+                }
+            }
+            // Also support CatPaw/Wex ordered share tuples:
+            // [..., shareId/url, fid(hex32), ...] or [..., fid(hex32), ..., shareId/url, ...]
+            String foundSid = "";
+            String foundFid = "";
+            String foundFt = "";
+            String foundSt = "";
+            for (int i = 0; i < parts.length; i++) {
+                String p = parts[i];
+                if (p.isEmpty()) continue;
+                String urlSid = extractQuarkShareIdFromUrl(p);
+                if (foundSid.isEmpty() && !urlSid.isEmpty()) {
+                    foundSid = urlSid;
+                    continue;
+                }
+                if (foundFid.isEmpty() && isHex32(p)) {
+                    foundFid = p;
+                    continue;
+                }
+                if (foundSid.isEmpty() && isQuarkShareIdToken(p) && p.length() >= 10) {
+                    foundSid = p;
+                    continue;
+                }
+                if (!foundFid.isEmpty() && foundFt.isEmpty() && isQuarkFileToken(p)) {
+                    foundFt = p;
+                    continue;
+                }
+                if (foundSt.isEmpty() && p.length() >= 16 && p.length() <= 256 && p.contains("=")) {
+                    foundSt = decodeUrlTokenIfEncoded(p);
+                }
+            }
+            if (!foundSid.isEmpty() && !foundFid.isEmpty()) {
+                return new QuarkShareSpec(
+                        foundSid, foundFid, foundSt, foundFt, "0", "", 0L, isHex32(foundFt));
             }
         }
         return null;
@@ -575,12 +630,13 @@ final class TvCloudShareResolver {
             JSONObject row = rows != null && rows.length() > 0 ? rows.optJSONObject(0) : null;
             if (row != null) {
                 long actualSize = row.optLong("size", 0L);
-                if (spec.expectedSize <= 0L || actualSize <= 0L || actualSize == spec.expectedSize) {
+                if (spec.expectedSize <= 0L
+                        || actualSize <= 0L
+                        || actualSize == spec.expectedSize) {
                     String address = normalizeHttpsUrl(row.optString("download_url", ""));
                     if (address != null) {
                         Map<String, String> mediaHeaders = buildQuarkMediaHeaders(address, cookies);
-                        originalProxyUrl =
-                                registerLease(address, mediaHeaders, ".quark.cn", guard);
+                        originalProxyUrl = registerLease(address, mediaHeaders, ".quark.cn", guard);
                     }
                 }
             }
@@ -687,18 +743,24 @@ final class TvCloudShareResolver {
         JSONObject json = parseJsonSafe(res.body);
         if (res.code == 401
                 || (json != null
-                        && (json.optInt("status", 200) == 401 || json.optInt("code", 0) == 31001))) {
+                        && (json.optInt("status", 200) == 401
+                                || json.optInt("code", 0) == 31001))) {
             throw new CloudAuthExpiredException("UC 网盘授权已失效，请在「网盘登录」重新扫码并同步");
+        }
+        if (cookieValueIgnoreCase(cookies, "__puus").isEmpty()) {
+            try {
+                String memberUrl =
+                        UC_API_BASE
+                                + "/1/clouddrive/member?pr=UCBrowser&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true";
+                httpRequest("GET", memberUrl, ucHeaders(cookies, false), null, cookies);
+            } catch (IOException ignored) {
+            }
         }
         return formatCookieMap(cookies);
     }
 
     static String resolveUcSharePlayerJson(
-            Context context,
-            Cms.Config config,
-            Cms.Site site,
-            String rawId,
-            String grantedCookie)
+            Context context, Cms.Config config, Cms.Site site, String rawId, String grantedCookie)
             throws IOException, JSONException {
         return resolveUcSharePlayerJson(context, config, site, rawId, grantedCookie, null);
     }
@@ -718,7 +780,7 @@ final class TvCloudShareResolver {
             throws IOException, JSONException {
         if (context == null
                 || rawId == null
-                || !rawId.trim().startsWith("{")
+                || rawId.trim().isEmpty()
                 || grantedCookie == null
                 || grantedCookie.trim().isEmpty()
                 || ProxyAddress.port <= 0) {
@@ -740,20 +802,65 @@ final class TvCloudShareResolver {
                 };
         if (!guard.isCurrent()) return null;
 
-        JSONObject item = new JSONObject(rawId.trim());
-        String fid = optNonNullString(item, "fid", "file_id", "fileId");
-        String shareId = optNonNullString(item, "sId", "sid", "pwd_id", "pwdId");
-        String shareToken =
-                decodeUrlTokenIfEncoded(optNonNullString(item, "sToken", "stoken", "share_token"));
-        String fileToken = optNonNullString(item, "share_fid_token", "fid_token", "fileToken");
-        String pdirFid = optNonNullString(item, "pdir_fid", "pdirFid", "parent");
-        String passcode = optNonNullString(item, "passcode", "pwd", "share_pwd");
-        if (fid.isEmpty() || shareId.isEmpty()) return null;
+        String fid = "";
+        String shareId = "";
+        String shareToken = "";
+        String fileToken = "";
+        String pdirFid = "";
+        String passcode = "";
+        long expectedSize = 0L;
+        String trimmedId = rawId.trim();
+        if (trimmedId.startsWith("{")) {
+            JSONObject item = new JSONObject(trimmedId);
+            fid = optNonNullString(item, "fid", "file_id", "fileId");
+            shareId =
+                    optNonNullString(item, "sId", "sid", "pwd_id", "pwdId", "share_id", "shareId");
+            shareToken =
+                    decodeUrlTokenIfEncoded(
+                            optNonNullString(
+                                    item, "sToken", "stoken", "share_token", "shareToken"));
+            fileToken =
+                    optNonNullString(item, "share_fid_token", "fid_token", "fidToken", "fileToken");
+            pdirFid = optNonNullString(item, "pdir_fid", "pdirFid", "parent", "parent_fid");
+            passcode = optNonNullString(item, "passcode", "pwd", "share_pwd", "code");
+            expectedSize = item.optLong("size", 0L);
+        } else {
+            QuarkShareSpec parsedSpec = parseQuarkShareSpec(trimmedId);
+            if (parsedSpec != null) {
+                fid = parsedSpec.fid;
+                shareId = parsedSpec.shareId;
+                shareToken = parsedSpec.shareToken;
+                fileToken = parsedSpec.fileToken;
+                pdirFid = parsedSpec.pdirFid;
+                passcode = parsedSpec.passcode;
+                expectedSize = parsedSpec.expectedSize;
+            }
+        }
+        if (fid.isEmpty() || shareId.isEmpty()) {
+            AppLog.w(
+                    "CloudPlayback",
+                    "TV UC share spec unparsed: isJson="
+                            + trimmedId.startsWith("{")
+                            + " len="
+                            + trimmedId.length()
+                            + " hasStar="
+                            + trimmedId.contains("*")
+                            + " hasPipe="
+                            + trimmedId.contains("|")
+                            + " hasPlus2="
+                            + trimmedId.contains("++")
+                            + " hasSlash="
+                            + trimmedId.contains("/")
+                            + " hasPct="
+                            + trimmedId.contains("%")
+                            + " hasColon="
+                            + trimmedId.contains(":"));
+            return null;
+        }
 
         String freshCookie = refreshedUcCookie(granted);
         if (freshCookie.isEmpty() || !guard.isCurrent()) return null;
         Map<String, String> cookies = new LinkedHashMap<>(parseCookieMap(freshCookie));
-        long expectedSize = item.optLong("size", 0L);
 
         // 0. UC Dual-Mode TV OpenAPI acceleration (save with PC Cookie① + stream via UC TV Token②)
         if (!grantedTv.isEmpty()
@@ -777,7 +884,13 @@ final class TvCloudShareResolver {
                 }
             } catch (CloudAuthExpiredException authErr) {
                 throw authErr;
-            } catch (Exception ignored) {
+            } catch (Exception tvErr) {
+                AppLog.w(
+                        "CloudPlayback",
+                        "TV UC dual-mode OpenAPI fallback to PC cookie: "
+                                + tvErr.getClass().getSimpleName()
+                                + " "
+                                + tvErr.getMessage());
                 // Fall back seamlessly to PC Cookie direct download below.
             }
         }
@@ -1038,8 +1151,7 @@ final class TvCloudShareResolver {
 
                 if (firstEnd >= clientEnd) {
                     // First bounded slice already satisfies the entire client request.
-                    InputStream bounded =
-                            new KeepAliveStream(rawStream, conn, clientLen);
+                    InputStream bounded = new KeepAliveStream(rawStream, conn, clientLen);
                     return new Object[] {responseCode, mime, bounded, respHeaders};
                 }
                 int lanes =
@@ -1048,13 +1160,7 @@ final class TvCloudShareResolver {
                                 : 1;
                 InputStream parallel =
                         new ParallelRangeInputStream(
-                                lease,
-                                conn,
-                                rawStream,
-                                reqStart,
-                                firstEnd,
-                                clientEnd,
-                                total,
+                                lease, conn, rawStream, reqStart, firstEnd, clientEnd, total,
                                 lanes);
                 return new Object[] {responseCode, mime, parallel, respHeaders};
             }
@@ -1199,16 +1305,12 @@ final class TvCloudShareResolver {
         }
 
         private void fillPrefetchWindow() {
-            while (!closed.get()
-                    && queue.size() < lanes
-                    && nextPrefetchStart <= finalEnd) {
+            while (!closed.get() && queue.size() < lanes && nextPrefetchStart <= finalEnd) {
                 final long sliceStart = nextPrefetchStart;
-                final long sliceEnd =
-                        Math.min(finalEnd, sliceStart + PARALLEL_SLICE_BYTES - 1L);
+                final long sliceEnd = Math.min(finalEnd, sliceStart + PARALLEL_SLICE_BYTES - 1L);
                 nextPrefetchStart = sliceEnd + 1L;
                 try {
-                    queue.addLast(
-                            PREFETCH_POOL.submit(() -> fetchSlice(sliceStart, sliceEnd)));
+                    queue.addLast(PREFETCH_POOL.submit(() -> fetchSlice(sliceStart, sliceEnd)));
                 } catch (Throwable rejected) {
                     nextPrefetchStart = sliceStart;
                     break;
@@ -1241,8 +1343,7 @@ final class TvCloudShareResolver {
                     }
                     long[] cr =
                             code == 206
-                                    ? parseContentRange(
-                                            opened.conn.getHeaderField("Content-Range"))
+                                    ? parseContentRange(opened.conn.getHeaderField("Content-Range"))
                                     : null;
                     int chunkLen = expected - filled;
                     if (cr != null) {
@@ -1443,7 +1544,8 @@ final class TvCloudShareResolver {
                 boolean hwSupports4k60 = false;
                 for (android.media.MediaCodecInfo info : infos) {
                     if (info == null || info.isEncoder()) continue;
-                    String name = info.getName() == null ? "" : info.getName().toLowerCase(Locale.ROOT);
+                    String name =
+                            info.getName() == null ? "" : info.getName().toLowerCase(Locale.ROOT);
                     if (name.startsWith("omx.google.") || name.startsWith("c2.android.")) continue;
                     for (String type : info.getSupportedTypes()) {
                         if (!"video/avc".equalsIgnoreCase(type)) continue;
@@ -1480,9 +1582,7 @@ final class TvCloudShareResolver {
         String codec = "";
         if (vi != null) {
             codec =
-                    vi.optString(
-                                    "video_codec",
-                                    vi.optString("codec", vi.optString("vcodec", "")))
+                    vi.optString("video_codec", vi.optString("codec", vi.optString("vcodec", "")))
                             .trim()
                             .toLowerCase(Locale.ROOT);
         }
@@ -1566,8 +1666,8 @@ final class TvCloudShareResolver {
         return "";
     }
 
-    private static String ensureQuarkTempFolder(
-            Map<String, String> cookies, AccessGuard guard) throws IOException, JSONException {
+    private static String ensureQuarkTempFolder(Map<String, String> cookies, AccessGuard guard)
+            throws IOException, JSONException {
         for (int page = 1; page <= 10 && guard.isCurrent(); page++) {
             String url =
                     QUARK_DRIVE_BASE
@@ -1624,9 +1724,18 @@ final class TvCloudShareResolver {
                     httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
             JSONObject data = quarkOkData(res);
             JSONArray rows = data == null ? null : data.optJSONArray("list");
-            if (rows == null || rows.length() <= 5) return;
+            if (rows == null || rows.length() == 0) return;
+            long totalSize = 0L;
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row != null) totalSize += Math.max(0L, row.optLong("size", 0L));
+            }
+            // Free UC accounts have a 10 GB quota and 4K episodes are 2-5 GB each; keep at most
+            // 1 small file or clear older temp saves so new 4K episodes never hit storage-full.
+            int keepCount = totalSize > 1_500_000_000L ? 0 : 1;
+            if (rows.length() <= keepCount) return;
             JSONArray toDelete = new JSONArray();
-            for (int i = 3; i < rows.length(); i++) {
+            for (int i = keepCount; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (row == null) continue;
                 String f = row.optString("fid", "").trim();
@@ -1867,8 +1976,8 @@ final class TvCloudShareResolver {
         }
     }
 
-    private static String ensureUcTempFolder(
-            Map<String, String> cookies, AccessGuard guard) throws IOException, JSONException {
+    private static String ensureUcTempFolder(Map<String, String> cookies, AccessGuard guard)
+            throws IOException, JSONException {
         for (int page = 1; page <= 10 && guard.isCurrent(); page++) {
             String url =
                     UC_API_BASE
@@ -1900,7 +2009,12 @@ final class TvCloudShareResolver {
                         .put("dir_path", "")
                         .put("dir_init_lock", false);
         HttpRes created =
-                httpRequest("POST", createUrl, ucHeaders(cookies, true), createBody.toString(), cookies);
+                httpRequest(
+                        "POST",
+                        createUrl,
+                        ucHeaders(cookies, true),
+                        createBody.toString(),
+                        cookies);
         checkUcAuthFailure(created);
         JSONObject data = ucOkData(created);
         return data == null ? "" : data.optString("fid", "").trim();
@@ -1918,9 +2032,18 @@ final class TvCloudShareResolver {
             HttpRes res = httpRequest("GET", url, ucHeaders(cookies, false), null, cookies);
             JSONObject data = ucOkData(res);
             JSONArray rows = data == null ? null : data.optJSONArray("list");
-            if (rows == null || rows.length() <= 5) return;
+            if (rows == null || rows.length() == 0) return;
+            long totalSize = 0L;
+            for (int i = 0; i < rows.length(); i++) {
+                JSONObject row = rows.optJSONObject(i);
+                if (row != null) totalSize += Math.max(0L, row.optLong("size", 0L));
+            }
+            // Free UC accounts have a 10 GB quota and 4K episodes are 2-5 GB each; keep at most
+            // 1 small file or clear older temp saves so new 4K episodes never hit storage-full.
+            int keepCount = totalSize > 1_500_000_000L ? 0 : 1;
+            if (rows.length() <= keepCount) return;
             JSONArray toDelete = new JSONArray();
-            for (int i = 3; i < rows.length(); i++) {
+            for (int i = keepCount; i < rows.length(); i++) {
                 JSONObject row = rows.optJSONObject(i);
                 if (row == null) continue;
                 String f = row.optString("fid", "").trim();
@@ -2002,7 +2125,18 @@ final class TvCloudShareResolver {
                 httpRequest("POST", saveUrl, ucHeaders(cookies, true), body.toString(), cookies);
         checkUcAuthFailure(res);
         JSONObject data = ucOkData(res);
-        if (data == null) return "";
+        if (data == null) {
+            JSONObject errJson = parseJsonSafe(res.body);
+            AppLog.w(
+                    "CloudPlayback",
+                    "UC share save failed: http="
+                            + res.code
+                            + " status="
+                            + (errJson != null ? errJson.optInt("status", -1) : -1)
+                            + " code="
+                            + (errJson != null ? errJson.optInt("code", -1) : -1));
+            return "";
+        }
         String taskId = data.optString("task_id", "").trim();
         boolean finishedImmediately = data.optBoolean("finish", false) || taskId.isEmpty();
         String owned = finishedImmediately ? extractSavedQuarkFid(data) : "";
@@ -2055,7 +2189,10 @@ final class TvCloudShareResolver {
             AccessGuard tvGuard)
             throws IOException, JSONException {
         String tempDirFid = ensureUcTempFolder(cookies, tvGuard);
-        if (tempDirFid.isEmpty() || !tvGuard.isCurrent()) return null;
+        if (tempDirFid.isEmpty() || !tvGuard.isCurrent()) {
+            AppLog.w("CloudPlayback", "UC dual-mode aborted: tempDirFid empty");
+            return null;
+        }
         trimUcTempFolderBestEffort(tempDirFid, cookies, tvGuard);
 
         String ownedFid = "";
@@ -2089,33 +2226,65 @@ final class TvCloudShareResolver {
                                 tvGuard);
             }
         }
-        if (ownedFid.isEmpty() || !tvGuard.isCurrent()) return null;
+        if (ownedFid.isEmpty() || !tvGuard.isCurrent()) {
+            AppLog.w("CloudPlayback", "UC dual-mode aborted: ownedFid empty");
+            return null;
+        }
 
         Map<String, String> tvMediaHeaders = new LinkedHashMap<>();
         tvMediaHeaders.put("User-Agent", TvUcTvOpenApi.TV_UA);
         List<String> pairs = new ArrayList<>();
 
         JSONObject dlPayload = TvUcTvOpenApi.requestTvFile("download", ownedFid, grantedUcTvToken);
-        String dlUrl = normalizeHttpsUrl(TvUcTvOpenApi.extractDownloadUrl(dlPayload));
-        if (dlUrl != null && !dlUrl.isEmpty() && tvGuard.isCurrent()) {
-            pairs.add("UC TV 原画");
-            pairs.add(registerLease(dlUrl, tvMediaHeaders, "", tvGuard));
-        }
+        String dlUrl = normalizeHttpsUrl(TvUcTvOpenApi.extractDownloadUrl(dlPayload, expectedSize));
 
         JSONObject streamPayload =
                 TvUcTvOpenApi.requestTvFile("streaming", ownedFid, grantedUcTvToken);
         List<TvUcTvOpenApi.StreamVariant> variants =
                 TvUcTvOpenApi.extractStreamingVariants(streamPayload);
+
+        boolean skipNagDownload =
+                dlUrl != null
+                        && !dlUrl.isEmpty()
+                        && !variants.isEmpty()
+                        && isUcNonVipNagClipUrl(dlUrl, tvMediaHeaders, expectedSize);
+        if (skipNagDownload) {
+            AppLog.i(
+                    "CloudPlayback",
+                    "Skipped UC TV non-VIP nag clip on download; promoting streaming variant");
+            dlUrl = null;
+        }
+        if (dlUrl != null && !dlUrl.isEmpty() && tvGuard.isCurrent()) {
+            pairs.add("UC TV 原画");
+            pairs.add(registerLease(dlUrl, tvMediaHeaders, "", tvGuard));
+        }
+        boolean anyDirectHls = false;
         for (TvUcTvOpenApi.StreamVariant v : variants) {
             String u = normalizeHttpsUrl(v.url);
             if (u == null || !tvGuard.isCurrent()) continue;
             pairs.add(v.label);
-            pairs.add(registerLease(u, tvMediaHeaders, "", tvGuard));
+            if (isHlsStreamUrl(u)) {
+                // UC TV OpenAPI HLS (.m3u8) playlists use relative segment URIs and require only
+                // TV_UA (no cookies), so pass the HTTPS playlist URL directly to Media3's
+                // HlsMediaSource instead of the binary byte-range loopback proxy.
+                pairs.add(u);
+                anyDirectHls = true;
+            } else {
+                pairs.add(registerLease(u, tvMediaHeaders, "", tvGuard));
+            }
         }
-        if (pairs.isEmpty() || !tvGuard.isCurrent()) return null;
+        if (pairs.isEmpty() || !tvGuard.isCurrent()) {
+            AppLog.w(
+                    "CloudPlayback",
+                    "UC dual-mode aborted: TV OpenAPI returned 0 playable streams");
+            return null;
+        }
 
         JSONObject result = new JSONObject();
         result.put("parse", 0);
+        if (anyDirectHls) {
+            result.put("header", new JSONObject().put("User-Agent", TvUcTvOpenApi.TV_UA));
+        }
         if (pairs.size() == 2) {
             result.put("url", pairs.get(1));
         } else {
@@ -2125,8 +2294,113 @@ final class TvCloudShareResolver {
         }
         AppLog.i(
                 "CloudPlayback",
-                "TV UC dual-mode OpenAPI resolved directly (" + (pairs.size() / 2) + " variants)");
+                "TV UC dual-mode OpenAPI resolved directly ("
+                        + (pairs.size() / 2)
+                        + " variants, first="
+                        + pairs.get(0)
+                        + (anyDirectHls ? ", hls" : "")
+                        + ")");
         return result.toString();
+    }
+
+    static boolean isHlsStreamUrl(String url) {
+        if (url == null || url.isEmpty()) return false;
+        String lower = url.toLowerCase(Locale.ROOT);
+        int q = lower.indexOf('?');
+        String path = q >= 0 ? lower.substring(0, q) : lower;
+        return path.endsWith(".m3u8")
+                || path.contains(".m3u8/")
+                || lower.contains("format=m3u8")
+                || lower.contains("type=m3u8");
+    }
+
+    static boolean isUcNonVipNagClipUrl(
+            String targetUrl, Map<String, String> headers, long expectedSize) {
+        if (targetUrl == null || targetUrl.trim().isEmpty()) return false;
+        if (targetUrl.toLowerCase(Locale.ROOT).contains(TvUcTvOpenApi.UC_NON_VIP_NAG_MD5)) {
+            return true;
+        }
+        HttpURLConnection conn = null;
+        try {
+            String current = targetUrl.trim();
+            for (int hop = 0; hop < 4; hop++) {
+                conn = ProxyAddress.openHttpConnection(new URL(current));
+                conn.setRequestMethod("GET");
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(2500);
+                conn.setReadTimeout(3000);
+                if (headers != null) {
+                    for (Map.Entry<String, String> h : headers.entrySet()) {
+                        if (h.getKey() != null && h.getValue() != null && !h.getValue().isEmpty()) {
+                            conn.setRequestProperty(h.getKey(), h.getValue());
+                        }
+                    }
+                }
+                conn.setRequestProperty("Range", "bytes=0-0");
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc == null || loc.trim().isEmpty()) return false;
+                    current = new URL(new URL(current), loc.trim()).toString();
+                    if (current.toLowerCase(Locale.ROOT)
+                            .contains(TvUcTvOpenApi.UC_NON_VIP_NAG_MD5)) {
+                        return true;
+                    }
+                    continue;
+                }
+                String etag = conn.getHeaderField("ETag");
+                if (etag != null) {
+                    String cleanEtag =
+                            etag.replace("W/", "")
+                                    .replace("\"", "")
+                                    .trim()
+                                    .toLowerCase(Locale.ROOT);
+                    if (TvUcTvOpenApi.UC_NON_VIP_NAG_MD5.equals(cleanEtag)) {
+                        return true;
+                    }
+                }
+                long totalSize = parseTotalBytesFromHeaders(conn);
+                if (totalSize > 0L) {
+                    if (expectedSize >= 50_000_000L && totalSize < expectedSize / 4L) {
+                        return true;
+                    }
+                    if (totalSize < 12_000_000L) {
+                        return true;
+                    }
+                }
+                return false;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return false;
+    }
+
+    private static long parseTotalBytesFromHeaders(HttpURLConnection conn) {
+        if (conn == null) return -1L;
+        String cr = conn.getHeaderField("Content-Range");
+        if (cr != null) {
+            int slash = cr.lastIndexOf('/');
+            if (slash > 0 && slash + 1 < cr.length()) {
+                try {
+                    long total = Long.parseLong(cr.substring(slash + 1).trim());
+                    if (total > 0L) return total;
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        String cl = conn.getHeaderField("Content-Length");
+        if (cl != null) {
+            try {
+                long len = Long.parseLong(cl.trim());
+                if (len > 1L) return len;
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return -1L;
     }
 
     private static String fetchUcShareDownloadUrl(
@@ -2148,7 +2422,8 @@ final class TvCloudShareResolver {
         JSONObject json = parseJsonSafe(res.body);
         if (res.code == 401
                 || (json != null
-                        && (json.optInt("status", 200) == 401 || json.optInt("code", 0) == 31001))) {
+                        && (json.optInt("status", 200) == 401
+                                || json.optInt("code", 0) == 31001))) {
             throw new CloudAuthExpiredException("UC 网盘授权已失效，请在「网盘登录」重新扫码并同步");
         }
         if (res.code != 200
@@ -2186,7 +2461,11 @@ final class TvCloudShareResolver {
                         .put("passcode", passcode == null ? "" : passcode);
         HttpRes tokenRes =
                 httpRequest(
-                        "POST", base + "token" + query, ucHeaders(cookies, true), body.toString(), cookies);
+                        "POST",
+                        base + "token" + query,
+                        ucHeaders(cookies, true),
+                        body.toString(),
+                        cookies);
         JSONObject tokenJson = parseJsonSafe(tokenRes.body);
         JSONObject tokenData =
                 tokenRes.code == 200 && tokenJson != null && tokenJson.optInt("code", 0) == 0
@@ -2194,38 +2473,60 @@ final class TvCloudShareResolver {
                         : null;
         String stoken = tokenData == null ? "" : tokenData.optString("stoken", "").trim();
         if (stoken.isEmpty()) return null;
-        String parent = pdirFid == null || pdirFid.isEmpty() ? "0" : pdirFid;
-        for (int page = 1; page <= 3 && guard.isCurrent(); page++) {
-            String url =
-                    base
-                            + "detail"
-                            + query
-                            + "&pwd_id="
-                            + urlEncode(shareId)
-                            + "&stoken="
-                            + urlEncode(stoken)
-                            + "&pdir_fid="
-                            + urlEncode(parent)
-                            + "&_page="
-                            + page
-                            + "&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1";
-            HttpRes res = httpRequest("GET", url, ucHeaders(cookies, false), null, cookies);
-            JSONObject json = parseJsonSafe(res.body);
-            JSONObject data =
-                    res.code == 200 && json != null && json.optInt("code", 0) == 0
-                            ? json.optJSONObject("data")
-                            : null;
-            JSONArray list = data == null ? null : data.optJSONArray("list");
-            if (list == null || list.length() == 0) break;
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject row = list.optJSONObject(i);
-                if (row == null) continue;
-                if (fid.equals(row.optString("fid", "").trim())) {
-                    String ft = row.optString("share_fid_token", "").trim();
-                    if (!ft.isEmpty()) return new ResolvedShareFile(fid, stoken, ft, parent);
+        ArrayDeque<String> queue = new ArrayDeque<>();
+        Set<String> visited = new HashSet<>();
+        String initialParent = pdirFid == null || pdirFid.isEmpty() ? "0" : pdirFid;
+        queue.add(initialParent);
+        visited.add(initialParent);
+        if (!"0".equals(initialParent)) {
+            queue.add("0");
+            visited.add("0");
+        }
+        int foldersChecked = 0;
+        while (!queue.isEmpty() && foldersChecked < 16 && guard.isCurrent()) {
+            String dirFid = queue.poll();
+            foldersChecked++;
+            for (int page = 1; page <= 3 && guard.isCurrent(); page++) {
+                String url =
+                        base
+                                + "detail"
+                                + query
+                                + "&pwd_id="
+                                + urlEncode(shareId)
+                                + "&stoken="
+                                + urlEncode(stoken)
+                                + "&pdir_fid="
+                                + urlEncode(dirFid)
+                                + "&_page="
+                                + page
+                                + "&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1";
+                HttpRes res = httpRequest("GET", url, ucHeaders(cookies, false), null, cookies);
+                JSONObject json = parseJsonSafe(res.body);
+                JSONObject data =
+                        res.code == 200 && json != null && json.optInt("code", 0) == 0
+                                ? json.optJSONObject("data")
+                                : null;
+                JSONArray list = data == null ? null : data.optJSONArray("list");
+                if (list == null || list.length() == 0) break;
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject row = list.optJSONObject(i);
+                    if (row == null) continue;
+                    String rowFid = row.optString("fid", "").trim();
+                    if (rowFid.isEmpty()) continue;
+                    boolean isDir = row.optBoolean("dir", false) || row.optInt("file_type", 1) == 0;
+                    if (isDir) {
+                        if (visited.size() < 24 && visited.add(rowFid)) {
+                            queue.add(rowFid);
+                        }
+                        continue;
+                    }
+                    if (fid.equals(rowFid)) {
+                        String ft = row.optString("share_fid_token", "").trim();
+                        if (!ft.isEmpty()) return new ResolvedShareFile(fid, stoken, ft, dirFid);
+                    }
                 }
+                if (list.length() < 100) break;
             }
-            if (list.length() < 100) break;
         }
         return null;
     }
@@ -2321,7 +2622,8 @@ final class TvCloudShareResolver {
                     }
                 }
             }
-            InputStream is = code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
+            InputStream is =
+                    code >= 200 && code < 400 ? conn.getInputStream() : conn.getErrorStream();
             if (is == null) return new HttpRes(code, "");
             try (InputStream in = is) {
                 ByteArrayOutputStream baos = new ByteArrayOutputStream();
@@ -2435,18 +2737,19 @@ final class TvCloudShareResolver {
 
     private static boolean isQuarkFileToken(String s) {
         return s != null
-                && s.matches("[A-Za-z0-9_+/=%-]{16,128}")
+                && s.matches("[A-Za-z0-9_+/=%-]{12,256}")
                 && !s.regionMatches(true, 0, "http", 0, 4);
     }
 
     private static boolean isQuarkShareIdToken(String s) {
-        return s != null && s.matches("[A-Za-z0-9]{10,16}");
+        return s != null && s.matches("[A-Za-z0-9]{8,24}") && !isHex32(s);
     }
 
     private static String extractQuarkShareIdFromUrl(String raw) {
         if (raw == null || raw.isEmpty()) return "";
         java.util.regex.Matcher m =
-                java.util.regex.Pattern.compile("(?i)pan\\.quark\\.cn/s/([A-Za-z0-9]{8,24})")
+                java.util.regex.Pattern.compile(
+                                "(?i)(?:pan\\.quark\\.cn|drive\\.uc\\.cn)/s/([A-Za-z0-9]{8,24})")
                         .matcher(raw);
         return m.find() ? m.group(1) : "";
     }
@@ -2462,6 +2765,30 @@ final class TvCloudShareResolver {
             }
         }
         return "";
+    }
+
+    private static byte[] decodeBase64Loose(String input) {
+        if (input == null || input.isEmpty()) return new byte[0];
+        ByteArrayOutputStream out = new ByteArrayOutputStream((input.length() * 3) / 4);
+        int buf = 0, bits = 0;
+        for (int i = 0; i < input.length(); i++) {
+            char c = input.charAt(i);
+            if (c == '=') break;
+            int v;
+            if (c >= 'A' && c <= 'Z') v = c - 'A';
+            else if (c >= 'a' && c <= 'z') v = c - 'a' + 26;
+            else if (c >= '0' && c <= '9') v = c - '0' + 52;
+            else if (c == '+' || c == '-') v = 62;
+            else if (c == '/' || c == '_') v = 63;
+            else continue;
+            buf = (buf << 6) | v;
+            bits += 6;
+            if (bits >= 8) {
+                bits -= 8;
+                out.write((buf >> bits) & 0xff);
+            }
+        }
+        return out.toByteArray();
     }
 
     private static String decodeUrlTokenIfEncoded(String raw) {

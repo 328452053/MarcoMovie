@@ -121,9 +121,7 @@ final class SourceController {
 
     static boolean shouldTryWebViewFallback(
             boolean prefEnabled, boolean searchFastFail, Throwable jsError) {
-        return prefEnabled
-                && !searchFastFail
-                && WebViewJsEngine.shouldFallbackFromJsError(jsError);
+        return prefEnabled && !searchFastFail && WebViewJsEngine.shouldFallbackFromJsError(jsError);
     }
 
     static String siteSupportSummary(MainActivity a, Cms.Config cfg, Cms.Site s) {
@@ -248,7 +246,7 @@ final class SourceController {
                     if (api.startsWith(com.pilipala.emby.EmbyLibrary.PREFIX))
                         raw = new EmbyEngine(a, s);
                     else if (api.startsWith(AlistEngine.PREFIX)) raw = new AlistEngine(a, s);
-                    else if (api.startsWith("catpaw://")) raw = new CatPawEngine(a, s);
+                    else if (api.startsWith("catpaw://")) raw = new CatPawEngine(a, snapshot, s);
                     else if (HttpT4Engine.eligible(s)) raw = new HttpT4Engine(s);
                     else if (s.supported()) raw = new JsonCmsEngine(s);
                     else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
@@ -933,7 +931,9 @@ final class SourceController {
                         || s.startsWith("响应超过")
                         || s.startsWith("剧集返回")
                         || s.startsWith("媒体地址返回")
-                        || s.startsWith("此剧集"))) return s;
+                        || s.startsWith("此剧集")
+                        || s.startsWith("该网盘")
+                        || s.startsWith("CatPaw "))) return s;
         return "连接超时、来源不可达或数据格式不受支持。请检查配置与网络后重试。";
     }
 
@@ -2535,7 +2535,8 @@ final class SourceController {
         panel.addView(
                 TvQrInputHelper.wrap(a, input, "组播网关地址"), new LinearLayout.LayoutParams(-1, -2));
         AppDialog.Builder builder =
-                new AppDialog.Builder(a).live()
+                new AppDialog.Builder(a)
+                        .live()
                         .setTitle("组播转单播网关 (udpxy)")
                         .setView(panel)
                         .setNegativeButton("取消", null)
@@ -2550,10 +2551,7 @@ final class SourceController {
                                                 .putString(Prefs.LIVE_UDPXY_URL, norm)
                                                 .apply();
                                         LiveController.clearCatalogCache();
-                                        a.toast(
-                                                norm.isEmpty()
-                                                        ? "已关闭 udpxy 组播重写"
-                                                        : "已保存组播网关");
+                                        a.toast(norm.isEmpty() ? "已关闭 udpxy 组播重写" : "已保存组播网关");
                                         if (!a.isTvDevice()) MobileShell.show(a);
                                         else a.refresh();
                                     } catch (Exception ex) {
@@ -2600,7 +2598,8 @@ final class SourceController {
         panel.addView(
                 TvQrInputHelper.wrap(a, input, "EPG 节目单地址"), new LinearLayout.LayoutParams(-1, -2));
         AppDialog.Builder builder =
-                new AppDialog.Builder(a).live()
+                new AppDialog.Builder(a)
+                        .live()
                         .setTitle("自定义节目单 (EPG)")
                         .setView(panel)
                         .setNegativeButton("取消", null)
@@ -2617,7 +2616,8 @@ final class SourceController {
                                         return;
                                     } else {
                                         try {
-                                            String norm = LiveEpgService.normalizeEpgUrlForStorage(raw);
+                                            String norm =
+                                                    LiveEpgService.normalizeEpgUrlForStorage(raw);
                                             a.prefs
                                                     .edit()
                                                     .putString(Prefs.LIVE_EPG_URL, norm)
@@ -2688,7 +2688,8 @@ final class SourceController {
                     new StringBuilder("已添加自定义源（").append(savedList.size()).append("）：");
             for (int i = 0; i < Math.min(3, savedList.size()); i++) {
                 if (i > 0) summary.append(" · ");
-                summary.append(TvLiveGuideLayout.safeName(savedList.get(i).name, "自定义源 " + (i + 1)));
+                summary.append(
+                        TvLiveGuideLayout.safeName(savedList.get(i).name, "自定义源 " + (i + 1)));
             }
             if (savedList.size() > 3) summary.append(" …");
             panel.addView(a.text(summary.toString(), 12, 0xff60a5fa));
@@ -2777,11 +2778,19 @@ final class SourceController {
         a.gap(panel, 8);
 
         if (a.config != null) {
-            panel.addView(liveDialogAction(a, "订阅自带直播源 · 启用或停用", false, () ->
-                    TvLiveSourceManager.showSubscriptions(a, () -> {
-                        if (holder[0] != null) holder[0].dismiss();
-                        a.refresh();
-                    })), new LinearLayout.LayoutParams(-1, -2));
+            panel.addView(
+                    liveDialogAction(
+                            a,
+                            "订阅自带直播源 · 启用或停用",
+                            false,
+                            () ->
+                                    TvLiveSourceManager.showSubscriptions(
+                                            a,
+                                            () -> {
+                                                if (holder[0] != null) holder[0].dismiss();
+                                                a.refresh();
+                                            })),
+                    new LinearLayout.LayoutParams(-1, -2));
             a.gap(panel, 8);
         }
         String epgCur = a.prefs.getString(Prefs.LIVE_EPG_URL, "");
@@ -2797,7 +2806,8 @@ final class SourceController {
                 new LinearLayout.LayoutParams(-1, -2));
 
         AppDialog.Builder builder =
-                new AppDialog.Builder(a).live()
+                new AppDialog.Builder(a)
+                        .live()
                         .setTitle("导入或管理直播源")
                         .setView(panel)
                         .setNegativeButton("取消", null)
@@ -2831,7 +2841,8 @@ final class SourceController {
             labels[i] = "移除 · " + savedList.get(i).name;
         }
         labels[savedList.size()] = "清空全部自定义直播源";
-        new AppDialog.Builder(a).live()
+        new AppDialog.Builder(a)
+                .live()
                 .setTitle("管理已添加的直播源")
                 .setItems(
                         labels,
@@ -3050,7 +3061,12 @@ final class SourceController {
                                     else a.refresh();
                                 });
                     } catch (Exception e) {
-                        a.ui.post(() -> a.toast(a.isTvDevice() ? "直播源导入失败，请检查地址或文件格式" : "直播源导入失败：" + a.message(e)));
+                        a.ui.post(
+                                () ->
+                                        a.toast(
+                                                a.isTvDevice()
+                                                        ? "直播源导入失败，请检查地址或文件格式"
+                                                        : "直播源导入失败：" + a.message(e)));
                     }
                 });
     }

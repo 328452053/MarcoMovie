@@ -115,6 +115,8 @@ final class NetdiskQrBubble {
         volatile boolean nativeUcTvInFlight;
         TvUcTvOpenApi.QrSession nativeUcTvSession;
         Runnable nativeUcTvPollTask;
+        boolean nativeDirectQrMode;
+        TvNetdiskDirectQr.QrSession nativeDirectQrSession;
         Runnable nativeRefreshAction;
 
         ActiveSession(
@@ -466,6 +468,217 @@ final class NetdiskQrBubble {
     }
 
     /**
+     * Opens our tight anchored QR bubble using the native official QR login flow ({@link
+     * TvNetdiskDirectQr}) for Quark, UC Web (扫码①), Baidu, and Aliyun Drive so plaintext
+     * credentials are saved directly into {@code marco_netdisk_vault} (and Quark mobile ticket)
+     * independent of whatever subscription Config Center is active.
+     */
+    static boolean showNativeDirectQrBubble(
+            final MainActivity a,
+            final View anchor,
+            final String driveKey,
+            final String driveLabel,
+            final Runnable onLoginSuccess) {
+        if (a == null
+                || anchor == null
+                || !anchor.isAttachedToWindow()
+                || a.isFinishing()
+                || !TvNetdiskDirectQr.supports(driveKey)) {
+            return false;
+        }
+        dismissActive(false);
+        java.util.Set<String> baseline = new java.util.HashSet<>();
+        final ActiveSession session =
+                new ActiveSession(a, anchor, driveKey, driveLabel, baseline, onLoginSuccess);
+        session.nativeDirectQrMode = true;
+        active = session;
+        showBubbleWindow(a, anchor, session, "正在获取 " + session.driveLabel + " 二维码…");
+        session.capturedAtMs = SystemClock.uptimeMillis();
+        final Runnable fetchQr = () -> startNativeDirectQrFlow(a, session);
+        session.nativeRefreshAction = fetchQr;
+        fetchQr.run();
+        return true;
+    }
+
+    private static void startNativeDirectQrFlow(final MainActivity a, final ActiveSession session) {
+        if (a == null
+                || session == null
+                || active != session
+                || session.closing
+                || session.completed) {
+            return;
+        }
+        TvNetdiskDirectQr.QrSession prev = session.nativeDirectQrSession;
+        if (prev != null) {
+            prev.abort();
+            session.nativeDirectQrSession = null;
+        }
+        if (session.statusView != null) {
+            session.statusView.setText("正在获取 " + session.driveLabel + " 二维码…");
+            session.statusView.setTextColor(MainActivity.WHITE);
+        }
+        final int qrSizePx = a.dp(188);
+        Thread t =
+                new Thread(
+                        () -> {
+                            TvNetdiskDirectQr auth = new TvNetdiskDirectQr();
+                            TvNetdiskDirectQr.QrSession qr = null;
+                            Bitmap qrBmp = null;
+                            String errMsg = "";
+                            try {
+                                qr = auth.startSession(session.driveKey);
+                                qrBmp = TvQrInputHelper.renderQrBitmap(qr.qrUrl, qrSizePx);
+                                if (qrBmp == null) {
+                                    errMsg = "二维码生成失败";
+                                }
+                            } catch (Throwable err) {
+                                errMsg = a.message(err);
+                            }
+                            final TvNetdiskDirectQr.QrSession finalQr = qr;
+                            final Bitmap finalBmp = qrBmp;
+                            final String finalErr = errMsg;
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing()
+                                                || active != session
+                                                || session.closing
+                                                || session.completed) {
+                                            if (finalQr != null) finalQr.abort();
+                                            return;
+                                        }
+                                        if (finalQr == null || finalBmp == null) {
+                                            if (session.statusView != null) {
+                                                session.statusView.setText("获取失败 · 按确定键重试");
+                                            }
+                                            if (finalErr != null && !finalErr.isEmpty()) {
+                                                a.toast(
+                                                        session.driveLabel
+                                                                + " 二维码获取失败："
+                                                                + finalErr);
+                                            }
+                                            return;
+                                        }
+                                        session.nativeDirectQrSession = finalQr;
+                                        if (session.qrView != null) {
+                                            session.qrView.setImageBitmap(finalBmp);
+                                        }
+                                        if (session.statusView != null) {
+                                            session.statusView.setText(
+                                                    TvNetdiskDirectQr.scanPromptHint(
+                                                            session.driveKey));
+                                        }
+                                    });
+                            if (finalQr == null || finalBmp == null) return;
+
+                            while (!finalQr.aborted.get()
+                                    && active == session
+                                    && !session.closing
+                                    && !session.completed
+                                    && !a.isFinishing()) {
+                                if (!"baidu".equals(finalQr.driveKey)) {
+                                    try {
+                                        Thread.sleep(2000L);
+                                    } catch (InterruptedException ie) {
+                                        Thread.currentThread().interrupt();
+                                        return;
+                                    }
+                                }
+                                if (finalQr.aborted.get()
+                                        || active != session
+                                        || session.closing
+                                        || session.completed
+                                        || a.isFinishing()) {
+                                    return;
+                                }
+                                final TvNetdiskDirectQr.PollResult res = auth.pollSession(finalQr);
+                                if (finalQr.aborted.get()
+                                        || active != session
+                                        || session.closing
+                                        || session.completed
+                                        || a.isFinishing()) {
+                                    return;
+                                }
+                                if (res.state == TvNetdiskDirectQr.PollState.CONFIRMED
+                                        && !res.credential.isEmpty()) {
+                                    final boolean saved =
+                                            NetdiskCookieSync.saveDirectDriveCredential(
+                                                    a, session.driveKey, res.credential);
+                                    if (saved
+                                            && "quark".equals(session.driveKey)
+                                            && !res.quarkMobileTicket.isEmpty()) {
+                                        TvFtyQuarkSession.saveQuarkServiceTicket(
+                                                a, res.credential, res.quarkMobileTicket);
+                                    }
+                                    a.ui.post(
+                                            () -> {
+                                                if (a.isFinishing()
+                                                        || active != session
+                                                        || session.closing
+                                                        || session.completed) {
+                                                    return;
+                                                }
+                                                if (!saved) {
+                                                    if (session.statusView != null) {
+                                                        session.statusView.setText(
+                                                                "凭据保存失败 · 按确定键重试");
+                                                    }
+                                                    return;
+                                                }
+                                                completeWithSuccess(
+                                                        session,
+                                                        false,
+                                                        session.driveLabel
+                                                                + " 扫码成功并已入库，点击「同步到全部源」即可全部生效");
+                                            });
+                                    return;
+                                }
+                                if (res.state == TvNetdiskDirectQr.PollState.EXPIRED
+                                        || res.state == TvNetdiskDirectQr.PollState.ERROR) {
+                                    a.ui.post(
+                                            () -> {
+                                                if (a.isFinishing()
+                                                        || active != session
+                                                        || session.closing
+                                                        || session.completed) {
+                                                    return;
+                                                }
+                                                if (session.statusView != null) {
+                                                    session.statusView.setText(
+                                                            res.message.isEmpty()
+                                                                    ? "二维码已失效 · 按确定键刷新"
+                                                                    : res.message);
+                                                }
+                                            });
+                                    return;
+                                }
+                                if (!res.message.isEmpty()) {
+                                    a.ui.post(
+                                            () -> {
+                                                if (!a.isFinishing()
+                                                        && active == session
+                                                        && !session.closing
+                                                        && !session.completed
+                                                        && session.statusView != null) {
+                                                    session.statusView.setText(res.message);
+                                                }
+                                            });
+                                }
+                                if ("baidu".equals(finalQr.driveKey)) {
+                                    try {
+                                        Thread.sleep(600L);
+                                    } catch (InterruptedException ie) {
+                                        Thread.currentThread().interrupt();
+                                        return;
+                                    }
+                                }
+                            }
+                        },
+                        "tv-netdisk-qr-" + session.driveKey);
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /**
      * Opens our tight anchored QR bubble using the native UC TV OpenAPI OAuth QR flow ({@link
      * TvUcTvOpenApi}) so users can scan the 2nd UC QR code ("双端加速 / TV 原画 Token") directly
      * regardless of which subscription Config Center is currently active.
@@ -483,20 +696,27 @@ final class NetdiskQrBubble {
         active = session;
         showBubbleWindow(a, anchor, session, "正在获取 UC TV 原画二维码…");
         session.capturedAtMs = SystemClock.uptimeMillis();
-        final Runnable fetchQr =
-                () -> startNativeUcTvQrFetch(a, session);
+        final Runnable fetchQr = () -> startNativeUcTvQrFetch(a, session);
         session.nativeRefreshAction = fetchQr;
         fetchQr.run();
         return true;
     }
 
     private static void startNativeUcTvQrFetch(final MainActivity a, final ActiveSession session) {
-        if (a == null || session == null || active != session || session.closing || session.completed) {
+        if (a == null
+                || session == null
+                || active != session
+                || session.closing
+                || session.completed) {
             return;
         }
         if (session.nativeUcTvPollTask != null) {
             mainHandler().removeCallbacks(session.nativeUcTvPollTask);
             session.nativeUcTvPollTask = null;
+        }
+        if (session.nativeDirectQrSession != null) {
+            session.nativeDirectQrSession.abort();
+            session.nativeDirectQrSession = null;
         }
         session.nativeUcTvSession = null;
         session.nativeUcTvInFlight = true;
@@ -521,7 +741,8 @@ final class NetdiskQrBubble {
                     try {
                         qr = TvUcTvOpenApi.startQrSession(existingDeviceId);
                         byte[] pngBytes =
-                                android.util.Base64.decode(qr.qrPngBase64, android.util.Base64.DEFAULT);
+                                android.util.Base64.decode(
+                                        qr.qrPngBase64, android.util.Base64.DEFAULT);
                         qrBmp =
                                 android.graphics.BitmapFactory.decodeByteArray(
                                         pngBytes, 0, pngBytes.length);
@@ -643,8 +864,7 @@ final class NetdiskQrBubble {
                                                 if (finalRes.state
                                                         == TvUcTvOpenApi.PollState.ERROR) {
                                                     if (session.statusView != null) {
-                                                        session.statusView.setText(
-                                                                "授权异常 · 按确定键刷新");
+                                                        session.statusView.setText("授权异常 · 按确定键刷新");
                                                     }
                                                     return;
                                                 }
@@ -652,8 +872,9 @@ final class NetdiskQrBubble {
                                                         && !finalRes.message.isEmpty()) {
                                                     session.statusView.setText(finalRes.message);
                                                 }
-                                                mainHandler().postDelayed(
-                                                        session.nativeUcTvPollTask, 2000L);
+                                                mainHandler()
+                                                        .postDelayed(
+                                                                session.nativeUcTvPollTask, 2000L);
                                             });
                                 });
                     }
@@ -869,6 +1090,10 @@ final class NetdiskQrBubble {
             mainHandler().removeCallbacks(session.nativeUcTvPollTask);
             session.nativeUcTvPollTask = null;
         }
+        if (session.nativeDirectQrSession != null) {
+            session.nativeDirectQrSession.abort();
+            session.nativeDirectQrSession = null;
+        }
         if (session.lanInputServer != null) {
             try {
                 session.lanInputServer.close();
@@ -935,6 +1160,10 @@ final class NetdiskQrBubble {
         if (session.nativeUcTvPollTask != null) {
             mainHandler().removeCallbacks(session.nativeUcTvPollTask);
             session.nativeUcTvPollTask = null;
+        }
+        if (session.nativeDirectQrSession != null) {
+            session.nativeDirectQrSession.abort();
+            session.nativeDirectQrSession = null;
         }
         if (session.lanInputServer != null) {
             try {

@@ -206,6 +206,97 @@ final class TvFtyQuarkSession {
         }
     }
 
+    /**
+     * Reads live Quark web cookie and mobile service ticket from an initialized FTY {@code *Guard}
+     * spider (including {@code csp_MyDriveGuard} which may reference {@code Cloud_quark} without
+     * extending {@code Pan}). Returns {@code null} if unavailable or empty; never mutates state.
+     */
+    static String[] readLiveAccount(
+            Context context, Object spider, File jar, Iterable<ClassLoader> extraLoaders) {
+        if (context == null || spider == null) return null;
+        try {
+            Class<?> cloud = null;
+            Class<?> pan = findPanClass(spider);
+            if (pan != null) {
+                for (Field field : pan.getDeclaredFields()) {
+                    if (!CLOUD.equals(field.getType().getName())) continue;
+                    cloud = field.getType();
+                    break;
+                }
+            }
+            if (cloud == null) {
+                java.util.LinkedHashSet<ClassLoader> loaders = new java.util.LinkedHashSet<>();
+                if (spider.getClass().getClassLoader() != null) {
+                    loaders.add(spider.getClass().getClassLoader());
+                }
+                if (extraLoaders != null) {
+                    for (ClassLoader cl : extraLoaders) {
+                        if (cl != null) loaders.add(cl);
+                    }
+                }
+                for (ClassLoader cl : loaders) {
+                    try {
+                        Class<?> candidate = Class.forName(CLOUD, false, cl);
+                        if (candidate.getClassLoader()
+                                != TvFtyQuarkSession.class.getClassLoader()) {
+                            cloud = candidate;
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (cloud == null) return null;
+            ClassLoader loader = cloud.getClassLoader();
+            Binding binding;
+            synchronized (BINDINGS) {
+                binding = BINDINGS.get(cloud);
+            }
+            if (binding == null) {
+                File contract =
+                        loader == spider.getClass().getClassLoader()
+                                ? jar
+                                : delegateFile(context, loader);
+                binding = contract == null ? null : find(contract);
+                if (binding == null
+                        && jar != null
+                        && loader != spider.getClass().getClassLoader()) {
+                    binding = packagedBinding(jar);
+                }
+                if (binding == null && jar != null) {
+                    binding = find(jar);
+                }
+                if (binding == null) return null;
+                synchronized (BINDINGS) {
+                    BINDINGS.put(cloud, binding);
+                }
+            }
+            Class<?> type = Class.forName(binding.owner, false, loader);
+            if (type.getClassLoader() != loader) return null;
+            Method factory = type.getMethod(binding.factory);
+            Field web = type.getField(binding.webField);
+            Field mobile = type.getField(binding.mobileField);
+            if (!Modifier.isStatic(factory.getModifiers())
+                    || factory.getReturnType() != type
+                    || web.getDeclaringClass() != type
+                    || mobile.getDeclaringClass() != type
+                    || !accountField(web)
+                    || !accountField(mobile)) {
+                return null;
+            }
+            Object account = factory.invoke(null);
+            if (account == null) return null;
+            Object rawWeb = web.get(account);
+            Object rawMobile = mobile.get(account);
+            String webStr = rawWeb instanceof String ? ((String) rawWeb).trim() : "";
+            String mobStr = rawMobile instanceof String ? ((String) rawMobile).trim() : "";
+            if (webStr.isEmpty() && mobStr.isEmpty()) return null;
+            return new String[] {webStr, validQuarkServiceTicket(mobStr) ? mobStr : ""};
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     static Binding packagedBinding(File jar) throws IOException {
         if (jar == null || !jar.isFile()) return null;
         try (ZipFile outer = new ZipFile(jar)) {
@@ -315,10 +406,7 @@ final class TvFtyQuarkSession {
         if (account == null) return false;
         RestoredAccount restored =
                 new RestoredAccount(
-                        web.getName(),
-                        mobile.getName(),
-                        sha256Hex(cookie),
-                        sha256Hex(ticket));
+                        web.getName(), mobile.getName(), sha256Hex(cookie), sha256Hex(ticket));
         RESTORED.put(account, restored);
         web.set(account, cookie);
         try {
@@ -367,8 +455,7 @@ final class TvFtyQuarkSession {
             try {
                 Field field = account.getClass().getField(name);
                 Object current = field.get(account);
-                if (current instanceof String
-                        && digest.equals(sha256Hex((String) current))) {
+                if (current instanceof String && digest.equals(sha256Hex((String) current))) {
                     field.set(account, "");
                 }
             } catch (ReflectiveOperationException | RuntimeException ignored) {

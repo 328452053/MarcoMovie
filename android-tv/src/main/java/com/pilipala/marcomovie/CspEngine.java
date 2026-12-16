@@ -36,6 +36,7 @@ public final class CspEngine implements SourceEngine {
         Object prev = SHA_LOADER_LOCKS.putIfAbsent(key, created);
         return prev != null ? prev : created;
     }
+
     static final Set<ClassLoader> ALL_PLUGIN_LOADERS =
             Collections.synchronizedSet(new LinkedHashSet<>());
     static final Set<ClassLoader> INITIALIZED_PROXY_LOADERS =
@@ -182,7 +183,9 @@ public final class CspEngine implements SourceEngine {
 
         @Override
         public android.database.sqlite.SQLiteDatabase openOrCreateDatabase(
-                String name, int mode, android.database.sqlite.SQLiteDatabase.CursorFactory factory) {
+                String name,
+                int mode,
+                android.database.sqlite.SQLiteDatabase.CursorFactory factory) {
             if (name != null && !name.isEmpty() && OBSERVED_PLUGIN_DBS.add(name)) {
                 AppLog.i("CspEngine", "plugin opened DB: " + name);
             }
@@ -542,8 +545,7 @@ public final class CspEngine implements SourceEngine {
         return false;
     }
 
-    private static void restoreFtyBaiduSession(
-            Context context, ClassLoader loader, String cookie) {
+    private static void restoreFtyBaiduSession(Context context, ClassLoader loader, String cookie) {
         if (context == null || loader == null || cookie == null || cookie.trim().isEmpty()) return;
         try {
             String bduss = "", stoken = "", ptoken = "";
@@ -587,8 +589,12 @@ public final class CspEngine implements SourceEngine {
             JSONObject next = new JSONObject();
             next.put("bduss", bduss);
             next.put("devuid", sameBduss ? existing.optString("devuid") : "");
-            next.put("stoken", sameBduss && stoken.isEmpty() ? existing.optString("stoken") : stoken);
-            next.put("ptoken", sameBduss && ptoken.isEmpty() ? existing.optString("ptoken") : ptoken);
+            next.put(
+                    "stoken",
+                    sameBduss && stoken.isEmpty() ? existing.optString("stoken") : stoken);
+            next.put(
+                    "ptoken",
+                    sameBduss && ptoken.isEmpty() ? existing.optString("ptoken") : ptoken);
             if (existing != null
                     && next.optString("bduss").equals(existing.optString("bduss"))
                     && next.optString("stoken").equals(existing.optString("stoken"))
@@ -627,7 +633,9 @@ public final class CspEngine implements SourceEngine {
         if (candidate == null) return null;
         Class<?> direct = findPanSuperclass(candidate.getClass());
         if (direct != null) return direct;
-        for (Class<?> c = candidate.getClass(); c != null && c != Object.class; c = c.getSuperclass()) {
+        for (Class<?> c = candidate.getClass();
+                c != null && c != Object.class;
+                c = c.getSuperclass()) {
             for (Field f : c.getDeclaredFields()) {
                 try {
                     if (Modifier.isStatic(f.getModifiers())) continue;
@@ -694,9 +702,7 @@ public final class CspEngine implements SourceEngine {
             boolean allHex = true;
             for (int i = sep + 2; i < trimmed.length(); i++) {
                 char c = trimmed.charAt(i);
-                if (!((c >= '0' && c <= '9')
-                        || (c >= 'a' && c <= 'f')
-                        || (c >= 'A' && c <= 'F'))) {
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) {
                     allHex = false;
                     break;
                 }
@@ -1678,7 +1684,9 @@ public final class CspEngine implements SourceEngine {
     private String call(String operation, Call c, boolean cmsObject) throws Exception {
         synchronized (pluginLock) {
             try {
-                if ("player".equals(operation) || "detail".equals(operation) || "action".equals(operation)) {
+                if ("player".equals(operation)
+                        || "detail".equals(operation)
+                        || "action".equals(operation)) {
                     syncAllPluginActivities(MainActivity.activeActivity);
                 }
                 String result = c.run();
@@ -2041,7 +2049,7 @@ public final class CspEngine implements SourceEngine {
                             if (ucTvToken != null
                                     && !ucTvToken.trim().isEmpty()
                                     && id != null
-                                    && id.trim().startsWith("{")) {
+                                    && !id.trim().isEmpty()) {
                                 try {
                                     String directUc =
                                             TvCloudShareResolver.resolveUcSharePlayerJson(
@@ -2159,7 +2167,8 @@ public final class CspEngine implements SourceEngine {
         String msg = err.getMessage();
         return msg != null
                 && (msg.contains("Only the original thread that created a view hierarchy")
-                        || msg.contains("Can't toast on a thread that has not called Looper.prepare")
+                        || msg.contains(
+                                "Can't toast on a thread that has not called Looper.prepare")
                         || msg.contains("Looper.prepare()"));
     }
 
@@ -2182,7 +2191,10 @@ public final class CspEngine implements SourceEngine {
                     return loginRequiredPlayerResult();
                 }
                 if (isWrongThreadUiError(lastError)) {
-                    AppLog.w("CspEngine", "Spider touched UI on worker thread during playerContent", lastError);
+                    AppLog.w(
+                            "CspEngine",
+                            "Spider touched UI on worker thread during playerContent",
+                            lastError);
                     break;
                 }
                 if (attempt == 0) {
@@ -2504,6 +2516,22 @@ public final class CspEngine implements SourceEngine {
         File folder = new File(app.getFilesDir(), "csp");
         if (!folder.exists() && !folder.mkdirs()) throw new IOException("插件目录不可用");
         String key = hex(declaration.getBytes("UTF-8"));
+        // Lock-free fast path for already-verified cached JARs so concurrent global search threads
+        // never stall waiting on per-artifact monitor contention.
+        File fastIdentity = new File(folder, "selection-" + key + ".txt");
+        if (fastIdentity.isFile() && fastIdentity.length() == 64) {
+            try (InputStream in = new FileInputStream(fastIdentity)) {
+                String fastSha = Cms.read(in, 128).trim();
+                if (fastSha.matches("[0-9a-f]{64}")) {
+                    File fastCached = new File(folder, fastSha + ".jar");
+                    VerifiedArtifact verified = VERIFIED_CACHE.get(fastSha);
+                    if (verified != null && verified.matches(fastCached, fastSha, expected)) {
+                        return fastCached;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         Object lock = ARTIFACT_LOCKS.get(key);
         if (lock == null) {
             Object candidate = new Object();
@@ -2548,8 +2576,7 @@ public final class CspEngine implements SourceEngine {
                     boolean fastFail = RequestScope.isSearchFastFail();
                     c.setConnectTimeout(
                             RequestScope.boundedTimeoutMs(fastFail ? 4000 : 10000, 1200));
-                    c.setReadTimeout(
-                            RequestScope.boundedTimeoutMs(fastFail ? 6000 : 18000, 1500));
+                    c.setReadTimeout(RequestScope.boundedTimeoutMs(fastFail ? 6000 : 18000, 1500));
                     c.setInstanceFollowRedirects(false);
                     c.setRequestProperty("User-Agent", Cms.USER_AGENT);
                     if (authorization != null) c.setRequestProperty("Authorization", authorization);

@@ -1,7 +1,10 @@
 package com.pilipala.marcomovie;
 
+import android.content.Context;
 import com.pilipala.catpaw.CatPawHost;
+import java.io.IOException;
 import java.net.URLEncoder;
+import java.util.Collections;
 import java.util.Map;
 import org.json.JSONObject;
 
@@ -10,12 +13,22 @@ final class CatPawEngine implements SourceEngine {
         return site != null && site.api != null && site.api.startsWith("catpaw://");
     }
 
+    private final Context appContext;
+    private final Cms.Config config;
+    private final Cms.Site site;
     private final CatPawHost host;
     private final String api;
 
     CatPawEngine(MainActivity activity, Cms.Site site) {
-        host = new CatPawHost(activity);
-        api = site.api;
+        this(activity, activity != null ? activity.config : null, site);
+    }
+
+    CatPawEngine(MainActivity activity, Cms.Config config, Cms.Site site) {
+        this.appContext = activity != null ? activity.getApplicationContext() : null;
+        this.config = config;
+        this.site = site;
+        this.host = new CatPawHost(activity);
+        this.api = site.api;
     }
 
     private String query(String... pairs) throws Exception {
@@ -26,7 +39,8 @@ final class CatPawEngine implements SourceEngine {
                     .append('=')
                     .append(URLEncoder.encode(pairs[i + 1], "UTF-8"));
         }
-        int timeoutMs = RequestScope.isSearchFastFail() ? RequestScope.boundedTimeoutMs(35000, 1200) : 0;
+        int timeoutMs =
+                RequestScope.isSearchFastFail() ? RequestScope.boundedTimeoutMs(35000, 1200) : 0;
         return host.read(
                 address.toString(),
                 new CatPawHost.ConnectionObserver() {
@@ -79,9 +93,89 @@ final class CatPawEngine implements SourceEngine {
     }
 
     public String player(String flag, String id) throws Exception {
-        JSONObject result = new JSONObject(query("play", id, "flag", flag));
-        resolveLocal(result);
-        return result.toString();
+        try {
+            JSONObject result = new JSONObject(query("play", id, "flag", flag));
+            resolveLocal(result);
+            String url = result.optString("url", "").trim();
+            if (!url.isEmpty() || result.opt("url") instanceof org.json.JSONArray) {
+                return result.toString();
+            }
+            String recovered = tryDirectNetdiskFallback(flag, id);
+            if (recovered != null && !recovered.isEmpty()) {
+                return recovered;
+            }
+            return result.toString();
+        } catch (Exception err) {
+            String recovered = tryDirectNetdiskFallback(flag, id);
+            if (recovered != null && !recovered.isEmpty()) {
+                return recovered;
+            }
+            String friendly = buildNetdiskPlayFailureMessage(flag, err);
+            if (friendly != null) {
+                throw new IOException(friendly, err);
+            }
+            throw err;
+        }
+    }
+
+    private String tryDirectNetdiskFallback(String flag, String id) {
+        if (appContext == null || config == null || site == null) return null;
+        String drive = TvCloudShareResolver.detectDriveFromLineName(flag);
+        if (!"quark".equals(drive) && !"uc".equals(drive)) return null;
+        Map<String, String> approved =
+                NetdiskCookieSync.approvedCredentials(appContext, config, site);
+        try {
+            if ("quark".equals(drive) && approved.containsKey("quark")) {
+                TvCloudShareResolver.QuarkShareSpec spec =
+                        TvCloudShareResolver.parseQuarkShareSpec(id);
+                if (spec != null) {
+                    return TvCloudShareResolver.resolveQuarkSharePlayerJson(
+                            appContext, config, site, spec, approved.get("quark"), flag);
+                }
+            } else if ("uc".equals(drive) && approved.containsKey("uc")) {
+                return TvCloudShareResolver.resolveUcSharePlayerJson(
+                        appContext, config, site, id, approved.get("uc"), approved.get("uc_tv"));
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    static String driveLabelForMessage(String drive) {
+        if ("quark".equals(drive)) return "夸克网盘";
+        if ("uc".equals(drive)) return "UC网盘";
+        if ("baidu".equals(drive)) return "百度网盘";
+        if ("ali".equals(drive)) return "阿里云盘";
+        if ("115".equals(drive)) return "115网盘";
+        if ("189".equals(drive)) return "天翼云盘";
+        if ("139".equals(drive)) return "移动云盘";
+        if ("123".equals(drive)) return "123云盘";
+        if ("thunder".equals(drive)) return "迅雷云盘";
+        if ("pikpak".equals(drive)) return "PikPak";
+        return "";
+    }
+
+    private String buildNetdiskPlayFailureMessage(String flag, Exception err) {
+        String msg = err == null || err.getMessage() == null ? "" : err.getMessage();
+        if (!msg.contains("HTTP 500") && !msg.contains("HTTP 401") && !msg.contains("HTTP 403")) {
+            return null;
+        }
+        String drive = TvCloudShareResolver.detectDriveFromLineName(flag);
+        if (drive.isEmpty()) return null;
+        String label = driveLabelForMessage(drive);
+        if (appContext != null) {
+            Map<String, String> approved =
+                    config != null && site != null
+                            ? NetdiskCookieSync.approvedCredentials(appContext, config, site)
+                            : Collections.<String, String>emptyMap();
+            if (!approved.containsKey(drive)) {
+                if (NetdiskCookieSync.hasVaultCredential(appContext, drive)) {
+                    return "该网盘（" + label + "）尚未同步到此片源，请在「网盘」页点击「同步到全部源」";
+                }
+                return "该网盘（" + label + "）未登录到全源凭据库，请在「网盘」页扫码并点击「同步到全部源」";
+            }
+        }
+        return "该网盘（" + label + "）线路解析失败（可能分享链接已失效或凭据已过期），请切换其他线路或重新扫码";
     }
 
     private Object resolveLocal(Object value) throws Exception {
