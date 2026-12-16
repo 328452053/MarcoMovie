@@ -3804,7 +3804,17 @@ public final class MainActivity extends Activity {
 
     void ensurePhoneticInitialized() {
         if (phoneticInitScheduled.compareAndSet(false, true)) {
+            final long startNs = System.nanoTime();
+            logHomePerfBg("phonetic", "start", -1L);
             initializePhonetic();
+            if (isHomePerfLogEnabled()) {
+                phoneticWork.execute(
+                        () ->
+                                logHomePerfBg(
+                                        "phonetic",
+                                        "done",
+                                        Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L)));
+            }
             if (!privateMode) {
                 HotTitleCatalog.ensureLoadedAsync(this, null);
             }
@@ -3816,8 +3826,6 @@ public final class MainActivity extends Activity {
         final SharedPreferences target = prefs;
         phoneticWork.execute(
                 () -> {
-                    final long phoneticStartNs = System.nanoTime();
-                    logHomePerfBg("phonetic", "start", -1L);
                     try {
                         if (!PinyinKeyboardModel.hasWarmSharedDictionary()) {
                             PinyinKeyboardModel.warmSharedDictionary(
@@ -3851,10 +3859,6 @@ public final class MainActivity extends Activity {
                                     index.learn(saved.optString(i));
                             } catch (Exception ignored) {
                             }
-                        logHomePerfBg(
-                                "phonetic",
-                                "done",
-                                Math.max(0L, (System.nanoTime() - phoneticStartNs) / 1_000_000L));
                         ui.post(
                                 () -> {
                                     try {
