@@ -3003,6 +3003,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         // Anchor focus before replacing a focused grid key (including pointer
                         // activation).
                         b.requestFocus();
+                        lastTypingInputMs = android.os.SystemClock.uptimeMillis();
                         keyboard.mode(mode);
                         candidatePage = 0;
                         rebuildKeys();
@@ -3290,6 +3291,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                         letter.toUpperCase(Locale.ROOT),
                         "search-key:" + letter,
                         () -> {
+                            lastTypingInputMs = android.os.SystemClock.uptimeMillis();
                             keyboard.input(letter);
                             changed();
                         },
@@ -3635,11 +3637,13 @@ public final class GlobalSearchScreen implements AutoCloseable {
         }
         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
         if (key == KeyEvent.KEYCODE_DEL) {
+            lastTypingInputMs = android.os.SystemClock.uptimeMillis();
             keyboard.backspace();
             changed();
             return true;
         }
         if (key == KeyEvent.KEYCODE_SPACE) {
+            lastTypingInputMs = android.os.SystemClock.uptimeMillis();
             keyboard.space();
             changed();
             return true;
@@ -3653,6 +3657,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 && unicode < 127
                 && key != KeyEvent.KEYCODE_DPAD_CENTER
                 && key != KeyEvent.KEYCODE_ENTER) {
+            lastTypingInputMs = android.os.SystemClock.uptimeMillis();
             keyboard.input(String.valueOf((char) unicode).toLowerCase(Locale.ROOT));
             changed();
             return true;
@@ -3969,6 +3974,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
     void cancelSuggestions() {
         suggestionSerial++;
         suggestedQuery = null;
+        suggestionUiCallbackPending = false;
         if (suggestionWork != null) {
             suggestionWork.cancel(true);
             suggestionWork = null;
@@ -4021,8 +4027,20 @@ public final class GlobalSearchScreen implements AutoCloseable {
             return;
         }
         final int ticket = suggestionSerial;
-        final boolean pinyinInput = a.isTvDevice() && !keyboard.composition().isEmpty();
+        final boolean composingPinyin = a.isTvDevice() && !keyboard.composition().isEmpty();
+        final boolean numericInitialsAuto =
+                a.isTvDevice()
+                        && keyboard.composition().isEmpty()
+                        && isNumericInitialsQuery(query, keyboard.mode(), keyboard.hasPinyinOrigin());
+        final boolean pendingNumericTransition =
+                a.isTvDevice()
+                        && keyboard.composition().isEmpty()
+                        && isPendingNumericInitialsTransition(
+                                query, keyboard.mode(), keyboard.hasPinyinOrigin());
+        final boolean pinyinInput =
+                composingPinyin || numericInitialsAuto || pendingNumericTransition;
         final List<String> recentTitles = history();
+        suggestionUiCallbackPending = true;
         try {
             suggestionWork =
                     a.phoneticWork.submit(
@@ -4041,15 +4059,47 @@ public final class GlobalSearchScreen implements AutoCloseable {
                                         index == null
                                                 ? Collections.emptyList()
                                                 : index.suggestTitles(query, 8, pinyinInput, recentTitles);
+                                final String strongNumericPrediction;
+                                if (numericInitialsAuto && index != null) {
+                                    String hit = "";
+                                    for (String cand : values) {
+                                        if (index.isStrongNumericInitialsMatch(cand, query)) {
+                                            hit = cand;
+                                            break;
+                                        }
+                                    }
+                                    strongNumericPrediction = hit;
+                                } else {
+                                    strongNumericPrediction = "";
+                                }
                                 a.ui.post(
                                         () -> {
+                                            if (ticket == suggestionSerial) {
+                                                suggestionUiCallbackPending = false;
+                                            }
                                             if (!acceptsTitleSuggestions(ticket, query)) return;
-                                            if (a.isTvDevice()
-                                                    && !keyboard.composition().isEmpty()) {
-                                                predictedFor = query;
-                                                predictedTitle =
-                                                        values.isEmpty() ? "" : values.get(0);
-                                                scheduleSearch();
+                                            if (a.isTvDevice()) {
+                                                if (!keyboard.composition().isEmpty()) {
+                                                    predictedFor = query;
+                                                    predictedTitle =
+                                                            values.isEmpty() ? "" : values.get(0);
+                                                    scheduleSearch();
+                                                } else if (isNumericInitialsQuery(
+                                                        query,
+                                                        keyboard.mode(),
+                                                        keyboard.hasPinyinOrigin())) {
+                                                    predictedFor = query;
+                                                    predictedTitle = strongNumericPrediction;
+                                                    scheduleSearch();
+                                                } else if (isPendingNumericInitialsTransition(
+                                                        query,
+                                                        keyboard.mode(),
+                                                        keyboard.hasPinyinOrigin())) {
+                                                    predictedFor = query;
+                                                    predictedTitle =
+                                                            values.isEmpty() ? "" : values.get(0);
+                                                    scheduleSearch();
+                                                }
                                             }
                                             titleSuggestions.removeAllViews();
                                             if (values.isEmpty()) {
@@ -4224,6 +4274,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
                             });
         } catch (java.util.concurrent.RejectedExecutionException ignored) {
             suggestionWork = null;
+            suggestionUiCallbackPending = false;
         }
     }
 
@@ -4442,12 +4493,145 @@ public final class GlobalSearchScreen implements AutoCloseable {
     }
 
     private String predictedTitle = "", predictedFor = "";
+    private boolean suggestionUiCallbackPending;
+    private long lastTypingInputMs;
+
+    /**
+     * Matches TV pinyin-origin numeric-initials queries like {@code "zl2"}, {@code "qyn2"},
+     * {@code "lldq2"}, or {@code "sdyjq10"} (2–12 ASCII letters followed by 1–2 sequel digits)
+     * while preserving literal English/numeric searches ({@code "NBA"}, {@code "F1"}, {@code "A24"},
+     * {@code "007"}, {@code "2012"}, {@code "Mode.LETTERS"}, remote/IME input).
+     */
+    static boolean isNumericInitialsQuery(
+            String query, PinyinKeyboardModel.Mode mode, boolean startedFromPinyin) {
+        if (!startedFromPinyin || mode == PinyinKeyboardModel.Mode.LETTERS || query == null) {
+            return false;
+        }
+        String q = query.trim();
+        int len = q.length();
+        if (len < 3 || len > 14) return false;
+        int letters = 0;
+        while (letters < len) {
+            char c = q.charAt(letters);
+            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')) letters++;
+            else break;
+        }
+        int digits = len - letters;
+        if (letters < 2 || letters > 12 || digits < 1 || digits > 2) return false;
+        for (int i = letters; i < len; i++) {
+            char c = q.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
+    /**
+     * Detects the brief transition where a TV user typed pinyin initials (e.g. {@code "zl"}) and
+     * tapped {@code 123} ({@link PinyinKeyboardModel.Mode#NUMBERS}) on the way to press a sequel
+     * digit so switching to {@code 123} does not fire a throwaway literal {@code "zl"} search.
+     */
+    static boolean isPendingNumericInitialsTransition(
+            String query, PinyinKeyboardModel.Mode mode, boolean startedFromPinyin) {
+        if (!startedFromPinyin || mode != PinyinKeyboardModel.Mode.NUMBERS || query == null) {
+            return false;
+        }
+        String q = query.trim();
+        int len = q.length();
+        if (len < 2 || len > 12) return false;
+        for (int i = 0; i < len; i++) {
+            char c = q.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Prevents premature raw-syllable or literal-alphanumeric auto-search firing during the ~5ms
+     * window while {@code suggestionWork} is still computing {@code predictedTitle}.
+     */
+    static boolean shouldWaitForSuggestionBeforeAutoSearch(
+            boolean isTv,
+            String typed,
+            boolean composingPinyin,
+            boolean numericInitialsAuto,
+            boolean pendingNumericTransition,
+            String predictedFor,
+            boolean suggestionCallbackPending) {
+        if (!isTv || !suggestionCallbackPending || typed == null || typed.isEmpty()) return false;
+        if (!(composingPinyin || numericInitialsAuto || pendingNumericTransition)) return false;
+        return !typed.equals(predictedFor);
+    }
+
+    /**
+     * Adaptive TV auto-search debounce that cuts continuous-typing multi-source request bursts
+     * while keeping finalized queries and numeric-initials sequels responsive.
+     */
+    static long computeTvAutoSearchDelayMs(
+            boolean isTv,
+            String typed,
+            boolean composingPinyin,
+            boolean numericInitialsAuto,
+            boolean pendingNumericTransition,
+            boolean rapidTyping) {
+        if (!isTv) return 650L;
+        if (pendingNumericTransition) return 1200L;
+        if (numericInitialsAuto) return 520L;
+        int len = typed == null ? 0 : typed.trim().length();
+        if (composingPinyin) {
+            if (len <= 2) return rapidTyping ? 1050L : 900L;
+            if (len == 3) return rapidTyping ? 850L : 720L;
+            return rapidTyping ? 700L : 580L;
+        }
+        boolean asciiShort = len > 0 && len <= 2 && isPureAsciiToken(typed);
+        if (asciiShort) return 700L;
+        return 480L;
+    }
+
+    private static boolean isPureAsciiToken(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String s = text.trim();
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= 128) return false;
+        }
+        return true;
+    }
 
     private String effectiveSearchTerm() {
+        return effectiveSearchTerm(false);
+    }
+
+    private String effectiveSearchTerm(boolean allowSyncNumericLookup) {
         if (keyboard == null) return "";
-        if (!a.isTvDevice() || keyboard.composition().isEmpty()) return keyboard.query().trim();
-        if (!predictedTitle.isEmpty() && keyboard.query().trim().equals(predictedFor))
-            return predictedTitle;
+        String typed = keyboard.query().trim();
+        if (!a.isTvDevice()) return typed;
+        if (keyboard.composition().isEmpty()) {
+            if (isNumericInitialsQuery(typed, keyboard.mode(), keyboard.hasPinyinOrigin())) {
+                if (!predictedTitle.isEmpty() && typed.equals(predictedFor)) {
+                    return predictedTitle;
+                }
+                if (allowSyncNumericLookup && a.phonetic != null && !typed.equals(predictedFor)) {
+                    List<String> syncVals = a.phonetic.suggestTitles(typed, 4, true, history());
+                    for (String cand : syncVals) {
+                        if (a.phonetic.isStrongNumericInitialsMatch(cand, typed)) {
+                            predictedFor = typed;
+                            predictedTitle = cand;
+                            return cand;
+                        }
+                    }
+                }
+                return typed;
+            }
+            if (isPendingNumericInitialsTransition(
+                    typed, keyboard.mode(), keyboard.hasPinyinOrigin())) {
+                if (!predictedTitle.isEmpty() && typed.equals(predictedFor)) {
+                    return predictedTitle;
+                }
+            }
+            return typed;
+        }
+        if (!predictedTitle.isEmpty() && typed.equals(predictedFor)) return predictedTitle;
         List<PinyinKeyboardModel.Candidate> choices = keyboard.candidates();
         if (!choices.isEmpty()) return keyboard.committed() + choices.get(0).text;
         return keyboard.committed().trim();
@@ -4461,9 +4645,34 @@ public final class GlobalSearchScreen implements AutoCloseable {
         boolean initialsOnly = a.isTvDevice() && typed.length() == 1
                 && ((typed.charAt(0) >= 'a' && typed.charAt(0) <= 'z')
                         || (typed.charAt(0) >= 'A' && typed.charAt(0) <= 'Z'));
-        final String rawQuery = initialsOnly ? "" : effectiveSearchTerm();
+        boolean composingPinyin = a.isTvDevice() && !keyboard.composition().isEmpty();
+        boolean numericInitialsAuto =
+                a.isTvDevice()
+                        && keyboard.composition().isEmpty()
+                        && isNumericInitialsQuery(typed, keyboard.mode(), keyboard.hasPinyinOrigin());
+        boolean pendingNumericTransition =
+                a.isTvDevice()
+                        && keyboard.composition().isEmpty()
+                        && isPendingNumericInitialsTransition(
+                                typed, keyboard.mode(), keyboard.hasPinyinOrigin());
+        if (!initialsOnly
+                && shouldWaitForSuggestionBeforeAutoSearch(
+                        a.isTvDevice(),
+                        typed,
+                        composingPinyin,
+                        numericInitialsAuto,
+                        pendingNumericTransition,
+                        predictedFor,
+                        suggestionUiCallbackPending)) {
+            if (pendingSearch != null) {
+                a.ui.removeCallbacks(pendingSearch);
+                pendingSearch = null;
+            }
+            return;
+        }
+        final String rawQuery = initialsOnly ? "" : effectiveSearchTerm(false);
         String query = TvSearchMatcher.isBlankQuery(rawQuery) ? "" : rawQuery.trim();
-        if (query.equals(edited)) return;
+        if (query.equals(edited) && (pendingSearch != null || query.equals(submitted))) return;
         edited = query;
         if (pendingSearch != null) a.ui.removeCallbacks(pendingSearch);
         pendingSearch = null;
@@ -4527,16 +4736,27 @@ public final class GlobalSearchScreen implements AutoCloseable {
         updateResultHeader();
         if (status != null) status.setText("正在联想搜索 · " + query);
         if (tvHeaderTitle != null) tvHeaderTitle.setText("正在搜索「" + query + "」");
+        boolean rapidTyping =
+                lastTypingInputMs > 0L
+                        && (android.os.SystemClock.uptimeMillis() - lastTypingInputMs) < 1200L;
+        long delayMs =
+                computeTvAutoSearchDelayMs(
+                        a.isTvDevice(),
+                        typed,
+                        composingPinyin,
+                        numericInitialsAuto,
+                        pendingNumericTransition,
+                        rapidTyping);
         pendingSearch =
                 () -> {
                     pendingSearch = null;
                     if (current() && keyboard != null) {
-                        String cur = effectiveSearchTerm();
+                        String cur = effectiveSearchTerm(false);
                         String trimmedCur = TvSearchMatcher.isBlankQuery(cur) ? "" : cur.trim();
                         if (query.equals(trimmedCur)) submit(false);
                     }
                 };
-        a.ui.postDelayed(pendingSearch, a.isTvDevice() ? 380L : 650L);
+        a.ui.postDelayed(pendingSearch, delayMs);
     }
 
     void submit() {
@@ -4893,7 +5113,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             a.ui.removeCallbacks(pendingSearch);
             pendingSearch = null;
         }
-        final String rawQuery = effectiveSearchTerm();
+        final String rawQuery = effectiveSearchTerm(remember);
         if (TvSearchMatcher.isBlankQuery(rawQuery)) {
             submitted = "";
             pendingPaginationFocus = false;

@@ -103,6 +103,61 @@ public final class TvFeedbackChecks {
                         && ranked.suggestTitles("ZL2", 5, true).get(0).equals("追龙2")
                         && ranked.expand("ZL2").get(0).equals("追龙2"),
                 "chart order breaks ties for base initials, sequels and query expansion");
+
+        // Round 7 P2: Numeric-initials strong CJK sequel matching vs literal English/numeric preservation
+        ranked.learn("庆余年2");
+        ranked.learn("速度与激情10");
+        ranked.learn("战狼2024");
+        check(
+                ranked.isStrongNumericInitialsMatch("战狼2", "zl2")
+                        && ranked.isStrongNumericInitialsMatch("流浪地球2", "lldq2")
+                        && ranked.isStrongNumericInitialsMatch("庆余年2", "qyn2")
+                        && ranked.isStrongNumericInitialsMatch("速度与激情10", "sdyjq10")
+                        && !ranked.isStrongNumericInitialsMatch("Batman 2022", "bat2")
+                        && !ranked.isStrongNumericInitialsMatch("F1", "f1")
+                        && !ranked.isStrongNumericInitialsMatch("A24", "a24")
+                        && !ranked.isStrongNumericInitialsMatch("战狼2024", "zl2"),
+                "strong numeric-initials matcher accepts exact CJK sequel hits and rejects English/partial/non-sequel hits");
+
+        PinyinKeyboardModel kb =
+                new PinyinKeyboardModel(Files.newInputStream(assets.resolve("pinyin-characters.tsv")));
+        kb.input("z");
+        kb.input("l");
+        kb.mode(PinyinKeyboardModel.Mode.NUMBERS);
+        boolean keptOriginOn123 = kb.hasPinyinOrigin() && "zl".equals(kb.query());
+        kb.input("2");
+        boolean keptOriginOnZl2 = kb.hasPinyinOrigin() && "zl2".equals(kb.query());
+        PinyinKeyboardModel.Snapshot snap = kb.snapshot();
+        kb.clear();
+        boolean clearedOnEmpty = !kb.hasPinyinOrigin();
+        kb.restore(snap);
+        boolean restoredOrigin = kb.hasPinyinOrigin() && "zl2".equals(kb.query());
+        kb.mode(PinyinKeyboardModel.Mode.LETTERS);
+        boolean clearedOnLetters = !kb.hasPinyinOrigin();
+        kb.clear();
+        kb.mode(PinyinKeyboardModel.Mode.PINYIN);
+        kb.input("z");
+        kb.input("l");
+        kb.input("2");
+        boolean keptOriginOnDirectDigit = kb.hasPinyinOrigin() && "zl2".equals(kb.query());
+        kb.set("zl2");
+        boolean clearedOnRemoteSet = !kb.hasPinyinOrigin();
+        kb.clear();
+        kb.mode(PinyinKeyboardModel.Mode.NUMBERS);
+        kb.input("0");
+        kb.input("0");
+        kb.input("7");
+        boolean directNumbersFalse = !kb.hasPinyinOrigin() && "007".equals(kb.query());
+        check(
+                keptOriginOn123
+                        && keptOriginOnZl2
+                        && clearedOnEmpty
+                        && restoredOrigin
+                        && clearedOnLetters
+                        && keptOriginOnDirectDigit
+                        && clearedOnRemoteSet
+                        && directNumbersFalse,
+                "PinyinKeyboardModel accurately tracks pinyin-origin across 123 transition, hardware digits, LETTERS override, remote set, and snapshots");
         check(ranked.suggestTitles("ZH", 5, true).get(0).equals("镇魂街"),
                 "matched initials outrank an incomplete syllable");
         check(ranked.suggestTitles("ZL2", 5, true, Arrays.asList("战狼2", "战狼200"))

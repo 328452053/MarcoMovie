@@ -25,6 +25,7 @@ public final class PinyinKeyboardModel {
     final Map<String, String> dictionary;
     String committed = "", composition = "";
     Mode mode = Mode.PINYIN;
+    boolean pinyinOrigin;
 
     public PinyinKeyboardModel(InputStream in) throws IOException {
         this.dictionary = loadDictionary(in);
@@ -84,7 +85,14 @@ public final class PinyinKeyboardModel {
             committed += composition;
             composition = "";
         }
+        if (next == Mode.LETTERS) {
+            pinyinOrigin = false;
+        }
         mode = next;
+    }
+
+    public boolean hasPinyinOrigin() {
+        return pinyinOrigin;
     }
 
     public String committed() {
@@ -102,16 +110,18 @@ public final class PinyinKeyboardModel {
     public static final class Snapshot {
         final String committed, composition;
         final Mode mode;
+        final boolean pinyinOrigin;
 
-        Snapshot(String committed, String composition, Mode mode) {
+        Snapshot(String committed, String composition, Mode mode, boolean pinyinOrigin) {
             this.committed = committed;
             this.composition = composition;
             this.mode = mode;
+            this.pinyinOrigin = pinyinOrigin;
         }
     }
 
     public Snapshot snapshot() {
-        return new Snapshot(committed, composition, mode);
+        return new Snapshot(committed, composition, mode, pinyinOrigin);
     }
 
     public void restore(Snapshot value) {
@@ -119,25 +129,34 @@ public final class PinyinKeyboardModel {
         committed = value.committed;
         composition = value.composition;
         mode = value.mode;
+        pinyinOrigin = value.pinyinOrigin;
     }
 
     public void set(String value) {
         committed = value == null ? "" : value;
         composition = "";
+        pinyinOrigin = false;
     }
 
     public void clear() {
         committed = "";
         composition = "";
+        pinyinOrigin = false;
     }
 
     public void input(String value) {
         if (query().length() + value.length() > 80) return;
-        if (mode == Mode.PINYIN && value.matches("[a-z]+")) composition += value;
-        else {
+        if (mode == Mode.PINYIN && value.matches("[a-z]+")) {
+            composition += value;
+            pinyinOrigin = true;
+        } else {
+            boolean wasEmpty = committed.isEmpty() && composition.isEmpty();
             if (!composition.isEmpty()) {
                 committed += composition;
                 composition = "";
+            }
+            if (mode == Mode.LETTERS || wasEmpty || !value.matches("[0-9]+")) {
+                pinyinOrigin = false;
             }
             committed += value;
         }
@@ -149,6 +168,9 @@ public final class PinyinKeyboardModel {
         else if (!committed.isEmpty())
             committed =
                     committed.substring(0, committed.offsetByCodePoints(committed.length(), -1));
+        if (committed.isEmpty() && composition.isEmpty()) {
+            pinyinOrigin = false;
+        }
     }
 
     public List<Candidate> candidates() {
@@ -171,6 +193,7 @@ public final class PinyinKeyboardModel {
         if (candidate != null && composition.startsWith(candidate.syllable)) {
             committed += candidate.text;
             composition = composition.substring(candidate.syllable.length());
+            if (composition.isEmpty()) pinyinOrigin = false;
         }
     }
 

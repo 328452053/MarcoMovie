@@ -463,6 +463,33 @@ public final class PhoneticSearchIndex {
         return s.length() == 1 && s.charAt(0) >= '0' && s.charAt(0) <= '9';
     }
 
+    private static boolean containsCjk(String text) {
+        if (text == null) return false;
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c >= '\u3400' && c <= '\u9fff') return true;
+        }
+        return false;
+    }
+
+    /**
+     * Returns true ONLY when {@code title} is a Chinese title whose full leading initials + sequel
+     * number strongly match an ASCII numeric-initials query (e.g. {@code "战狼2"} for {@code "zl2"}
+     * or {@code "流浪地球2"} for {@code "lldq2"}), while rejecting literal English/numeric titles
+     * such as {@code "F1"}, {@code "A24"}, or {@code "Batman 2022"}.
+     */
+    public synchronized boolean isStrongNumericInitialsMatch(String title, String query) {
+        if (title == null || query == null || !containsCjk(title)) return false;
+        String q = normalize(query);
+        if (q.length() < 3) return false;
+        String lowerTitle = title.toLowerCase(Locale.ROOT);
+        if (lowerTitle.contains(q) || normalize(title).contains(q)) return false;
+        Token[] tokens = titles.get(title);
+        if (tokens == null) tokens = hotTitles.get(title);
+        if (tokens == null) tokens = tokenizeTitle(title);
+        return scoreTitleMatch(title, tokens, q, false) >= 11000;
+    }
+
     public synchronized boolean matches(String title, String query) {
         if (title == null || query == null) return false;
         String q = normalize(query);
