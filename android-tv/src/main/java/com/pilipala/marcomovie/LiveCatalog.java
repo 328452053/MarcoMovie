@@ -57,6 +57,7 @@ public final class LiveCatalog {
     public static final class Catalog {
         final Map<String, String> epgHeaders = new LinkedHashMap<>();
         public String origin = "";
+        public boolean mergedSingleSource = false;
         public final List<Group> groups = new ArrayList<>();
         public final Map<String, String> options = new LinkedHashMap<>();
         public final List<String> warnings = new ArrayList<>();
@@ -162,14 +163,21 @@ public final class LiveCatalog {
 
     public static final class Channel {
         public String name = "", id = "", logo = "";
+        public String mergeKey = "", sourceGroup = "";
+        public boolean hasIdConflict = false;
         public final List<Stream> streams = new ArrayList<>();
         public final Map<String, String> options = new LinkedHashMap<>();
+        public final List<String> mergedRawOrderKeys = new ArrayList<>(0);
+        public final List<String> mergedRawFavoriteKeys = new ArrayList<>(0);
+        public final List<String> mergedRawIds = new ArrayList<>(0);
     }
 
     public static final class Stream {
         public String url = "", label = "";
+        public String sourceName = "", rawChannelName = "", rawChannelId = "";
         public final Map<String, String> headers = new LinkedHashMap<>(),
-                options = new LinkedHashMap<>();
+                options = new LinkedHashMap<>(),
+                channelOptions = new LinkedHashMap<>(0);
 
         public boolean isHttp() {
             return Cms.isHttp(url);

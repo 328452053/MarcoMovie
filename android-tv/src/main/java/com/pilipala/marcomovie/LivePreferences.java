@@ -25,6 +25,8 @@ final class LivePreferences {
     static final String SEARCH_GROUP_NAME = "搜索结果";
     static final String ORDER_PREF_FILE = "live_channel_order";
     static final String KEY_GROUP_ORDERS_JSON = "group_orders_v1";
+    static final String KEY_MERGED_GROUP_ORDERS_JSON = "group_orders_merged_v1";
+    static final String KEY_MERGED_RESET_GROUPS_JSON = "group_orders_merged_reset_v1";
 
     static final String ORDER_UP = "up";
     static final String ORDER_DOWN = "down";
@@ -120,23 +122,117 @@ final class LivePreferences {
     }
 
     static Map<String, List<String>> loadGroupOrders(Context ctx) {
+        return loadGroupOrders(ctx, false);
+    }
+
+    static Map<String, List<String>> loadGroupOrders(Context ctx, boolean mergedMode) {
         if (ctx == null) return Collections.emptyMap();
         try {
             SharedPreferences sp = ctx.getSharedPreferences(ORDER_PREF_FILE, Context.MODE_PRIVATE);
-            return readGroupOrders(sp.getString(KEY_GROUP_ORDERS_JSON, "{}"));
+            String key = mergedMode ? KEY_MERGED_GROUP_ORDERS_JSON : KEY_GROUP_ORDERS_JSON;
+            return readGroupOrders(sp.getString(key, "{}"));
         } catch (Exception ignored) {
             return Collections.emptyMap();
         }
     }
 
-    static void saveGroupOrders(Context ctx, Map<String, List<String>> orders) {
+    static Set<String> loadMergedResetGroups(Context ctx) {
+        if (ctx == null) return Collections.emptySet();
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(ORDER_PREF_FILE, Context.MODE_PRIVATE);
+            return readStringSet(sp.getString(KEY_MERGED_RESET_GROUPS_JSON, "[]"));
+        } catch (Exception ignored) {
+            return Collections.emptySet();
+        }
+    }
+
+    static void saveMergedResetGroups(Context ctx, Set<String> groups) {
         if (ctx == null) return;
         try {
             SharedPreferences sp = ctx.getSharedPreferences(ORDER_PREF_FILE, Context.MODE_PRIVATE);
-            if (orders == null || orders.isEmpty()) {
-                sp.edit().remove(KEY_GROUP_ORDERS_JSON).apply();
+            if (groups == null || groups.isEmpty()) {
+                sp.edit().remove(KEY_MERGED_RESET_GROUPS_JSON).apply();
             } else {
-                sp.edit().putString(KEY_GROUP_ORDERS_JSON, serializeGroupOrders(orders)).apply();
+                sp.edit()
+                        .putString(KEY_MERGED_RESET_GROUPS_JSON, serializeStringSet(groups))
+                        .apply();
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    /**
+     * Resolves effective per-group custom ordering for {@code catalog}. In unmerged mode, reads
+     * {@value #KEY_GROUP_ORDERS_JSON} directly. In single-source merged mode, reads dedicated
+     * {@value #KEY_MERGED_GROUP_ORDERS_JSON} and transparently maps any legacy raw-mode order for
+     * groups that have neither merged-mode customization nor an explicit reset — preserving raw
+     * custom ordering intact when merge is later disabled.
+     */
+    static Map<String, List<String>> resolveEffectiveGroupOrders(
+            LiveCatalog.Catalog catalog,
+            Map<String, List<String>> rawOrders,
+            Map<String, List<String>> mergedOrders,
+            Set<String> mergedResetGroups) {
+        boolean merged = catalog != null && catalog.mergedSingleSource;
+        if (!merged) {
+            return rawOrders == null ? Collections.emptyMap() : rawOrders;
+        }
+        Map<String, List<String>> effective = new LinkedHashMap<>();
+        if (mergedOrders != null) {
+            effective.putAll(mergedOrders);
+        }
+        if (rawOrders == null || rawOrders.isEmpty() || catalog.groups == null) {
+            return effective;
+        }
+        Set<String> resets =
+                mergedResetGroups == null ? Collections.<String>emptySet() : mergedResetGroups;
+        for (LiveCatalog.Group g : catalog.groups) {
+            if (g == null || g.name == null || g.channels == null || g.channels.isEmpty()) continue;
+            String gName = g.name.trim();
+            if (gName.isEmpty()
+                    || effective.containsKey(gName)
+                    || resets.contains(gName)) {
+                continue;
+            }
+            List<String> legacy = rawOrders.get(gName);
+            if (legacy != null && !legacy.isEmpty()) {
+                List<String> mapped = LiveSession.mapLegacyOrderKeysToMerged(g.channels, legacy);
+                if (!mapped.isEmpty()) effective.put(gName, mapped);
+            }
+        }
+        if (!effective.containsKey(FAVORITES_GROUP_NAME)
+                && !resets.contains(FAVORITES_GROUP_NAME)
+                && rawOrders.containsKey(FAVORITES_GROUP_NAME)) {
+            effective.put(FAVORITES_GROUP_NAME, rawOrders.get(FAVORITES_GROUP_NAME));
+        }
+        return effective;
+    }
+
+    static Map<String, List<String>> loadGroupOrdersForCatalog(
+            Context ctx, LiveCatalog.Catalog catalog) {
+        boolean merged = catalog != null && catalog.mergedSingleSource;
+        if (!merged) return loadGroupOrders(ctx, false);
+        return resolveEffectiveGroupOrders(
+                catalog,
+                loadGroupOrders(ctx, false),
+                loadGroupOrders(ctx, true),
+                loadMergedResetGroups(ctx));
+    }
+
+    static void saveGroupOrders(Context ctx, Map<String, List<String>> orders) {
+        saveGroupOrders(ctx, orders, false);
+    }
+
+    static void saveGroupOrders(
+            Context ctx, Map<String, List<String>> orders, boolean mergedMode) {
+        if (ctx == null) return;
+        try {
+            SharedPreferences sp = ctx.getSharedPreferences(ORDER_PREF_FILE, Context.MODE_PRIVATE);
+            String key = mergedMode ? KEY_MERGED_GROUP_ORDERS_JSON : KEY_GROUP_ORDERS_JSON;
+            if (orders == null || orders.isEmpty()) {
+                sp.edit().remove(key).apply();
+            } else {
+                sp.edit().putString(key, serializeGroupOrders(orders)).apply();
             }
         } catch (Exception ignored) {
         }
@@ -203,10 +299,26 @@ final class LivePreferences {
             List<LiveCatalog.Channel> displayedChannels,
             int index,
             String op) {
-        Map<String, List<String>> current = loadGroupOrders(ctx);
+        return reorderChannel(ctx, groupName, displayedChannels, index, op, false);
+    }
+
+    static int reorderChannel(
+            Context ctx,
+            String groupName,
+            List<LiveCatalog.Channel> displayedChannels,
+            int index,
+            String op,
+            boolean mergedMode) {
+        Map<String, List<String>> current = loadGroupOrders(ctx, mergedMode);
         Map<String, List<String>> updated =
                 reorderChannelInGroup(current, groupName, displayedChannels, index, op);
-        saveGroupOrders(ctx, updated);
+        saveGroupOrders(ctx, updated, mergedMode);
+        if (mergedMode && groupName != null && !groupName.trim().isEmpty()) {
+            Set<String> resets = new LinkedHashSet<>(loadMergedResetGroups(ctx));
+            if (ORDER_RESET.equals(op)) resets.add(groupName.trim());
+            else resets.remove(groupName.trim());
+            saveMergedResetGroups(ctx, resets);
+        }
         if (displayedChannels == null || displayedChannels.isEmpty()) return 0;
         int last = displayedChannels.size() - 1;
         if (ORDER_UP.equals(op)) return Math.max(0, index - 1);
@@ -218,10 +330,15 @@ final class LivePreferences {
 
     static boolean setGroupCustomOrderKeys(
             Context ctx, String groupName, List<String> orderedKeys) {
+        return setGroupCustomOrderKeys(ctx, groupName, orderedKeys, false);
+    }
+
+    static boolean setGroupCustomOrderKeys(
+            Context ctx, String groupName, List<String> orderedKeys, boolean mergedMode) {
         String gKey = groupName == null ? "" : groupName.trim();
         if (ctx == null || gKey.isEmpty() || SEARCH_GROUP_NAME.equals(gKey)) return false;
         Map<String, List<String>> current =
-                new LinkedHashMap<String, List<String>>(loadGroupOrders(ctx));
+                new LinkedHashMap<String, List<String>>(loadGroupOrders(ctx, mergedMode));
         if (orderedKeys == null || orderedKeys.isEmpty()) {
             current.remove(gKey);
         } else {
@@ -236,7 +353,13 @@ final class LivePreferences {
             if (clean.isEmpty()) current.remove(gKey);
             else current.put(gKey, clean);
         }
-        saveGroupOrders(ctx, current);
+        saveGroupOrders(ctx, current, mergedMode);
+        if (mergedMode) {
+            Set<String> resets = new LinkedHashSet<>(loadMergedResetGroups(ctx));
+            if (current.containsKey(gKey)) resets.remove(gKey);
+            else resets.add(gKey);
+            saveMergedResetGroups(ctx, resets);
+        }
         return true;
     }
 
@@ -265,9 +388,7 @@ final class LivePreferences {
     }
 
     static boolean isFavorite(Set<String> favorites, LiveCatalog.Channel channel) {
-        if (favorites == null || favorites.isEmpty() || channel == null) return false;
-        String key = channelFavoriteKey(channel);
-        return !key.isEmpty() && favorites.contains(key);
+        return LiveSession.isFavorite(favorites, channel);
     }
 
     static Set<String> toggleFavorite(Set<String> current, String channelName) {
@@ -276,6 +397,26 @@ final class LivePreferences {
         String key = channelFavoriteKey(channelName);
         if (!key.isEmpty()) {
             if (!next.remove(key)) next.add(key);
+        }
+        return next;
+    }
+
+    static Set<String> toggleFavoriteChannel(Set<String> current, LiveCatalog.Channel channel) {
+        Set<String> next = new LinkedHashSet<String>();
+        if (current != null) next.addAll(current);
+        if (channel == null) return next;
+        String exact = LiveSession.channelExactFavoriteKey(channel);
+        if (LiveSession.isFavorite(next, channel)) {
+            if (!exact.isEmpty()) next.remove(exact);
+            if (!channel.hasIdConflict) {
+                String base = channelFavoriteKey(channel.name);
+                if (!base.isEmpty()) next.remove(base);
+                for (String rawFav : channel.mergedRawFavoriteKeys) {
+                    if (rawFav != null && !rawFav.isEmpty()) next.remove(rawFav);
+                }
+            }
+        } else if (!exact.isEmpty()) {
+            next.add(exact);
         }
         return next;
     }
@@ -298,7 +439,7 @@ final class LivePreferences {
     static boolean toggleFavorite(MainActivity a, LiveCatalog.Channel channel) {
         if (a == null || a.prefs == null || channel == null) return false;
         Set<String> cur = loadFavorites(a);
-        Set<String> next = toggleFavorite(cur, channel.name);
+        Set<String> next = toggleFavoriteChannel(cur, channel);
         a.prefs.edit().putString(Prefs.LIVE_FAVORITE_CHANNELS, serializeStringSet(next)).apply();
         return isFavorite(next, channel);
     }
@@ -353,7 +494,11 @@ final class LivePreferences {
     static LiveSession openSession(
             MainActivity a, LiveCatalog.Source source, LiveCatalog.Catalog catalog) {
         return new LiveSession(
-                source, catalog, loadFavorites(a), loadBlockedGroups(a), loadGroupOrders(a));
+                source,
+                catalog,
+                loadFavorites(a),
+                loadBlockedGroups(a),
+                loadGroupOrdersForCatalog(a, catalog));
     }
 
     static LiveSession openSessionForChannel(
@@ -367,12 +512,15 @@ final class LivePreferences {
                 channel,
                 loadFavorites(a),
                 loadBlockedGroups(a),
-                loadGroupOrders(a));
+                loadGroupOrdersForCatalog(a, catalog));
     }
 
     static void refreshSession(MainActivity a, LiveSession session) {
         if (a == null || session == null) return;
-        session.refresh(loadFavorites(a), loadBlockedGroups(a), loadGroupOrders(a));
+        session.refresh(
+                loadFavorites(a),
+                loadBlockedGroups(a),
+                loadGroupOrdersForCatalog(a, session.catalog));
     }
 
     /** Resolves preferred initial live source index honoring the user's last selected source. */

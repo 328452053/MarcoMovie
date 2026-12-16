@@ -24,16 +24,106 @@ final class LiveController {
                     return size() > 6;
                 }
             };
+    private static final java.util.Map<String, CachedRawCatalog> RAW_SINGLE_CACHE =
+            new java.util.LinkedHashMap<String, CachedRawCatalog>(2, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(
+                        java.util.Map.Entry<String, CachedRawCatalog> eldest) {
+                    return size() > 1;
+                }
+            };
 
     private static final class CachedCatalog {
+        final String sourceKey;
         final LiveCatalog.Catalog catalog;
         final LiveEpgService.Guide guide;
         final long loadedAtMs;
 
-        CachedCatalog(LiveCatalog.Catalog catalog, LiveEpgService.Guide guide, long loadedAtMs) {
+        CachedCatalog(
+                String sourceKey,
+                LiveCatalog.Catalog catalog,
+                LiveEpgService.Guide guide,
+                long loadedAtMs) {
+            this.sourceKey = sourceKey == null ? "" : sourceKey;
             this.catalog = catalog;
             this.guide = guide;
             this.loadedAtMs = loadedAtMs;
+        }
+    }
+
+    private static final class CachedRawCatalog {
+        final LiveCatalog.Catalog raw;
+        final long loadedAtMs;
+
+        CachedRawCatalog(LiveCatalog.Catalog raw, long loadedAtMs) {
+            this.raw = raw;
+            this.loadedAtMs = loadedAtMs;
+        }
+    }
+
+    static final class CatalogConfigSnapshot {
+        final String sourceKey;
+        final String subRevision;
+        final int engineEpoch;
+        final boolean mergeSameName;
+        final String udpxy;
+        final boolean preferHq;
+        final String epg;
+
+        CatalogConfigSnapshot(
+                String sourceKey,
+                String subRevision,
+                int engineEpoch,
+                boolean mergeSameName,
+                String udpxy,
+                boolean preferHq,
+                String epg) {
+            this.sourceKey = sourceKey == null ? "" : sourceKey;
+            this.subRevision = subRevision == null ? "" : subRevision;
+            this.engineEpoch = engineEpoch;
+            this.mergeSameName = mergeSameName;
+            this.udpxy = udpxy == null ? "" : udpxy;
+            this.preferHq = preferHq;
+            this.epg = epg == null ? "" : epg;
+        }
+
+        String rawKey() {
+            return engineEpoch + "|" + subRevision + "|" + sourceKey;
+        }
+
+        String cacheKey() {
+            return engineEpoch
+                    + "|"
+                    + subRevision
+                    + "|"
+                    + sourceKey
+                    + "|m="
+                    + (mergeSameName ? "1" : "0")
+                    + "|"
+                    + udpxy
+                    + "|"
+                    + preferHq
+                    + "|"
+                    + epg;
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) return true;
+            if (!(other instanceof CatalogConfigSnapshot)) return false;
+            CatalogConfigSnapshot o = (CatalogConfigSnapshot) other;
+            return engineEpoch == o.engineEpoch
+                    && mergeSameName == o.mergeSameName
+                    && preferHq == o.preferHq
+                    && sourceKey.equals(o.sourceKey)
+                    && subRevision.equals(o.subRevision)
+                    && udpxy.equals(o.udpxy)
+                    && epg.equals(o.epg);
+        }
+
+        @Override
+        public int hashCode() {
+            return cacheKey().hashCode();
         }
     }
 
@@ -43,9 +133,29 @@ final class LiveController {
         synchronized (CATALOG_CACHE) {
             CATALOG_CACHE.clear();
         }
+        synchronized (RAW_SINGLE_CACHE) {
+            RAW_SINGLE_CACHE.clear();
+        }
     }
 
-    private static String catalogCacheKey(MainActivity a, LiveCatalog.Source source) {
+    private static String subscriptionRevision(MainActivity a) {
+        if (a == null) return "0";
+        int cfgId = System.identityHashCode(a.config);
+        String customJson = a.prefs != null ? a.prefs.getString(Prefs.LIVE_SOURCES_JSON, "") : "";
+        String customUrl = a.prefs != null ? a.prefs.getString(Prefs.LIVE_URL, "") : "";
+        java.util.Set<String> disabled =
+                a.prefs == null
+                        ? java.util.Collections.emptySet()
+                        : a.prefs.getStringSet(
+                                Prefs.TV_DISABLED_LIVE_FEEDS, java.util.Collections.emptySet());
+        int h = cfgId;
+        h = 31 * h + customJson.hashCode();
+        h = 31 * h + customUrl.hashCode();
+        h = 31 * h + disabled.hashCode();
+        return Integer.toHexString(h);
+    }
+
+    static CatalogConfigSnapshot snapshotConfig(MainActivity a, LiveCatalog.Source source) {
         String url = source != null ? source.selectionKey() : "";
         String udpxy =
                 a != null && a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
@@ -53,12 +163,48 @@ final class LiveController {
                 a == null || a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
         String epg = a != null && a.prefs != null ? a.prefs.getString(Prefs.LIVE_EPG_URL, "") : "";
         int epoch = a != null ? a.engineEpoch : 0;
-        return epoch + "|" + url + "|" + udpxy + "|" + preferHq + "|" + epg;
+        boolean mergeSameName =
+                source != null && LiveQualityPolicy.MERGED_SOURCE_URL.equals(source.url)
+                        ? false
+                        : (a != null && lineMemory(a).mergeSameName());
+        return new CatalogConfigSnapshot(
+                url, subscriptionRevision(a), epoch, mergeSameName, udpxy, preferHq, epg);
+    }
+
+    private static String catalogCacheKey(MainActivity a, LiveCatalog.Source source) {
+        return snapshotConfig(a, source).cacheKey();
+    }
+
+    private static void putCatalogCacheEntry(
+            String key, String sourceKey, LiveCatalog.Catalog catalog, LiveEpgService.Guide guide) {
+        synchronized (CATALOG_CACHE) {
+            // Keep at most one derived snapshot per sourceKey so toggling merge mode never holds
+            // two full derived copies of a large playlist simultaneously.
+            if (sourceKey != null && !sourceKey.isEmpty()) {
+                java.util.Iterator<java.util.Map.Entry<String, CachedCatalog>> it =
+                        CATALOG_CACHE.entrySet().iterator();
+                while (it.hasNext()) {
+                    java.util.Map.Entry<String, CachedCatalog> e = it.next();
+                    if (!key.equals(e.getKey())
+                            && e.getValue() != null
+                            && sourceKey.equals(e.getValue().sourceKey)) {
+                        it.remove();
+                    }
+                }
+            }
+            CATALOG_CACHE.put(
+                    key, new CachedCatalog(sourceKey, catalog, guide, System.currentTimeMillis()));
+        }
     }
 
     static LiveCatalog.Catalog peekCachedCatalog(MainActivity a, LiveCatalog.Source source) {
         if (source == null) return null;
-        String key = catalogCacheKey(a, source);
+        return peekCachedCatalog(snapshotConfig(a, source));
+    }
+
+    static LiveCatalog.Catalog peekCachedCatalog(CatalogConfigSnapshot snap) {
+        if (snap == null) return null;
+        String key = snap.cacheKey();
         synchronized (CATALOG_CACHE) {
             CachedCatalog entry = CATALOG_CACHE.get(key);
             if (entry != null
@@ -83,9 +229,7 @@ final class LiveController {
     }
 
     static void invalidateFeedCache() {
-        synchronized (CATALOG_CACHE) {
-            CATALOG_CACHE.clear();
-        }
+        clearCatalogCache();
     }
 
     static String liveFeedId(LiveCatalog.Source source) {
@@ -338,12 +482,22 @@ final class LiveController {
 
     static LiveCatalog.Catalog loadCatalog(
             MainActivity a, LiveCatalog.Source source, boolean forceRefresh) throws Exception {
+        return loadCatalog(a, source, snapshotConfig(a, source), forceRefresh);
+    }
+
+    static LiveCatalog.Catalog loadCatalog(
+            MainActivity a,
+            LiveCatalog.Source source,
+            CatalogConfigSnapshot snap,
+            boolean forceRefresh)
+            throws Exception {
+        final CatalogConfigSnapshot frozen = snap != null ? snap : snapshotConfig(a, source);
         if (!forceRefresh) {
-            LiveCatalog.Catalog cached = peekCachedCatalog(a, source);
+            LiveCatalog.Catalog cached = peekCachedCatalog(frozen);
             if (cached != null) return cached;
         }
-        String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
-        boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
+        String udpxy = frozen.udpxy;
+        boolean preferHq = frozen.preferHq;
         boolean hasIpv6 = LiveQualityPolicy.hasGlobalIpv6Connectivity();
         java.util.Map<String, LiveQualityPolicy.Metrics> metrics =
                 LiveQualityPolicy.parseMetrics(
@@ -397,21 +551,38 @@ final class LiveController {
             }
             LiveCatalog.Catalog merged =
                     LiveQualityPolicy.mergeCatalogs(loaded, udpxy, hasIpv6, metrics, preferHq);
-            synchronized (CATALOG_CACHE) {
-                CATALOG_CACHE.put(
-                        catalogCacheKey(a, source),
-                        new CachedCatalog(merged, null, System.currentTimeMillis()));
-            }
+            putCatalogCacheEntry(frozen.cacheKey(), frozen.sourceKey, merged, null);
             return merged;
         }
-        LiveCatalog.Catalog single = loadSingleCatalog(a, source);
-        LiveQualityPolicy.rankCatalogInPlace(single, udpxy, hasIpv6, metrics, preferHq);
-        synchronized (CATALOG_CACHE) {
-            CATALOG_CACHE.put(
-                    catalogCacheKey(a, source),
-                    new CachedCatalog(single, null, System.currentTimeMillis()));
+        String rawKey = frozen.rawKey();
+        LiveCatalog.Catalog raw = null;
+        if (!forceRefresh) {
+            synchronized (RAW_SINGLE_CACHE) {
+                CachedRawCatalog hit = RAW_SINGLE_CACHE.get(rawKey);
+                if (hit != null
+                        && (System.currentTimeMillis() - hit.loadedAtMs) <= CATALOG_CACHE_TTL_MS) {
+                    raw = hit.raw;
+                }
+            }
         }
-        return single;
+        if (raw == null) {
+            raw = loadSingleCatalog(a, source);
+            synchronized (RAW_SINGLE_CACHE) {
+                RAW_SINGLE_CACHE.put(rawKey, new CachedRawCatalog(raw, System.currentTimeMillis()));
+            }
+        }
+        LiveCatalog.Catalog derived =
+                LiveQualityPolicy.deriveSingleSourceCatalog(
+                        raw,
+                        source != null ? source.name : "",
+                        frozen.sourceKey,
+                        udpxy,
+                        hasIpv6,
+                        metrics,
+                        preferHq,
+                        frozen.mergeSameName);
+        putCatalogCacheEntry(frozen.cacheKey(), frozen.sourceKey, derived, null);
+        return derived;
     }
 
     static void ensureEpgGuideAsync(MainActivity a, LiveSession session, Runnable onLoaded) {
@@ -452,7 +623,9 @@ final class LiveController {
                 CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
                 if (cached != null && cached.catalog == session.catalog) {
                     CATALOG_CACHE.put(
-                            cacheKey, new CachedCatalog(cached.catalog, guide, cached.loadedAtMs));
+                            cacheKey,
+                            new CachedCatalog(
+                                    cached.sourceKey, cached.catalog, guide, cached.loadedAtMs));
                 }
             }
             if (onLoaded != null) onLoaded.receive(guide, LiveSession.EpgUpdate.COMPLETE);
@@ -473,7 +646,12 @@ final class LiveController {
                     CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
                     if (cached != null && cached.catalog == session.catalog) {
                         CATALOG_CACHE.put(
-                                cacheKey, new CachedCatalog(cached.catalog, memHit, cached.loadedAtMs));
+                                cacheKey,
+                                new CachedCatalog(
+                                        cached.sourceKey,
+                                        cached.catalog,
+                                        memHit,
+                                        cached.loadedAtMs));
                     }
                 }
                 if (onLoaded != null) onLoaded.receive(memHit, LiveSession.EpgUpdate.COMPLETE);
@@ -603,7 +781,10 @@ final class LiveController {
             synchronized (CATALOG_CACHE) {
                 CachedCatalog cached = CATALOG_CACHE.get(cacheKey);
                 if (cached != null && cached.catalog == session.catalog) {
-                    CATALOG_CACHE.put(cacheKey, new CachedCatalog(cached.catalog, guide, cached.loadedAtMs));
+                    CATALOG_CACHE.put(
+                            cacheKey,
+                            new CachedCatalog(
+                                    cached.sourceKey, cached.catalog, guide, cached.loadedAtMs));
                 }
             }
         }
@@ -613,10 +794,52 @@ final class LiveController {
 
     static LiveLineMemory lineMemory(MainActivity a) {
         android.content.SharedPreferences prefs = a.getSharedPreferences(LiveLineMemory.FILE, 0);
-        return new LiveLineMemory(new LiveLineMemory.Store() {
-            @Override public String read(String key) { return prefs.getString(key, ""); }
-            @Override public void write(String key, String value) { prefs.edit().putString(key, value).apply(); }
-        });
+        LiveLineMemory memory =
+                new LiveLineMemory(
+                        new LiveLineMemory.Store() {
+                            @Override
+                            public String read(String key) {
+                                return prefs.getString(key, "");
+                            }
+
+                            @Override
+                            public void write(String key, String value) {
+                                prefs.edit().putString(key, value).apply();
+                            }
+                        });
+        if (!memory.hasMergeSameNameSetting()) {
+            memory.initMergeSameNameDefaultIfUnset(hasExistingLiveRecordsOrOrders(a, prefs));
+        }
+        return memory;
+    }
+
+    private static boolean hasExistingLiveRecordsOrOrders(
+            MainActivity a, android.content.SharedPreferences liveStatePrefs) {
+        try {
+            if (liveStatePrefs != null) {
+                java.util.Map<String, ?> all = liveStatePrefs.getAll();
+                if (all != null) {
+                    for (String k : all.keySet()) {
+                        if (k == null || LiveLineMemory.MERGE_SAME_NAME.equals(k)) continue;
+                        Object v = all.get(k);
+                        if (v != null && !String.valueOf(v).trim().isEmpty()) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            if (a != null) {
+                if (!LivePreferences.loadGroupOrders(a, false).isEmpty()) return true;
+                if (a.prefs != null) {
+                    String lastSrc = a.prefs.getString(Prefs.LIVE_LAST_SOURCE_URL, "");
+                    if (lastSrc != null && !lastSrc.trim().isEmpty()) return true;
+                    String favs = a.prefs.getString(Prefs.LIVE_FAVORITE_CHANNELS, "[]");
+                    if (!LivePreferences.readStringSet(favs).isEmpty()) return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     static void liveChannels(
@@ -717,6 +940,7 @@ final class LiveController {
         String[] candidates =
                 new String[] {
                     stream != null ? stream.options.get("playerType") : null,
+                    stream != null ? stream.channelOptions.get("playerType") : null,
                     channel != null ? channel.options.get("playerType") : null,
                     source != null ? source.options.get("playerType") : null
                 };
@@ -792,7 +1016,7 @@ final class LiveController {
             }
         }
         List<LiveQualityPolicy.QualityLine> qualityLines =
-                LiveQualityPolicy.qualityLines(channel.streams, udpxy, LocalProxy::rewrite);
+                LiveQualityPolicy.selectableLines(channel.streams, udpxy, LocalProxy::rewrite);
         int requested = LiveQualityPolicy.qualityIndex(qualityLines, qualityIdx, stream);
         if (!preferred.isEmpty()) {
             for (LiveQualityPolicy.QualityLine line : qualityLines) {
@@ -804,9 +1028,9 @@ final class LiveController {
                 }
             }
         }
-        LiveCatalog.Stream chosen = qualityIdx >= 0 && requested >= 0
-                ? qualityLines.get(requested).stream : stream;
-        if ((qualityIdx < 0 || requested < 0) && a.restoredLiveLine == null) {
+        LiveCatalog.Stream chosen =
+                qualityIdx >= 0 && requested >= 0 ? qualityLines.get(requested).stream : stream;
+        if (!manual && (qualityIdx < 0 || requested < 0) && a.restoredLiveLine == null) {
             if (chosen == null || !isDirectExoLiveUrl(chosen.url)) {
                 for (LiveCatalog.Stream candidate : channel.streams) {
                     if (isDirectExoLiveUrl(candidate.url)) {
@@ -830,7 +1054,7 @@ final class LiveController {
         String effectiveUrl = LiveQualityPolicy.rewriteMulticastUrl(chosen.url, udpxy);
         if (LiveQualityPolicy.isMulticastUrl(effectiveUrl)) {
             LiveCatalog.Stream fallback = null;
-            if (channel.streams.indexOf(chosen) == 0) {
+            if (!manual && channel.streams.indexOf(chosen) == 0) {
                 for (LiveCatalog.Stream cand : channel.streams) {
                     String rw = LiveQualityPolicy.rewriteMulticastUrl(cand.url, udpxy);
                     if (!rw.isEmpty() && !LiveQualityPolicy.isMulticastUrl(rw)) {
@@ -907,6 +1131,7 @@ final class LiveController {
                     org.json.JSONObject qObj = new org.json.JSONObject();
                     qObj.put("name", LiveQualityPolicy.formatStreamDisplayLabel(i, cand, udpxy, metrics));
                     qObj.put("url", line.url);
+                    if (line.webCompatible) qObj.put("webCompatible", true);
                     if (!cand.headers.isEmpty()) {
                         qObj.put("headers", new org.json.JSONObject(cand.headers));
                     }
@@ -919,6 +1144,11 @@ final class LiveController {
                 }
                 ep.media.put("qualities", qualities);
                 ep.media.put("_qualityIdx", activeQualityIdx);
+                int multicastUnconfigured =
+                        LiveQualityPolicy.unconfiguredMulticastCount(channel.streams, udpxy);
+                if (multicastUnconfigured > 0) {
+                    ep.media.put("_liveUnconfiguredMulticastCount", multicastUnconfigured);
+                }
             }
         } catch (Exception ignored) {
         }
@@ -1227,31 +1457,46 @@ final class LiveController {
 
     static void playCatchupProgram(
             MainActivity a, LiveCatalog.Channel channel, LiveEpgService.Program program) {
-        if (channel.streams.isEmpty()) return;
+        if (channel == null || channel.streams.isEmpty() || program == null) return;
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
-        LiveCatalog.Stream stream = channel.streams.get(0);
-        String baseUrl = LiveQualityPolicy.rewriteMulticastUrl(stream.url, udpxy);
-        String mode = LiveEpgService.optionIgnoreCase(channel.options, "catchup");
-        String src = LiveEpgService.optionIgnoreCase(channel.options, "catchup-source");
-        String catchupUrl =
-                LiveEpgService.buildCatchupUrl(
-                        baseUrl, mode, src, program.startMs, program.stopMs, null);
-        if (catchupUrl.isEmpty()) {
-            a.toast("当前线路不支持回看模板拼接");
+        int preferredStreamIdx = -1;
+        if (a.playbackControls != null && a.playbackControls.resolved != null) {
+            org.json.JSONArray qs = a.playbackControls.resolved.media.optJSONArray("qualities");
+            int qIdx = LiveQualityPolicy.checkedQualityIndex(
+                    a.playbackControls.resolved.media, qs == null ? 0 : qs.length());
+            org.json.JSONObject activeQ = qs != null && qIdx >= 0 ? qs.optJSONObject(qIdx) : null;
+            String activeUrl = activeQ == null ? "" : activeQ.optString("url", "");
+            if (!activeUrl.isEmpty()) {
+                for (int i = 0; i < channel.streams.size(); i++) {
+                    LiveCatalog.Stream st = channel.streams.get(i);
+                    if (st == null || st.url == null) continue;
+                    String rw = LocalProxy.rewrite(LiveQualityPolicy.rewriteMulticastUrl(st.url, udpxy));
+                    if (activeUrl.equals(rw) || activeUrl.equals(st.url)) {
+                        preferredStreamIdx = i;
+                        break;
+                    }
+                }
+            }
+        }
+        LiveEpgService.CatchupCandidate matched =
+                LiveEpgService.resolveCatchupStream(
+                        channel, udpxy, preferredStreamIdx, program.startMs, program.stopMs, null);
+        if (matched == null) {
+            a.toast("当前频道没有支持该节目回看的线路");
             return;
         }
         Cms.Site site = new Cms.Site();
         site.key = "live";
         site.name = "回看";
-        site.api = catchupUrl;
+        site.api = matched.url;
         site.type = 1;
-        site.headers.putAll(stream.headers);
+        site.headers.putAll(matched.headers);
         Cms.Video video = new Cms.Video();
         video.title = channel.name + " · 回看：" + program.title;
         Cms.Episode ep = new Cms.Episode();
         ep.name = program.title;
-        ep.url = catchupUrl;
-        ep.headers.putAll(stream.headers);
+        ep.url = matched.url;
+        ep.headers.putAll(matched.headers);
         try {
             ep.media.put("live", false);
             ep.media.put("catchupReplay", true);

@@ -300,7 +300,9 @@ final class M6IntegrationChecks {
         check(Prefs.KEYS.length == 46, "Prefs.KEYS remains strictly 46 keys");
         check(
                 mainSrc.contains("boundedTvPool(10, \"tv-artwork\")")
-                        && mainSrc.contains("int cap = lowRam ? 8 : 12;")
+                        && mainSrc.contains("startupArtworkPoolCap(")
+                        && MainActivity.startupArtworkPoolCap(true) == 8
+                        && MainActivity.startupArtworkPoolCap(false) == 12
                         && mainSrc.contains("ImageLoader.prewarmDiskIndexAsync(this);")
                         && mainSrc.contains("ImmersivePoster.prewarmDiskIndexAsync(this);"),
                 "MainActivity expands artwork pool to 10 (8/12 runtime cap) and prewarms disk indexes");

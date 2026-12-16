@@ -197,7 +197,9 @@ final class TvSettingsRegistry {
                     "settings-spider-gateway",
                     "settings-live-udpxy",
                     "setting-" + Prefs.LIVE_HIGH_QUALITY,
-                    "setting-" + Prefs.LIVE_MERGE_SOURCES
+                    "setting-live_merge_same_name",
+                    "setting-" + Prefs.LIVE_MERGE_SOURCES,
+                    "setting-live_auto_play_last"
                 }) {
             r.put(tag, CAT_SOURCES);
         }

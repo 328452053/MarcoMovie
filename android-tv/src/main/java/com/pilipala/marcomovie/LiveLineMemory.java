@@ -8,6 +8,7 @@ final class LiveLineMemory {
     static final String FILE = "live_state";
     private static final String REVERSE = "reverse_steps";
     private static final String AUTO_PLAY = "auto_play_last";
+    static final String MERGE_SAME_NAME = "merge_same_name";
 
     interface Store {
         String read(String key);
@@ -50,6 +51,36 @@ final class LiveLineMemory {
 
     void autoPlayLastChannel(boolean enabled) {
         store.write(AUTO_PLAY, Boolean.toString(enabled));
+    }
+
+    boolean hasMergeSameNameSetting() {
+        String raw = store.read(MERGE_SAME_NAME);
+        return raw != null && !raw.trim().isEmpty();
+    }
+
+    /**
+     * One-time default initialization run before the first live write: fresh installs default to
+     * {@code true}; upgraded users with prior live records or custom channel orders default to
+     * {@code false} so their existing layout is preserved and the switch shows the actual value.
+     */
+    boolean initMergeSameNameDefaultIfUnset(boolean hasExistingLiveRecordsOrOrders) {
+        String raw = store.read(MERGE_SAME_NAME);
+        if (raw != null && !raw.trim().isEmpty()) {
+            return Boolean.parseBoolean(raw.trim());
+        }
+        boolean initial = !hasExistingLiveRecordsOrOrders;
+        store.write(MERGE_SAME_NAME, Boolean.toString(initial));
+        return initial;
+    }
+
+    boolean mergeSameName() {
+        String raw = store.read(MERGE_SAME_NAME);
+        if (raw == null || raw.trim().isEmpty()) return true;
+        return Boolean.parseBoolean(raw.trim());
+    }
+
+    void mergeSameName(boolean enabled) {
+        store.write(MERGE_SAME_NAME, Boolean.toString(enabled));
     }
 
     static String channelKey(LiveCatalog.Channel channel) {

@@ -76,6 +76,56 @@ public final class LiveQualityPolicy {
     private static final Pattern ATTACHED_TRAILING_QUALITY =
             Pattern.compile(
                     "(?i)(?<=[\\u4e00-\\u9fff])(?:(?:1920|1280|3840)[xX×*](?:1080|720|2160)[PI]?|(?:2160|1080|720|576)[PI](?:50|60|25)?|FHD|UHD|HD|SD|隔行扫描|隔行|逐行|高清|超清|标清)+$");
+    private static final Pattern SINGLE_SOURCE_NOISE_BRACKETS =
+            Pattern.compile(
+                    "(?i)[\\[\\(（【]\\s*(?:FHD|HD|SD|"
+                            + "(?:1920|1440|1280|1024|960|720|640)\\s*[xX×*]\\s*(?:1080|720|576|480)[PI]?|"
+                            + "1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?(?:50)?|480[PI]?|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|25帧|30帧|50I|60I|25I|50P|60P|"
+                            + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
+                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|SDR|10BIT|8BIT|"
+                            + "超清|高清|标清|流畅|蓝光|原画|高码率?|低码|"
+                            + "IPV6|IPV4|V6|V4|组播|单播|备用|主线|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?)"
+                            + "(?:[\\s/·×x*\\-]+(?:FHD|HD|SD|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?|480[PI]?|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|50I|60I|50P|60P|"
+                            + "隔行扫描|隔行|逐行扫描|逐行|HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|10BIT|8BIT|"
+                            + "超清|高清|标清|流畅|蓝光|原画|高码率?|低码|IPV6|IPV4|V6|V4|组播|单播|备用|主线|专线|电信|联通|移动|广电|[0-9]+M(?:BPS)?))*\\s*[\\]\\)）】]");
+    private static final Pattern SINGLE_SOURCE_TRAILING_QUALITY =
+            Pattern.compile(
+                    "(?i)(?:[\\s\\-_·/|]+(?:"
+                            + "(?:1920|1440|1280|1024|960|720|640)\\s*[xX×*]\\s*(?:1080|720|576|480)[PI]?|"
+                            + "FHD|HD|SD|1080[PI]?(?:25|30|50|60)?|720[PI]?(?:50|60)?|576[PI]?(?:50)?|480[PI]?|"
+                            + "HEVC|H\\.?265|H\\.?264|AVC|AVS[23]?|HDR10\\+?|HDR|HLG|10BIT|8BIT|"
+                            + "120FPS|60FPS|50FPS|30FPS|25FPS|60HZ|50HZ|60帧|50帧|50I|60I|25I|50P|60P|"
+                            + "隔行扫描|隔行扫|隔行|逐行扫描|逐行|交错|INTERLACED|PROGRESSIVE|"
+                            + "IPV6|IPV4|V6|V4|高清|超清|标清|流畅|蓝光|原画|高码率?|主线|备用|[0-9]+M(?:BPS)?))+$");
+    private static final Pattern SINGLE_SOURCE_ATTACHED_QUALITY =
+            Pattern.compile(
+                    "(?i)(?<=[\\u4e00-\\u9fff])(?:(?:1920|1280)[xX×*](?:1080|720)[PI]?|(?:1080|720|576)[PI](?:50|60|25)?|FHD|HD|SD|隔行扫描|隔行|逐行|高清|超清|标清|流畅|蓝光|原画)+$");
+    private static final Pattern ANONYMOUS_PLACEHOLDER_NAME =
+            Pattern.compile(
+                    "(?i)^(?:(?:未命名|未知|测试|临时|默认)(?:频道|台)?|频道|直播|channel|ch|unknown|untitled|unnamed|test|live|tv|null|none)?[\\s\\-_#·:：]*\\d*$");
+    private static final Pattern CCTV_SINGLE_4K =
+            Pattern.compile("(?i)^CCTV[-\\s_]*4K(?:[\\s\\-_]*(?:超高清|UHD))?(.*)$");
+    private static final Pattern CCTV_SINGLE_8K =
+            Pattern.compile("(?i)^CCTV[-\\s_]*8K(?:[\\s\\-_]*(?:超高清|UHD))?(.*)$");
+    private static final Pattern SATELLITE_DEDICATED_K =
+            Pattern.compile("(?i)卫视[\\s\\-_]+(4K|8K)$");
+    private static final Pattern CCTV_SINGLE_STRICT =
+            Pattern.compile("(?i)^(?:中央|央视|CCTV)[-\\s_]*(?:第)?([一二三四五六七八九十]+|0*1[0-7]|0*[1-9])(?:[套台])?([+＋加])?(.*)$");
+    private static final Set<String> CCTV_OFFICIAL_SUBTITLES;
+    static {
+        Set<String> subs = new HashSet<>();
+        for (String sub :
+                new String[] {
+                    "综合", "财经", "综艺", "中文国际", "体育", "体育赛事", "电影", "国防军事",
+                    "军事农业", "电视剧", "纪录", "科教", "戏曲", "社会与法", "新闻", "少儿",
+                    "音乐", "奥林匹克", "农业农村"
+                }) {
+            subs.add(sub);
+        }
+        CCTV_OFFICIAL_SUBTITLES = Collections.unmodifiableSet(subs);
+    }
     private static final Pattern VOLATILE_QUERY_KEY =
             Pattern.compile(
                     "(?i)^(token|sign|signature|auth|auth_key|wssecret|wstime|txsecret|txtime|"
@@ -110,10 +160,16 @@ public final class LiveQualityPolicy {
     static final class QualityLine {
         final LiveCatalog.Stream stream;
         final String url;
+        final boolean webCompatible;
 
         QualityLine(LiveCatalog.Stream stream, String url) {
+            this(stream, url, false);
+        }
+
+        QualityLine(LiveCatalog.Stream stream, String url, boolean webCompatible) {
             this.stream = stream;
             this.url = url;
+            this.webCompatible = webCompatible;
         }
     }
 
@@ -122,13 +178,50 @@ public final class LiveQualityPolicy {
         List<QualityLine> lines = new ArrayList<>();
         List<QualityLine> webLines = new ArrayList<>();
         for (LiveCatalog.Stream stream : streams) {
+            if (stream == null || stream.url == null) continue;
             String effective = rewriteMulticastUrl(stream.url, udpxy);
             if (effective.isEmpty() || isMulticastUrl(effective)) continue;
             String url = isEmbyLiveUrl(effective) ? effective : rewriter.rewrite(effective);
-            if (isDirectQualityUrl(url)) lines.add(new QualityLine(stream, url));
-            else if (isWebLiveUrl(url)) webLines.add(new QualityLine(stream, url));
+            if (isDirectQualityUrl(url)) lines.add(new QualityLine(stream, url, false));
+            else if (isWebLiveUrl(url)) webLines.add(new QualityLine(stream, url, true));
         }
         return lines.isEmpty() ? webLines : lines;
+    }
+
+    /**
+     * Returns direct lines first ({@code 0..directCount-1}) followed by compatible WebView lines
+     * ({@code webCompatible = true}) so direct-first playback never hides or drops manually
+     * selectable web lines on merged or mixed channels.
+     */
+    static List<QualityLine> selectableLines(
+            List<LiveCatalog.Stream> streams, String udpxy, UrlRewriter rewriter) {
+        List<QualityLine> direct = new ArrayList<>();
+        List<QualityLine> web = new ArrayList<>();
+        if (streams == null) return direct;
+        for (LiveCatalog.Stream stream : streams) {
+            if (stream == null || stream.url == null) continue;
+            String effective = rewriteMulticastUrl(stream.url, udpxy);
+            if (effective.isEmpty() || isMulticastUrl(effective)) continue;
+            String url = isEmbyLiveUrl(effective) ? effective : rewriter.rewrite(effective);
+            if (isDirectQualityUrl(url)) direct.add(new QualityLine(stream, url, false));
+            else if (isWebLiveUrl(url)) web.add(new QualityLine(stream, url, true));
+        }
+        if (web.isEmpty()) return direct;
+        List<QualityLine> combined = new ArrayList<>(direct.size() + web.size());
+        combined.addAll(direct);
+        combined.addAll(web);
+        return combined;
+    }
+
+    static int unconfiguredMulticastCount(List<LiveCatalog.Stream> streams, String udpxy) {
+        if (streams == null || streams.isEmpty()) return 0;
+        int count = 0;
+        for (LiveCatalog.Stream stream : streams) {
+            if (stream == null || stream.url == null) continue;
+            String effective = rewriteMulticastUrl(stream.url, udpxy);
+            if (!effective.isEmpty() && isMulticastUrl(effective)) count++;
+        }
+        return count;
     }
 
     static boolean isDirectQualityUrl(String url) {
@@ -162,6 +255,11 @@ public final class LiveQualityPolicy {
     }
 
     static int nextUntriedQuality(org.json.JSONArray lines, int current, org.json.JSONArray tried) {
+        return nextUntriedQuality(lines, current, tried, null);
+    }
+
+    private static int nextUntriedQuality(
+            org.json.JSONArray lines, int current, org.json.JSONArray tried, Boolean requiredWebMode) {
         if (lines == null || lines.length() == 0) return -1;
         int count = lines.length();
         boolean known = current >= 0 && current < count;
@@ -171,6 +269,10 @@ public final class LiveQualityPolicy {
             int candidate = (first + offset) % count;
             org.json.JSONObject line = lines.optJSONObject(candidate);
             if (line == null || line.optString("url", "").isEmpty()) continue;
+            if (requiredWebMode != null
+                    && line.optBoolean("webCompatible", false) != requiredWebMode.booleanValue()) {
+                continue;
+            }
             boolean used = false;
             if (tried != null) {
                 for (int i = 0; i < tried.length(); i++) {
@@ -186,13 +288,34 @@ public final class LiveQualityPolicy {
     }
 
     static int nextLiveQuality(org.json.JSONObject media) {
+        if (media == null) return -1;
         org.json.JSONArray lines = media.optJSONArray("qualities");
-        int current = checkedQualityIndex(media, lines == null ? 0 : lines.length());
+        int count = lines == null ? 0 : lines.length();
+        int current = checkedQualityIndex(media, count);
         org.json.JSONArray tried = media.optJSONArray("_liveTried");
-        if (media.optBoolean("_livePreferredStart") && current > 0) {
-            return nextUntriedQuality(lines, -1, new org.json.JSONArray().put(current));
+        Boolean requiredWebMode = null;
+        if (current >= 0 && lines != null) {
+            org.json.JSONObject curObj = lines.optJSONObject(current);
+            if (curObj != null) {
+                requiredWebMode = curObj.optBoolean("webCompatible", false);
+            }
         }
-        return nextUntriedQuality(lines, current, tried);
+        if (media.optBoolean("_livePreferredStart") && current > 0) {
+            org.json.JSONArray mergedTried = new org.json.JSONArray();
+            boolean hasCurrent = false;
+            if (tried != null) {
+                for (int i = 0; i < tried.length(); i++) {
+                    int idx = tried.optInt(i, -1);
+                    if (idx >= 0) {
+                        mergedTried.put(idx);
+                        if (idx == current) hasCurrent = true;
+                    }
+                }
+            }
+            if (!hasCurrent) mergedTried.put(current);
+            return nextUntriedQuality(lines, -1, mergedTried, requiredWebMode);
+        }
+        return nextUntriedQuality(lines, current, tried, requiredWebMode);
     }
 
     static long liveStartupTimeout(org.json.JSONObject media) {
@@ -784,9 +907,14 @@ public final class LiveQualityPolicy {
             Map<String, Metrics> metricsMap) {
         StringBuilder sb = new StringBuilder();
         String baseLabel = stream != null && stream.label != null ? stream.label.trim() : "";
+        String srcName = stream != null && stream.sourceName != null ? stream.sourceName.trim() : "";
         if (baseLabel.isEmpty()) {
-            sb.append("线路 ").append(index + 1);
+            if (!srcName.isEmpty()) sb.append(srcName).append(" · 线路 ").append(index + 1);
+            else sb.append("线路 ").append(index + 1);
         } else {
+            if (!srcName.isEmpty() && !baseLabel.contains(srcName)) {
+                sb.append(srcName).append(" · ");
+            }
             sb.append(baseLabel);
         }
         if (stream == null) return sb.toString();
@@ -794,7 +922,9 @@ public final class LiveQualityPolicy {
         String effectiveUrl = rewriteMulticastUrl(rawUrl, udpxyBase);
         List<String> tags = new ArrayList<>();
         String upperBase = baseLabel.toUpperCase(Locale.ROOT);
-        if (isMulticastUrl(rawUrl)) {
+        if (isWebLiveUrl(rawUrl)) {
+            if (!upperBase.contains("网页") && !upperBase.contains("兼容")) tags.add("兼容网页");
+        } else if (isMulticastUrl(rawUrl)) {
             tags.add(isMulticastUrl(effectiveUrl) ? "组播(需udpxy)" : "组播单播");
         } else if (isEmbyLiveUrl(rawUrl)) {
             if (!upperBase.contains("EMBY")) tags.add("Emby直连");
@@ -887,10 +1017,7 @@ public final class LiveQualityPolicy {
                                             || target.options.get("epg").trim().isEmpty())) {
                                 target.options.put("epg", incomingEpg.trim());
                             }
-                            for (String optKey :
-                                    new String[] {
-                                        "tvg-name", "catchup", "catchup-source", "catchup-days"
-                                    }) {
+                            for (String optKey : new String[] {"tvg-name"}) {
                                 String incomingVal = srcCh.options.get(optKey);
                                 if (incomingVal != null
                                         && !incomingVal.trim().isEmpty()
@@ -904,12 +1031,17 @@ public final class LiveQualityPolicy {
                         String rawBadgeHint = extractStaticQualityTag(srcCh.name, "");
                         for (LiveCatalog.Stream s : srcCh.streams) {
                             if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
-                            String dedupKey = rewriteMulticastUrl(s.url.trim(), udpxyBase);
+                            String dedupKey =
+                                    streamDedupKey(s, srcCh.options, udpxyBase, named.sourceName);
                             if (!seenUrls.add(dedupKey)) continue;
                             LiveCatalog.Stream copy = new LiveCatalog.Stream();
                             copy.url = s.url;
+                            copy.sourceName = named.sourceName;
+                            copy.rawChannelName = srcCh.name == null ? "" : srcCh.name;
+                            copy.rawChannelId = srcCh.id == null ? "" : srcCh.id;
                             copy.headers.putAll(s.headers);
                             copy.options.putAll(s.options);
+                            copyPerStreamChannelMetadata(copy, srcCh);
                             StringBuilder lbl = new StringBuilder();
                             if (!named.sourceName.isEmpty()) lbl.append(named.sourceName);
                             if (s.label != null && !s.label.trim().isEmpty()) {
@@ -1003,6 +1135,618 @@ public final class LiveQualityPolicy {
                 ch.streams.addAll(ranked);
             }
         }
+    }
+
+    private static final String[] STREAM_CHANNEL_META_KEYS = {
+        "catchup", "catchup-source", "catchup-days", "tvg-name", "epg", "playerType"
+    };
+
+    private static void copyPerStreamChannelMetadata(
+            LiveCatalog.Stream targetStream, LiveCatalog.Channel srcChannel) {
+        if (targetStream == null || srcChannel == null || srcChannel.options.isEmpty()) return;
+        for (String key : STREAM_CHANNEL_META_KEYS) {
+            String val = optionIgnoreCase(srcChannel.options, key);
+            if (!val.isEmpty()) {
+                targetStream.channelOptions.put(key, val);
+            }
+        }
+    }
+
+    private static String optionIgnoreCase(Map<String, String> options, String wantedKey) {
+        if (options == null || options.isEmpty() || wantedKey == null) return "";
+        String direct = options.get(wantedKey);
+        if (direct != null && !direct.trim().isEmpty()) return direct.trim();
+        for (Map.Entry<String, String> e : options.entrySet()) {
+            if (e.getKey() != null
+                    && e.getKey().equalsIgnoreCase(wantedKey)
+                    && e.getValue() != null
+                    && !e.getValue().trim().isEmpty()) {
+                return e.getValue().trim();
+            }
+        }
+        return "";
+    }
+
+    /**
+     * Exact stream deduplication digest combining effective URL (including full query parameters),
+     * normalized header names with full header values, play options, DRM/MIME metadata,
+     * proxy/account context, and catchup template configuration. Returns a SHA-256 hex digest so
+     * tokens, Cookies, Authorization headers, and full URLs are never exposed in logs, memory, or
+     * UI.
+     */
+    public static String streamDedupKey(
+            LiveCatalog.Stream stream,
+            Map<String, String> fallbackChannelOptions,
+            String udpxyBase,
+            String contextKey) {
+        if (stream == null || stream.url == null) return "";
+        String rawUrl = stream.url.trim();
+        String effectiveUrl = rewriteMulticastUrl(rawUrl, udpxyBase);
+        StringBuilder payload = new StringBuilder(256);
+        payload.append("u=").append(effectiveUrl).append('\n');
+
+        // Normalized header names + full values (order-independent)
+        if (!stream.headers.isEmpty()) {
+            Map<String, String> normHeaders = new java.util.TreeMap<>();
+            for (Map.Entry<String, String> e : stream.headers.entrySet()) {
+                if (e.getKey() == null) continue;
+                String hk = e.getKey().trim().toLowerCase(Locale.ROOT);
+                String hv = e.getValue() == null ? "" : e.getValue().trim();
+                if (!hk.isEmpty() && !hv.isEmpty()) {
+                    normHeaders.put(hk, hv);
+                }
+            }
+            for (Map.Entry<String, String> e : normHeaders.entrySet()) {
+                payload.append("h:")
+                        .append(e.getKey())
+                        .append('=')
+                        .append(e.getValue())
+                        .append('\n');
+            }
+        }
+
+        // Play options (order-independent)
+        if (!stream.options.isEmpty()) {
+            Map<String, String> normOpts = new java.util.TreeMap<>();
+            for (Map.Entry<String, String> e : stream.options.entrySet()) {
+                if (e.getKey() == null) continue;
+                String ok = e.getKey().trim().toLowerCase(Locale.ROOT);
+                String ov = e.getValue() == null ? "" : e.getValue().trim();
+                if (!ok.isEmpty() && !ov.isEmpty()) {
+                    normOpts.put(ok, ov);
+                }
+            }
+            for (Map.Entry<String, String> e : normOpts.entrySet()) {
+                payload.append("o:")
+                        .append(e.getKey())
+                        .append('=')
+                        .append(e.getValue())
+                        .append('\n');
+            }
+        }
+
+        // Explicit DRM / MIME
+        String mime = mimeFromKodiProps(stream.options);
+        if (!mime.isEmpty()) payload.append("m=").append(mime).append('\n');
+        JSONObject drm = buildDrmFromKodiProps(stream.options);
+        if (drm != null) payload.append("d=").append(drm.toString()).append('\n');
+
+        // Proxy / account context
+        if (contextKey != null && !contextKey.trim().isEmpty()) {
+            payload.append("c=").append(contextKey.trim()).append('\n');
+        }
+        if (ProxyAddress.isSourceProxy(rawUrl)) {
+            payload.append("px=1\n");
+        }
+        if (isEmbyLiveUrl(rawUrl)) {
+            payload.append("emby=1\n");
+        }
+
+        // Catchup template config (prefer stream's own provenance over channel fallback)
+        Map<String, String> catchupMeta =
+                !stream.channelOptions.isEmpty() ? stream.channelOptions : fallbackChannelOptions;
+        if (catchupMeta != null && !catchupMeta.isEmpty()) {
+            for (String ck : new String[] {"catchup", "catchup-source", "catchup-days"}) {
+                String cv = optionIgnoreCase(catchupMeta, ck);
+                if (!cv.isEmpty()) {
+                    payload.append("cu:").append(ck).append('=').append(cv).append('\n');
+                }
+            }
+        }
+        return sha256Hex(payload.toString());
+    }
+
+    static String sha256Hex(String input) {
+        String text = input == null ? "" : input;
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(64);
+            for (byte b : digest) {
+                hex.append(String.format(Locale.ROOT, "%02x", b & 0xFF));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(text.hashCode());
+        }
+    }
+
+    /**
+     * Returns {@code true} for empty, purely numeric, or anonymous placeholder channel titles that
+     * must NEVER be auto-merged inside a single source.
+     */
+    public static boolean isAnonymousOrPlaceholderName(String rawName) {
+        if (rawName == null) return true;
+        String normalized = normalizeWidthAndSpaces(rawName);
+        if (normalized.isEmpty()) return true;
+        return ANONYMOUS_PLACEHOLDER_NAME.matcher(normalized).matches();
+    }
+
+    private static String normalizeWidthAndSpaces(String raw) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\u3000' || Character.isWhitespace(c)) {
+                sb.append(' ');
+            } else if (c >= '\uFF01' && c <= '\uFF5E') {
+                sb.append((char) (c - 0xFEE0));
+            } else {
+                sb.append(c);
+            }
+        }
+        return MULTI_SPACE.matcher(sb.toString()).replaceAll(" ").trim();
+    }
+
+    /**
+     * Conservative single-source merge key. Unifies spacing, fullwidth characters (including
+     * {@code ＋ -> +}), Latin case, and strictly whitelisted CCTV / trailing HD quality aliases
+     * while preserving region, language, timeshift, dedicated 4K/8K, numbers, and {@code +}.
+     * Returns {@code ""} when the title is anonymous or placeholder and must stay unmerged.
+     */
+    public static String singleSourceMergeKey(String rawName) {
+        if (isAnonymousOrPlaceholderName(rawName)) return "";
+        String s = normalizeWidthAndSpaces(rawName);
+        if (s.isEmpty()) return "";
+
+        // Strip strictly whitelisted quality brackets/tails (NEVER stripping 4K/8K/UHD/2160 or region/language/timeshift)
+        s = SINGLE_SOURCE_NOISE_BRACKETS.matcher(s).replaceAll(" ");
+        s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        String stripped = SINGLE_SOURCE_TRAILING_QUALITY.matcher(s).replaceAll("").trim();
+        if (!stripped.isEmpty()) s = stripped;
+        String attached = SINGLE_SOURCE_ATTACHED_QUALITY.matcher(s).replaceAll("").trim();
+        if (!attached.isEmpty()) s = attached;
+        s = MULTI_SPACE.matcher(s).replaceAll(" ").trim();
+        if (s.isEmpty() || isAnonymousOrPlaceholderName(s)) return "";
+
+        String upper = s.toUpperCase(Locale.ROOT);
+
+        // Dedicated CCTV-4K / CCTV-8K must stay distinct from CCTV-4 / CCTV-8
+        if (upper.startsWith("CCTV")) {
+            Matcher m4k = CCTV_SINGLE_4K.matcher(s);
+            if (m4k.matches()) {
+                String tail = cleanMergeTail(m4k.group(1));
+                return tail.isEmpty() ? "cctv-4k" : "cctv-4k " + tail.toLowerCase(Locale.ROOT);
+            }
+            Matcher m8k = CCTV_SINGLE_8K.matcher(s);
+            if (m8k.matches()) {
+                String tail = cleanMergeTail(m8k.group(1));
+                return tail.isEmpty() ? "cctv-8k" : "cctv-8k " + tail.toLowerCase(Locale.ROOT);
+            }
+        }
+
+        // Strict CCTV 1..17 / 5+ whitelist normalization preserving region, language, timeshift, and unknown qualifiers
+        Matcher cm = CCTV_SINGLE_STRICT.matcher(s);
+        if (cm.matches()) {
+            int num = parseSmallChineseOrAsciiNumber(cm.group(1));
+            boolean hasPlus = cm.group(2) != null;
+            String rest = cleanMergeTail(cm.group(3));
+            // Guard against catching "CCTV-4K" or multi-digit suffixes like "CCTV-1 0"
+            if (num >= 1
+                    && num <= 17
+                    && !(rest.length() > 0 && (rest.charAt(0) == 'k' || rest.charAt(0) == 'K' || Character.isDigit(rest.charAt(0))))) {
+                if (num == 5) {
+                    if (hasPlus) {
+                        String restNoSub = stripOfficialPrefix(rest, "体育赛事");
+                        return restNoSub.isEmpty()
+                                ? "cctv-5+"
+                                : "cctv-5+ " + restNoSub.toLowerCase(Locale.ROOT);
+                    }
+                    if (rest.equals("体育赛事") || rest.equals("赛事")) {
+                        return "cctv-5+";
+                    }
+                    if (rest.isEmpty() || rest.equals("体育")) {
+                        return "cctv-5";
+                    }
+                    return "cctv-5 " + rest.toLowerCase(Locale.ROOT);
+                }
+                if (hasPlus) {
+                    return "cctv-"
+                            + num
+                            + "+"
+                            + (rest.isEmpty() ? "" : " " + rest.toLowerCase(Locale.ROOT));
+                }
+                if (num == 4) {
+                    String restUpper = rest.toUpperCase(Locale.ROOT);
+                    if (rest.isEmpty() || rest.equals("中文国际")) return "cctv-4";
+                    if (rest.equals("欧洲")
+                            || rest.equals("中文国际欧洲")
+                            || rest.equals("中文国际 欧洲")
+                            || rest.equals("(欧洲)")
+                            || restUpper.equals("EURO")
+                            || restUpper.equals("EUROPE")) {
+                        return "cctv-4欧洲";
+                    }
+                    if (rest.equals("美洲")
+                            || rest.equals("中文国际美洲")
+                            || rest.equals("中文国际 美洲")
+                            || rest.equals("(美洲)")
+                            || restUpper.equals("AMER")
+                            || restUpper.equals("AMERICA")) {
+                        return "cctv-4美洲";
+                    }
+                    if (rest.equals("亚洲")
+                            || rest.equals("中文国际亚洲")
+                            || rest.equals("中文国际 亚洲")
+                            || rest.equals("(亚洲)")
+                            || restUpper.equals("ASIA")) {
+                        return "cctv-4亚洲";
+                    }
+                    return "cctv-4 " + rest.toLowerCase(Locale.ROOT);
+                }
+                if (rest.isEmpty() || CCTV_OFFICIAL_SUBTITLES.contains(rest)) {
+                    return "cctv-" + num;
+                }
+                return "cctv-" + num + " " + rest.toLowerCase(Locale.ROOT);
+            }
+        }
+
+        // Collapse spaces around dedicated 4K/8K suffix on satellite names (e.g. "广东卫视 4K" == "广东卫视4K")
+        if (s.contains("卫视")) {
+            s = SATELLITE_DEDICATED_K.matcher(s).replaceAll("卫视$1");
+        }
+        return MULTI_SPACE.matcher(s).replaceAll(" ").trim().toLowerCase(Locale.ROOT);
+    }
+
+    private static String cleanMergeTail(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        while (!t.isEmpty()
+                && (t.charAt(0) == '-'
+                        || t.charAt(0) == '_'
+                        || t.charAt(0) == '·'
+                        || t.charAt(0) == '/'
+                        || t.charAt(0) == '|')) {
+            t = t.substring(1).trim();
+        }
+        // Strip residual quality suffix if revealed after separating CCTV subtitle
+        String stripped = SINGLE_SOURCE_TRAILING_QUALITY.matcher(t).replaceAll("").trim();
+        if (!stripped.isEmpty()) t = stripped;
+        String attached = SINGLE_SOURCE_ATTACHED_QUALITY.matcher(t).replaceAll("").trim();
+        if (!attached.isEmpty()) t = attached;
+        return MULTI_SPACE.matcher(t).replaceAll(" ").trim();
+    }
+
+    private static String stripOfficialPrefix(String text, String prefix) {
+        if (text == null || text.isEmpty()) return "";
+        if (text.equals(prefix)) return "";
+        if (text.startsWith(prefix)) return cleanMergeTail(text.substring(prefix.length()));
+        return text;
+    }
+
+    static String extractStableChannelIdForMerge(LiveCatalog.Channel ch) {
+        if (ch == null) return "";
+        String id = ch.id == null ? "" : ch.id.trim();
+        if (!id.isEmpty()) return id.toLowerCase(Locale.ROOT);
+        // Emby Live channels carry a distinct item/channel identity inside mmemby://live?
+        if (ch.streams != null) {
+            for (LiveCatalog.Stream s : ch.streams) {
+                if (s == null || !isEmbyLiveUrl(s.url)) continue;
+                int q = s.url.indexOf('?');
+                if (q >= 0 && q + 1 < s.url.length()) {
+                    for (String part : s.url.substring(q + 1).split("&")) {
+                        int eq = part.indexOf('=');
+                        if (eq <= 0) continue;
+                        String k = part.substring(0, eq).trim().toLowerCase(Locale.ROOT);
+                        if ("id".equals(k) || "itemid".equals(k) || "channelid".equals(k)) {
+                            String v = part.substring(eq + 1).trim();
+                            if (!v.isEmpty()) return "emby:" + v.toLowerCase(Locale.ROOT);
+                        }
+                    }
+                }
+            }
+        }
+        return "";
+    }
+
+    static String channelFavoriteBaseKey(String channelName) {
+        if (channelName == null) return "";
+        String canon = canonicalChannelName(channelName);
+        String clean = canon == null || canon.trim().isEmpty() ? channelName.trim() : canon.trim();
+        return clean.toLowerCase(Locale.ROOT);
+    }
+
+    static String channelOrderBaseKey(LiveCatalog.Channel channel) {
+        if (channel == null) return "";
+        String raw = channel.name == null ? "" : channel.name.trim().toLowerCase(Locale.ROOT);
+        return raw.isEmpty() ? channelFavoriteBaseKey(channel.name) : raw;
+    }
+
+    static List<String> assignGroupChannelKeys(List<LiveCatalog.Channel> channels) {
+        if (channels == null || channels.isEmpty()) return Collections.emptyList();
+        Map<String, Integer> counts = new java.util.HashMap<>();
+        for (LiveCatalog.Channel ch : channels) {
+            String base = channelOrderBaseKey(ch);
+            Integer prev = counts.get(base);
+            counts.put(base, prev == null ? 1 : prev + 1);
+        }
+        List<String> keys = new ArrayList<>(channels.size());
+        Set<String> used = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < channels.size(); i++) {
+            LiveCatalog.Channel ch = channels.get(i);
+            String base = channelOrderBaseKey(ch);
+            Integer count = counts.get(base);
+            String candidate = base;
+            if (count != null && count > 1) {
+                String disambig = "";
+                if (ch != null && ch.id != null && !ch.id.trim().isEmpty()) {
+                    disambig = ch.id.trim().toLowerCase(Locale.ROOT);
+                } else if (ch != null && ch.streams != null && !ch.streams.isEmpty()) {
+                    LiveCatalog.Stream first = ch.streams.get(0);
+                    if (first != null && first.url != null) {
+                        disambig = metricKey(first.url);
+                    }
+                }
+                if (!disambig.isEmpty()) {
+                    candidate = base + "|" + disambig;
+                }
+            }
+            String unique = candidate;
+            int seq = 1;
+            while (!used.add(unique)) {
+                unique = candidate + "#" + (++seq);
+            }
+            keys.add(unique);
+        }
+        return keys;
+    }
+
+    /**
+     * Derives the display catalog for a single live source without mutating {@code raw}. When
+     * {@code mergeSameName} is enabled, channels within the same original group sharing a
+     * conservative merge key and non-conflicting stable IDs are merged into one channel preserving
+     * the first row's display name, position, group, and all distinct valid streams (using exact
+     * {@link #streamDedupKey}). When {@code mergeSameName} is disabled, original row layout and
+     * single-row multi-stream entries are preserved verbatim and streams are ranked once.
+     */
+    public static LiveCatalog.Catalog deriveSingleSourceCatalog(
+            LiveCatalog.Catalog raw,
+            String sourceName,
+            String sourceScopeKey,
+            String udpxyBase,
+            boolean hasIpv6,
+            Map<String, Metrics> metricsMap,
+            boolean preferHighQuality,
+            boolean mergeSameName) {
+        LiveCatalog.Catalog out = new LiveCatalog.Catalog();
+        if (raw == null) return out;
+        out.origin = raw.origin;
+        out.mergedSingleSource = mergeSameName;
+        out.options.putAll(raw.options);
+        out.epgHeaders.putAll(raw.epgHeaders);
+        out.warnings.addAll(raw.warnings);
+
+        String cleanSourceName = sourceName == null ? "" : sourceName.trim();
+        String scopeCtx = sourceScopeKey == null ? "" : sourceScopeKey.trim();
+
+        for (LiveCatalog.Group srcGroup : raw.groups) {
+            if (srcGroup == null || srcGroup.channels.isEmpty()) continue;
+            LiveCatalog.Group dstGroup = new LiveCatalog.Group();
+            dstGroup.name = srcGroup.name;
+            List<String> rawOrderKeys = assignGroupChannelKeys(srcGroup.channels);
+
+            if (!mergeSameName) {
+                // Pre-scan same-name conflicting IDs even in unmerged mode so search/favorites stay accurate
+                Map<String, Set<String>> unmergedIdsByName = new java.util.HashMap<>();
+                for (LiveCatalog.Channel srcCh : srcGroup.channels) {
+                    if (srcCh == null || srcCh.streams.isEmpty()) continue;
+                    String mKey = singleSourceMergeKey(srcCh.name);
+                    String sid = extractStableChannelIdForMerge(srcCh);
+                    if (!mKey.isEmpty() && !sid.isEmpty()) {
+                        Set<String> ids = unmergedIdsByName.get(mKey);
+                        if (ids == null) {
+                            ids = new HashSet<>(2);
+                            unmergedIdsByName.put(mKey, ids);
+                        }
+                        ids.add(sid);
+                    }
+                }
+                for (int i = 0; i < srcGroup.channels.size(); i++) {
+                    LiveCatalog.Channel srcCh = srcGroup.channels.get(i);
+                    if (srcCh == null || srcCh.streams.isEmpty()) continue;
+                    String mKey = singleSourceMergeKey(srcCh.name);
+                    Set<String> ids = mKey.isEmpty() ? null : unmergedIdsByName.get(mKey);
+                    LiveCatalog.Channel copy = new LiveCatalog.Channel();
+                    copy.name = srcCh.name;
+                    copy.id = srcCh.id;
+                    copy.logo = srcCh.logo;
+                    copy.mergeKey = mKey;
+                    copy.sourceGroup = srcGroup.name == null ? "" : srcGroup.name;
+                    copy.hasIdConflict = ids != null && ids.size() > 1;
+                    copy.options.putAll(srcCh.options);
+                    if (i < rawOrderKeys.size()) copy.mergedRawOrderKeys.add(rawOrderKeys.get(i));
+                    String favBase = channelFavoriteBaseKey(srcCh.name);
+                    if (!favBase.isEmpty()) copy.mergedRawFavoriteKeys.add(favBase);
+                    if (srcCh.id != null && !srcCh.id.trim().isEmpty()) {
+                        copy.mergedRawIds.add(srcCh.id.trim());
+                    }
+                    for (LiveCatalog.Stream s : srcCh.streams) {
+                        if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+                        LiveCatalog.Stream sCopy = new LiveCatalog.Stream();
+                        sCopy.url = s.url;
+                        sCopy.label = s.label;
+                        sCopy.sourceName = s.sourceName == null ? "" : s.sourceName;
+                        sCopy.rawChannelName = srcCh.name == null ? "" : srcCh.name;
+                        sCopy.rawChannelId = srcCh.id == null ? "" : srcCh.id;
+                        sCopy.headers.putAll(s.headers);
+                        sCopy.options.putAll(s.options);
+                        copyPerStreamChannelMetadata(sCopy, srcCh);
+                        copy.streams.add(sCopy);
+                    }
+                    if (copy.streams.size() > 1) {
+                        List<LiveCatalog.Stream> ranked =
+                                rankStreams(
+                                        copy.streams,
+                                        copy.name,
+                                        udpxyBase,
+                                        hasIpv6,
+                                        metricsMap,
+                                        preferHighQuality);
+                        copy.streams.clear();
+                        copy.streams.addAll(ranked);
+                    }
+                    if (!copy.streams.isEmpty()) dstGroup.channels.add(copy);
+                }
+                if (!dstGroup.channels.isEmpty()) out.groups.add(dstGroup);
+                continue;
+            }
+
+            // Pass 1: Pre-scan distinct non-empty stable IDs per merge key within this group so
+            // ID-less middle rows NEVER bridge two conflicting stable IDs.
+            Map<String, Set<String>> stableIdsByKey = new java.util.HashMap<>();
+            for (LiveCatalog.Channel srcCh : srcGroup.channels) {
+                if (srcCh == null || srcCh.streams.isEmpty()) continue;
+                String mKey = singleSourceMergeKey(srcCh.name);
+                if (mKey.isEmpty()) continue;
+                String sid = extractStableChannelIdForMerge(srcCh);
+                if (!sid.isEmpty()) {
+                    Set<String> set = stableIdsByKey.get(mKey);
+                    if (set == null) {
+                        set = new HashSet<>(2);
+                        stableIdsByKey.put(mKey, set);
+                    }
+                    set.add(sid);
+                }
+            }
+
+            // Pass 2: Single ordered map merge preserving first row display name, position & group
+            Map<String, LiveCatalog.Channel> buckets = new LinkedHashMap<>();
+            Map<String, Set<String>> seenStreamsByBucket = new java.util.HashMap<>();
+            for (int i = 0; i < srcGroup.channels.size(); i++) {
+                LiveCatalog.Channel srcCh = srcGroup.channels.get(i);
+                if (srcCh == null || srcCh.streams.isEmpty()) continue;
+                String mKey = singleSourceMergeKey(srcCh.name);
+                String sid = extractStableChannelIdForMerge(srcCh);
+                Set<String> distinctIds = mKey.isEmpty() ? null : stableIdsByKey.get(mKey);
+                boolean conflict = distinctIds != null && distinctIds.size() > 1;
+                String bucketKey;
+                if (mKey.isEmpty()) {
+                    bucketKey = "__anon__:" + i;
+                } else if (conflict) {
+                    if (!sid.isEmpty()) {
+                        bucketKey = "__conflict__:" + mKey + "\u0000id:" + sid;
+                    } else {
+                        // Ambiguous ID-less row in a conflicted name group stays completely separate
+                        bucketKey = "__conflict_noid__:" + i;
+                    }
+                } else {
+                    bucketKey = mKey;
+                }
+
+                LiveCatalog.Channel target = buckets.get(bucketKey);
+                Set<String> seenStreams = seenStreamsByBucket.get(bucketKey);
+                if (target == null) {
+                    target = new LiveCatalog.Channel();
+                    target.name = srcCh.name;
+                    target.id = srcCh.id;
+                    target.logo = srcCh.logo;
+                    target.mergeKey = mKey;
+                    target.sourceGroup = srcGroup.name == null ? "" : srcGroup.name;
+                    target.hasIdConflict = conflict;
+                    target.options.putAll(srcCh.options);
+                    buckets.put(bucketKey, target);
+                    seenStreams = new HashSet<>(4);
+                    seenStreamsByBucket.put(bucketKey, seenStreams);
+                    dstGroup.channels.add(target);
+                } else {
+                    if (target.logo.isEmpty() && srcCh.logo != null && !srcCh.logo.trim().isEmpty()) {
+                        target.logo = srcCh.logo;
+                    }
+                    if (target.id.isEmpty() && srcCh.id != null && !srcCh.id.trim().isEmpty()) {
+                        target.id = srcCh.id;
+                    }
+                    String inTvgName = optionIgnoreCase(srcCh.options, "tvg-name");
+                    if (!inTvgName.isEmpty() && optionIgnoreCase(target.options, "tvg-name").isEmpty()) {
+                        target.options.put("tvg-name", inTvgName);
+                    }
+                    String inEpg = optionIgnoreCase(srcCh.options, "epg");
+                    if (!inEpg.isEmpty() && optionIgnoreCase(target.options, "epg").isEmpty()) {
+                        target.options.put("epg", inEpg);
+                    }
+                }
+
+                if (i < rawOrderKeys.size()) {
+                    String rawKey = rawOrderKeys.get(i);
+                    if (!rawKey.isEmpty() && !target.mergedRawOrderKeys.contains(rawKey)) {
+                        target.mergedRawOrderKeys.add(rawKey);
+                    }
+                }
+                String favBase = channelFavoriteBaseKey(srcCh.name);
+                if (!favBase.isEmpty() && !target.mergedRawFavoriteKeys.contains(favBase)) {
+                    target.mergedRawFavoriteKeys.add(favBase);
+                }
+                if (srcCh.id != null
+                        && !srcCh.id.trim().isEmpty()
+                        && !target.mergedRawIds.contains(srcCh.id.trim())) {
+                    target.mergedRawIds.add(srcCh.id.trim());
+                }
+
+                String rawQualityHint = extractStaticQualityTag(srcCh.name, "");
+                for (LiveCatalog.Stream s : srcCh.streams) {
+                    if (s == null || s.url == null || s.url.trim().isEmpty()) continue;
+                    String dedupKey = streamDedupKey(s, srcCh.options, udpxyBase, scopeCtx);
+                    if (!seenStreams.add(dedupKey)) continue;
+                    LiveCatalog.Stream copy = new LiveCatalog.Stream();
+                    copy.url = s.url;
+                    copy.sourceName =
+                            s.sourceName != null && !s.sourceName.trim().isEmpty()
+                                    ? s.sourceName.trim()
+                                    : cleanSourceName;
+                    copy.rawChannelName = srcCh.name == null ? "" : srcCh.name;
+                    copy.rawChannelId = srcCh.id == null ? "" : srcCh.id;
+                    copy.headers.putAll(s.headers);
+                    copy.options.putAll(s.options);
+                    copyPerStreamChannelMetadata(copy, srcCh);
+                    String rawLabel = s.label == null ? "" : s.label.trim();
+                    if (!rawLabel.isEmpty()) {
+                        copy.label = rawLabel;
+                    } else if (!rawQualityHint.isEmpty()) {
+                        copy.label = rawQualityHint;
+                    } else {
+                        copy.label = "";
+                    }
+                    target.streams.add(copy);
+                }
+            }
+
+            // Rank each merged channel's streams once
+            for (LiveCatalog.Channel ch : dstGroup.channels) {
+                if (ch.streams.size() > 1) {
+                    List<LiveCatalog.Stream> ranked =
+                            rankStreams(
+                                    ch.streams,
+                                    ch.name,
+                                    udpxyBase,
+                                    hasIpv6,
+                                    metricsMap,
+                                    preferHighQuality);
+                    ch.streams.clear();
+                    ch.streams.addAll(ranked);
+                }
+            }
+            if (!dstGroup.channels.isEmpty()) out.groups.add(dstGroup);
+        }
+        return out;
     }
 
     /** Stable metric cache key preserving channel query identifiers while stripping volatile tokens. */

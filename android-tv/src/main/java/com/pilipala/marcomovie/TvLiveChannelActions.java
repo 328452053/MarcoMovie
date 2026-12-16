@@ -31,8 +31,23 @@ final class TvLiveChannelActions {
     }
 
     static int reorder(MainActivity a, LiveCatalog.Group group, int position, String operation) {
+        boolean mergedMode =
+                a != null
+                        && a.liveSession != null
+                        && a.liveSession.catalog != null
+                        && a.liveSession.catalog.mergedSingleSource;
+        return reorder(a, group, position, operation, mergedMode);
+    }
+
+    static int reorder(
+            MainActivity a,
+            LiveCatalog.Group group,
+            int position,
+            String operation,
+            boolean mergedMode) {
         if (!canReorder(group) || position < 0 || position >= group.channels.size()) return position;
-        return LivePreferences.reorderChannel(a, group.name, group.channels, position, operation);
+        return LivePreferences.reorderChannel(
+                a, group.name, group.channels, position, operation, mergedMode);
     }
 
     static void showQrOrder(
@@ -42,9 +57,13 @@ final class TvLiveChannelActions {
             a.toast("当前分组不支持扫码排台");
             return;
         }
-        TvLiveChannelDrawer.showOrderQrDialog(
-                a, group.name, group.channels,
+        boolean mergedMode = catalog != null && catalog.mergedSingleSource;
+        TvLiveOrderDialog.show(
+                a,
+                group.name,
+                group.channels,
                 TvLiveChannelDrawer.defaultGroupChannels(a, catalog, group.name, playableOnly),
+                mergedMode,
                 onChanged);
     }
 
@@ -66,16 +85,17 @@ final class TvLiveChannelActions {
             actions.add(chooseLines);
         }
         if (canReorder(group)) {
+            final boolean mergedMode = catalog != null && catalog.mergedSingleSource;
             labels.add(reordering ? "完成频道排台" : "调整频道顺序");
             actions.add(toggleReorder);
             labels.add("置顶此频道");
             actions.add(() -> {
-                reorder(a, group, position, LivePreferences.ORDER_TOP);
+                reorder(a, group, position, LivePreferences.ORDER_TOP, mergedMode);
                 onChanged.run();
             });
             labels.add("置底此频道");
             actions.add(() -> {
-                reorder(a, group, position, LivePreferences.ORDER_BOTTOM);
+                reorder(a, group, position, LivePreferences.ORDER_BOTTOM, mergedMode);
                 onChanged.run();
             });
             labels.add("手机扫码排台");
@@ -87,7 +107,7 @@ final class TvLiveChannelActions {
                     .setDefaultFocusButton(DialogInterface.BUTTON_NEGATIVE)
                     .setNegativeButton("取消", null)
                     .setPositiveButton("恢复默认", (d, which) -> {
-                        reorder(a, group, position, LivePreferences.ORDER_RESET);
+                        reorder(a, group, position, LivePreferences.ORDER_RESET, mergedMode);
                         a.toast("已恢复「" + group.name + "」默认排序");
                         afterReset.run();
                     }).show());

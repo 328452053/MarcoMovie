@@ -114,7 +114,7 @@ final class TvLiveQuickPanel {
                     }
                     modal.finish(reopen("live-quick-clock"));
                 });
-        boolean favorite = LivePreferences.loadFavorites(a).contains(LiveSession.channelFavoriteKey(channel));
+        boolean favorite = LiveSession.isFavorite(LivePreferences.loadFavorites(a), channel);
         action(favorite ? "取消收藏" : "收藏此频道", "",
                 favorite ? TvLiveGlyphs.Icon.STAR : TvLiveGlyphs.Icon.STAR_OUTLINE,
                 TvLiveStyle.TEXT, "live-quick-favorite", () -> modal.finish(() -> {
@@ -132,48 +132,110 @@ final class TvLiveQuickPanel {
     private void buildLines() {
         JSONArray choices = LiveController.liveQualityChoices(owner);
         int selected = LiveController.liveQualityIndex(owner, choices.length());
+        int unconfiguredMulticast =
+                owner != null && owner.resolved != null
+                        ? owner.resolved.media.optInt("_liveUnconfiguredMulticastCount", 0)
+                        : 0;
         Map<String, LiveQualityPolicy.Metrics> metrics = LiveQualityPolicy.parseMetrics(
                 a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""));
         if (choices.length() == 0) {
-            addHeading("暂无可切换线路");
+            addHeading(unconfiguredMulticast > 0 ? "组播线路需先配置 udpxy 网关" : "暂无可切换线路");
             return;
         }
-        addHeading(choices.length() == 1 ? "当前线路" : "切换线路  ·  " + choices.length());
+        int directCount = 0;
+        int webCount = 0;
+        for (int i = 0; i < choices.length(); i++) {
+            JSONObject c = choices.optJSONObject(i);
+            if (c == null) continue;
+            if (c.optBoolean("webCompatible", false)) webCount++;
+            else directCount++;
+        }
         long now = System.currentTimeMillis();
-        for (int index = 0; index < choices.length(); index++) {
-            JSONObject choice = choices.optJSONObject(index);
-            if (choice == null) continue;
-            String label = TvLiveHudPolicy.display(choice.optString("name", ""), "线路 " + (index + 1));
-            String url = choice.optString("url", "");
-            LiveQualityPolicy.Metrics observed = metrics.get(
-                    LiveQualityPolicy.metricKey(url));
-            boolean failed = observed != null && observed.failAt > observed.okAt;
-            String details = "";
-            if (failed) {
-                long minutes = Math.max(0L, (now - observed.failAt) / 60000L);
-                details = minutes == 0 ? "刚刚失败" : minutes < 60 ? minutes + " 分钟前失败"
-                        : minutes / 60 + " 小时前失败";
-            } else if (observed != null && observed.firstFrameMs > 0) {
-                details = String.format(Locale.ROOT, "首帧 %.1fs", observed.firstFrameMs / 1000f);
+        if (directCount > 0) {
+            addHeading(
+                    directCount == 1 && webCount == 0
+                            ? "当前线路 · 共 1 条"
+                            : "切换线路 · 共 " + choices.length() + " 条");
+            for (int index = 0; index < choices.length(); index++) {
+                JSONObject choice = choices.optJSONObject(index);
+                if (choice == null || choice.optBoolean("webCompatible", false)) continue;
+                addLineRow(index, choice, selected, metrics, now);
             }
-            boolean active = index == selected;
-            final int qualityIdx = index;
-            View row = action(label, details, active ? TvLiveGlyphs.Icon.CHECK : TvLiveGlyphs.Icon.SIGNAL,
-                    failed ? TvLiveStyle.MUTED : TvLiveStyle.TEXT, "live-quick-line-" + index,
-                    () -> modal.finish(() -> {
-                        if (!current() || url.isEmpty()) return;
-                        JSONArray latest = LiveController.liveQualityChoices(owner);
-                        JSONObject candidate = latest.optJSONObject(qualityIdx);
-                        if (candidate == null || !url.equals(candidate.optString("url", ""))) return;
-                        if (qualityIdx == LiveController.liveQualityIndex(owner, latest.length())) return;
-                        LiveController.tuneLive(a, this.index, qualityIdx);
-                    }));
-            row.setSelected(active);
-            if (active) {
-                row.setContentDescription(label + "，当前线路" + (details.isEmpty() ? "" : "，" + details));
-                TvLiveStyle.styleControl(a, row, false, TvLiveStyle.ROW_SELECTED);
-                highlightedLine = row;
+        }
+        if (webCount > 0) {
+            addHeading(
+                    directCount > 0
+                            ? "兼容网页线路 · " + webCount + " 条（手选切换）"
+                            : "兼容网页线路 · " + webCount + " 条");
+            for (int index = 0; index < choices.length(); index++) {
+                JSONObject choice = choices.optJSONObject(index);
+                if (choice == null || !choice.optBoolean("webCompatible", false)) continue;
+                addLineRow(index, choice, selected, metrics, now);
             }
+        }
+        if (unconfiguredMulticast > 0) {
+            action(
+                    "另有 " + unconfiguredMulticast + " 条组播线路",
+                    "需配置 udpxy 网关",
+                    TvLiveGlyphs.Icon.SIGNAL,
+                    TvLiveStyle.MUTED,
+                    "live-quick-multicast-hint",
+                    () -> modal.finish(() -> SourceController.showUdpxyDialog(a)));
+        }
+    }
+
+    private void addLineRow(
+            int index,
+            JSONObject choice,
+            int selected,
+            Map<String, LiveQualityPolicy.Metrics> metrics,
+            long now) {
+        String label = TvLiveHudPolicy.display(choice.optString("name", ""), "线路 " + (index + 1));
+        String url = choice.optString("url", "");
+        LiveQualityPolicy.Metrics observed = metrics.get(LiveQualityPolicy.metricKey(url));
+        boolean failed = observed != null && observed.failAt > observed.okAt;
+        String details = "";
+        if (failed) {
+            long minutes = Math.max(0L, (now - observed.failAt) / 60000L);
+            details =
+                    minutes == 0
+                            ? "刚刚失败"
+                            : minutes < 60 ? minutes + " 分钟前失败" : minutes / 60 + " 小时前失败";
+        } else if (observed != null && observed.firstFrameMs > 0) {
+            details = String.format(Locale.ROOT, "首帧 %.1fs", observed.firstFrameMs / 1000f);
+        }
+        boolean active = index == selected;
+        final int qualityIdx = index;
+        View row =
+                action(
+                        label,
+                        details,
+                        active ? TvLiveGlyphs.Icon.CHECK : TvLiveGlyphs.Icon.SIGNAL,
+                        failed ? TvLiveStyle.MUTED : TvLiveStyle.TEXT,
+                        "live-quick-line-" + index,
+                        () ->
+                                modal.finish(
+                                        () -> {
+                                            if (!current() || url.isEmpty()) return;
+                                            JSONArray latest =
+                                                    LiveController.liveQualityChoices(owner);
+                                            JSONObject candidate = latest.optJSONObject(qualityIdx);
+                                            if (candidate == null
+                                                    || !url.equals(candidate.optString("url", ""))) {
+                                                return;
+                                            }
+                                            if (qualityIdx
+                                                    == LiveController.liveQualityIndex(
+                                                            owner, latest.length())) {
+                                                return;
+                                            }
+                                            LiveController.tuneLive(a, this.index, qualityIdx);
+                                        }));
+        row.setSelected(active);
+        if (active) {
+            row.setContentDescription(label + "，当前线路" + (details.isEmpty() ? "" : "，" + details));
+            TvLiveStyle.styleControl(a, row, false, TvLiveStyle.ROW_SELECTED);
+            highlightedLine = row;
         }
     }
 

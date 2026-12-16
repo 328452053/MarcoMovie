@@ -21,6 +21,21 @@ final class TvLiveOrderDialog {
             final List<LiveCatalog.Channel> channels,
             final List<LiveCatalog.Channel> defaultChannels,
             final Runnable onChanged) {
+        boolean mergedMode =
+                a != null
+                        && a.liveSession != null
+                        && a.liveSession.catalog != null
+                        && a.liveSession.catalog.mergedSingleSource;
+        show(a, groupName, channels, defaultChannels, mergedMode, onChanged);
+    }
+
+    static void show(
+            final MainActivity a,
+            final String groupName,
+            final List<LiveCatalog.Channel> channels,
+            final List<LiveCatalog.Channel> defaultChannels,
+            final boolean mergedMode,
+            final Runnable onChanged) {
         if (a == null || a.isFinishing() || channels == null || channels.isEmpty()) return;
         LinearLayout root = a.vertical();
         root.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -70,7 +85,7 @@ final class TvLiveOrderDialog {
                                                 () -> {
                                                     if (a.isFinishing()) return;
                                                     LivePreferences.setGroupCustomOrderKeys(
-                                                            a, groupName, orderedKeys);
+                                                            a, groupName, orderedKeys, mergedMode);
                                                     statusTv.setText("已同步手机排台");
                                                     if (onChanged != null) onChanged.run();
                                                 });
@@ -86,7 +101,8 @@ final class TvLiveOrderDialog {
                                                             groupName,
                                                             channels,
                                                             0,
-                                                            LivePreferences.ORDER_RESET);
+                                                            LivePreferences.ORDER_RESET,
+                                                            mergedMode);
                                                     statusTv.setText("已恢复本组默认排序");
                                                     if (onChanged != null) onChanged.run();
                                                 });

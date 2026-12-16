@@ -1899,24 +1899,126 @@ public final class LiveEpgService {
     }
 
     /**
-     * Checks whether a live channel declares IPTV catchup/replay support.
+     * Checks whether a live channel (or any of its merged per-line streams) declares IPTV
+     * catchup/replay support.
      */
     public static boolean supportsCatchup(LiveCatalog.Channel channel) {
         if (channel == null) return false;
-        String mode = optionIgnoreCase(channel.options, "catchup");
-        String source = optionIgnoreCase(channel.options, "catchup-source");
+        if (hasCatchupOptions(channel.options)) return true;
+        if (channel.streams != null) {
+            for (LiveCatalog.Stream s : channel.streams) {
+                if (s != null && (hasCatchupOptions(s.channelOptions) || hasCatchupOptions(s.options))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasCatchupOptions(Map<String, String> opts) {
+        if (opts == null || opts.isEmpty()) return false;
+        String mode = optionIgnoreCase(opts, "catchup");
+        String source = optionIgnoreCase(opts, "catchup-source");
         return !mode.isEmpty() || !source.isEmpty();
     }
 
     public static int catchupDays(LiveCatalog.Channel channel) {
         if (channel == null) return 7;
-        String raw = optionIgnoreCase(channel.options, "catchup-days");
+        int best = parseCatchupDays(optionIgnoreCase(channel.options, "catchup-days"));
+        if (channel.streams != null) {
+            for (LiveCatalog.Stream s : channel.streams) {
+                if (s == null) continue;
+                int sd = parseCatchupDays(optionIgnoreCase(s.channelOptions, "catchup-days"));
+                if (sd <= 0) sd = parseCatchupDays(optionIgnoreCase(s.options, "catchup-days"));
+                if (sd > best) best = sd;
+            }
+        }
+        return best > 0 ? best : 7;
+    }
+
+    private static int parseCatchupDays(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return 0;
         try {
             int n = Integer.parseInt(raw.trim());
             return Math.max(1, Math.min(14, n));
         } catch (Exception ignored) {
-            return 7;
+            return 0;
         }
+    }
+
+    public static final class CatchupCandidate {
+        public final LiveCatalog.Stream stream;
+        public final String url;
+        public final Map<String, String> headers;
+
+        public CatchupCandidate(
+                LiveCatalog.Stream stream, String url, Map<String, String> headers) {
+            this.stream = stream;
+            this.url = url;
+            this.headers = headers;
+        }
+    }
+
+    /**
+     * Selects the matching stream in {@code channel} that actually supports catchup for {@code
+     * [startMs, stopMs]} along with that exact stream's own template and headers. Prefers {@code
+     * preferredStreamIndex} if it supports catchup; never cross-applies one merged row's catchup
+     * template onto another row's stream or mixes headers across streams.
+     */
+    public static CatchupCandidate resolveCatchupStream(
+            LiveCatalog.Channel channel,
+            String udpxyBase,
+            int preferredStreamIndex,
+            long startMs,
+            long stopMs,
+            TimeZone tz) {
+        if (channel == null || channel.streams == null || channel.streams.isEmpty()) return null;
+        int n = channel.streams.size();
+        boolean anyStreamHasOwnProvenance = false;
+        for (int i = 0; i < n; i++) {
+            LiveCatalog.Stream s = channel.streams.get(i);
+            if (s != null
+                    && (!s.channelOptions.isEmpty()
+                            || (s.rawChannelName != null && !s.rawChannelName.isEmpty()))) {
+                anyStreamHasOwnProvenance = true;
+                break;
+            }
+        }
+        List<Integer> order = new ArrayList<>(n);
+        if (preferredStreamIndex >= 0 && preferredStreamIndex < n) {
+            order.add(preferredStreamIndex);
+        }
+        for (int i = 0; i < n; i++) {
+            if (i != preferredStreamIndex) order.add(i);
+        }
+        for (int idx : order) {
+            LiveCatalog.Stream stream = channel.streams.get(idx);
+            if (stream == null || stream.url == null || stream.url.trim().isEmpty()) continue;
+            String baseUrl = LiveQualityPolicy.rewriteMulticastUrl(stream.url, udpxyBase);
+            if (baseUrl.isEmpty()
+                    || LiveQualityPolicy.isMulticastUrl(baseUrl)
+                    || LiveQualityPolicy.isWebLiveUrl(baseUrl)
+                    || LiveQualityPolicy.isEmbyLiveUrl(baseUrl)) {
+                continue;
+            }
+            String mode = optionIgnoreCase(stream.channelOptions, "catchup");
+            String src = optionIgnoreCase(stream.channelOptions, "catchup-source");
+            if (mode.isEmpty() && src.isEmpty()) {
+                mode = optionIgnoreCase(stream.options, "catchup");
+                src = optionIgnoreCase(stream.options, "catchup-source");
+            }
+            if (mode.isEmpty() && src.isEmpty() && !anyStreamHasOwnProvenance) {
+                mode = optionIgnoreCase(channel.options, "catchup");
+                src = optionIgnoreCase(channel.options, "catchup-source");
+            }
+            if (mode.isEmpty() && src.isEmpty()) continue;
+            String catchupUrl = buildCatchupUrl(baseUrl, mode, src, startMs, stopMs, tz);
+            if (!catchupUrl.isEmpty()) {
+                Map<String, String> hdrs = new LinkedHashMap<>(stream.headers);
+                return new CatchupCandidate(stream, catchupUrl, hdrs);
+            }
+        }
+        return null;
     }
 
     /**
