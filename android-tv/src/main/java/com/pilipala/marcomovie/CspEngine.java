@@ -2009,6 +2009,28 @@ public final class CspEngine implements SourceEngine {
             String grantedUcTvToken,
             boolean pluginTriedQr,
             String restoredQuarkTicket) {
+        return recoverGuardCloudResult(
+                drive,
+                flag,
+                id,
+                raw,
+                grantedCookie,
+                grantedUcTvToken,
+                pluginTriedQr,
+                restoredQuarkTicket,
+                null);
+    }
+
+    private String recoverGuardCloudResult(
+            String drive,
+            String flag,
+            String id,
+            String raw,
+            String grantedCookie,
+            String grantedUcTvToken,
+            boolean pluginTriedQr,
+            String restoredQuarkTicket,
+            TvFtyQuarkSession.RestoreResult quarkRestore) {
         if (grantedCookie == null || grantedCookie.trim().isEmpty()) return raw;
         try {
             String trimmed = raw == null ? "" : raw.trim();
@@ -2083,13 +2105,18 @@ public final class CspEngine implements SourceEngine {
             if (recovered != null && !recovered.trim().isEmpty()) {
                 // Separate transient playback fallback from confirmed login rejection:
                 // emptyUrl, deadLocalProxy, or an unverified QR popup alone NEVER delete a stored
-                // mobile ticket. Invalidate ONLY on explicit loginRequired, and delegate to
-                // TvFtyQuarkSession which checks which ticket the plugin actually used.
-                if ("quark".equals(drive)
-                        && loginRequired
-                        && TvFtyQuarkSession.validQuarkServiceTicket(restoredQuarkTicket)) {
-                    TvFtyQuarkSession.invalidateRejectedTicket(
-                            unwrapApplication(app), grantedCookie, restoredQuarkTicket);
+                // mobile ticket. Invalidate ONLY on explicit loginRequired, using this request's
+                // immutable RestoreResult whenever available so concurrent sites never interfere.
+                if ("quark".equals(drive) && loginRequired) {
+                    if (quarkRestore != null
+                            && TvFtyQuarkSession.validQuarkServiceTicket(
+                                    quarkRestore.effectiveMobileTicket)) {
+                        TvFtyQuarkSession.invalidateRejectedRestore(
+                                unwrapApplication(app), grantedCookie, quarkRestore);
+                    } else if (TvFtyQuarkSession.validQuarkServiceTicket(restoredQuarkTicket)) {
+                        TvFtyQuarkSession.invalidateRejectedTicket(
+                                unwrapApplication(app), grantedCookie, restoredQuarkTicket);
+                    }
                 }
                 return recovered;
             }
@@ -2168,6 +2195,7 @@ public final class CspEngine implements SourceEngine {
 
                         TvFtyQuarkSession.RestoreOutcome quarkRestoreOutcome =
                                 TvFtyQuarkSession.RestoreOutcome.NOT_APPLICABLE;
+                        TvFtyQuarkSession.RestoreResult quarkRestore = null;
                         String restoredQuarkTicket = "";
                         boolean vaultHasQuark =
                                 isQuarkLine
@@ -2195,7 +2223,7 @@ public final class CspEngine implements SourceEngine {
 
                         if (isGuardSite && isQuarkLine && approved.containsKey("quark")) {
                             String quarkCookie = approved.get("quark");
-                            TvFtyQuarkSession.RestoreResult quarkRestore =
+                            quarkRestore =
                                     TvFtyQuarkSession.restoreWithDetail(
                                             unwrapApplication(app),
                                             quarkCookie,
@@ -2302,7 +2330,8 @@ public final class CspEngine implements SourceEngine {
                                             approved.get("quark"),
                                             null,
                                             pluginTriedQr,
-                                            restoredQuarkTicket);
+                                            restoredQuarkTicket,
+                                            quarkRestore);
                             if (resolved == before
                                     && before != null
                                     && PlaybackFailure.requiresNetdiskLogin(before)) {

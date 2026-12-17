@@ -4,10 +4,15 @@ import android.content.SharedPreferences;
 import com.github.catvod.spider.Cloud_quark;
 import com.github.catvod.spider.Pan;
 import java.io.File;
+import java.lang.management.ManagementFactory;
 import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONObject;
 
 /**
@@ -95,6 +100,9 @@ public final class TvQuarkSessionChecks {
         testConfirmedSyncTicketComplementAndUpdateWithRealHarvester();
         testLegacyMispairedSafeRecovery();
         testTicketChainDifferentLiveAndRejectedBlocklist();
+        testConcurrentSyncAndRestoreNoDeadlock();
+        testOverlappingMultiSiteRestoreAndPerRequestInvalidation();
+        testColdRestartPersistedRejectedTicketProtection();
         testColdRestartRenewalAndLogoutLifecycle();
         testLogoutAndAccountSwitchRejectStaleWriteback();
         testFiveWayErrorMessageClassification();
@@ -862,6 +870,399 @@ public final class TvQuarkSessionChecks {
                 c2 == TvFtyQuarkSession.RestoreOutcome.WEB_ONLY_NO_TICKET
                         && TvFtyQuarkSession.readQuarkServiceTicket(aRej, web).isEmpty(),
                 "rejectionControl: rejected ticket is never automatically re-adopted on next restore");
+    }
+
+    /**
+     * Incorporates Codex Round 11 {@code locking_recheck.py} ({@code serial} and {@code overlap})
+     * plus multi-threaded contention stress: proves {@code confirmSyncAllSources} /
+     * {@code saveQuarkServiceTicketIfAllowed} and concurrent {@code restoreWithDetail} NEVER
+     * deadlock (zero cycles via {@code ThreadMXBean.findMonitorDeadlockedThreads()}).
+     */
+    private static void testConcurrentSyncAndRestoreNoDeadlock() throws Exception {
+        String web = "__pus=lock-user-0000; __puus=lock-session-1111";
+        String oldTicket = "lock-old-ticket-1111";
+        String freshTicket = "lock-fresh-ticket-2222";
+
+        for (String mode : new String[] {"serial", "overlap"}) {
+            MainActivity a = newIsolatedActivity("lock-" + mode);
+            a.center = mkSite("center", "stable");
+            a.config.sites.add(a.center);
+            Cms.Site siteA = mkSite("A", "stable");
+            a.config.sites.add(siteA);
+            a.configEngine.spider = new Pan();
+            FixtureAccount.get().web = web;
+            FixtureAccount.get().mobile = freshTicket;
+            check(
+                    NetdiskCookieSync.saveDirectDriveCredential(a, "quark", web, oldTicket),
+                    "lock-" + mode + ": initial direct pair saved");
+            confirmedSync(a);
+            TvFtyQuarkSession.saveQuarkServiceTicketWithSource(a, web, oldTicket, "direct_qr");
+            String grant = NetdiskCookieSync.approvedCredentials(a, a.config, siteA).get("quark");
+
+            CountDownLatch atApply = new CountDownLatch(1);
+            CountDownLatch releaseApply = new CountDownLatch(1);
+            AtomicBoolean hookTriggered = new AtomicBoolean(false);
+            if ("overlap".equals(mode)) {
+                SharedPreferences.onApplyHook =
+                        () -> {
+                            boolean inSaveTicket = false;
+                            for (StackTraceElement ste : Thread.currentThread().getStackTrace()) {
+                                if ("saveQuarkServiceTicketIfAllowed".equals(ste.getMethodName())) {
+                                    inSaveTicket = true;
+                                    break;
+                                }
+                            }
+                            if (inSaveTicket && hookTriggered.compareAndSet(false, true)) {
+                                atApply.countDown();
+                                try {
+                                    releaseApply.await(3L, TimeUnit.SECONDS);
+                                } catch (InterruptedException ignored) {
+                                }
+                            }
+                        };
+            } else {
+                SharedPreferences.onApplyHook = null;
+            }
+
+            AtomicReference<Throwable> saveErr = new AtomicReference<>();
+            AtomicReference<Throwable> restoreErr = new AtomicReference<>();
+            Thread saver =
+                    new Thread(
+                            () -> {
+                                try {
+                                    confirmedSync(a);
+                                } catch (Throwable t) {
+                                    saveErr.set(t);
+                                }
+                            },
+                            "quark-lock-saver-" + mode);
+            Thread restorer =
+                    new Thread(
+                            () -> {
+                                try {
+                                    TvFtyQuarkSession.restoreWithDetail(
+                                            a, grant, siteA, new Pan(), null, "");
+                                } catch (Throwable t) {
+                                    restoreErr.set(t);
+                                }
+                            },
+                            "quark-lock-restorer-" + mode);
+
+            try {
+                if ("overlap".equals(mode)) {
+                    saver.start();
+                    check(
+                            atApply.await(3L, TimeUnit.SECONDS),
+                            "lock-overlap: saver reached saveQuarkServiceTicketIfAllowed apply()");
+                    restorer.start();
+                    Thread.sleep(120L);
+                    long[] dead =
+                            ManagementFactory.getThreadMXBean().findMonitorDeadlockedThreads();
+                    releaseApply.countDown();
+                    saver.join(3000L);
+                    restorer.join(3000L);
+                    long[] deadAfter =
+                            ManagementFactory.getThreadMXBean().findMonitorDeadlockedThreads();
+                    check(
+                            dead == null
+                                    && deadAfter == null
+                                    && !saver.isAlive()
+                                    && !restorer.isAlive()
+                                    && saveErr.get() == null
+                                    && restoreErr.get() == null
+                                    && freshTicket.equals(
+                                            TvFtyQuarkSession.readQuarkServiceTicket(a, web)),
+                            "lock-overlap: zero monitor deadlock and updated ticket preserved");
+                } else {
+                    saver.start();
+                    saver.join(3000L);
+                    restorer.start();
+                    restorer.join(3000L);
+                    check(
+                            !saver.isAlive()
+                                    && !restorer.isAlive()
+                                    && saveErr.get() == null
+                                    && restoreErr.get() == null
+                                    && freshTicket.equals(
+                                            TvFtyQuarkSession.readQuarkServiceTicket(a, web)),
+                            "lock-serial: sync and restore complete cleanly with updated ticket");
+                }
+            } finally {
+                releaseApply.countDown();
+                SharedPreferences.onApplyHook = null;
+            }
+        }
+    }
+
+    /**
+     * Incorporates Codex Round 11 {@code overlap_recheck.py} ({@code single}, {@code overlapVault},
+     * {@code overlapOtherLive}) plus reverse completion order, retries, and stale
+     * {@code vaultRevision} renewal protection.
+     */
+    private static void testOverlappingMultiSiteRestoreAndPerRequestInvalidation() {
+        String web = "__pus=overlap-user-0000; __puus=overlap-session-1111";
+        String own = "overlap-vault-own-1111";
+        String expiredA = "overlap-plugin-expired-A";
+        String validB = "overlap-plugin-valid-B";
+
+        for (String mode :
+                new String[] {
+                    "single", "overlapVault", "overlapOtherLive", "reverseOrder", "directRestoreApi"
+                }) {
+            MainActivity a = newIsolatedActivity("overlap-" + mode);
+            a.center = mkSite("center", "stable");
+            a.config.sites.add(a.center);
+            Cms.Site siteA = mkSite("siteA", "stable");
+            Cms.Site siteB = mkSite("siteB", "stable");
+            a.config.sites.add(siteA);
+            a.config.sites.add(siteB);
+            check(
+                    NetdiskCookieSync.saveDirectDriveCredential(a, "quark", web, own),
+                    "overlap-" + mode + ": verified vault ticket saved");
+            confirmedSync(a);
+            String grantA = NetdiskCookieSync.approvedCredentials(a, a.config, siteA).get("quark");
+            String grantB = NetdiskCookieSync.approvedCredentials(a, a.config, siteB).get("quark");
+
+            FixtureAccount accA = new FixtureAccount();
+            accA.web = web;
+            accA.mobile = expiredA;
+            FixtureAccount.instance = accA;
+            TvFtyQuarkSession.RestoreResult rA =
+                    TvFtyQuarkSession.restoreWithDetail(a, grantA, siteA, new Pan(), null, "");
+            check(
+                    rA.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                            && expiredA.equals(rA.effectiveMobileTicket)
+                            && !rA.usedVaultTicket,
+                    "overlap-" + mode + ": siteA uses its own live expired ticket");
+
+            FixtureAccount accB = new FixtureAccount();
+            if ("overlapOtherLive".equals(mode)
+                    || "reverseOrder".equals(mode)
+                    || "directRestoreApi".equals(mode)) {
+                accB.web = web;
+                accB.mobile = validB;
+            }
+            if (!"single".equals(mode)) {
+                FixtureAccount.instance = accB;
+                TvFtyQuarkSession.RestoreResult rB =
+                        TvFtyQuarkSession.restoreWithDetail(a, grantB, siteB, new Pan(), null, "");
+                String expectedB = "overlapVault".equals(mode) ? own : validB;
+                check(
+                        rB.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                                && expectedB.equals(rB.effectiveMobileTicket)
+                                && expectedB.equals(accB.mobile),
+                        "overlap-" + mode + ": concurrent siteB restores its own ticket");
+            }
+
+            // Now siteA receives loginRequired: either via per-request RestoreResult API or via
+            // legacy invalidateRejectedTicket(ctx, cookie, effectiveTicket)
+            if ("directRestoreApi".equals(mode)) {
+                check(
+                        TvFtyQuarkSession.invalidateRejectedRestore(a, grantA, rA),
+                        "overlap-" + mode + ": per-request invalidateRejectedRestore succeeds");
+            } else {
+                check(
+                        TvFtyQuarkSession.invalidateRejectedTicket(
+                                a, grantA, rA.effectiveMobileTicket),
+                        "overlap-" + mode + ": invalidateRejectedTicket targets exact siteA ticket");
+            }
+
+            String expectedBNow =
+                    "single".equals(mode)
+                            ? ""
+                            : ("overlapVault".equals(mode) ? own : validB);
+            check(
+                    accA.mobile.isEmpty()
+                            && expectedBNow.equals(accB.mobile)
+                            && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(a, web)),
+                    "overlap-"
+                            + mode
+                            + ": siteA rejected ticket scrubbed while siteB and verified vault ticket remain intact");
+
+            // Even if siteA reloads expiredA on retry, next restore refuses expiredA and installs own
+            accA.web = web;
+            accA.mobile = expiredA;
+            FixtureAccount.instance = accA;
+            TvFtyQuarkSession.RestoreResult retryA =
+                    TvFtyQuarkSession.restoreWithDetail(a, grantA, siteA, new Pan(), null, "");
+            check(
+                    retryA.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                            && own.equals(retryA.effectiveMobileTicket)
+                            && retryA.usedVaultTicket
+                            && own.equals(accA.mobile)
+                            && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(a, web)),
+                    "overlap-" + mode + ": siteA retry rejects old expiredA and installs vault own");
+        }
+
+        // Stale vaultRevision protection: if vault was renewed after r1 started, late rejection of
+        // r1 MUST NOT delete or poison the freshly renewed ticket even if the ticket string matches.
+        MainActivity aRev = newIsolatedActivity("overlap-stale-rev");
+        aRev.center = mkSite("center", "stable");
+        aRev.config.sites.add(aRev.center);
+        Cms.Site siteRev = mkSite("siteRev", "stable");
+        aRev.config.sites.add(siteRev);
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(aRev, "quark", web, own),
+                "stale-rev: initial vault pair saved");
+        confirmedSync(aRev);
+        String grantRev =
+                NetdiskCookieSync.approvedCredentials(aRev, aRev.config, siteRev).get("quark");
+        FixtureAccount.instance = new FixtureAccount();
+        TvFtyQuarkSession.RestoreResult rOld =
+                TvFtyQuarkSession.restoreWithDetail(aRev, grantRev, siteRev, new Pan(), null, "");
+        check(
+                rOld.usedVaultTicket && rOld.vaultRevision > 0L,
+                "stale-rev: initial restore captured vault revision");
+        // User re-scans QR renewing vault revision (same ticket returned by server)
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(aRev, "quark", web, own),
+                "stale-rev: fresh QR save increments vault revision");
+        check(
+                !TvFtyQuarkSession.invalidateRejectedRestore(aRev, grantRev, rOld)
+                        && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(aRev, web)),
+                "stale-rev: stale playback failure from prior vault revision never deletes or poisons renewed ticket");
+    }
+
+    /**
+     * Incorporates Codex Round 11 {@code cold_recheck.py} ({@code grant}, {@code reject},
+     * {@code cleanRestart}, {@code restartWithOldPluginCache}) plus zero-plaintext assertion,
+     * fresh QR save unblocking (in-memory &amp; persisted), logout/account-switch clearing, and
+     * bounded TTL expiry.
+     */
+    private static void testColdRestartPersistedRejectedTicketProtection() {
+        String web = "__pus=cold-user-0000; __puus=cold-session-1111";
+        String webOther = "__pus=cold-other-2222; __puus=cold-other-3333";
+        String own = "cold-verified-own-1111";
+        String oldPlugin = "cold-plugin-old-9999";
+
+        MainActivity boot1 = newIsolatedActivity("cold-boot1");
+        boot1.center = mkSite("center", "stable");
+        boot1.config.sites.add(boot1.center);
+        Cms.Site siteA = mkSite("A", "stable");
+        boot1.config.sites.add(siteA);
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(boot1, "quark", web, own),
+                "cold: boot1 saved direct pair");
+        confirmedSync(boot1);
+
+        // Plugin initially holds oldPlugin -> rejected on boot1
+        FixtureAccount acc1 = FixtureAccount.get();
+        acc1.web = web;
+        acc1.mobile = oldPlugin;
+        String grant1 = NetdiskCookieSync.approvedCredentials(boot1, boot1.config, siteA).get("quark");
+        TvFtyQuarkSession.RestoreResult r1 =
+                TvFtyQuarkSession.restoreWithDetail(boot1, grant1, siteA, new Pan(), null, "");
+        check(
+                oldPlugin.equals(r1.effectiveMobileTicket) && !r1.usedVaultTicket,
+                "cold: boot1 first restore observes plugin live oldPlugin");
+        check(
+                TvFtyQuarkSession.invalidateRejectedRestore(boot1, grant1, r1)
+                        && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(boot1, web))
+                        && acc1.mobile.isEmpty(),
+                "cold: boot1 rejects oldPlugin while keeping verified vault own");
+
+        // Verify persisted rejection marker stores ONLY digests (zero plaintext ticket or cookie)
+        SharedPreferences vault1 = boot1.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0);
+        String rejCsha = vault1.getString("quark_st_rej_csha", "");
+        String rejDigests = vault1.getString("quark_st_rej_digests", "");
+        check(
+                rejCsha.length() == 64
+                        && !rejDigests.isEmpty()
+                        && !rejCsha.contains(web)
+                        && !rejDigests.contains(oldPlugin)
+                        && !rejDigests.contains(web),
+                "cold: persisted rejected marker uses SHA-256 digests only (zero plaintext credential)");
+
+        // Cold restart #1 (cleanRestart): fresh Activity, copied vault prefs, cleared in-memory caches
+        MainActivity boot2 = newIsolatedActivity("cold-boot2-clean");
+        copyPrefs(vault1, boot2.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0));
+        boot2.config.sites.add(siteA);
+        String grant2 = NetdiskCookieSync.approvedCredentials(boot2, boot2.config, siteA).get("quark");
+        TvFtyQuarkSession.RestoreResult r2 =
+                TvFtyQuarkSession.restoreWithDetail(boot2, grant2, siteA, new Pan(), null, "");
+        check(
+                r2.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                        && own.equals(r2.effectiveMobileTicket)
+                        && own.equals(FixtureAccount.get().mobile),
+                "cold: cleanRestart installs verified vault ticket");
+
+        // Cold restart #2 (restartWithOldPluginCache): plugin reloads rejected oldPlugin from disk
+        MainActivity boot3 = newIsolatedActivity("cold-boot3-oldcache");
+        copyPrefs(vault1, boot3.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0));
+        boot3.config.sites.add(siteA);
+        FixtureAccount acc3 = FixtureAccount.get();
+        acc3.web = web;
+        acc3.mobile = oldPlugin;
+        String[] liveBoot3 = TvFtyQuarkSession.readLiveAccount(boot3, new Pan(), null, null);
+        check(
+                liveBoot3 != null && liveBoot3[1].isEmpty(),
+                "cold: restartWithOldPluginCache readLiveAccount suppresses persisted rejected ticket");
+        String grant3 = NetdiskCookieSync.approvedCredentials(boot3, boot3.config, siteA).get("quark");
+        TvFtyQuarkSession.RestoreResult r3 =
+                TvFtyQuarkSession.restoreWithDetail(boot3, grant3, siteA, new Pan(), null, "");
+        check(
+                r3.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                        && own.equals(r3.effectiveMobileTicket)
+                        && r3.usedVaultTicket
+                        && own.equals(acc3.mobile)
+                        && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(boot3, web)),
+                "cold: restartWithOldPluginCache blocks re-adoption of oldPlugin and installs verified vault own");
+
+        // Fresh QR scan saving oldPlugin unblocks it immediately in BOTH memory and persisted prefs
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(boot3, "quark", web, oldPlugin),
+                "cold: fresh direct QR save unblocks previously rejected ticket");
+        SharedPreferences vault3 = boot3.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0);
+        check(
+                vault3.getString("quark_st_rej_digests", "").isEmpty(),
+                "cold: fresh direct QR save strips matching digest from persisted blocklist");
+        acc3.web = "";
+        acc3.mobile = "";
+        TvFtyQuarkSession.RestoreResult rUnblocked =
+                TvFtyQuarkSession.restoreWithDetail(boot3, grant3, siteA, new Pan(), null, "");
+        check(
+                rUnblocked.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                        && oldPlugin.equals(rUnblocked.effectiveMobileTicket),
+                "cold: freshly saved ticket is immediately usable in same process without restart");
+
+        // Account switch and logout clear persisted rejection markers
+        MainActivity boot4 = newIsolatedActivity("cold-boot4-switch-logout");
+        copyPrefs(vault1, boot4.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0));
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(boot4, "quark", webOther),
+                "cold: switching to another Quark account succeeds");
+        SharedPreferences vault4 = boot4.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0);
+        check(
+                vault4.getString("quark_st_rej_csha", "").isEmpty()
+                        && vault4.getString("quark_st_rej_digests", "").isEmpty(),
+                "cold: account switch clears previous account persisted rejection markers");
+
+        MainActivity boot5 = newIsolatedActivity("cold-boot5-logout");
+        copyPrefs(vault1, boot5.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0));
+        NetdiskCookieSync.clearDriveFromVault(boot5, "quark");
+        SharedPreferences vault5 = boot5.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0);
+        check(
+                vault5.getString("quark_st_rej_csha", "").isEmpty()
+                        && vault5.getString("quark_st_rej_digests", "").isEmpty(),
+                "cold: logout clears persisted rejection markers");
+
+        // Bounded TTL expiry: an already-expired digest entry no longer blocks adoption
+        MainActivity boot6 = newIsolatedActivity("cold-boot6-ttl");
+        copyPrefs(vault1, boot6.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0));
+        boot6.config.sites.add(siteA);
+        SharedPreferences vault6 = boot6.getSharedPreferences(NetdiskCookieSync.VAULT_PREF_NAME, 0);
+        String expiredEntry =
+                rejDigests.substring(0, rejDigests.indexOf('@')) + "@" + (System.currentTimeMillis() - 1000L);
+        vault6.edit().putString("quark_st_rej_digests", expiredEntry).apply();
+        FixtureAccount acc6 = FixtureAccount.get();
+        acc6.web = web;
+        acc6.mobile = oldPlugin;
+        String grant6 = NetdiskCookieSync.approvedCredentials(boot6, boot6.config, siteA).get("quark");
+        TvFtyQuarkSession.RestoreResult r6 =
+                TvFtyQuarkSession.restoreWithDetail(boot6, grant6, siteA, new Pan(), null, "");
+        check(
+                oldPlugin.equals(r6.effectiveMobileTicket),
+                "cold: expired rejection TTL entry is ignored");
     }
 
     /**

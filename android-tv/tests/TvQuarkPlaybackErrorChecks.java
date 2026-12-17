@@ -268,8 +268,10 @@ public final class TvQuarkPlaybackErrorChecks {
                 "cancelled playback resolve immediately drops QR lease with zero lingering grace");
         PluginDialogStyler.resetManagedPlaybackLeasesForTest();
 
-        // 4. Verify wiring in CspEngine, PluginDialogStyler, and NetdiskQrBubble
+        // 4. Verify wiring in CspEngine, TvFtyQuarkSession, NetdiskCookieSync, PluginDialogStyler, and NetdiskQrBubble
         String cspSrc = readTvSrc("CspEngine.java");
+        String sessionSrc = readTvSrc("TvFtyQuarkSession.java");
+        String syncSrc = readTvSrc("NetdiskCookieSync.java");
         String stylerSrc = readTvSrc("PluginDialogStyler.java");
         String qrBubbleSrc = readTvSrc("NetdiskQrBubble.java");
         check(
@@ -282,15 +284,23 @@ public final class TvQuarkPlaybackErrorChecks {
                         && cspSrc.contains("if (!deadLocalProxy && !emptyUrl && !loginRequired) return raw;")
                         && cspSrc.contains("&& loginRequired")
                         && !cspSrc.contains("(loginRequired || emptyUrl || pluginTriedQr)")
+                        && cspSrc.contains("TvFtyQuarkSession.invalidateRejectedRestore(")
                         && cspSrc.contains("TvFtyQuarkSession.invalidateRejectedTicket(")
                         && cspSrc.contains("CloudSharePasscodeException")
+                        && !sessionSrc.contains("TICKET_LOCK")
+                        && !sessionSrc.contains("LAST_RESTORE_BY_COOKIE")
+                        && sessionSrc.contains("TRACKED_RESTORES")
+                        && sessionSrc.contains("KEY_QUARK_ST_REJ_DIGESTS")
+                        && sessionSrc.contains("invalidateRejectedRestore(")
+                        && syncSrc.contains("KEY_QUARK_ST_REJ_DIGESTS")
+                        && syncSrc.contains("clearQuarkRejectedTicketReflectively(")
                         && stylerSrc.contains("shouldSuppressUnsolicitedPlaybackPluginQrDialog(")
                         && stylerSrc.contains("MANAGED_PLAYBACK_POST_RETURN_GRACE_MS")
                         && stylerSrc.contains("SUPPRESSED_PLAYBACK_QR_WINDOWS.add(decor)")
                         && stylerSrc.contains("clearManagedPlaybackGraceForExplicitLogin()")
                         && qrBubbleSrc.contains(
                                 "PluginDialogStyler.clearManagedPlaybackGraceForExplicitLogin()"),
-                "CspEngine, PluginDialogStyler, and NetdiskQrBubble wire exact active-ticket tracking, loginRequired-only invalidation, ambiguous QR isolation, window dedup, and explicit-login clear");
+                "CspEngine, TvFtyQuarkSession, NetdiskCookieSync, PluginDialogStyler, and NetdiskQrBubble wire unified lock, per-request RestoreResult invalidation, persisted rejected digests, loginRequired-only invalidation, ambiguous QR isolation, window dedup, and explicit-login clear");
 
         System.out.println("OK " + checks + " TV Quark playback error & plugin QR guard checks passed");
     }

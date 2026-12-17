@@ -41,6 +41,8 @@ final class NetdiskCookieSync {
     private static final String KEY_QUARK_ST_VAL = "quark_st_val";
     private static final String KEY_QUARK_ST_COOKIE_SHA = "quark_st_cookie_sha";
     private static final String KEY_QUARK_ST_SOURCE = "quark_st_source";
+    private static final String KEY_QUARK_ST_REJ_CSHA = "quark_st_rej_csha";
+    private static final String KEY_QUARK_ST_REJ_DIGESTS = "quark_st_rej_digests";
 
     static final String[] SUPPORTED_DRIVES = {
         "quark", "uc", "uc_tv", "ali", "baidu", "115", "pikpak", "thunder", "189", "139", "123",
@@ -504,6 +506,18 @@ final class NetdiskCookieSync {
         }
     }
 
+    private static void clearQuarkRejectedTicketReflectively(String cookie, String ticket) {
+        if (cookie == null || cookie.trim().isEmpty() || !isValidQuarkTicketFormat(ticket)) {
+            return;
+        }
+        try {
+            Class.forName("com.pilipala.marcomovie.TvFtyQuarkSession")
+                    .getDeclaredMethod("clearRejectedTicketInMemory", String.class, String.class)
+                    .invoke(null, cookie, ticket);
+        } catch (Throwable ignored) {
+        }
+    }
+
     static String clearDriveFromVault(Context ctx, String drive) {
         SharedPreferences prefs = ctx.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
         String outgoing;
@@ -516,7 +530,9 @@ final class NetdiskCookieSync {
             if ("quark".equals(drive)) {
                 edit.remove(KEY_QUARK_ST_VAL)
                         .remove(KEY_QUARK_ST_COOKIE_SHA)
-                        .remove(KEY_QUARK_ST_SOURCE);
+                        .remove(KEY_QUARK_ST_SOURCE)
+                        .remove(KEY_QUARK_ST_REJ_CSHA)
+                        .remove(KEY_QUARK_ST_REJ_DIGESTS);
             }
             revokeDriveGrants(prefs, edit, drive);
             edit.apply();
@@ -3412,16 +3428,49 @@ final class NetdiskCookieSync {
                 if ("quark".equals(drive)) {
                     edit.remove(KEY_QUARK_ST_VAL)
                             .remove(KEY_QUARK_ST_COOKIE_SHA)
-                            .remove(KEY_QUARK_ST_SOURCE);
+                            .remove(KEY_QUARK_ST_SOURCE)
+                            .remove(KEY_QUARK_ST_REJ_CSHA)
+                            .remove(KEY_QUARK_ST_REJ_DIGESTS);
                     clearQuarkMem = true;
                 }
             }
             if ("quark".equals(drive) && isValidQuarkTicketFormat(pairedQuarkTicket)) {
                 String sha = sha256HexLower(value);
                 if (!sha.isEmpty()) {
+                    String cleanTk = pairedQuarkTicket.trim();
                     edit.putString(KEY_QUARK_ST_COOKIE_SHA, sha)
-                            .putString(KEY_QUARK_ST_VAL, pairedQuarkTicket.trim())
+                            .putString(KEY_QUARK_ST_VAL, cleanTk)
                             .putString(KEY_QUARK_ST_SOURCE, "direct_qr");
+                    // Remove any prior persisted rejection marker for this freshly saved ticket.
+                    String rejCsha = prefs.getString(KEY_QUARK_ST_REJ_CSHA, "").trim();
+                    if (sha.equals(rejCsha)) {
+                        String tkSha = sha256HexLower(cleanTk);
+                        String rawRej = prefs.getString(KEY_QUARK_ST_REJ_DIGESTS, "").trim();
+                        if (!rawRej.isEmpty() && !tkSha.isEmpty()) {
+                            StringBuilder kept = new StringBuilder();
+                            long nowMs = System.currentTimeMillis();
+                            for (String item : rawRej.split(",")) {
+                                String t = item.trim();
+                                int at = t.indexOf('@');
+                                if (at <= 0 || at >= t.length() - 1) continue;
+                                String d = t.substring(0, at).trim();
+                                if (tkSha.equals(d)) continue;
+                                try {
+                                    if (Long.parseLong(t.substring(at + 1).trim()) > nowMs) {
+                                        if (kept.length() > 0) kept.append(',');
+                                        kept.append(t);
+                                    }
+                                } catch (NumberFormatException ignored) {
+                                }
+                            }
+                            if (kept.length() == 0) {
+                                edit.remove(KEY_QUARK_ST_REJ_CSHA)
+                                        .remove(KEY_QUARK_ST_REJ_DIGESTS);
+                            } else {
+                                edit.putString(KEY_QUARK_ST_REJ_DIGESTS, kept.toString());
+                            }
+                        }
+                    }
                 }
             }
             revision = nextRevision(prefs, drive);
@@ -3431,6 +3480,8 @@ final class NetdiskCookieSync {
         }
         if (clearQuarkMem) {
             clearQuarkRestoredAccountsReflectively();
+        } else if ("quark".equals(drive) && isValidQuarkTicketFormat(pairedQuarkTicket)) {
+            clearQuarkRejectedTicketReflectively(value, pairedQuarkTicket);
         }
         a.ui.post(() -> AccountPanel.markDriveLoggedIn(a, drive, hasVaultCredential(a, drive)));
         return revision;

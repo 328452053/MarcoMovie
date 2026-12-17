@@ -25,6 +25,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def run_suite_a(jdk, json_jar):
     stubs = dict(base.STUBS)
+    sp_key = "android/content/SharedPreferences.java"
+    stubs[sp_key] = (
+        stubs[sp_key]
+        .replace(
+            "public final class SharedPreferences {",
+            "public final class SharedPreferences {\n    public static volatile Runnable onApplyHook;",
+        )
+        .replace(
+            "public void apply() {",
+            "public void apply() {\n            Runnable h = SharedPreferences.onApplyHook;\n            if (h != null) h.run();",
+        )
+    )
     deps_key = "com/pilipala/marcomovie/FixtureDependencies.java"
     stubs[deps_key] = (
         stubs[deps_key]
