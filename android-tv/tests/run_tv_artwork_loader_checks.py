@@ -161,6 +161,7 @@ final class TvArtworkLoaderChecks {
     static Bitmap downscaleTvCardPosterIfOversized(MainActivity a, Bitmap b, int w, int h) { return b; }
     static void putCachedBitmap(MainActivity a, String normalized, String key, Bitmap b) {}
     static boolean isTargetStillBound(ImageView target, String address, Waiter w) { return false; }
+    static void deliverImageViewBitmap(MainActivity a, ImageView target, Bitmap bitmap, boolean tv) { target.setImageBitmap(bitmap); }
 
     /* PRODUCTION_METHODS */
 

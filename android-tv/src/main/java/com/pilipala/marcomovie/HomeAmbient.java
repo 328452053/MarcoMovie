@@ -190,8 +190,75 @@ final class HomeAmbient extends View {
         }
     }
 
+    /**
+     * Shared phase-locked frame pacer for full-screen TV backdrop animations (Hero artwork
+     * crossfade + {@link HomeAmbient} color morph) on API &lt;= 28 hardware. Guarantees that two
+     * independently started 30fps transitions coalesce onto the same VSYNC cadence rather than
+     * interleaving 16.7ms apart into 60fps GPU queue stalls.
+     */
+    static final class TvBackdropFramePacer {
+        static final long DEFAULT_MIN_INTERVAL_MS = 30L;
+        static final long DEFAULT_COALESCE_WINDOW_MS = 6L;
+
+        private final long minIntervalMs;
+        private final long coalesceWindowMs;
+        private long lastGrantedMs = Long.MIN_VALUE;
+
+        TvBackdropFramePacer() {
+            this(DEFAULT_MIN_INTERVAL_MS, DEFAULT_COALESCE_WINDOW_MS);
+        }
+
+        TvBackdropFramePacer(long minIntervalMs, long coalesceWindowMs) {
+            this.minIntervalMs = Math.max(0L, minIntervalMs);
+            this.coalesceWindowMs = Math.max(0L, coalesceWindowMs);
+        }
+
+        boolean canCoalesce(long nowMs) {
+            if (lastGrantedMs == Long.MIN_VALUE) return false;
+            long elapsed = nowMs - lastGrantedMs;
+            return elapsed >= 0L && elapsed <= coalesceWindowMs;
+        }
+
+        boolean tryAcquire(long nowMs, boolean forceTerminal) {
+            if (forceTerminal) {
+                lastGrantedMs = nowMs;
+                return true;
+            }
+            if (lastGrantedMs == Long.MIN_VALUE) {
+                lastGrantedMs = nowMs;
+                return true;
+            }
+            long elapsed = nowMs - lastGrantedMs;
+            if (elapsed < 0L) {
+                lastGrantedMs = nowMs;
+                return true;
+            }
+            if (elapsed <= coalesceWindowMs) {
+                return true;
+            }
+            if (elapsed >= minIntervalMs) {
+                lastGrantedMs = nowMs;
+                return true;
+            }
+            return false;
+        }
+
+        void recordSubmission(long nowMs) {
+            lastGrantedMs = nowMs;
+        }
+
+        void reset() {
+            lastGrantedMs = Long.MIN_VALUE;
+        }
+    }
+
     final AsyncRenderGate tvRenderGate = new AsyncRenderGate();
     final TvTextureSyncState tvTextureState = new TvTextureSyncState();
+    final TvBackdropFramePacer backdropFramePacer = new TvBackdropFramePacer();
+
+    boolean isMorphing() {
+        return morphProgress < 1f;
+    }
 
     final MainActivity a;
     final LruCache<String, int[]> colors = new LruCache<>(64);
@@ -288,13 +355,18 @@ final class HomeAmbient extends View {
         if (tv) {
             if (android.os.Build.VERSION.SDK_INT <= 28 && morphProgress < 1f) {
                 frameAccum += dt;
-                if (frameAccum >= 0.032f) {
+                long nowMs = android.os.SystemClock.uptimeMillis();
+                if ((frameAccum >= 0.032f || backdropFramePacer.canCoalesce(nowMs))
+                        && backdropFramePacer.tryAcquire(nowMs, false)) {
                     frameAccum = 0f;
                     invalidate();
                 }
                 return true;
             }
             frameAccum = 0f;
+            if (android.os.Build.VERSION.SDK_INT <= 28) {
+                backdropFramePacer.recordSubmission(android.os.SystemClock.uptimeMillis());
+            }
             invalidate();
             if (morphProgress >= 1f) {
                 loopRunning = false;
@@ -790,7 +862,11 @@ final class HomeAmbient extends View {
                                     }
                                     morphProgress = 0f;
                                     syncMotionLoop();
-                                    invalidate();
+                                    if (android.os.Build.VERSION.SDK_INT > 28
+                                            || backdropFramePacer.tryAcquire(
+                                                    android.os.SystemClock.uptimeMillis(), false)) {
+                                        invalidate();
+                                    }
                                 });
                     });
         } catch (Throwable rejected) {
@@ -1230,6 +1306,7 @@ final class HomeAmbient extends View {
         cachedCurrBitmap = null;
         cachedBitmapDirty = true;
         tvTextureState.invalidateCommitted();
+        backdropFramePacer.reset();
         wanted = null;
         super.onDetachedFromWindow();
     }

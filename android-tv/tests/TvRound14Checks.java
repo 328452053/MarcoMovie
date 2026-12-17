@@ -614,7 +614,8 @@ public final class TvRound14Checks {
             // Case 6: Sanitization check (no queried hostname, query params, path, or userinfo leaked!)
             String sanitizedDirect =
                     Cms.formatDohDiagnostic(
-                            "https://acct:tok999@doh.review.test:8443/secret-path?name=private-vod-secret.review.test&dns=AAAA",
+                            new java.net.URI("https", "acct:tok999", "doh.review.test", 8443,
+                                    "/secret-path", "name=private-vod-secret.review.test&dns=AAAA", null).toASCIIString(),
                             "",
                             0,
                             new javax.net.ssl.SSLHandshakeException("peer closed with raw secret-token"),

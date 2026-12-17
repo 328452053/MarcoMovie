@@ -454,6 +454,7 @@ final class HomeScreen {
             return;
         }
         final long startNs = System.nanoTime();
+        final int maxDispatches = maxBackfillDispatchesPerFrame(android.os.Build.VERSION.SDK_INT);
         int dispatched = 0;
         while (!backfillQueue.isEmpty()) {
             ImageView next = backfillQueue.pollFirst();
@@ -463,7 +464,9 @@ final class HomeScreen {
                 triggerPosterLoad(next);
                 dispatched++;
             }
-            if (dispatched > 0 && (System.nanoTime() - startNs) >= POSTER_BACKFILL_FRAME_BUDGET_NS) {
+            if (dispatched >= maxDispatches
+                    || (dispatched > 0
+                            && (System.nanoTime() - startNs) >= POSTER_BACKFILL_FRAME_BUDGET_NS)) {
                 break;
             }
         }
@@ -488,7 +491,10 @@ final class HomeScreen {
                         pumpBackfillQueue(serial, runDeferredWhenEmpty);
                     };
             pendingBackfill = continuation;
-            if (retainedRoot != null && retainedRoot.isAttachedToWindow()) {
+            long contDelayMs = backfillContinuationDelayMs(android.os.Build.VERSION.SDK_INT);
+            if (contDelayMs > 0L) {
+                a.ui.postDelayed(continuation, contDelayMs);
+            } else if (retainedRoot != null && retainedRoot.isAttachedToWindow()) {
                 retainedRoot.postOnAnimation(continuation);
             } else {
                 a.ui.post(continuation);
@@ -554,6 +560,26 @@ final class HomeScreen {
         }
     }
 
+    private int startSettledBackfillAndDeferredWork(final boolean scan, final Runnable work) {
+        int queuedCount = 0;
+        if (scan) {
+            cancelPosterBackfill();
+            final int serial = backfillSerial;
+            collectVisibleRegisteredShelfPosters();
+            collectVisibleLibraryGridPosters();
+            queuedCount = backfillQueue.size();
+            if (queuedCount > 0) {
+                postBackfillDeferredWork = work;
+                pumpBackfillQueue(serial, true);
+            } else if (work != null) {
+                work.run();
+            }
+        } else if (work != null) {
+            work.run();
+        }
+        return queuedCount;
+    }
+
     // A single trailing callback for a burst, not a posted task or a tree walk for every frame.
     private final Runnable settleNavigation =
             new Runnable() {
@@ -566,9 +592,9 @@ final class HomeScreen {
                         return;
                     }
                     navigationBusy = false;
-                    Runnable work = deferredFocusWork;
+                    final Runnable work = deferredFocusWork;
                     deferredFocusWork = null;
-                    boolean scan = backfillState.consumeForSettle() || viewportPostersDeferred;
+                    final boolean scan = backfillState.consumeForSettle() || viewportPostersDeferred;
                     viewportPostersDeferred = false;
                     if (!active() || a.current == null || a.current.retainedHome != HomeScreen.this)
                         return;
@@ -581,11 +607,13 @@ final class HomeScreen {
                     }
                     int sy = a.scroll == null ? 0 : a.scroll.getScrollY();
                     syncBackdropScrollState(sy);
+                    final boolean heroUpdatePending = pendingHeroLoad != null;
                     if (ambient != null) {
                         ambient.setNavigationPaused(false);
                         ambient.setScrollReveal(
                                 HomeAmbient.computeScrollReveal(sy, curatedHeroHeightPx));
-                        if (fullBleedTvHero
+                        if (!heroUpdatePending
+                                && fullBleedTvHero
                                 && lastHeroAmbientC0 != 0
                                 && !shouldAllowCardAmbientFollow(
                                         true, sy, heroBackdropStageHeightPx)) {
@@ -613,20 +641,28 @@ final class HomeScreen {
                     final long t2 = tracePerf ? System.nanoTime() : 0L;
 
                     int queuedCount = 0;
-                    if (scan) {
+                    long backfillDeferMs =
+                            settleBackfillDeferMs(
+                                    android.os.Build.VERSION.SDK_INT, heroUpdatePending);
+                    if (backfillDeferMs > 0L && (scan || work != null)) {
                         cancelPosterBackfill();
-                        final int serial = backfillSerial;
-                        collectVisibleRegisteredShelfPosters();
-                        collectVisibleLibraryGridPosters();
-                        queuedCount = backfillQueue.size();
-                        if (queuedCount > 0) {
-                            postBackfillDeferredWork = work;
-                            pumpBackfillQueue(serial, true);
-                        } else if (work != null) {
-                            work.run();
-                        }
-                    } else if (work != null) {
-                        work.run();
+                        final int deferredSerial = backfillSerial;
+                        Runnable deferredBackfill =
+                                () -> {
+                                    pendingBackfill = null;
+                                    if (deferredSerial != backfillSerial
+                                            || navigationBusy
+                                            || !active()
+                                            || a.current == null
+                                            || a.current.retainedHome != HomeScreen.this) {
+                                        return;
+                                    }
+                                    startSettledBackfillAndDeferredWork(scan, work);
+                                };
+                        pendingBackfill = deferredBackfill;
+                        a.ui.postDelayed(deferredBackfill, backfillDeferMs);
+                    } else {
+                        queuedCount = startSettledBackfillAndDeferredWork(scan, work);
                     }
 
                     flushPostNavigationUiTasks();
@@ -677,6 +713,11 @@ final class HomeScreen {
         return navigationBusy;
     }
 
+    boolean isBackdropAnimating() {
+        return (heroArt != null && heroArt.isCrossfading())
+                || (ambient != null && ambient.isMorphing());
+    }
+
     static boolean isHomeNavigating(MainActivity a) {
         return a != null
                 && a.current != null
@@ -717,6 +758,24 @@ final class HomeScreen {
 
     static long heroCrossfadeFrameIntervalMs(int sdkInt) {
         return sdkInt <= 28 ? 32L : 0L;
+    }
+
+    static long settleBackfillDeferMs(int sdkInt, boolean heroLoadPending) {
+        return (sdkInt <= 28 && heroLoadPending) ? 64L : 0L;
+    }
+
+    static int maxBackfillDispatchesPerFrame(int sdkInt) {
+        return sdkInt <= 28 ? 2 : Integer.MAX_VALUE;
+    }
+
+    static long backfillContinuationDelayMs(int sdkInt) {
+        return sdkInt <= 28 ? 32L : 0L;
+    }
+
+    static boolean shouldReleaseHeroBackdropLayer(
+            int sdkInt, boolean navigating, boolean visible) {
+        if (visible) return false;
+        return sdkInt > 28 || !navigating;
     }
 
     static boolean shouldEagerLoadCuratedHistoryCard(boolean tvDevice, int index) {
@@ -3634,7 +3693,9 @@ final class HomeScreen {
         if (heroBackdropStage.getVisibility() != desiredVis) {
             heroBackdropStage.setVisibility(desiredVis);
         }
-        if (desiredVis == View.INVISIBLE) {
+        if (desiredVis == View.INVISIBLE
+                && shouldReleaseHeroBackdropLayer(
+                        android.os.Build.VERSION.SDK_INT, navigationBusy, false)) {
             heroBackdropStage.setOffscreenLayerActive(false);
         }
         if (deferredHeroDisplay != null
@@ -3729,8 +3790,11 @@ final class HomeScreen {
                         new FrameLayout.LayoutParams(
                                 FrameLayout.LayoutParams.MATCH_PARENT, stageHeightPx, Gravity.TOP));
             }
-            if (heroArt != null && heroArt.currentBitmap() != null) {
-                fadeOutHeroPlaceholder();
+            if (heroArt != null) {
+                heroArt.setBackdropFramePacer(ambient != null ? ambient.backdropFramePacer : null);
+                if (heroArt.currentBitmap() != null) {
+                    fadeOutHeroPlaceholder();
+                }
             }
             return;
         }
@@ -3744,6 +3808,7 @@ final class HomeScreen {
 
         HeroCoverImageView cover = new HeroCoverImageView(a, a.reduced);
         cover.setTag("home-hero-cover");
+        cover.setBackdropFramePacer(ambient != null ? ambient.backdropFramePacer : null);
         cover.setBitmapListener(bm -> fadeOutHeroPlaceholder());
         stage.addView(cover, new FrameLayout.LayoutParams(-1, -1));
 
@@ -3976,7 +4041,8 @@ final class HomeScreen {
 
         String heroSub = TvArtisticTitleView.extractEnglishSubtitle(item);
         ImmersivePoster.ArtworkBundle cachedArt = ImmersivePoster.peekMemoryArtwork(item);
-        if (heroAmbientPlaceholder != null) {
+        if (heroAmbientPlaceholder != null
+                && heroAmbientPlaceholder.getVisibility() == View.VISIBLE) {
             heroAmbientPlaceholder.setPaletteForTitle(item.title);
             if (cachedArt != null && cachedArt.leftColor != 0) {
                 heroAmbientPlaceholder.setColors(cachedArt.leftColor, cachedArt.rightColor);
@@ -4008,6 +4074,9 @@ final class HomeScreen {
             } else if (heroScorePill.getVisibility() != View.INVISIBLE) {
                 heroScorePill.setVisibility(View.INVISIBLE);
             }
+        }
+        if (heroMetaRow instanceof FixedBoundsLinearLayout) {
+            ((FixedBoundsLinearLayout) heroMetaRow).flushLocalRelayout();
         }
         if (heroDescTv != null) {
             String summary = formatCuratedHeroSummary(item);
@@ -4109,31 +4178,41 @@ final class HomeScreen {
                                     if (!needPlaceholder && !needAmbient) {
                                         return;
                                     }
-                                    int effC0 = c0;
-                                    int effC1 = c1;
                                     final android.graphics.Bitmap curBmp =
                                             targetArt != null ? targetArt.currentBitmap() : null;
                                     int[] cachedBottom = peekHeroBottomEdgeCached(curBmp);
                                     if (cachedBottom != null) {
-                                        effC0 = cachedBottom[0];
-                                        effC1 = cachedBottom[1];
-                                    } else if (curBmp != null && !curBmp.isRecycled()) {
-                                        // Never block UI thread with getPixel/HSV sampling: apply
-                                        // current colors now and refine asynchronously if still
-                                        // current and visible.
+                                        applyResolvedHeroColors(
+                                                targetPlaceholder,
+                                                heroTargetH,
+                                                cachedBottom[0],
+                                                cachedBottom[1]);
+                                        return;
+                                    }
+                                    if (curBmp != null && !curBmp.isRecycled()) {
+                                        // Update visible placeholder immediately, but defer
+                                        // HomeAmbient until bottom-edge sampling completes so one
+                                        // hero switch never triggers two overlapping ambient morphs.
+                                        if (needPlaceholder) {
+                                            targetPlaceholder.setColors(c0, c1);
+                                        }
                                         a.artwork.execute(
                                                 () -> {
                                                     if (!active()
                                                             || heroTicket != ticket
-                                                            || reqToken != heroImageToken[0]
-                                                            || curBmp.isRecycled()) {
+                                                            || reqToken != heroImageToken[0]) {
                                                         return;
                                                     }
                                                     int[] sampled =
-                                                            ImmersivePoster
-                                                                    .sampleOrGetBottomEdgeColors(
-                                                                            curBmp);
-                                                    if (sampled == null) return;
+                                                            curBmp.isRecycled()
+                                                                    ? null
+                                                                    : ImmersivePoster
+                                                                            .sampleOrGetBottomEdgeColors(
+                                                                                    curBmp);
+                                                    final int resolvedC0 =
+                                                            sampled != null ? sampled[0] : c0;
+                                                    final int resolvedC1 =
+                                                            sampled != null ? sampled[1] : c1;
                                                     a.ui.post(
                                                             () -> {
                                                                 if (!active()
@@ -4148,18 +4227,21 @@ final class HomeScreen {
                                                                                 .isAttachedToWindow()) {
                                                                     return;
                                                                 }
-                                                                heroBottomEdgeColors.put(
-                                                                        curBmp, sampled);
+                                                                if (sampled != null) {
+                                                                    heroBottomEdgeColors.put(
+                                                                            curBmp, sampled);
+                                                                }
                                                                 applyResolvedHeroColors(
                                                                         targetPlaceholder,
                                                                         heroTargetH,
-                                                                        sampled[0],
-                                                                        sampled[1]);
+                                                                        resolvedC0,
+                                                                        resolvedC1);
                                                             });
                                                 });
+                                        return;
                                     }
                                     applyResolvedHeroColors(
-                                            targetPlaceholder, heroTargetH, effC0, effC1);
+                                            targetPlaceholder, heroTargetH, c0, c1);
                                 }
 
                                 @Override
@@ -4206,7 +4288,7 @@ final class HomeScreen {
             HeroAmbientPlaceholderView targetPlaceholder, int heroTargetH, int effC0, int effC1) {
         lastHeroAmbientC0 = effC0;
         lastHeroAmbientC1 = effC1;
-        if (targetPlaceholder != null) {
+        if (targetPlaceholder != null && targetPlaceholder.getVisibility() == View.VISIBLE) {
             targetPlaceholder.setColors(effC0, effC1);
         }
         if (ambient != null && ambient.getVisibility() == View.VISIBLE && !hasModalDialogOpen()) {
@@ -4270,6 +4352,7 @@ final class HomeScreen {
 
             HeroCoverImageView cover = new HeroCoverImageView(a, a.reduced);
             cover.setTag("home-hero-cover");
+            cover.setBackdropFramePacer(ambient != null ? ambient.backdropFramePacer : null);
             cover.setBitmapListener(bm -> fadeOutHeroPlaceholder());
             artLayer.addView(cover, new FrameLayout.LayoutParams(-1, -1));
 
@@ -4328,7 +4411,7 @@ final class HomeScreen {
         info.addView(artisticTitle, new LinearLayout.LayoutParams(-1, a.dp(titleSlotH)));
         a.gap(info, 6);
 
-        final LinearLayout metaRow = a.row();
+        final FixedBoundsLinearLayout metaRow = new FixedBoundsLinearLayout(a);
         metaRow.setGravity(Gravity.CENTER_VERTICAL);
         final TextView metaTv = a.text("", 14f, 0xe8ebebf5);
         metaTv.setSingleLine(true);
@@ -7972,6 +8055,54 @@ final class HomeScreen {
         }
     }
 
+    /**
+     * Fixed-bounds horizontal row for Hero metadata + score pill. Keeps child text updates from
+     * bubbling {@code requestLayout()} up into {@link TvScrollView} and forcing full-screen
+     * DisplayList re-recording on every Hero preview switch.
+     */
+    static final class FixedBoundsLinearLayout extends LinearLayout {
+        private boolean localRelayoutPending;
+        private final Runnable localRelayoutRunnable = this::flushLocalRelayout;
+
+        FixedBoundsLinearLayout(android.content.Context context) {
+            super(context);
+            setOrientation(HORIZONTAL);
+        }
+
+        void flushLocalRelayout() {
+            if (!localRelayoutPending) return;
+            removeCallbacks(localRelayoutRunnable);
+            localRelayoutPending = false;
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0 || !isAttachedToWindow()) return;
+            measure(
+                    MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            layout(getLeft(), getTop(), getRight(), getBottom());
+            invalidate();
+        }
+
+        @Override
+        public void requestLayout() {
+            if (isLaidOut() && getWidth() > 0 && getHeight() > 0 && isAttachedToWindow()) {
+                if (!localRelayoutPending) {
+                    localRelayoutPending = true;
+                    post(localRelayoutRunnable);
+                }
+                return;
+            }
+            super.requestLayout();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            removeCallbacks(localRelayoutRunnable);
+            localRelayoutPending = false;
+            super.onDetachedFromWindow();
+        }
+    }
+
     static final class HeroCoverImageView extends ImageView {
         interface BitmapListener {
             void onBitmapApplied(android.graphics.Bitmap bitmap);
@@ -7982,6 +8113,7 @@ final class HomeScreen {
         private boolean navigationBusy;
         private android.animation.ValueAnimator animator;
         private BitmapListener bitmapListener;
+        private HomeAmbient.TvBackdropFramePacer backdropFramePacer;
 
         HeroCoverImageView(android.content.Context context, boolean reduceMotion) {
             super(context);
@@ -7993,6 +8125,14 @@ final class HomeScreen {
 
         void setNavigationBusy(boolean busy) {
             navigationBusy = busy;
+        }
+
+        void setBackdropFramePacer(HomeAmbient.TvBackdropFramePacer pacer) {
+            backdropFramePacer = pacer;
+        }
+
+        boolean isCrossfading() {
+            return animator != null && animator.isRunning();
         }
 
         void setBitmapListener(BitmapListener listener) {
@@ -8035,17 +8175,27 @@ final class HomeScreen {
             crossfade.transitionTo(bm);
             final long minFrameIntervalMs =
                     heroCrossfadeFrameIntervalMs(android.os.Build.VERSION.SDK_INT);
-            final long[] lastDrawMs = new long[] {android.os.SystemClock.uptimeMillis()};
+            final HomeAmbient.TvBackdropFramePacer pacer =
+                    minFrameIntervalMs > 0L
+                            ? (backdropFramePacer != null
+                                    ? backdropFramePacer
+                                    : new HomeAmbient.TvBackdropFramePacer(minFrameIntervalMs, 6L))
+                            : null;
+            if (pacer != null) {
+                pacer.recordSubmission(android.os.SystemClock.uptimeMillis());
+            }
             android.animation.ValueAnimator anim = android.animation.ValueAnimator.ofFloat(0f, 1f);
             anim.setDuration(HERO_CROSSFADE_DURATION_MS);
             anim.setInterpolator(MotionTokens.createDecelerateInterpolator());
             anim.addUpdateListener(
                     a -> {
                         float val = (Float) a.getAnimatedValue();
-                        if (minFrameIntervalMs > 0L && val > 0f && val < 0.999f) {
-                            long nowMs = android.os.SystemClock.uptimeMillis();
-                            if (nowMs - lastDrawMs[0] < minFrameIntervalMs) return;
-                            lastDrawMs[0] = nowMs;
+                        if (val <= 0f) return;
+                        boolean terminal = val >= 0.999f;
+                        if (pacer != null
+                                && !pacer.tryAcquire(
+                                        android.os.SystemClock.uptimeMillis(), terminal)) {
+                            return;
                         }
                         crossfade.setProgress(val);
                     });
@@ -8270,6 +8420,11 @@ final class HomeScreen {
 
         AmbientPoster() {
             super(a);
+        }
+
+        @Override
+        public boolean hasOverlappingRendering() {
+            return getBackground() != null;
         }
 
         @Override

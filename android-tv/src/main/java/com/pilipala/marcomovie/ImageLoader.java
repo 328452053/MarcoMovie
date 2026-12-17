@@ -901,25 +901,8 @@ final class ImageLoader {
                                                         ImageView target = waiter.viewRef.get();
                                                         if (isTargetStillBound(
                                                                 target, normalized, waiter)) {
-                                                            target.setImageBitmap(bitmap);
-                                                            if (tv
-                                                                    && !a.reduced
-                                                                    && target
-                                                                            .isAttachedToWindow()) {
-                                                                target.animate().cancel();
-                                                                target.setAlpha(0f);
-                                                                target.animate()
-                                                                        .alpha(1f)
-                                                                        .setDuration(160L)
-                                                                        .start();
-                                                            } else if (target.getAlpha() != 1f) {
-                                                                target.animate().cancel();
-                                                                target.setAlpha(1f);
-                                                            }
-                                                            if (!tv) {
-                                                                com.pilipala.glass.GlassworkSurface
-                                                                        .invalidateBackdrop(target);
-                                                            }
+                                                            deliverImageViewBitmap(
+                                                                    a, target, bitmap, tv);
                                                         }
                                                     }
                                                 }
@@ -1192,10 +1175,32 @@ final class ImageLoader {
     private static final TvBitmapCommitPacer<PendingBitmapViewCommit> TV_COMMIT_PACER =
             new TvBitmapCommitPacer<>();
     private static boolean tvCommitDrainScheduled = false;
+    private static int activeTvPosterFades = 0;
     private static volatile long firstPosterLoggedGeneration = -1L;
 
     static boolean shouldSkipPosterFade(boolean tvDevice, int sdkInt, boolean navigating) {
         return tvDevice && sdkInt <= 28 && navigating;
+    }
+
+    /**
+     * Pure-JVM policy gating TV poster arrival alpha animations. Preserves smooth fades for single
+     * idle arrivals while avoiding concurrent 60fps alpha-layer bursts during API &lt;= 28 post-settle
+     * backfill or active full-screen Hero/Ambient backdrop crossfades.
+     */
+    static boolean shouldFadeCommittedPoster(
+            boolean tvDevice,
+            int sdkInt,
+            boolean reducedMotion,
+            boolean navigating,
+            boolean backdropAnimating,
+            int pendingCommits,
+            int activeFadeCount) {
+        if (!tvDevice || reducedMotion) return false;
+        if (shouldSkipPosterFade(tvDevice, sdkInt, navigating)) return false;
+        if (sdkInt <= 28 && (backdropAnimating || pendingCommits > 0 || activeFadeCount > 0)) {
+            return false;
+        }
+        return true;
     }
 
     private static boolean isHomeNavigating(MainActivity a) {
@@ -1204,6 +1209,61 @@ final class ImageLoader {
                 && a.current.home
                 && a.current.retainedHome != null
                 && a.current.retainedHome.isNavigating();
+    }
+
+    private static boolean isHomeBackdropAnimating(MainActivity a) {
+        return a != null
+                && a.current != null
+                && a.current.home
+                && a.current.retainedHome != null
+                && a.current.retainedHome.isBackdropAnimating();
+    }
+
+    private static void applyTvPosterFadeOrSnap(
+            MainActivity a, ImageView target, boolean tv, boolean navigating, int pendingCommits) {
+        boolean backdropAnimating = tv && isHomeBackdropAnimating(a);
+        if (target.isAttachedToWindow()
+                && shouldFadeCommittedPoster(
+                        tv,
+                        android.os.Build.VERSION.SDK_INT,
+                        a != null && a.reduced,
+                        navigating,
+                        backdropAnimating,
+                        pendingCommits,
+                        activeTvPosterFades)) {
+            target.animate().cancel();
+            target.setAlpha(0f);
+            activeTvPosterFades++;
+            final boolean[] finished = new boolean[] {false};
+            Runnable release =
+                    () -> {
+                        if (!finished[0]) {
+                            finished[0] = true;
+                            activeTvPosterFades = Math.max(0, activeTvPosterFades - 1);
+                            target.animate().setListener(null);
+                        }
+                    };
+            target.animate()
+                    .alpha(1f)
+                    .setDuration(160L)
+                    .setListener(
+                            new android.animation.AnimatorListenerAdapter() {
+                                @Override
+                                public void onAnimationEnd(android.animation.Animator animation) {
+                                    release.run();
+                                }
+
+                                @Override
+                                public void onAnimationCancel(
+                                        android.animation.Animator animation) {
+                                    release.run();
+                                }
+                            })
+                    .start();
+        } else if (target.getAlpha() != 1f) {
+            target.animate().cancel();
+            target.setAlpha(1f);
+        }
     }
 
     private static boolean hasFocusedAncestor(View view) {
@@ -1216,6 +1276,18 @@ final class ImageLoader {
             depth++;
         }
         return false;
+    }
+
+    private static void deliverImageViewBitmap(
+            MainActivity a, ImageView target, Bitmap bitmap, boolean tv) {
+        target.setImageBitmap(bitmap);
+        if (tv) {
+            TvV17PosterCard.onPosterBitmapBound(target, bitmap);
+        }
+        applyTvPosterFadeOrSnap(a, target, tv, isHomeNavigating(a), TV_COMMIT_PACER.pendingCount());
+        if (!tv) {
+            com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
+        }
     }
 
     private static boolean applyBitmapToViewCommit(PendingBitmapViewCommit c) {
@@ -1235,17 +1307,7 @@ final class ImageLoader {
         boolean navigating = isHomeNavigating(a);
         target.setImageBitmap(c.bitmap);
         if (tv) TvV17PosterCard.onPosterBitmapBound(target, c.bitmap);
-        if (tv
-                && !a.reduced
-                && target.isAttachedToWindow()
-                && !shouldSkipPosterFade(tv, android.os.Build.VERSION.SDK_INT, navigating)) {
-            target.animate().cancel();
-            target.setAlpha(0f);
-            target.animate().alpha(1f).setDuration(160L).start();
-        } else if (target.getAlpha() != 1f) {
-            target.animate().cancel();
-            target.setAlpha(1f);
-        }
+        applyTvPosterFadeOrSnap(a, target, tv, navigating, TV_COMMIT_PACER.pendingCount());
         if (!tv) {
             com.pilipala.glass.GlassworkSurface.invalidateBackdrop(target);
         }

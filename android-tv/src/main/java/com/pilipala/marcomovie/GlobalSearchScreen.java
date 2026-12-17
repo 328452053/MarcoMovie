@@ -832,6 +832,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
                 if (needCards) {
                     renderResults();
                 }
+            } else {
+                syncFilterBarVisibility();
             }
             final String targetTag = resolveResumeFocusTag();
             if (tvResultRecycler != null && tvResultLayout != null) {
@@ -1093,6 +1095,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         tvCompositionBadgeBg = null;
         tvLeftMetrics = null;
         filterScrollView = null;
+        sourcePicker = null;
+        pinnedSource = "";
         pageTicket = a.generation;
         if (!reuse) {
             searchMultiSourceRev = 0L;
@@ -1668,6 +1672,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         sourceFilters.setPadding(a.dp(4), a.dp(4), a.dp(8), a.dp(4));
         filterScrollView.addView(sourceFilters);
         filterScrollView.setVisibility(View.GONE);
+        filterScrollView.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         LinearLayout.LayoutParams filterScrollLp = new LinearLayout.LayoutParams(-1, filterBarH);
         filterScrollLp.topMargin = filterBarTop;
         right.addView(filterScrollView, filterScrollLp);
@@ -3082,6 +3087,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (tvResultAdapter != null) tvResultAdapter.clearAll();
         if (resultBody != null && !a.isTvDevice()) resultBody.removeAllViews();
         if (sourceFilters != null) sourceFilters.removeAllViews();
+        sourcePicker = null;
+        pinnedSource = "";
+        syncFilterBarVisibility(false);
         results.clear();
         searchSites.clear();
         sourceScroll.clear();
@@ -4951,7 +4959,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
             globalBudgetCapped = false;
             cacheDirty = false;
             if (sourceFilters != null) sourceFilters.removeAllViews();
-            if (filterScrollView != null) filterScrollView.setVisibility(View.GONE);
+            sourcePicker = null;
+            pinnedSource = "";
+            syncFilterBarVisibility(false);
             if (tvResultAdapter != null) tvResultAdapter.clearAll();
             if (!a.isTvDevice() && resultBody != null) resultBody.removeAllViews();
             resultGrid = null;
@@ -4971,7 +4981,9 @@ public final class GlobalSearchScreen implements AutoCloseable {
             globalBudgetCapped = false;
             cacheDirty = false;
             if (sourceFilters != null) sourceFilters.removeAllViews();
-            if (filterScrollView != null) filterScrollView.setVisibility(View.GONE);
+            sourcePicker = null;
+            pinnedSource = "";
+            syncFilterBarVisibility(false);
             if (tvResultAdapter != null) tvResultAdapter.clearAll();
             if (!a.isTvDevice() && resultBody != null) resultBody.removeAllViews();
             resultGrid = null;
@@ -5433,6 +5445,8 @@ public final class GlobalSearchScreen implements AutoCloseable {
         lastAllCountValue = 0;
         lastAllRankedHits = null;
         if (sourceFilters != null) sourceFilters.removeAllViews();
+        sourcePicker = null;
+        pinnedSource = "";
         shownLimit = 24;
         searchSites.clear();
         sourceScroll.clear();
@@ -5503,9 +5517,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (tvRecentContainer != null) tvRecentContainer.setVisibility(View.GONE);
             if (tvResultAdapter != null) tvResultAdapter.clearAll();
             if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
-            if (filterScrollView != null) {
-                filterScrollView.setVisibility(total > 0 ? View.VISIBLE : View.GONE);
-            }
+            syncFilterBarVisibility();
         } else {
             resetGrid();
         }
@@ -6439,9 +6451,43 @@ public final class GlobalSearchScreen implements AutoCloseable {
     private AppDialog sourceDialog;
     private String pinnedSource = "";
 
+    /**
+     * Pure-JVM visibility rule shared by normal search, fast resume, and snapshot/memory-reclaimed
+     * restoration so the TV source filter strip ("全部 / 选源 / 当前来源") never vanishes after
+     * returning from playback or detail screens.
+     */
+    static boolean shouldShowTvFilterBar(
+            boolean tvDevice, String submittedQuery, int totalSources, int storedResultCount) {
+        if (!tvDevice) return false;
+        if (TvSearchMatcher.isBlankQuery(submittedQuery)) return false;
+        return totalSources > 0 || storedResultCount > 0;
+    }
+
+    private void syncFilterBarVisibility() {
+        syncFilterBarVisibility(
+                shouldShowTvFilterBar(a.isTvDevice(), submitted, sourceCount, results.size()));
+    }
+
+    private void syncFilterBarVisibility(boolean show) {
+        if (filterScrollView == null) return;
+        int targetVis = show ? View.VISIBLE : View.GONE;
+        if (filterScrollView.getVisibility() != targetVis) {
+            filterScrollView.setVisibility(targetVis);
+        }
+        int targetFocusability =
+                show ? ViewGroup.FOCUS_AFTER_DESCENDANTS : ViewGroup.FOCUS_BLOCK_DESCENDANTS;
+        if (filterScrollView.getDescendantFocusability() != targetFocusability) {
+            filterScrollView.setDescendantFocusability(targetFocusability);
+        }
+    }
+
     void renderFilters() {
         if (sourceFilters == null) return;
         boolean tv = a.isTvDevice();
+        if (tv && !shouldShowTvFilterBar(true, submitted, sourceCount, results.size())) {
+            syncFilterBarVisibility(false);
+            return;
+        }
         if (!filterButtons.containsKey("")) {
             addFilter("全部", "");
             pinnedSource = "";
@@ -6480,18 +6526,21 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
         }
         if (tv) {
-            if (count == 0) sourcePicker.setVisibility(View.GONE);
-            if (count > 0) {
-                String label = "选源 " + count + " ▾";
-                if (!label.contentEquals(sourcePicker.getText())) {
-                    sourcePicker.setText(label);
-                    sourcePicker.setContentDescription("选择来源，共 " + count + " 个");
+            if (sourcePicker != null) {
+                if (count == 0) sourcePicker.setVisibility(View.GONE);
+                if (count > 0) {
+                    String label = "选源 " + count + " ▾";
+                    if (!label.contentEquals(sourcePicker.getText())) {
+                        sourcePicker.setText(label);
+                        sourcePicker.setContentDescription("选择来源，共 " + count + " 个");
+                    }
+                    sourcePicker.setVisibility(View.VISIBLE);
                 }
-                sourcePicker.setVisibility(View.VISIBLE);
             }
             // Pin a selected source outside the shortcuts, without growing the strip over time.
             if (!pinnedSource.isEmpty() && !pinnedSource.equals(activeFilter)) {
-                sourceFilters.removeView(filterButtons.remove(pinnedSource));
+                Button oldPinned = filterButtons.remove(pinnedSource);
+                if (oldPinned != null) sourceFilters.removeView(oldPinned);
                 filterBgs.remove(pinnedSource);
                 filterSprings.remove(pinnedSource);
                 filterNames.remove(pinnedSource);
@@ -6501,20 +6550,33 @@ public final class GlobalSearchScreen implements AutoCloseable {
             }
         }
         if (!activeFilter.isEmpty() && !filterButtons.containsKey(activeFilter)) {
+            Cms.Site matchedSite = null;
             for (Cms.Site site : searchSites) {
                 if (activeFilter.equals(site.key)) {
-                    addFilter(sourceLabel(site), site.key);
-                    pinnedSource = site.key;
-                    if (tv) {
-                        Button pinned = filterButtons.get(activeFilter);
+                    matchedSite = site;
+                    break;
+                }
+            }
+            if (matchedSite == null) {
+                SourceResult stored = results.get(activeFilter);
+                if (stored != null) matchedSite = stored.site;
+            }
+            if (matchedSite != null) {
+                addFilter(sourceLabel(matchedSite), matchedSite.key);
+                pinnedSource = matchedSite.key;
+                if (tv) {
+                    Button pinned = filterButtons.get(activeFilter);
+                    if (pinned != null) {
                         sourceFilters.removeView(pinned);
                         sourceFilters.addView(pinned, Math.min(2, sourceFilters.getChildCount()));
                     }
-                    break;
                 }
             }
         }
         updateFilterLabels();
+        if (tv) {
+            syncFilterBarVisibility(true);
+        }
     }
 
     private void showSources() {
@@ -7255,13 +7317,18 @@ public final class GlobalSearchScreen implements AutoCloseable {
             if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
             if (tvStateContainer != null) tvStateContainer.setVisibility(View.GONE);
             if (tvFooterRow != null) tvFooterRow.setVisibility(View.GONE);
-            if (filterScrollView != null) filterScrollView.setVisibility(View.GONE);
+            syncFilterBarVisibility(false);
             updateResultHeader();
             return;
         }
         if (tvRecentScroll != null) tvRecentScroll.setVisibility(View.GONE);
         if (tvRecentContainer != null) tvRecentContainer.setVisibility(View.GONE);
-        if (filterButtons.isEmpty() && sourceCount > 0) renderFilters();
+        if (filterButtons.isEmpty()
+                && shouldShowTvFilterBar(true, submitted, sourceCount, results.size())) {
+            renderFilters();
+        } else {
+            syncFilterBarVisibility();
+        }
         renderPasses++;
 
         // Preserve focus strictly on the same siteKey:vodId without letting slow arrivals evict or
@@ -8873,7 +8940,7 @@ public final class GlobalSearchScreen implements AutoCloseable {
         if (tvResultRecycler != null) tvResultRecycler.setVisibility(View.GONE);
         if (tvStateContainer != null) tvStateContainer.setVisibility(View.GONE);
         if (tvFooterRow != null) tvFooterRow.setVisibility(View.GONE);
-        if (filterScrollView != null) filterScrollView.setVisibility(View.GONE);
+        syncFilterBarVisibility(false);
         if (tvRecentScroll != null) {
             tvRecentScroll.setVisibility(View.VISIBLE);
             tvRecentScroll.scrollTo(0, 0);
