@@ -1996,6 +1996,20 @@ public final class CspEngine implements SourceEngine {
                         .put("code", 401)
                         .put("msg", authErr.getMessage())
                         .toString();
+            } catch (TvCloudShareResolver.CloudShareInvalidException shareErr) {
+                return new JSONObject()
+                        .put("url", "")
+                        .put("parse", 0)
+                        .put("code", 404)
+                        .put("msg", shareErr.getMessage())
+                        .toString();
+            } catch (IOException netErr) {
+                return new JSONObject()
+                        .put("url", "")
+                        .put("parse", 0)
+                        .put("code", 503)
+                        .put("msg", "连接网盘超时或网络异常，请检查网络后重试")
+                        .toString();
             }
             if (recovered != null && !recovered.trim().isEmpty()) {
                 return recovered;
@@ -2107,11 +2121,40 @@ public final class CspEngine implements SourceEngine {
                                             .put("code", 401)
                                             .put("msg", authErr.getMessage())
                                             .toString();
+                                } catch (TvCloudShareResolver.CloudShareInvalidException shareErr) {
+                                    return new JSONObject()
+                                            .put("url", "")
+                                            .put("parse", 0)
+                                            .put("code", 404)
+                                            .put("msg", shareErr.getMessage())
+                                            .toString();
+                                } catch (IOException netErr) {
+                                    return new JSONObject()
+                                            .put("url", "")
+                                            .put("parse", 0)
+                                            .put("code", 503)
+                                            .put("msg", "连接夸克网盘超时或网络异常，请检查网络后重试")
+                                            .toString();
                                 }
                             }
                         }
 
                         String resolved = resolveSpiderPlayer(spider, flag, id);
+                        if (isQuarkLine
+                                && !approved.containsKey("quark")
+                                && NetdiskCookieSync.hasVaultCredential(
+                                        unwrapApplication(app), "quark")
+                                && resolved != null
+                                && PlaybackFailure.requiresNetdiskLogin(resolved)) {
+                            return new JSONObject()
+                                    .put("url", "")
+                                    .put("parse", 0)
+                                    .put("code", 403)
+                                    .put(
+                                            "msg",
+                                            "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步")
+                                    .toString();
+                        }
                         if (isQuarkLine && approved.containsKey("quark")) {
                             String before = resolved;
                             resolved =

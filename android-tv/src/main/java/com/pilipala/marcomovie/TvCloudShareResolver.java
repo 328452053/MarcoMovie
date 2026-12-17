@@ -107,6 +107,12 @@ final class TvCloudShareResolver {
         }
     }
 
+    static final class CloudShareInvalidException extends IOException {
+        CloudShareInvalidException(String message) {
+            super(message);
+        }
+    }
+
     static final class StreamLease {
         final String id = UUID.randomUUID().toString().replace("-", "");
         final String upstreamUrl;
@@ -689,6 +695,8 @@ final class TvCloudShareResolver {
             }
         } catch (CloudAuthExpiredException authErr) {
             throw authErr;
+        } catch (CloudShareInvalidException shareErr) {
+            throw shareErr;
         } catch (Exception ignored) {
         }
 
@@ -1649,6 +1657,42 @@ final class TvCloudShareResolver {
         }
     }
 
+    static boolean isQuarkShareInvalidResponse(int httpCode, int status, int code, String message) {
+        if (httpCode == 404 || status == 404) return true;
+        if (code == 41003
+                || code == 41004
+                || code == 41008
+                || code == 41010
+                || code == 41011
+                || code == 41016
+                || code == 41024
+                || code == 41025) {
+            return true;
+        }
+        if (message != null && !message.isEmpty()) {
+            return message.contains("分享不存在")
+                    || message.contains("分享已失效")
+                    || message.contains("已过期")
+                    || message.contains("已取消")
+                    || message.contains("违规")
+                    || message.contains("提取码")
+                    || message.contains("文件不存在");
+        }
+        return false;
+    }
+
+    private static void checkQuarkShareInvalid(HttpRes response)
+            throws CloudShareInvalidException {
+        if (response == null) return;
+        JSONObject json = parseJsonSafe(response.body);
+        int status = json != null ? json.optInt("status", 200) : 200;
+        int code = json != null ? json.optInt("code", 0) : 0;
+        String msg = json != null ? json.optString("message", "") : "";
+        if (isQuarkShareInvalidResponse(response.code, status, code, msg)) {
+            throw new CloudShareInvalidException("该夸克分享链接已失效或文件不存在，请切换其他线路");
+        }
+    }
+
     private static String extractSavedQuarkFid(JSONObject data) {
         if (data == null) return "";
         JSONObject saveAs = data.optJSONObject("save_as");
@@ -1884,6 +1928,7 @@ final class TvCloudShareResolver {
                         tokenBody.toString(),
                         cookies);
         checkQuarkAuthFailure(tokenRes);
+        checkQuarkShareInvalid(tokenRes);
         JSONObject tokenData = quarkOkData(tokenRes);
         String stoken = tokenData == null ? "" : tokenData.optString("stoken", "").trim();
         if (stoken.isEmpty()) return null;
@@ -1918,6 +1963,7 @@ final class TvCloudShareResolver {
                 HttpRes res =
                         httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
                 checkQuarkAuthFailure(res);
+                checkQuarkShareInvalid(res);
                 JSONObject data = quarkOkData(res);
                 JSONArray list = data == null ? null : data.optJSONArray("list");
                 if (list == null || list.length() == 0) break;

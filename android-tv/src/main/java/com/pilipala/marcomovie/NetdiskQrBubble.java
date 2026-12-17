@@ -602,13 +602,12 @@ final class NetdiskQrBubble {
                                         && !res.credential.isEmpty()) {
                                     final boolean saved =
                                             NetdiskCookieSync.saveDirectDriveCredential(
-                                                    a, session.driveKey, res.credential);
-                                    if (saved
-                                            && "quark".equals(session.driveKey)
-                                            && !res.quarkMobileTicket.isEmpty()) {
-                                        TvFtyQuarkSession.saveQuarkServiceTicket(
-                                                a, res.credential, res.quarkMobileTicket);
-                                    }
+                                                    a,
+                                                    session.driveKey,
+                                                    res.credential,
+                                                    "quark".equals(session.driveKey)
+                                                            ? res.quarkMobileTicket
+                                                            : "");
                                     a.ui.post(
                                             () -> {
                                                 if (a.isFinishing()
@@ -1225,6 +1224,44 @@ final class NetdiskQrBubble {
                             NetdiskCookieSync.newQrLogin(
                                     baseline,
                                     NetdiskCookieSync.qrLoginRecords(a, session.driveKey, true));
+                    String pairedQuarkTicket = "";
+                    if ("quark".equals(session.driveKey) && !changed.isEmpty()) {
+                        try {
+                            String normChanged =
+                                    NetdiskCookieSync.normalizeCredentialValue("quark", changed);
+                            SourceEngine centerEng =
+                                    session.source != null ? a.engine(session.source) : null;
+                            if (centerEng instanceof QueuedSourceEngine) {
+                                centerEng = ((QueuedSourceEngine) centerEng).delegate;
+                            }
+                            if (centerEng instanceof CspEngine
+                                    && ((CspEngine) centerEng).spider != null
+                                    && !normChanged.isEmpty()) {
+                                CspEngine csp = (CspEngine) centerEng;
+                                java.util.Set<ClassLoader> loaders =
+                                        CspEngine.collectPluginLoaders(
+                                                csp.spider.getClass().getClassLoader(),
+                                                csp.spider);
+                                String[] pair =
+                                        TvFtyQuarkSession.readLiveAccount(
+                                                a.getApplicationContext(),
+                                                csp.spider,
+                                                csp.pluginArtifact,
+                                                loaders);
+                                if (pair != null && pair.length >= 2) {
+                                    String liveWeb =
+                                            NetdiskCookieSync.normalizeCredentialValue(
+                                                    "quark", pair[0]);
+                                    if (normChanged.equals(liveWeb)
+                                            && TvFtyQuarkSession.validQuarkServiceTicket(pair[1])) {
+                                        pairedQuarkTicket = pair[1].trim();
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    final String finalPairedTicket = pairedQuarkTicket;
                     a.ui.post(
                             () -> {
                                 session.checking = false;
@@ -1237,7 +1274,7 @@ final class NetdiskQrBubble {
                                 if (active != session || !mayUsePanReceipt(session)) return;
                                 if (!changed.isEmpty()
                                         && NetdiskCookieSync.saveDirectDriveCredential(
-                                                a, session.driveKey, changed)) {
+                                                a, session.driveKey, changed, finalPairedTicket)) {
                                     completeWithSuccess(session, false);
                                 } else if (session.confirmationAt > 0L
                                         && SystemClock.uptimeMillis() - session.confirmationAt

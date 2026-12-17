@@ -341,7 +341,7 @@ final class NetdiskCookieSync {
         return "refresh_token".equals(fieldName) ? s : "";
     }
 
-    private static String normalizeCredentialValue(String driveKey, String raw) {
+    static String normalizeCredentialValue(String driveKey, String raw) {
         if (raw == null) return "";
         String s = raw.trim();
         if ("uc_tv".equalsIgnoreCase(driveKey) && s.startsWith("{") && s.endsWith("}")) {
@@ -466,10 +466,48 @@ final class NetdiskCookieSync {
         }
     }
 
+    private static boolean isValidQuarkTicketFormat(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        if (s.length() < 8 || s.length() > 512) return false;
+        if (s.indexOf('=') >= 0 || s.indexOf(';') >= 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c > 0x7e) return false;
+        }
+        return true;
+    }
+
+    private static String sha256HexLower(String text) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] dig = md.digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(dig.length * 2);
+            for (byte b : dig) {
+                int v = b & 0xff;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    private static void clearQuarkRestoredAccountsReflectively() {
+        try {
+            Class.forName("com.pilipala.marcomovie.TvFtyQuarkSession")
+                    .getDeclaredMethod("clearRestoredAccounts")
+                    .invoke(null);
+        } catch (Throwable ignored) {
+        }
+    }
+
     static String clearDriveFromVault(Context ctx, String drive) {
         SharedPreferences prefs = ctx.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
+        String outgoing;
         synchronized (VAULT_LOCK) {
-            String outgoing = prefs.getString(KEY_CRED_PREFIX + drive, "");
+            outgoing = prefs.getString(KEY_CRED_PREFIX + drive, "");
             SharedPreferences.Editor edit =
                     prefs.edit()
                             .remove(KEY_CRED_PREFIX + drive)
@@ -479,8 +517,11 @@ final class NetdiskCookieSync {
             }
             revokeDriveGrants(prefs, edit, drive);
             edit.apply();
-            return outgoing;
         }
+        if ("quark".equals(drive)) {
+            clearQuarkRestoredAccountsReflectively();
+        }
+        return outgoing;
     }
 
     static Map<String, String> readVaultMap(Context ctx) {
@@ -3112,6 +3153,7 @@ final class NetdiskCookieSync {
                 if (drive == null || value.isEmpty() || !confirmed.containsKey(drive)) continue;
                 long revision;
                 boolean upgradeIncompleteUc = false;
+                boolean updateQuarkPairedTicket = false;
                 synchronized (VAULT_LOCK) {
                     String existing = prefs.getString(KEY_CRED_PREFIX + drive, "");
                     revision = prefs.getLong(KEY_TS_PREFIX + drive, 0L);
@@ -3121,10 +3163,49 @@ final class NetdiskCookieSync {
                                 && !existing.toLowerCase(Locale.ROOT).contains("__puus=")
                                 && value.toLowerCase(Locale.ROOT).contains("__puus=")) {
                             upgradeIncompleteUc = true;
+                        } else if ("quark".equals(drive)
+                                && existing.trim().equals(value)
+                                && isValidQuarkTicketFormat(quarkMobileTicket)) {
+                            String curSha = prefs.getString(KEY_QUARK_ST_COOKIE_SHA, "");
+                            String curTicket = prefs.getString(KEY_QUARK_ST_VAL, "").trim();
+                            String expectedSha = sha256HexLower(value);
+                            if (curTicket.isEmpty()
+                                    || !expectedSha.equals(curSha)
+                                    || !quarkMobileTicket.trim().equals(curTicket)) {
+                                updateQuarkPairedTicket = true;
+                            } else {
+                                continue;
+                            }
                         } else {
                             continue;
                         }
                     }
+                }
+                if (updateQuarkPairedTicket) {
+                    if (harvesterCls != null) {
+                        synchronized (VAULT_LOCK) {
+                            if (prefs.getLong(KEY_TS_PREFIX + "quark", 0L) == revision
+                                    && value.equals(
+                                            prefs.getString(KEY_CRED_PREFIX + "quark", "")
+                                                    .trim())) {
+                                try {
+                                    harvesterCls
+                                            .getDeclaredMethod(
+                                                    "persistHarvestedQuarkTicket",
+                                                    Context.class,
+                                                    String.class,
+                                                    String.class)
+                                            .invoke(
+                                                    null,
+                                                    a.getApplicationContext(),
+                                                    value,
+                                                    quarkMobileTicket.trim());
+                                } catch (Throwable ignored) {
+                                }
+                            }
+                        }
+                    }
+                    continue;
                 }
                 long restored =
                         upgradeIncompleteUc
@@ -3133,21 +3214,28 @@ final class NetdiskCookieSync {
                 if (restored >= 0L) {
                     confirmed.put(drive, restored);
                     if ("quark".equals(drive)
-                            && !quarkMobileTicket.isEmpty()
+                            && isValidQuarkTicketFormat(quarkMobileTicket)
                             && harvesterCls != null) {
-                        try {
-                            harvesterCls
-                                    .getDeclaredMethod(
-                                            "persistHarvestedQuarkTicket",
-                                            Context.class,
-                                            String.class,
-                                            String.class)
-                                    .invoke(
-                                            null,
-                                            a.getApplicationContext(),
-                                            value,
-                                            quarkMobileTicket);
-                        } catch (Throwable ignored) {
+                        synchronized (VAULT_LOCK) {
+                            if (prefs.getLong(KEY_TS_PREFIX + "quark", 0L) == restored
+                                    && value.equals(
+                                            prefs.getString(KEY_CRED_PREFIX + "quark", "")
+                                                    .trim())) {
+                                try {
+                                    harvesterCls
+                                            .getDeclaredMethod(
+                                                    "persistHarvestedQuarkTicket",
+                                                    Context.class,
+                                                    String.class,
+                                                    String.class)
+                                            .invoke(
+                                                    null,
+                                                    a.getApplicationContext(),
+                                                    value,
+                                                    quarkMobileTicket.trim());
+                                } catch (Throwable ignored) {
+                                }
+                            }
                         }
                     }
                 }
@@ -3206,7 +3294,18 @@ final class NetdiskCookieSync {
 
     private static long storeLogin(
             MainActivity a, SharedPreferences prefs, String drive, String value, Long ifEmptyAt) {
+        return storeLogin(a, prefs, drive, value, ifEmptyAt, "");
+    }
+
+    private static long storeLogin(
+            MainActivity a,
+            SharedPreferences prefs,
+            String drive,
+            String value,
+            Long ifEmptyAt,
+            String pairedQuarkTicket) {
         long revision;
+        boolean clearQuarkMem = false;
         synchronized (VAULT_LOCK) {
             String stored = prefs.getString(KEY_CRED_PREFIX + drive, "");
             if (ifEmptyAt != null
@@ -3217,6 +3316,14 @@ final class NetdiskCookieSync {
                 revokeDriveGrants(prefs, edit, drive);
                 if ("quark".equals(drive)) {
                     edit.remove(KEY_QUARK_ST_VAL).remove(KEY_QUARK_ST_COOKIE_SHA);
+                    clearQuarkMem = true;
+                }
+            }
+            if ("quark".equals(drive) && isValidQuarkTicketFormat(pairedQuarkTicket)) {
+                String sha = sha256HexLower(value);
+                if (!sha.isEmpty()) {
+                    edit.putString(KEY_QUARK_ST_COOKIE_SHA, sha)
+                            .putString(KEY_QUARK_ST_VAL, pairedQuarkTicket.trim());
                 }
             }
             revision = nextRevision(prefs, drive);
@@ -3224,11 +3331,19 @@ final class NetdiskCookieSync {
                     .putLong(KEY_TS_PREFIX + drive, revision)
                     .apply();
         }
+        if (clearQuarkMem) {
+            clearQuarkRestoredAccountsReflectively();
+        }
         a.ui.post(() -> AccountPanel.markDriveLoggedIn(a, drive, hasVaultCredential(a, drive)));
         return revision;
     }
 
     static boolean saveDirectDriveCredential(MainActivity a, String driveKey, String rawCred) {
+        return saveDirectDriveCredential(a, driveKey, rawCred, "");
+    }
+
+    static boolean saveDirectDriveCredential(
+            MainActivity a, String driveKey, String rawCred, String pairedQuarkTicket) {
         if (a == null || driveKey == null) return false;
         String drive = driveKey.trim().toLowerCase(Locale.ROOT);
         if (!java.util.Arrays.asList(SUPPORTED_DRIVES).contains(drive)) return false;
@@ -3239,7 +3354,8 @@ final class NetdiskCookieSync {
                         a.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE),
                         drive,
                         login,
-                        null)
+                        null,
+                        "quark".equals(drive) ? pairedQuarkTicket : "")
                 >= 0L;
     }
 

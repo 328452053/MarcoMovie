@@ -38,6 +38,8 @@ final class TvFtyCredentialHarvester {
         final Map<String, String> credentials = new LinkedHashMap<>();
         String quarkMobileTicket = "";
         String ucMobileTicket = "";
+        String quarkWebSource = "";
+        String quarkTicketSource = "";
     }
 
     private static final int MAX_OBJECT_WALK = 64;
@@ -76,9 +78,14 @@ final class TvFtyCredentialHarvester {
                 String qWeb = sanitizeCookieCandidate("quark", quarkPair[0]);
                 if (!qWeb.isEmpty()) {
                     out.credentials.put("quark", qWeb);
-                }
-                if (TvFtyQuarkSession.validQuarkServiceTicket(quarkPair[1])) {
+                    out.quarkWebSource = "live_singleton";
+                    if (TvFtyQuarkSession.validQuarkServiceTicket(quarkPair[1])) {
+                        out.quarkMobileTicket = quarkPair[1].trim();
+                        out.quarkTicketSource = "live_singleton";
+                    }
+                } else if (TvFtyQuarkSession.validQuarkServiceTicket(quarkPair[1])) {
                     out.quarkMobileTicket = quarkPair[1].trim();
+                    out.quarkTicketSource = "live_singleton";
                 }
             }
         } catch (Throwable ignored) {
@@ -106,6 +113,16 @@ final class TvFtyCredentialHarvester {
         // without persisting a web cookie, exchange it via official Quark/UC endpoints so
         // CatPaw, Wex, PG, Pan, and native playback all get full web cookies.
         exchangeHarvestedTicketsIfNeeded(out, new TvNetdiskDirectQr());
+
+        // Enforce same-source pairing: never emit a Quark mobile ticket alongside a web cookie
+        // harvested from a different storage source (prevents cross-account / stale ticket mix).
+        if (out.credentials.containsKey("quark")
+                && !out.quarkMobileTicket.isEmpty()
+                && !out.quarkWebSource.isEmpty()
+                && !out.quarkWebSource.equals(out.quarkTicketSource)) {
+            out.quarkMobileTicket = "";
+            out.quarkTicketSource = "";
+        }
 
         // 6. FTY's spUtils.uc_ck often stores only __pus without __puus. Warm it via official UC
         // PC config/member endpoints so CatPaw/Wex/PG/Pan all receive a complete __pus + __puus
@@ -159,9 +176,11 @@ final class TvFtyCredentialHarvester {
                     String qWeb = sanitizeCookieCandidate("quark", exchanged[0]);
                     if (!qWeb.isEmpty()) {
                         out.credentials.put("quark", qWeb);
+                        out.quarkWebSource = "ticket_exchange";
                         if (TvFtyQuarkSession.validQuarkServiceTicket(exchanged[1])) {
                             out.quarkMobileTicket = exchanged[1].trim();
                         }
+                        out.quarkTicketSource = "ticket_exchange";
                     }
                 }
             } catch (Throwable ignored) {
@@ -393,15 +412,22 @@ final class TvFtyCredentialHarvester {
                     if (key == null || raw.length() < 8) continue;
                     String combinedHint = prefName + "." + key;
                     if (isQuarkTicketKey(key)) {
+                        String prefSource = "pref:" + prefName;
                         if (!out.credentials.containsKey("quark")) {
                             String directCk = extractCredentialCandidate("quark", raw, dexDecrypt);
                             if (!directCk.isEmpty()) {
                                 out.credentials.put("quark", directCk);
+                                out.quarkWebSource = prefSource;
                             }
                         }
-                        if (out.quarkMobileTicket.isEmpty()) {
+                        if (out.quarkMobileTicket.isEmpty()
+                                && (out.quarkWebSource.isEmpty()
+                                        || prefSource.equals(out.quarkWebSource))) {
                             String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
-                            if (!tk.isEmpty()) out.quarkMobileTicket = tk;
+                            if (!tk.isEmpty()) {
+                                out.quarkMobileTicket = tk;
+                                out.quarkTicketSource = prefSource;
+                            }
                         }
                         continue;
                     }
@@ -423,9 +449,16 @@ final class TvFtyCredentialHarvester {
                         String extracted = extractCredentialCandidate(drive, raw, dexDecrypt);
                         if (!extracted.isEmpty()) {
                             out.credentials.put(drive, extracted);
-                            if ("quark".equals(drive) && out.quarkMobileTicket.isEmpty()) {
-                                out.quarkMobileTicket =
-                                        extractQuarkTicketCandidate(raw, dexDecrypt);
+                            if ("quark".equals(drive)) {
+                                String prefSource = "pref:" + prefName;
+                                out.quarkWebSource = prefSource;
+                                if (out.quarkMobileTicket.isEmpty()) {
+                                    String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
+                                    if (!tk.isEmpty()) {
+                                        out.quarkMobileTicket = tk;
+                                        out.quarkTicketSource = prefSource;
+                                    }
+                                }
                             }
                             continue;
                         }
@@ -441,8 +474,16 @@ final class TvFtyCredentialHarvester {
                             String norm = normalizeExtractedValue(inferred, v);
                             if (!norm.isEmpty()) {
                                 out.credentials.put(inferred, norm);
-                                if ("quark".equals(inferred) && out.quarkMobileTicket.isEmpty()) {
-                                    out.quarkMobileTicket = extractQuarkTicketFromPlain(v);
+                                if ("quark".equals(inferred)) {
+                                    String prefSource = "pref:" + prefName;
+                                    out.quarkWebSource = prefSource;
+                                    if (out.quarkMobileTicket.isEmpty()) {
+                                        String tk = extractQuarkTicketFromPlain(v);
+                                        if (!tk.isEmpty()) {
+                                            out.quarkMobileTicket = tk;
+                                            out.quarkTicketSource = prefSource;
+                                        }
+                                    }
                                 }
                                 break;
                             }
