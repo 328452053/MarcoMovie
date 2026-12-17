@@ -203,7 +203,13 @@ public final class TvQuarkPlaybackErrorChecks {
                 inCall && !manualInCall && after40ms && !afterExplicitLogin,
                 "real-clock suppression catches 40ms post-return async QR and clears immediately when explicit user login starts");
 
-        // 3c. Concurrent overlapping requests: ONE popup event MUST attribute to ONLY ONE request (never both)
+        // 3c. Concurrent & rapid-switch attribution:
+        // - Explicit siteB -> attributes ONLY to siteB
+        // - Unknown site ("") when B is in post-return grace and A is active (lateUnknownB) ->
+        //   still suppresses visually, but refuses to attribute to A (returns 0, Aflag=false)
+        // - Unknown site ("") with two overlapping resolves -> refuses to guess (neither marked)
+        // - Single unambiguous active lease with unknown site ("") -> attributes cleanly
+        // - Same window token scanned twice -> deduplicated (2nd scan returns 0)
         PluginDialogStyler.resetManagedPlaybackLeasesForTest();
         int req1 = PluginDialogStyler.beginManagedPlaybackResolveAt("siteA", "quark", 200_000L);
         int req2 = PluginDialogStyler.beginManagedPlaybackResolveAt("siteB", "quark", 200_005L);
@@ -217,14 +223,41 @@ public final class TvQuarkPlaybackErrorChecks {
                 "site-scoped concurrent requests attribute QR popup strictly to matching siteB without tainting siteA");
 
         PluginDialogStyler.resetManagedPlaybackLeasesForTest();
-        int u1 = PluginDialogStyler.beginManagedPlaybackResolve();
-        int u2 = PluginDialogStyler.beginManagedPlaybackResolve();
-        PluginDialogStyler.noteSuppressedPlaybackQr();
-        boolean u1Res = PluginDialogStyler.endManagedPlaybackResolve(u1);
-        boolean u2Res = PluginDialogStyler.endManagedPlaybackResolve(u2);
+        int lateB = PluginDialogStyler.beginManagedPlaybackResolveAt("siteB", "quark", 210_000L);
+        PluginDialogStyler.endManagedPlaybackResolveAt(lateB, 210_020L, true);
+        int activeA = PluginDialogStyler.beginManagedPlaybackResolveAt("siteA", "quark", 210_050L);
+        boolean suppressLateUnknown =
+                PluginDialogStyler.isManagedPlaybackResolveActiveAt(210_100L, "", "quark");
+        int lateUnknownOwner = PluginDialogStyler.noteSuppressedPlaybackQrAt("", "quark", 210_100L);
+        boolean activeAFlag =
+                PluginDialogStyler.endManagedPlaybackResolveAt(activeA, 210_120L, true);
         check(
-                u1Res ^ u2Res,
-                "unattributed single QR popup during two overlapping resolves is credited to exactly one request, never both");
+                suppressLateUnknown && lateUnknownOwner == 0 && !activeAFlag,
+                "lateUnknownB hides delayed QR visually without misattributing B's late popup to active siteA");
+
+        PluginDialogStyler.resetManagedPlaybackLeasesForTest();
+        int u1 = PluginDialogStyler.beginManagedPlaybackResolveAt("siteA", "quark", 220_000L);
+        int u2 = PluginDialogStyler.beginManagedPlaybackResolveAt("siteB", "quark", 220_005L);
+        int ambigOwner = PluginDialogStyler.noteSuppressedPlaybackQrAt("", "quark", 220_010L);
+        boolean u1Res = PluginDialogStyler.endManagedPlaybackResolveAt(u1, 220_020L, false);
+        boolean u2Res = PluginDialogStyler.endManagedPlaybackResolveAt(u2, 220_025L, false);
+        check(
+                ambigOwner == 0 && !u1Res && !u2Res,
+                "ambiguous unlabelled QR popup during two overlapping resolves never taints either request");
+
+        PluginDialogStyler.resetManagedPlaybackLeasesForTest();
+        int solo = PluginDialogStyler.beginManagedPlaybackResolveAt("siteSolo", "quark", 230_000L);
+        Object fakeDecorWindow = new Object();
+        int firstScan =
+                PluginDialogStyler.noteSuppressedPlaybackQrForWindow(
+                        fakeDecorWindow, "", "quark", 230_010L);
+        int secondScan =
+                PluginDialogStyler.noteSuppressedPlaybackQrForWindow(
+                        fakeDecorWindow, "", "quark", 230_020L);
+        boolean soloRes = PluginDialogStyler.endManagedPlaybackResolveAt(solo, 230_030L, false);
+        check(
+                firstScan == solo && secondScan == 0 && soloRes,
+                "single unambiguous lease attributes cleanly and repeated scans of the same window decor are deduplicated");
 
         // 3d. Cancellation clears lease immediately with zero lingering grace
         PluginDialogStyler.resetManagedPlaybackLeasesForTest();
@@ -244,14 +277,20 @@ public final class TvQuarkPlaybackErrorChecks {
                         && cspSrc.contains("shouldBlockPluginFallthroughAfterWebOnlyDirectNull(")
                         && cspSrc.contains("beginManagedPlaybackResolveReflectively(")
                         && cspSrc.contains("cancelManagedPlaybackResolveReflectively(")
+                        && cspSrc.contains("TvFtyQuarkSession.restoreWithDetail(")
+                        && cspSrc.contains("quarkRestore.effectiveMobileTicket")
+                        && cspSrc.contains("if (!deadLocalProxy && !emptyUrl && !loginRequired) return raw;")
+                        && cspSrc.contains("&& loginRequired")
+                        && !cspSrc.contains("(loginRequired || emptyUrl || pluginTriedQr)")
                         && cspSrc.contains("TvFtyQuarkSession.invalidateRejectedTicket(")
                         && cspSrc.contains("CloudSharePasscodeException")
                         && stylerSrc.contains("shouldSuppressUnsolicitedPlaybackPluginQrDialog(")
                         && stylerSrc.contains("MANAGED_PLAYBACK_POST_RETURN_GRACE_MS")
+                        && stylerSrc.contains("SUPPRESSED_PLAYBACK_QR_WINDOWS.add(decor)")
                         && stylerSrc.contains("clearManagedPlaybackGraceForExplicitLogin()")
                         && qrBubbleSrc.contains(
                                 "PluginDialogStyler.clearManagedPlaybackGraceForExplicitLogin()"),
-                "CspEngine, PluginDialogStyler, and NetdiskQrBubble wire per-request QR leases, post-return grace, cancellation, explicit-login clear, and rejected-ticket recovery");
+                "CspEngine, PluginDialogStyler, and NetdiskQrBubble wire exact active-ticket tracking, loginRequired-only invalidation, ambiguous QR isolation, window dedup, and explicit-login clear");
 
         System.out.println("OK " + checks + " TV Quark playback error & plugin QR guard checks passed");
     }

@@ -94,6 +94,7 @@ public final class TvQuarkSessionChecks {
         testCrossAccountIsolationAndStaleProtection();
         testConfirmedSyncTicketComplementAndUpdateWithRealHarvester();
         testLegacyMispairedSafeRecovery();
+        testTicketChainDifferentLiveAndRejectedBlocklist();
         testColdRestartRenewalAndLogoutLifecycle();
         testLogoutAndAccountSwitchRejectStaleWriteback();
         testFiveWayErrorMessageClassification();
@@ -749,6 +750,118 @@ public final class TvQuarkSessionChecks {
         check(
                 foreignWebB.equals(foreignAcc.web) && badTicketB.equals(foreignAcc.mobile),
                 "legacy recovery: never modifies an independent foreign plugin account");
+    }
+
+    /**
+     * Incorporates Codex Round 10 {@code differentLive} and {@code rejectionControl} guarantees:
+     * <ul>
+     *   <li>When the plugin ran with its own live ticket differing from the verified vault ticket,
+     *       rejecting it NEVER deletes the vault ticket, blocks the rejected plugin ticket from
+     *       re-adoption even if the plugin reloads it, and installs the verified vault ticket on
+     *       the very next restore.</li>
+     *   <li>When the plugin actually used the vault ticket and received a login rejection, only
+     *       that ticket is removed (web login &amp; site grants preserved) and the rejected ticket
+     *       is never re-adopted on the next restore.</li>
+     * </ul>
+     */
+    private static void testTicketChainDifferentLiveAndRejectedBlocklist() {
+        String web = "__pus=chain-web-A-0000; __puus=chain-session-A-1111";
+        String own = "chain-verified-own-1111";
+        String pluginOld = "chain-plugin-old-9999";
+
+        // 1. differentLive: vault has direct_qr `own`, plugin live has `pluginOld`
+        MainActivity aDiff = newIsolatedActivity("chain-different-live");
+        aDiff.center = mkSite("center", "stable");
+        aDiff.config.sites.add(aDiff.center);
+        Cms.Site siteA = mkSite("A", "stable");
+        aDiff.config.sites.add(siteA);
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(aDiff, "quark", web, own),
+                "differentLive: verified direct_qr ticket saved in vault");
+        confirmedSync(aDiff);
+        String grant = NetdiskCookieSync.approvedCredentials(aDiff, aDiff.config, siteA).get("quark");
+        Pan plugin = new Pan();
+        FixtureAccount acc = FixtureAccount.get();
+        acc.web = web;
+        acc.mobile = pluginOld;
+
+        TvFtyQuarkSession.RestoreResult r1 =
+                TvFtyQuarkSession.restoreWithDetail(aDiff, grant, siteA, plugin, null, "");
+        check(
+                r1.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                        && pluginOld.equals(r1.effectiveMobileTicket)
+                        && !r1.usedVaultTicket
+                        && pluginOld.equals(acc.mobile)
+                        && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(aDiff, web)),
+                "differentLive: restore #1 records actual plugin ticket without overwriting live session");
+
+        // Even if caller passes vault ticket `own` (or `pluginOld`), invalidateRejectedTicket MUST
+        // reject ONLY `pluginOld` and preserve `own` in the vault.
+        check(
+                TvFtyQuarkSession.invalidateRejectedTicket(aDiff, web, own)
+                        && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(aDiff, web))
+                        && acc.mobile.isEmpty(),
+                "differentLive: login rejection preserves unrelated verified vault ticket and scrubs rejected plugin ticket");
+
+        // Even if the plugin reloads `pluginOld` from disk before the next playback, restore #2 MUST
+        // reject `pluginOld`, refuse to re-adopt it, and actively install vault's verified `own`!
+        acc.mobile = pluginOld;
+        String[] liveReadAfterReject =
+                TvFtyQuarkSession.readLiveAccount(aDiff, plugin, null, null);
+        check(
+                liveReadAfterReject != null && liveReadAfterReject[1].isEmpty(),
+                "differentLive: readLiveAccount refuses to expose rejected plugin ticket");
+
+        TvFtyQuarkSession.RestoreResult r2 =
+                TvFtyQuarkSession.restoreWithDetail(aDiff, grant, siteA, plugin, null, "");
+        check(
+                r2.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                        && own.equals(r2.effectiveMobileTicket)
+                        && r2.usedVaultTicket
+                        && own.equals(acc.mobile)
+                        && own.equals(TvFtyQuarkSession.readQuarkServiceTicket(aDiff, web))
+                        && !pluginOld.equals(TvFtyQuarkSession.readQuarkServiceTicket(aDiff, web)),
+                "differentLive: next restore rejects old plugin ticket and actually installs verified vault ticket onto plugin");
+
+        // 2. rejectionControl: plugin actually used vault's `own` -> login rejection clears `own`
+        //    and blocks re-adopting `own`, while keeping web login and site grants intact.
+        MainActivity aRej = newIsolatedActivity("chain-rejection-control");
+        aRej.center = mkSite("center", "stable");
+        aRej.config.sites.add(aRej.center);
+        aRej.config.sites.add(siteA);
+        check(
+                NetdiskCookieSync.saveDirectDriveCredential(aRej, "quark", web, own),
+                "rejectionControl: vault ticket saved");
+        confirmedSync(aRej);
+        String grantRej =
+                NetdiskCookieSync.approvedCredentials(aRej, aRej.config, siteA).get("quark");
+        FixtureAccount accRej = FixtureAccount.get();
+        TvFtyQuarkSession.RestoreResult c1 =
+                TvFtyQuarkSession.restoreWithDetail(aRej, grantRej, siteA, plugin, null, "");
+        check(
+                c1.outcome == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                        && own.equals(c1.effectiveMobileTicket)
+                        && c1.usedVaultTicket
+                        && own.equals(accRej.mobile),
+                "rejectionControl: restore #1 injects vault ticket onto empty plugin");
+        check(
+                TvFtyQuarkSession.invalidateRejectedTicket(aRej, web, own)
+                        && TvFtyQuarkSession.readQuarkServiceTicket(aRej, web).isEmpty()
+                        && accRej.mobile.isEmpty()
+                        && web.equals(
+                                NetdiskCookieSync.approvedCredentials(aRej, aRej.config, siteA)
+                                        .get("quark")),
+                "rejectionControl: clears rejected vault ticket while preserving web login and grant");
+
+        // Even if `own` reappears on plugin singleton, next restore stays WEB_ONLY and never re-adopts it
+        accRej.web = web;
+        accRej.mobile = own;
+        TvFtyQuarkSession.RestoreOutcome c2 =
+                TvFtyQuarkSession.restore(aRej, grantRej, siteA, plugin, null, "");
+        check(
+                c2 == TvFtyQuarkSession.RestoreOutcome.WEB_ONLY_NO_TICKET
+                        && TvFtyQuarkSession.readQuarkServiceTicket(aRej, web).isEmpty(),
+                "rejectionControl: rejected ticket is never automatically re-adopted on next restore");
     }
 
     /**

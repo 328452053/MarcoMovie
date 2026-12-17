@@ -90,6 +90,8 @@ final class PluginDialogStyler {
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> SCROLL_WRAPPED_CARDS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+    private static final Set<Object> SUPPRESSED_PLAYBACK_QR_WINDOWS =
+            Collections.newSetFromMap(new WeakHashMap<Object, Boolean>());
     private static final int[] WATCH_DELAYS_MS = {
         0, 40, 100, 180, 300, 480, 750, 1100, 1600, 2200, 3000, 4200, 5600, 7500, 10000
     };
@@ -189,38 +191,39 @@ final class PluginDialogStyler {
     static int noteSuppressedPlaybackQrAt(String siteKey, String driveKey, long nowMs) {
         synchronized (MANAGED_PLAYBACK_LOCK) {
             pruneManagedPlaybackLeasesLocked(nowMs);
-            ManagedPlaybackQrLease chosen = null;
-            // Priority 1: matching active lease not yet attributed (prevents one event marking two
-            // overlapping requests).
+            String cleanSite = siteKey == null ? "" : siteKey.trim();
+            List<ManagedPlaybackQrLease> matching = new ArrayList<>();
             for (ManagedPlaybackQrLease lease : MANAGED_PLAYBACK_LEASES) {
-                if (lease.active
-                        && lease.suppressedCount == 0
-                        && lease.matchesTarget(siteKey, driveKey)) {
+                if (lease.matchesTarget(cleanSite, driveKey)) {
+                    matching.add(lease);
+                }
+            }
+            if (matching.isEmpty()) return 0;
+            // When the caller cannot identify the originating site (real window scan passes ""),
+            // attribute ONLY when there is a single unambiguous alive lease (no other concurrent
+            // active request AND no prior site's post-return grace lease). If multiple leases are
+            // alive, still hide the dialog visually without attributing or tainting any request.
+            if (cleanSite.isEmpty() && matching.size() > 1) {
+                return 0;
+            }
+            ManagedPlaybackQrLease chosen = null;
+            for (ManagedPlaybackQrLease lease : matching) {
+                if (lease.active && lease.suppressedCount == 0) {
                     chosen = lease;
                     break;
                 }
             }
-            // Priority 2: any matching active lease.
             if (chosen == null) {
-                for (ManagedPlaybackQrLease lease : MANAGED_PLAYBACK_LEASES) {
-                    if (lease.active && lease.matchesTarget(siteKey, driveKey)) {
+                for (ManagedPlaybackQrLease lease : matching) {
+                    if (lease.active) {
                         chosen = lease;
                         break;
                     }
                 }
             }
-            // Priority 3: most recently started matching post-return grace lease (handles async
-            // plugin QR dialogs posted 40ms / 300ms / 1000ms after resolveSpiderPlayer returns).
             if (chosen == null) {
-                for (int i = MANAGED_PLAYBACK_LEASES.size() - 1; i >= 0; i--) {
-                    ManagedPlaybackQrLease lease = MANAGED_PLAYBACK_LEASES.get(i);
-                    if (!lease.active && lease.matchesTarget(siteKey, driveKey)) {
-                        chosen = lease;
-                        break;
-                    }
-                }
+                chosen = matching.get(matching.size() - 1);
             }
-            if (chosen == null) return 0;
             chosen.suppressedQr = true;
             chosen.suppressedCount++;
             return chosen.id;
@@ -279,9 +282,20 @@ final class PluginDialogStyler {
         }
     }
 
+    static int noteSuppressedPlaybackQrForWindow(
+            Object windowToken, String siteKey, String driveKey, long nowMs) {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            if (windowToken != null && !SUPPRESSED_PLAYBACK_QR_WINDOWS.add(windowToken)) {
+                return 0;
+            }
+        }
+        return noteSuppressedPlaybackQrAt(siteKey, driveKey, nowMs);
+    }
+
     static void resetManagedPlaybackLeasesForTest() {
         synchronized (MANAGED_PLAYBACK_LOCK) {
             MANAGED_PLAYBACK_LEASES.clear();
+            SUPPRESSED_PLAYBACK_QR_WINDOWS.clear();
             nextManagedPlaybackLeaseId = 1;
         }
     }
@@ -650,7 +664,13 @@ final class PluginDialogStyler {
                                     qrBubbleActive,
                                     qrInputActive);
                     if (suppressThisPlaybackQr) {
-                        noteSuppressedPlaybackQr("", qrDrive == null ? "" : qrDrive);
+                        boolean firstScanForWindow;
+                        synchronized (MANAGED_PLAYBACK_LOCK) {
+                            firstScanForWindow = SUPPRESSED_PLAYBACK_QR_WINDOWS.add(decor);
+                        }
+                        if (firstScanForWindow) {
+                            noteSuppressedPlaybackQr("", qrDrive == null ? "" : qrDrive);
+                        }
                         decor.setAlpha(0f);
                         if (decor.isAttachedToWindow()) {
                             dismissPluginDecor(decor, content);

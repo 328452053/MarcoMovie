@@ -2041,7 +2041,10 @@ public final class CspEngine implements SourceEngine {
                             && !TvCloudShareResolver.deliversLocalProxyBytes(
                                     Cms.normalizeHttp(selected), probeHeaders);
             boolean emptyUrl = selected.isEmpty() && result.optString("playUrl", "").isEmpty();
-            if (!deadLocalProxy && !emptyUrl && !loginRequired && !pluginTriedQr) return raw;
+            // Never override a valid playable stream solely due to a suppressed QR flag; try
+            // direct web recovery only when playback actually failed (dead proxy, empty URL, or
+            // explicit login rejection).
+            if (!deadLocalProxy && !emptyUrl && !loginRequired) return raw;
 
             String recovered = null;
             try {
@@ -2078,12 +2081,13 @@ public final class CspEngine implements SourceEngine {
                 return cloudErrorPlayerJson(503, "连接网盘超时或网络异常，请检查网络后重试");
             }
             if (recovered != null && !recovered.trim().isEmpty()) {
-                // Safe recovery for upgraded users carrying a legacy mis-paired or expired mobile
-                // ticket: web cookie direct resolution succeeded after plugin failed / tried QR,
-                // so clear ONLY that rejected mobile ticket while keeping web login & site grants.
+                // Separate transient playback fallback from confirmed login rejection:
+                // emptyUrl, deadLocalProxy, or an unverified QR popup alone NEVER delete a stored
+                // mobile ticket. Invalidate ONLY on explicit loginRequired, and delegate to
+                // TvFtyQuarkSession which checks which ticket the plugin actually used.
                 if ("quark".equals(drive)
-                        && TvFtyQuarkSession.validQuarkServiceTicket(restoredQuarkTicket)
-                        && (loginRequired || emptyUrl || pluginTriedQr)) {
+                        && loginRequired
+                        && TvFtyQuarkSession.validQuarkServiceTicket(restoredQuarkTicket)) {
                     TvFtyQuarkSession.invalidateRejectedTicket(
                             unwrapApplication(app), grantedCookie, restoredQuarkTicket);
                 }
@@ -2191,19 +2195,18 @@ public final class CspEngine implements SourceEngine {
 
                         if (isGuardSite && isQuarkLine && approved.containsKey("quark")) {
                             String quarkCookie = approved.get("quark");
-                            quarkRestoreOutcome =
-                                    TvFtyQuarkSession.restore(
+                            TvFtyQuarkSession.RestoreResult quarkRestore =
+                                    TvFtyQuarkSession.restoreWithDetail(
                                             unwrapApplication(app),
                                             quarkCookie,
                                             site,
                                             spider,
                                             pluginArtifact,
                                             pluginSha256);
+                            quarkRestoreOutcome = quarkRestore.outcome;
                             if (quarkRestoreOutcome
                                     == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL) {
-                                restoredQuarkTicket =
-                                        TvFtyQuarkSession.readQuarkServiceTicket(
-                                                unwrapApplication(app), quarkCookie);
+                                restoredQuarkTicket = quarkRestore.effectiveMobileTicket;
                             }
                             // When no FTY mobile ticket exists for this synced Quark web cookie,
                             // resolve the share directly before Cloud_quark can pop up a QR dialog.
