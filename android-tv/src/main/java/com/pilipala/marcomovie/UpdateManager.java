@@ -29,7 +29,24 @@ final class UpdateManager {
 
     final Context context;
     final SharedPreferences prefs;
-    final ExecutorService worker = Executors.newSingleThreadExecutor();
+    final ExecutorService worker =
+            Executors.newSingleThreadExecutor(
+                    r -> {
+                        Thread t =
+                                new Thread(
+                                        () -> {
+                                            try {
+                                                android.os.Process.setThreadPriority(
+                                                        android.os.Process
+                                                                .THREAD_PRIORITY_BACKGROUND);
+                                            } catch (Throwable ignored) {
+                                            }
+                                            r.run();
+                                        },
+                                        "tv-update-check");
+                        t.setDaemon(true);
+                        return t;
+                    });
     final Handler main = new Handler(Looper.getMainLooper());
     volatile Release available;
     volatile String message = "尚未检查更新";
@@ -207,13 +224,24 @@ final class UpdateManager {
     }
 
     void automatic() {
+        automatic(null);
+    }
+
+    boolean automatic(Runnable onFinished) {
         if (!"off".equals(mode())
                 && System.currentTimeMillis() - prefs.getLong("last_attempt", 0)
-                        >= 6 * 60 * 60 * 1000L) check(false);
+                        >= 6 * 60 * 60 * 1000L) {
+            return check(false, onFinished);
+        }
+        return false;
     }
 
     synchronized void check(boolean manual) {
-        if (busy) return;
+        check(manual, null);
+    }
+
+    synchronized boolean check(boolean manual, final Runnable onFinished) {
+        if (busy) return false;
         busy = true;
         cancel = false;
         message = "正在检查更新…";
@@ -248,8 +276,15 @@ final class UpdateManager {
                         busy = false;
                         percent = -1;
                         changed();
+                        if (onFinished != null) {
+                            try {
+                                onFinished.run();
+                            } catch (Throwable ignored) {
+                            }
+                        }
                     }
                 });
+        return true;
     }
 
     synchronized void download() {

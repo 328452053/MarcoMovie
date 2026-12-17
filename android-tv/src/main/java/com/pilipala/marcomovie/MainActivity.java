@@ -80,6 +80,9 @@ public final class MainActivity extends Activity {
     static final int TV_STARTUP_MAX_DEFERS = 24;
 
     volatile long lastColdStartupTaskStartUptimeMs;
+    volatile long lastColdStartupTaskEndUptimeMs;
+    final java.util.concurrent.atomic.AtomicInteger activeColdStartupTasks =
+            new java.util.concurrent.atomic.AtomicInteger();
 
     /**
      * Pure-JVM policy gating non-urgent cold-start background tasks on TV so heavy disk walks,
@@ -106,8 +109,10 @@ public final class MainActivity extends Activity {
     }
 
     /**
-     * Serializes deferred TV startup jobs with a minimum inter-task spacing so multiple deferred
-     * jobs never wake up simultaneously in the same 1–2s window right after a scroll burst ends.
+     * Serializes deferred TV startup jobs with a minimum inter-task spacing and active-task lock so
+     * multiple deferred jobs never overlap or wake up mid-scroll. Unlike the legacy 8-arg helper,
+     * active Home navigation ({@code homeNavigating}) and an already-running startup task
+     * ({@code activeTaskCount > 0}) are NEVER bypassed even after {@code maxDefers} retries.
      */
     static boolean shouldDeferColdStartupTaskWithGap(
             boolean layoutReady,
@@ -120,19 +125,39 @@ public final class MainActivity extends Activity {
             long minTaskGapMs,
             int deferCount,
             int maxDefers) {
-        if (shouldDeferColdStartupTask(
+        return shouldDeferColdStartupTaskWithActivity(
                 layoutReady,
                 modalShowing,
                 homeNavigating,
+                0,
                 nowUptimeMs,
                 lastInteractionUptimeMs,
                 quietWindowMs,
+                lastTaskStartUptimeMs,
+                minTaskGapMs,
                 deferCount,
-                maxDefers)) {
-            return true;
+                maxDefers);
+    }
+
+    static boolean shouldDeferColdStartupTaskWithActivity(
+            boolean layoutReady,
+            boolean modalShowing,
+            boolean homeNavigating,
+            int activeTaskCount,
+            long nowUptimeMs,
+            long lastInteractionUptimeMs,
+            long quietWindowMs,
+            long lastTaskActivityUptimeMs,
+            long minTaskGapMs,
+            int deferCount,
+            int maxDefers) {
+        if (!layoutReady || modalShowing || homeNavigating || activeTaskCount > 0) return true;
+        if (lastInteractionUptimeMs > 0L) {
+            long delta = nowUptimeMs - lastInteractionUptimeMs;
+            if (delta >= 0L && delta < quietWindowMs) return true;
         }
-        if (deferCount < maxDefers && lastTaskStartUptimeMs > 0L && minTaskGapMs > 0L) {
-            long gap = nowUptimeMs - lastTaskStartUptimeMs;
+        if (deferCount < maxDefers && lastTaskActivityUptimeMs > 0L && minTaskGapMs > 0L) {
+            long gap = nowUptimeMs - lastTaskActivityUptimeMs;
             if (gap >= 0L && gap < minTaskGapMs) return true;
         }
         return false;
@@ -157,14 +182,17 @@ public final class MainActivity extends Activity {
 
     boolean tryClaimColdStartupTaskSlot(String task, long quietWindowMs, int deferCount) {
         long now = SystemClock.uptimeMillis();
-        if (shouldDeferColdStartupTaskWithGap(
+        long lastActivity =
+                Math.max(lastColdStartupTaskStartUptimeMs, lastColdStartupTaskEndUptimeMs);
+        if (shouldDeferColdStartupTaskWithActivity(
                 layoutReady,
                 isOwnModalDialogShowing(),
                 HomeScreen.isHomeNavigating(this),
+                activeColdStartupTasks.get(),
                 now,
                 lastUserInteractionUptimeMs,
                 quietWindowMs,
-                lastColdStartupTaskStartUptimeMs,
+                lastActivity,
                 TV_BG_TASK_GAP_MS,
                 deferCount,
                 TV_STARTUP_MAX_DEFERS)) {
@@ -173,6 +201,26 @@ public final class MainActivity extends Activity {
         }
         lastColdStartupTaskStartUptimeMs = now;
         return true;
+    }
+
+    long nextColdStartupRetryDelayMs(long baseRetryMs) {
+        return HomeScreen.isHomeNavigating(this) ? Math.max(baseRetryMs, 5500L) : baseRetryMs;
+    }
+
+    long beginColdStartupTask(String task) {
+        activeColdStartupTasks.incrementAndGet();
+        lastColdStartupTaskStartUptimeMs = SystemClock.uptimeMillis();
+        long startNs = System.nanoTime();
+        logHomePerfBg(task, "start", -1L);
+        return startNs;
+    }
+
+    void endColdStartupTask(String task, long startNs, long uiCostUs) {
+        int remaining = activeColdStartupTasks.decrementAndGet();
+        if (remaining < 0) activeColdStartupTasks.compareAndSet(remaining, 0);
+        lastColdStartupTaskEndUptimeMs = SystemClock.uptimeMillis();
+        long wallMs = startNs > 0L ? Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L) : 0L;
+        logHomePerfBg(task, "end", wallMs, uiCostUs);
     }
 
     /**
@@ -260,15 +308,25 @@ public final class MainActivity extends Activity {
                     if (!tryClaimColdStartupTaskSlot(
                             "auto_update", TV_STARTUP_QUIET_WINDOW_MS, autoUpdateDeferCount)) {
                         autoUpdateDeferCount++;
-                        ui.postDelayed(this, 4000L);
+                        ui.postDelayed(this, nextColdStartupRetryDelayMs(4500L));
                         return;
                     }
                     autoUpdateDeferCount = 0;
                     if (current != null && current.home && appDialog == null) {
-                        logHomePerfBg("auto_update", "start", -1L);
+                        final long startNs = beginColdStartupTask("auto_update");
+                        final long uiStartNs = System.nanoTime();
                         UpdateManager updates = UpdateManager.get(MainActivity.this);
-                        updates.automatic();
+                        final long[] uiUsHolder = {0L};
+                        boolean started =
+                                updates.automatic(
+                                        () ->
+                                                endColdStartupTask(
+                                                        "auto_update", startNs, uiUsHolder[0]));
                         if (updates.consumeNotice()) toast("发现新版，可在设置 → 软件更新查看");
+                        uiUsHolder[0] = Math.max(0L, (System.nanoTime() - uiStartNs) / 1000L);
+                        if (!started) {
+                            endColdStartupTask("auto_update", startNs, uiUsHolder[0]);
+                        }
                     }
                     ui.postDelayed(this, 60000);
                 }
@@ -1507,7 +1565,7 @@ public final class MainActivity extends Activity {
                             }
                             if (!tryClaimColdStartupTaskSlot("phonetic", 4500L, deferCount)) {
                                 deferCount++;
-                                ui.postDelayed(this, 4000L);
+                                ui.postDelayed(this, nextColdStartupRetryDelayMs(4500L));
                                 return;
                             }
                             ensurePhoneticInitialized();
@@ -1883,11 +1941,11 @@ public final class MainActivity extends Activity {
                                         TV_STARTUP_QUIET_WINDOW_MS,
                                         deferCount)) {
                             deferCount++;
-                            ui.postDelayed(this, 4000L);
+                            ui.postDelayed(this, nextColdStartupRetryDelayMs(4500L));
                             return;
                         }
-                        logHomePerfBg("startup_maint", "start", -1L);
-                        worker.execute(() -> MagnetStream.cleanStaleSessions(MainActivity.this));
+                        final long startNs = beginColdStartupTask("startup_maint");
+                        final long uiStartNs = System.nanoTime();
                         TvCacheManager.runStartupAutoCleanAsync(MainActivity.this);
                         if (isTvDevice() && !privateMode && tvHistoryHostCache == null) {
                             CatalogScreen.prewarmTvHistoryThemeAsync(MainActivity.this);
@@ -1899,6 +1957,15 @@ public final class MainActivity extends Activity {
                                         MainActivity.this, false);
                             }
                         }
+                        final long uiUs = Math.max(0L, (System.nanoTime() - uiStartNs) / 1000L);
+                        worker.execute(
+                                () -> {
+                                    try {
+                                        MagnetStream.cleanStaleSessions(MainActivity.this);
+                                    } finally {
+                                        endColdStartupTask("startup_maint", startNs, uiUs);
+                                    }
+                                });
                     }
                 };
         ui.postDelayed(
@@ -3937,17 +4004,11 @@ public final class MainActivity extends Activity {
 
     void ensurePhoneticInitialized() {
         if (phoneticInitScheduled.compareAndSet(false, true)) {
-            final long startNs = System.nanoTime();
-            logHomePerfBg("phonetic", "start", -1L);
+            final long startNs = beginColdStartupTask("phonetic");
+            final long uiStartNs = System.nanoTime();
             initializePhonetic();
-            if (isHomePerfLogEnabled()) {
-                phoneticWork.execute(
-                        () ->
-                                logHomePerfBg(
-                                        "phonetic",
-                                        "done",
-                                        Math.max(0L, (System.nanoTime() - startNs) / 1_000_000L)));
-            }
+            final long uiUs = Math.max(0L, (System.nanoTime() - uiStartNs) / 1000L);
+            phoneticWork.execute(() -> endColdStartupTask("phonetic", startNs, uiUs));
             if (!privateMode) {
                 HotTitleCatalog.ensureLoadedAsync(this);
             }
@@ -5063,10 +5124,15 @@ public final class MainActivity extends Activity {
     }
 
     void logHomePerfBg(String task, String state, long costMs) {
+        logHomePerfBg(task, state, costMs, -1L);
+    }
+
+    void logHomePerfBg(String task, String state, long costMs, long uiCostUs) {
         if (!isHomePerfLogEnabled()) return;
         long tMs = perfHomeElapsedMs(System.nanoTime());
         String msg = "startup_bg t_ms=" + tMs + " task=" + task + " state=" + state;
         if (costMs >= 0L) msg += " cost_ms=" + costMs;
+        if (uiCostUs >= 0L) msg += " ui_us=" + uiCostUs;
         try {
             android.util.Log.d("MarcoHomePerf", msg);
         } catch (Throwable ignored) {
@@ -5250,18 +5316,26 @@ public final class MainActivity extends Activity {
                             TV_STARTUP_QUIET_WINDOW_MS,
                             tvBackgroundServiceDeferCount)) {
                         tvBackgroundServiceDeferCount++;
-                        ui.postDelayed(this, 3500L);
+                        ui.postDelayed(this, nextColdStartupRetryDelayMs(4500L));
                         return;
                     }
                     tvBackgroundServiceDeferCount = 0;
-                    logHomePerfBg("bg_services", "start", -1L);
+                    final long startNs = beginColdStartupTask("bg_services");
+                    final long uiStartNs = System.nanoTime();
                     syncCastService();
                     syncSpiderGateway();
+                    final long uiUs = Math.max(0L, (System.nanoTime() - uiStartNs) / 1000L);
                     if (marcoRemote != null && marcoRemote.isEnabled()) {
                         worker.execute(
                                 () -> {
-                                    if (marcoRemote != null) marcoRemote.startIfEnabled();
+                                    try {
+                                        if (marcoRemote != null) marcoRemote.startIfEnabled();
+                                    } finally {
+                                        endColdStartupTask("bg_services", startNs, uiUs);
+                                    }
                                 });
+                    } else {
+                        endColdStartupTask("bg_services", startNs, uiUs);
                     }
                 }
             };

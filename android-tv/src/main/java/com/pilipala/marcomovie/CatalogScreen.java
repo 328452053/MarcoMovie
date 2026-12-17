@@ -2066,6 +2066,10 @@ final class CatalogScreen {
      * initial grid snapshot in tiny non-blocking idle slices during Home idle so the very first
      * "历史" open hits the warm retained-host swap path with zero cold layout stall.
      */
+    static boolean shouldAttachOffscreenHistoryHost(boolean isTv, boolean constrainedMemory) {
+        return isTv && !constrainedMemory;
+    }
+
     static void prewarmTvHistoryOnIdle(final MainActivity a) {
         if (a == null || !a.isTvDevice() || a.privateMode || a.ui == null) return;
         // Verify RecyclerView + History card classes on a background thread during startup so
@@ -2118,10 +2122,21 @@ final class CatalogScreen {
                                         deferCount[0])) {
                             if (homeBusy) a.logHomePerfBg("history_idle_prewarm", "defer", -1L);
                             deferCount[0]++;
-                            a.ui.postDelayed(this, 3500L);
+                            a.ui.postDelayed(this, a.nextColdStartupRetryDelayMs(4500L));
                             return;
                         }
-                        a.logHomePerfBg("history_idle_prewarm", "start", -1L);
+                        final long startNs = a.beginColdStartupTask("history_idle_prewarm");
+                        final java.util.concurrent.atomic.AtomicBoolean finished =
+                                new java.util.concurrent.atomic.AtomicBoolean(false);
+                        final long[] uiTotalUs = {0L};
+                        final Runnable finishOnce =
+                                () -> {
+                                    if (finished.compareAndSet(false, true)) {
+                                        a.endColdStartupTask(
+                                                "history_idle_prewarm", startNs, uiTotalUs[0]);
+                                    }
+                                };
+                        final long uiT0 = System.nanoTime();
                         try {
                             final int columns = historyColumns(a);
                             final int availPx = Math.max(1, a.windowWidth() - a.dp(92));
@@ -2139,6 +2154,12 @@ final class CatalogScreen {
                             final TvHistoryCardTheme theme =
                                     obtainTvHistoryTheme(a, cardW, artWPx, artHPx);
                             theme.prepareBitmapsAsync(a);
+                            if (!shouldAttachOffscreenHistoryHost(
+                                    a.isTvDevice(), a.isLowRamTv())) {
+                                uiTotalUs[0] += Math.max(0L, (System.nanoTime() - uiT0) / 1000L);
+                                finishOnce.run();
+                                return;
+                            }
                             final TvHistoryPageHost host =
                                     obtainOrCreateTvHistoryHost(a, columns, theme, gridH, null);
                             a.attachPrewarmedHistoryRoot(host.root);
@@ -2148,6 +2169,7 @@ final class CatalogScreen {
                             // Prime Minikin glyph caches for common history badge/time characters.
                             theme.progTextPaint.measureText("已看 99% 已看完 刚刚观看");
                             theme.subTextWarmup();
+                            uiTotalUs[0] += Math.max(0L, (System.nanoTime() - uiT0) / 1000L);
                             final int target = Math.min(12, Math.max(columns, visibleCap));
                             final int[] slice = {0};
                             final int[] textCursor = {0};
@@ -2162,6 +2184,7 @@ final class CatalogScreen {
                                                     || a.sourceDialog != null
                                                     || a.current == null
                                                     || !a.current.home) {
+                                                finishOnce.run();
                                                 return;
                                             }
                                             if (HomeScreen.isHomeNavigating(a)
@@ -2169,6 +2192,7 @@ final class CatalogScreen {
                                                 a.ui.postDelayed(this, 1000L);
                                                 return;
                                             }
+                                            long sliceT0 = System.nanoTime();
                                             int now = pool.getRecycledViewCount(0);
                                             int add = Math.min(3, Math.max(0, target - now));
                                             for (int k = 0; k < add; k++) {
@@ -2182,6 +2206,10 @@ final class CatalogScreen {
                                             }
                                             textCursor[0] = textEnd;
                                             slice[0]++;
+                                            uiTotalUs[0] +=
+                                                    Math.max(
+                                                            0L,
+                                                            (System.nanoTime() - sliceT0) / 1000L);
                                             if ((pool.getRecycledViewCount(0) < target
                                                             || textCursor[0] < visibleCap)
                                                     && slice[0] < 6) {
@@ -2200,8 +2228,10 @@ final class CatalogScreen {
                                                                 || !a.current.home
                                                                 || HomeScreen.isHomeNavigating(a)
                                                                 || a.isRecentlyInteracting(2500L)) {
+                                                            finishOnce.run();
                                                             return;
                                                         }
+                                                        long layT0 = System.nanoTime();
                                                         try {
                                                             List<WatchHistory.Entry> curEntries =
                                                                     a.displayWatchHistory();
@@ -2257,6 +2287,14 @@ final class CatalogScreen {
                                                                 }
                                                             }
                                                         } catch (Throwable ignored) {
+                                                        } finally {
+                                                            uiTotalUs[0] +=
+                                                                    Math.max(
+                                                                            0L,
+                                                                            (System.nanoTime()
+                                                                                            - layT0)
+                                                                                    / 1000L);
+                                                            finishOnce.run();
                                                         }
                                                     },
                                                     32L);
@@ -2264,6 +2302,7 @@ final class CatalogScreen {
                                     };
                             step.run();
                         } catch (Throwable ignored) {
+                            finishOnce.run();
                         }
                     }
                 };

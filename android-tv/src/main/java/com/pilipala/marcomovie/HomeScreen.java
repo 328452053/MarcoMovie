@@ -34,7 +34,8 @@ final class HomeScreen {
                     });
     static final long NAVIGATION_QUIET_MS = 300L;
     private long navigationUntil;
-    private boolean navigationBusy, viewportPostersDeferred;
+    private volatile boolean navigationBusy;
+    private boolean viewportPostersDeferred;
     private Runnable deferredFocusWork;
     private final List<Runnable> postNavigationUiTasks = new ArrayList<>();
     private boolean pendingGridPausedForNav;
@@ -44,9 +45,9 @@ final class HomeScreen {
     private int perfKeySeq;
     private int lastPerfKeySeq;
     private long lastPerfKeyEntryNs;
-    private int pendingPresentSeq;
-    private String pendingPresentPrefix = "key";
-    private long pendingPresentEntryNs;
+    private volatile int pendingPresentSeq;
+    private volatile String pendingPresentPrefix = "key";
+    private volatile long pendingPresentEntryNs;
     private Object frameMetricsHook;
     private Runnable pendingSilentRefresh;
     static final float[] BOTTOM_FEATHER_POSITIONS = HeroBackdropStageView.BOTTOM_FEATHER_POSITIONS;
@@ -629,7 +630,21 @@ final class HomeScreen {
                     resumePausedGridIfNeeded();
                     if (pendingAutoLoadMoreOnSettle) {
                         pendingAutoLoadMoreOnSettle = false;
-                        maybeAutoLoadMore();
+                        int distToBottom = -1;
+                        if (a.scroll != null) {
+                            View scrollChild = a.scroll.getChildAt(0);
+                            if (scrollChild != null) {
+                                distToBottom =
+                                        scrollChild.getBottom() - (a.scroll.getHeight() + sy);
+                            }
+                        }
+                        if (shouldTriggerAutoLoadMoreOnSettle(
+                                focusedLibraryRowIndex(),
+                                rows.size(),
+                                distToBottom,
+                                autoLoadMoreThresholdPx)) {
+                            maybeAutoLoadMore();
+                        }
                     }
 
                     if (tracePerf) {
@@ -1601,11 +1616,10 @@ final class HomeScreen {
                                         "silent_refresh", 3500L, deferCount)) {
                             if (localBusy) a.logHomePerfBg("silent_refresh", "defer", -1L);
                             deferCount++;
-                            a.ui.postDelayed(this, 3000L);
+                            a.ui.postDelayed(this, a.nextColdStartupRetryDelayMs(4500L));
                             return;
                         }
                         if (pendingSilentRefresh == this) pendingSilentRefresh = null;
-                        a.logHomePerfBg("silent_refresh", "start", -1L);
                         refreshHomeSilently();
                     }
                 };
@@ -1617,6 +1631,7 @@ final class HomeScreen {
         final int token = request;
         final Cms.Site reqSite = site;
         if (reqSite == null) return;
+        final long silentStartNs = a.beginColdStartupTask("silent_refresh");
         RequestScope.submit(
                 a.worker,
                 () -> {
@@ -1745,6 +1760,7 @@ final class HomeScreen {
                     } catch (Throwable ignored) {
                     } finally {
                         commitLoadingSite(a, "");
+                        a.endColdStartupTask("silent_refresh", silentStartNs, 0L);
                     }
                 });
     }
@@ -5581,6 +5597,9 @@ final class HomeScreen {
         status.setVisibility(first ? View.VISIBLE : View.GONE);
         status.setText(selections.isEmpty() ? "正在读取分类…" : "正在按筛选条件加载…");
         more.setVisibility(View.GONE);
+        final boolean traceLoadMore = !first && a.isTvDevice();
+        final long loadMoreStartNs = traceLoadMore ? System.nanoTime() : 0L;
+        if (traceLoadMore) a.logHomePerfBg("load_more", "start", -1L);
         DetailRequest timing = new DetailRequest("MovieCategoryTiming");
         final java.util.concurrent.atomic.AtomicBoolean catSettled =
                 new java.util.concurrent.atomic.AtomicBoolean(false);
@@ -5601,6 +5620,16 @@ final class HomeScreen {
                                     null);
                             a.ui.post(
                                     () -> {
+                                        if (traceLoadMore) {
+                                            a.logHomePerfBg(
+                                                    "load_more",
+                                                    "end",
+                                                    Math.max(
+                                                            0L,
+                                                            (System.nanoTime() - loadMoreStartNs)
+                                                                    / 1_000_000L),
+                                                    0L);
+                                        }
                                         if (!active() || token != request || reqSite != site)
                                             return;
                                         busy = false;
@@ -5749,7 +5778,22 @@ final class HomeScreen {
                                             () -> {
                                                 if (!active()
                                                         || token != request
-                                                        || reqSite != site) return;
+                                                        || reqSite != site) {
+                                                    if (traceLoadMore) {
+                                                        a.logHomePerfBg(
+                                                                "load_more",
+                                                                "end",
+                                                                Math.max(
+                                                                        0L,
+                                                                        (System.nanoTime()
+                                                                                        - loadMoreStartNs)
+                                                                                / 1_000_000L),
+                                                                0L);
+                                                    }
+                                                    return;
+                                                }
+                                                final long applyUiStartNs =
+                                                        traceLoadMore ? System.nanoTime() : 0L;
                                                 busy = false;
                                                 int previous = state.videos.size();
                                                 boolean focusMore = more.hasFocus();
@@ -5812,6 +5856,22 @@ final class HomeScreen {
                                                                 "home-video:")) {
                                                     restoreFocus();
                                                 }
+                                                if (traceLoadMore) {
+                                                    long uiUs =
+                                                            Math.max(
+                                                                    0L,
+                                                                    (System.nanoTime()
+                                                                                    - applyUiStartNs)
+                                                                            / 1000L);
+                                                    long wallMs =
+                                                            Math.max(
+                                                                    0L,
+                                                                    (System.nanoTime()
+                                                                                    - loadMoreStartNs)
+                                                                            / 1_000_000L);
+                                                    a.logHomePerfBg(
+                                                            "load_more", "end", wallMs, uiUs);
+                                                }
                                             };
                                     if (!first
                                             && a.isTvDevice()
@@ -5828,6 +5888,16 @@ final class HomeScreen {
                         AppLog.w("HomeScreen", "loadCategory failed for " + reqSite.key, e);
                         a.ui.post(
                                 () -> {
+                                    if (traceLoadMore) {
+                                        a.logHomePerfBg(
+                                                "load_more",
+                                                "end",
+                                                Math.max(
+                                                        0L,
+                                                        (System.nanoTime() - loadMoreStartNs)
+                                                                / 1_000_000L),
+                                                0L);
+                                    }
                                     if (!active() || token != request || reqSite != site) return;
                                     busy = false;
                                     state.categoryFailed = true;
@@ -6279,11 +6349,15 @@ final class HomeScreen {
                         if (posterNeedsLoad(art)) {
                             triggerFocusedPosterOnFocus(v, art);
                         }
-                        maybeFollowCardAmbient(art);
+                        if (!(navigationBusy && a.isTvDevice())) {
+                            maybeFollowCardAmbient(art);
+                        }
                         collapseFiltersForBrowsing();
                         if (fullBleedTvHero
                                 && heroBackdropStageHeightPx > 0
                                 && cardLocalRowStatic == 0
+                                && (a.scroll == null
+                                        || a.scroll.getScrollY() < heroBackdropStageHeightPx)
                                 && !SourceController.isConfigOrNetdiskActionCard(site, video)) {
                             String libEyebrow =
                                     (site != null
@@ -7013,6 +7087,13 @@ final class HomeScreen {
         }
     }
 
+    static boolean shouldTriggerAutoLoadMoreOnSettle(
+            int focusedRow, int totalRows, int distanceToBottomPx, int thresholdPx) {
+        if (totalRows <= 0) return false;
+        if (focusedRow >= 0 && focusedRow >= Math.max(1, totalRows - 2)) return true;
+        return distanceToBottomPx >= 0 && distanceToBottomPx <= thresholdPx;
+    }
+
     static boolean isTargetRectInViewport(int top, int bottom, int viewportHeight) {
         if (viewportHeight <= 0 || bottom <= top) return false;
         return bottom > 0 && top < viewportHeight;
@@ -7086,6 +7167,25 @@ final class HomeScreen {
     }
 
     private static final class Api24FrameMetricsHook {
+        private static android.os.Handler metricsHandler;
+
+        private static synchronized android.os.Handler obtainHandler(MainActivity a) {
+            if (metricsHandler == null) {
+                try {
+                    android.os.HandlerThread t =
+                            new android.os.HandlerThread(
+                                    "marco-frame-metrics",
+                                    android.os.Process.THREAD_PRIORITY_BACKGROUND);
+                    t.setDaemon(true);
+                    t.start();
+                    metricsHandler = new android.os.Handler(t.getLooper());
+                } catch (Throwable ignored) {
+                    return a.ui;
+                }
+            }
+            return metricsHandler;
+        }
+
         static Object attach(final MainActivity a, final HomeScreen home) {
             if (a == null || a.getWindow() == null || home == null) return null;
             android.view.Window.OnFrameMetricsAvailableListener listener =
@@ -7187,7 +7287,7 @@ final class HomeScreen {
                                             dropCountSinceLastInvocation));
                         }
                     };
-            a.getWindow().addOnFrameMetricsAvailableListener(listener, a.ui);
+            a.getWindow().addOnFrameMetricsAvailableListener(listener, obtainHandler(a));
             return listener;
         }
 
@@ -7292,9 +7392,9 @@ final class HomeScreen {
                                                 drawLoc[1],
                                                 drawLoc[1] + movedTarget.getHeight(),
                                                 a.windowHeight());
-                                perfHome.pendingPresentSeq = seq;
                                 perfHome.pendingPresentPrefix = prefix;
                                 perfHome.pendingPresentEntryNs = entryNs;
+                                perfHome.pendingPresentSeq = seq;
                                 android.util.Log.d(
                                         "MarcoHomePerf",
                                         prefix

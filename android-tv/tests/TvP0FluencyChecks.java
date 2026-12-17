@@ -597,6 +597,54 @@ public final class TvP0FluencyChecks {
                         && mainSrc.contains("s.retainedHome.hasPendingVideoFocus(s.focus)"),
                 "Round7 serializes all TV startup background jobs, prevents mid-scroll Home teardown/focus-drop from passive syncs, and defers mid-scroll background pagination");
 
+        // 10. Round 8 Home continuous-scroll contention elimination:
+        // active startup task serialization, never bypassing homeNavigating/quietWindow at maxDefers,
+        // constrained-TV offscreen prewarm gating, phantom settle pagination guard, and background
+        // priority update / FrameMetrics isolation.
+        check(
+                MainActivity.shouldDeferColdStartupTaskWithActivity(
+                                true, false, true, 0, 90_000L, 10_000L, 4000L, 0L, 4500L, 99, 24)
+                        && MainActivity.shouldDeferColdStartupTaskWithActivity(
+                                true, false, false, 1, 90_000L, 10_000L, 4000L, 0L, 4500L, 99, 24)
+                        && MainActivity.shouldDeferColdStartupTaskWithActivity(
+                                true, false, false, 0, 12_000L, 10_000L, 4000L, 0L, 4500L, 99, 24)
+                        && !MainActivity.shouldDeferColdStartupTaskWithActivity(
+                                true, false, false, 0, 20_000L, 10_000L, 4000L, 19_000L, 4500L, 24, 24)
+                        && MainActivity.shouldDeferColdStartupTaskWithActivity(
+                                true, false, false, 0, 20_000L, 10_000L, 4000L, 19_000L, 4500L, 2, 24),
+                "Round8 shouldDeferColdStartupTaskWithActivity never bypasses active scroll, recent keypress, or running startup task even after maxDefers while preventing idle cooldown starvation");
+
+        check(
+                !SourcePicker.shouldPrewarmOffscreenDialogViews(true, true)
+                        && SourcePicker.shouldPrewarmOffscreenDialogViews(true, false)
+                        && !SourcePicker.shouldPrewarmOffscreenDialogViews(false, false)
+                        && !CatalogScreen.shouldAttachOffscreenHistoryHost(true, true)
+                        && CatalogScreen.shouldAttachOffscreenHistoryHost(true, false)
+                        && !CatalogScreen.shouldAttachOffscreenHistoryHost(false, false),
+                "Round8 constrained-TV offscreen Dialog/History host prewarm guards skip heavy UI inflation during Home idle while preserving unconstrained TV behavior");
+
+        check(
+                !HomeScreen.shouldTriggerAutoLoadMoreOnSettle(0, 4, 800, 320)
+                        && !HomeScreen.shouldTriggerAutoLoadMoreOnSettle(1, 4, 500, 320)
+                        && HomeScreen.shouldTriggerAutoLoadMoreOnSettle(2, 4, 500, 320)
+                        && HomeScreen.shouldTriggerAutoLoadMoreOnSettle(3, 4, 500, 320)
+                        && HomeScreen.shouldTriggerAutoLoadMoreOnSettle(0, 4, 200, 320)
+                        && !HomeScreen.shouldTriggerAutoLoadMoreOnSettle(0, 0, 0, 320),
+                "Round8 shouldTriggerAutoLoadMoreOnSettle prevents phantom page-2 pagination when focus has returned to row 0 after a quick downward burst");
+
+        String updateSrc = readTvSrc("UpdateManager.java");
+        check(
+                updateSrc.contains("THREAD_PRIORITY_BACKGROUND")
+                        && updateSrc.contains("tv-update-check")
+                        && updateSrc.contains("boolean automatic(Runnable onFinished)")
+                        && mainSrc.contains("beginColdStartupTask(")
+                        && mainSrc.contains("endColdStartupTask(")
+                        && mainSrc.contains("ui_us=")
+                        && homeSrc.contains("marco-frame-metrics")
+                        && homeSrc.contains("shouldTriggerAutoLoadMoreOnSettle(")
+                        && homeSrc.contains("a.logHomePerfBg(\"load_more\", \"start\""),
+                "Round8 moves UpdateManager and FrameMetrics logging to background priority threads and logs start/end/ui_us for all Home background jobs");
+
         System.out.println("OK " + checks + " TV P0 fluency checks passed");
     }
 }
