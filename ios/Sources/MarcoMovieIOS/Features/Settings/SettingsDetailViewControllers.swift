@@ -156,6 +156,58 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         }
     }
 
+    func makeSliderCell(
+        title: String,
+        value: Float,
+        min: Float,
+        max: Float,
+        format: @escaping (Float) -> String,
+        onChange: @escaping (Float) -> Void
+    ) -> UITableViewCell {
+        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
+        cell.backgroundColor = MarcoColors.cardSurface
+        cell.selectionStyle = .none
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = title
+        label.font = MarcoTypography.cardTitle
+        label.textColor = MarcoColors.primaryText
+
+        let valLabel = UILabel()
+        valLabel.translatesAutoresizingMaskIntoConstraints = false
+        valLabel.text = format(value)
+        valLabel.font = MarcoTypography.monospacedDigits(size: 13, weight: .medium)
+        valLabel.textColor = MarcoColors.secondaryText
+
+        let slider = UISlider()
+        slider.translatesAutoresizingMaskIntoConstraints = false
+        slider.minimumValue = min
+        slider.maximumValue = max
+        slider.value = value
+        slider.minimumTrackTintColor = MarcoColors.accentTint
+        slider.addAction(UIAction { [weak slider, weak valLabel] _ in
+            guard let slider = slider else { return }
+            valLabel?.text = format(slider.value)
+            onChange(slider.value)
+        }, for: .valueChanged)
+
+        cell.contentView.addSubview(label)
+        cell.contentView.addSubview(valLabel)
+        cell.contentView.addSubview(slider)
+        NSLayoutConstraint.activate([
+            label.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 10),
+            label.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            valLabel.centerYAnchor.constraint(equalTo: label.centerYAnchor),
+            valLabel.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+            slider.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 6),
+            slider.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
+            slider.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
+            slider.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
+        ])
+        return cell
+    }
+
     func applyAiLockedRowAppearance(to cell: UITableViewCell, isToggleRow: Bool = false) {
         cell.textLabel?.textColor = MarcoColors.tertiaryText
         cell.detailTextLabel?.textColor = MarcoColors.tertiaryText
@@ -2243,58 +2295,6 @@ public final class DanmuSettingsViewController: MarcoBaseSettingsTableController
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
     }
 
-    private func makeSliderCell(
-        title: String,
-        value: Float,
-        min: Float,
-        max: Float,
-        format: @escaping (Float) -> String,
-        onChange: @escaping (Float) -> Void
-    ) -> UITableViewCell {
-        let cell = UITableViewCell(style: .default, reuseIdentifier: nil)
-        cell.backgroundColor = MarcoColors.cardSurface
-        cell.selectionStyle = .none
-
-        let label = UILabel()
-        label.translatesAutoresizingMaskIntoConstraints = false
-        label.text = title
-        label.font = MarcoTypography.cardTitle
-        label.textColor = MarcoColors.primaryText
-
-        let valLabel = UILabel()
-        valLabel.translatesAutoresizingMaskIntoConstraints = false
-        valLabel.text = format(value)
-        valLabel.font = MarcoTypography.monospacedDigits(size: 13, weight: .medium)
-        valLabel.textColor = MarcoColors.secondaryText
-
-        let slider = UISlider()
-        slider.translatesAutoresizingMaskIntoConstraints = false
-        slider.minimumValue = min
-        slider.maximumValue = max
-        slider.value = value
-        slider.minimumTrackTintColor = MarcoColors.accentTint
-        slider.addAction(UIAction { [weak slider, weak valLabel] _ in
-            guard let slider = slider else { return }
-            valLabel?.text = format(slider.value)
-            onChange(slider.value)
-        }, for: .valueChanged)
-
-        cell.contentView.addSubview(label)
-        cell.contentView.addSubview(valLabel)
-        cell.contentView.addSubview(slider)
-        NSLayoutConstraint.activate([
-            label.topAnchor.constraint(equalTo: cell.contentView.topAnchor, constant: 10),
-            label.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
-            valLabel.centerYAnchor.constraint(equalTo: label.centerYAnchor),
-            valLabel.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
-            slider.topAnchor.constraint(equalTo: label.bottomAnchor, constant: 6),
-            slider.leadingAnchor.constraint(equalTo: cell.contentView.leadingAnchor, constant: 16),
-            slider.trailingAnchor.constraint(equalTo: cell.contentView.trailingAnchor, constant: -16),
-            slider.bottomAnchor.constraint(equalTo: cell.contentView.bottomAnchor, constant: -10),
-        ])
-        return cell
-    }
-
     public override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
         if indexPath.section == 0 && indexPath.row == 1 {
@@ -3091,7 +3091,7 @@ private final class AiSubscriptionQuotaCardCell: UITableViewCell {
         let symbolName: String
         switch instance.authMode {
         case .localNoAuth: symbolName = "desktopcomputer"
-        case .codexOAuth, .claudeOAuth, .geminiOAuth, .kimiDeviceFlow: symbolName = "sparkles"
+        case .codexOAuth, .claudeOAuth, .geminiOAuth, .kimiOAuth, .oauth: symbolName = "sparkles"
         case .githubCopilotDeviceFlow: symbolName = "chevron.left.forwardslash.chevron.right"
         case .openRouterOAuth: symbolName = "network"
         case .apiKey: symbolName = "key.fill"

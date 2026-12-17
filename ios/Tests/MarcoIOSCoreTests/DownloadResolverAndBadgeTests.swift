@@ -57,7 +57,7 @@ final class DownloadResolverAndBadgeTests: XCTestCase {
     }
 
     func testShouldResolveBeforeDirectDownloadDetectsSpidersWebPagesAndDirectStreams() {
-        let spiderSite = CmsSite(key: "sp1", name: "Spider", api: "csp_Demo", type: 3)
+        let spiderSite = CmsSite(key: "sp1", name: "Spider", type: 3, api: "csp_Demo")
         let spiderTask = DownloadTask(
             id: "t1",
             siteKey: "sp1",
@@ -71,7 +71,7 @@ final class DownloadResolverAndBadgeTests: XCTestCase {
         )
         XCTAssertTrue(DownloadManager.shouldResolveBeforeDirectDownload(task: spiderTask))
 
-        let directSite = CmsSite(key: "cms1", name: "CMS", api: "https://cms.example/api.php", type: 1)
+        let directSite = CmsSite(key: "cms1", name: "CMS", type: 1, api: "https://cms.example/api.php")
         let directM3u8Task = DownloadTask(
             id: "t2",
             siteKey: "cms1",
@@ -100,6 +100,23 @@ final class DownloadResolverAndBadgeTests: XCTestCase {
     }
 
     func testSpiderEpisodeResolvesViaStreamResolverAndDeleteEmitsBadgeSyncEvent() async throws {
+        final class EventCollector: @unchecked Sendable {
+            private let lock = NSLock()
+            private var items: [DownloadProgressEvent] = []
+            func append(_ ev: DownloadProgressEvent) {
+                lock.lock()
+                items.append(ev)
+                lock.unlock()
+            }
+            func containsDeleteMarker(taskId: String) -> Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return items.contains {
+                    $0.taskId == taskId && $0.error == DownloadManager.deletedEventMarker
+                }
+            }
+        }
+
         let (storage, dir) = try makeTempStorage()
         defer { try? FileManager.default.removeItem(at: dir) }
 
@@ -110,18 +127,14 @@ final class DownloadResolverAndBadgeTests: XCTestCase {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [MockDownloadResolverURLProtocol.self]
         let session = URLSession(configuration: cfg)
-
-        let lock = NSLock()
-        var events: [DownloadProgressEvent] = []
+        let collector = EventCollector()
 
         let manager = DownloadManager(
             storage: storage,
             downloadsDirectory: dir.appendingPathComponent("dl", isDirectory: true),
             session: session,
             onProgress: { ev in
-                lock.lock()
-                events.append(ev)
-                lock.unlock()
+                collector.append(ev)
             },
             streamResolver: { task in
                 XCTAssertEqual(task.sourceUrl, "spider-play-id-01")
@@ -132,7 +145,7 @@ final class DownloadResolverAndBadgeTests: XCTestCase {
             }
         )
 
-        let spiderSite = CmsSite(key: "sp", name: "Spider", api: "csp_Test", type: 3)
+        let spiderSite = CmsSite(key: "sp", name: "Spider", type: 3, api: "csp_Test")
         let task = DownloadTask(
             id: "sp_v1_l0_0",
             siteKey: "sp",
@@ -161,11 +174,9 @@ final class DownloadResolverAndBadgeTests: XCTestCase {
         XCTAssertTrue(afterDelete.isEmpty)
         XCTAssertTrue(storage.downloadTasks().isEmpty)
 
-        lock.lock()
-        let sawDeleteMarker = events.contains {
-            $0.taskId == task.id && $0.error == DownloadManager.deletedEventMarker
-        }
-        lock.unlock()
-        XCTAssertTrue(sawDeleteMarker, "DownloadManager.delete must emit deletedEventMarker so Library badge updates immediately")
+        XCTAssertTrue(
+            collector.containsDeleteMarker(taskId: task.id),
+            "DownloadManager.delete must emit deletedEventMarker so Library badge updates immediately"
+        )
     }
 }
