@@ -5932,7 +5932,7 @@ final class ImmersivePoster extends FrameLayout {
                         useDoh
                                 ? TvTmdbArtworkClient.openDohConnection(
                                         u, true, timeoutMs, timeoutMs)
-                                : ProxyAddress.openHttpConnection(u);
+                                : Cms.openDualStackConnection(u, null, false, false);
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);
                 conn.setInstanceFollowRedirects(false);

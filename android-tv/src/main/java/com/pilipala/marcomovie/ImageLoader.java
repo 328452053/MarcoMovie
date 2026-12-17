@@ -2113,7 +2113,7 @@ final class ImageLoader {
                                 useDoh
                                         ? TvTmdbArtworkClient.openDohConnection(
                                                 u, true, connectTimeoutMs, readTimeoutMs)
-                                        : ProxyAddress.openHttpConnection(u);
+                                        : Cms.openDualStackConnection(u, null, false, false);
                         connection.setInstanceFollowRedirects(false);
                         connection.setConnectTimeout(connectTimeoutMs);
                         connection.setReadTimeout(readTimeoutMs);

@@ -1168,12 +1168,8 @@ public final class LiveEpgService {
         }
         for (int hop = 0; hop < 6; hop++) {
             boolean fallback = !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
-            InetAddress ipv4Override =
-                    fallback ? null : Cms.preferredIpv4ForDualStackHost(next.getHost());
             HttpURLConnection conn =
-                    ipv4Override != null
-                            ? Cms.openConnectionWithOverride(next, ipv4Override, forceDirect)
-                            : ProxyAddress.openHttpConnection(next, forceDirect);
+                    Cms.openDualStackConnection(next, null, false, forceDirect);
             conn.setConnectTimeout(connectTimeoutMs);
             conn.setReadTimeout(readTimeoutMs);
             conn.setInstanceFollowRedirects(false);
@@ -1211,6 +1207,8 @@ public final class LiveEpgService {
                 }
                 if (status < 200 || status >= 300) {
                     fallback = false;
+                    Cms.logNetworkDiagnostic(
+                            next, "epg", new Cms.HttpStatusException(status));
                     throw new IOException("EPG 请求失败（HTTP " + status + "）");
                 }
                 try (BufferedInputStream input = new BufferedInputStream(conn.getInputStream())) {
@@ -1223,6 +1221,7 @@ public final class LiveEpgService {
                             input, compressed ? MAX_COMPRESSED_BYTES : MAX_XML_BYTES + 1);
                 }
             } catch (IOException error) {
+                Cms.logNetworkDiagnostic(next, fallback ? "epg_proxy" : "epg_system", error);
                 if (!fallback || Thread.currentThread().isInterrupted()) throw error;
                 forceDirect = true;
                 hop--;

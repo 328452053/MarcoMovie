@@ -1702,7 +1702,7 @@ final class TvClearLogoResolver {
                         useDoh
                                 ? TvTmdbArtworkClient.openDohConnection(
                                         u, true, timeoutMs, timeoutMs)
-                                : ProxyAddress.openHttpConnection(u);
+                                : Cms.openDualStackConnection(u, null, false, false);
                 RequestScope.attach(conn);
                 conn.setConnectTimeout(timeoutMs);
                 conn.setReadTimeout(timeoutMs);

@@ -1975,7 +1975,159 @@ public final class Cms {
                     + "emyPxgcYxn/eR44/KJ4EBs+lVDR3veyJm+kXQ99b21/+jh5Xos1AnX5iItreGCc=\n"
                     + "-----END CERTIFICATE-----";
 
+    private static final SSLSocketFactory INITIAL_DEFAULT_SSL_FACTORY =
+            captureInitialDefaultSslFactory();
     private static volatile boolean api23TrustInstalled;
+    private static volatile X509TrustManager compositeIsrgTrustManager;
+    private static volatile SSLSocketFactory compositeIsrgSocketFactory;
+    private static final ThreadLocal<Boolean> IN_DOH_RESOLVE = new ThreadLocal<>();
+    private static final java.lang.reflect.Method DUAL_STACK_OPEN = resolveDualStackOpenMethod();
+    private static final java.lang.reflect.Method APP_LOG_INFO = resolveAppLogInfoMethod();
+
+    private static SSLSocketFactory captureInitialDefaultSslFactory() {
+        try {
+            return HttpsURLConnection.getDefaultSSLSocketFactory();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static java.lang.reflect.Method resolveDualStackOpenMethod() {
+        try {
+            Class<?> cls = Class.forName("com.pilipala.marcomovie.TvDualStackHttp");
+            java.lang.reflect.Method m =
+                    cls.getDeclaredMethod(
+                            "openConnection",
+                            URL.class,
+                            List.class,
+                            boolean.class,
+                            boolean.class);
+            m.setAccessible(true);
+            return m;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static java.lang.reflect.Method resolveAppLogInfoMethod() {
+        try {
+            Class<?> cls = Class.forName("com.pilipala.marcomovie.AppLog");
+            java.lang.reflect.Method m = cls.getDeclaredMethod("i", String.class, String.class);
+            m.setAccessible(true);
+            return m;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static SSLSocketFactory getInitialDefaultSslSocketFactory() {
+        return INITIAL_DEFAULT_SSL_FACTORY;
+    }
+
+    static SSLSocketFactory getApi23CompositeSocketFactory() {
+        return compositeIsrgSocketFactory;
+    }
+
+    enum NetworkFailureKind {
+        DNS_NO_ADDRESS("dns_no_address"),
+        TCP_TIMEOUT("tcp_timeout"),
+        TCP_CONNECT("tcp_connect"),
+        TLS_HOSTNAME_MISMATCH("tls_hostname_mismatch"),
+        TLS_CERT_TIME("tls_cert_time"),
+        TLS_CERT_CHAIN("tls_cert_chain"),
+        TLS_HANDSHAKE("tls_handshake"),
+        HTTP_STATUS("http_status"),
+        IO_ERROR("io_error");
+
+        final String tag;
+
+        NetworkFailureKind(String tag) {
+            this.tag = tag;
+        }
+    }
+
+    static NetworkFailureKind classifyNetworkFailure(Throwable error) {
+        if (error == null) return NetworkFailureKind.IO_ERROR;
+        boolean sawDns = false;
+        boolean sawTimeout = false;
+        boolean sawConnect = false;
+        boolean sawTlsHandshake = false;
+        boolean sawCertChain = false;
+        boolean sawCertTime = false;
+        boolean sawHostnameMismatch = false;
+        boolean sawHttpStatus = false;
+
+        Throwable cur = error;
+        for (int depth = 0; cur != null && depth < 10; depth++, cur = cur.getCause()) {
+            if (cur instanceof HttpStatusException) {
+                sawHttpStatus = true;
+            } else if (cur instanceof SSLPeerUnverifiedException) {
+                sawHostnameMismatch = true;
+            } else if (cur instanceof java.security.cert.CertificateExpiredException
+                    || cur instanceof java.security.cert.CertificateNotYetValidException) {
+                sawCertTime = true;
+            } else if (cur instanceof java.security.cert.CertPathValidatorException
+                    || cur instanceof java.security.cert.CertificateException) {
+                sawCertChain = true;
+            } else if (cur instanceof UnknownHostException) {
+                sawDns = true;
+            } else if (cur instanceof SSLException) {
+                sawTlsHandshake = true;
+            } else if (cur instanceof SocketTimeoutException) {
+                sawTimeout = true;
+            } else if (cur instanceof ConnectException
+                    || cur instanceof NoRouteToHostException
+                    || cur instanceof PortUnreachableException) {
+                sawConnect = true;
+            }
+        }
+        if (sawHttpStatus) return NetworkFailureKind.HTTP_STATUS;
+        if (sawHostnameMismatch) return NetworkFailureKind.TLS_HOSTNAME_MISMATCH;
+        if (sawCertTime) return NetworkFailureKind.TLS_CERT_TIME;
+        if (sawCertChain) return NetworkFailureKind.TLS_CERT_CHAIN;
+        if (sawDns) return NetworkFailureKind.DNS_NO_ADDRESS;
+        if (sawTlsHandshake) return NetworkFailureKind.TLS_HANDSHAKE;
+        if (sawTimeout) return NetworkFailureKind.TCP_TIMEOUT;
+        if (sawConnect) return NetworkFailureKind.TCP_CONNECT;
+        return NetworkFailureKind.IO_ERROR;
+    }
+
+    static String sanitizeEndpointForLog(URL url) {
+        if (url == null) return "<unknown>";
+        String scheme =
+                url.getProtocol() == null ? "" : url.getProtocol().toLowerCase(Locale.ROOT);
+        String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
+        if (scheme.isEmpty() || host.isEmpty()) return "<unknown>";
+        int port = url.getPort();
+        return port >= 0 && port != url.getDefaultPort()
+                ? scheme + "://" + host + ":" + port
+                : scheme + "://" + host;
+    }
+
+    static String formatNetworkDiagnostic(URL url, String mode, Throwable error) {
+        NetworkFailureKind kind = classifyNetworkFailure(error);
+        StringBuilder sb = new StringBuilder();
+        sb.append("endpoint=")
+                .append(sanitizeEndpointForLog(url))
+                .append(" mode=")
+                .append(mode == null || mode.isEmpty() ? "system" : mode)
+                .append(" cat=")
+                .append(kind.tag);
+        if (error instanceof HttpStatusException) {
+            sb.append(" status=").append(((HttpStatusException) error).status);
+        } else if (error != null) {
+            sb.append(" err=").append(error.getClass().getSimpleName());
+        }
+        return sb.toString();
+    }
+
+    static void logNetworkDiagnostic(URL url, String mode, Throwable error) {
+        if (APP_LOG_INFO == null || error == null) return;
+        try {
+            APP_LOG_INFO.invoke(null, "NetDiag", formatNetworkDiagnostic(url, mode, error));
+        } catch (Throwable ignored) {
+        }
+    }
 
     /**
      * Android 6.0 (API 23) ignores {@code res/xml/network_security_config.xml} (#55), so Let's
@@ -2006,83 +2158,110 @@ public final class Cms {
         }
     }
 
-    static SSLSocketFactory buildCompositeIsrgSocketFactory() {
-        try {
-            X509TrustManager systemTm = null;
-            TrustManagerFactory sysTmf =
-                    TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            sysTmf.init((java.security.KeyStore) null);
-            for (TrustManager tm : sysTmf.getTrustManagers()) {
-                if (tm instanceof X509TrustManager) {
-                    systemTm = (X509TrustManager) tm;
-                    break;
+    static X509TrustManager buildCompositeIsrgTrustManager() {
+        X509TrustManager existing = compositeIsrgTrustManager;
+        if (existing != null) return existing;
+        synchronized (Cms.class) {
+            if (compositeIsrgTrustManager != null) return compositeIsrgTrustManager;
+            try {
+                X509TrustManager systemTm = null;
+                TrustManagerFactory sysTmf =
+                        TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                sysTmf.init((java.security.KeyStore) null);
+                for (TrustManager tm : sysTmf.getTrustManagers()) {
+                    if (tm instanceof X509TrustManager) {
+                        systemTm = (X509TrustManager) tm;
+                        break;
+                    }
                 }
-            }
-            java.security.cert.CertificateFactory cf =
-                    java.security.cert.CertificateFactory.getInstance("X.509");
-            java.security.cert.X509Certificate isrgCert =
-                    (java.security.cert.X509Certificate)
-                            cf.generateCertificate(
-                                    new ByteArrayInputStream(ISRG_ROOT_X1_PEM.getBytes("UTF-8")));
-            java.security.KeyStore ks =
-                    java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
-            ks.load(null, null);
-            ks.setCertificateEntry("isrg_root_x1", isrgCert);
-            TrustManagerFactory isrgTmf =
-                    TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-            isrgTmf.init(ks);
-            X509TrustManager isrgTm = null;
-            for (TrustManager tm : isrgTmf.getTrustManagers()) {
-                if (tm instanceof X509TrustManager) {
-                    isrgTm = (X509TrustManager) tm;
-                    break;
+                java.security.cert.CertificateFactory cf =
+                        java.security.cert.CertificateFactory.getInstance("X.509");
+                java.security.cert.X509Certificate isrgCert =
+                        (java.security.cert.X509Certificate)
+                                cf.generateCertificate(
+                                        new ByteArrayInputStream(ISRG_ROOT_X1_PEM.getBytes("UTF-8")));
+                java.security.KeyStore ks =
+                        java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
+                ks.load(null, null);
+                ks.setCertificateEntry("isrg_root_x1", isrgCert);
+                TrustManagerFactory isrgTmf =
+                        TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+                isrgTmf.init(ks);
+                X509TrustManager isrgTm = null;
+                for (TrustManager tm : isrgTmf.getTrustManagers()) {
+                    if (tm instanceof X509TrustManager) {
+                        isrgTm = (X509TrustManager) tm;
+                        break;
+                    }
                 }
-            }
-            final X509TrustManager finalSys = systemTm;
-            final X509TrustManager finalIsrg = isrgTm;
-            X509TrustManager composite =
-                    new X509TrustManager() {
-                        @Override
-                        public void checkClientTrusted(
-                                java.security.cert.X509Certificate[] chain, String authType)
-                                throws java.security.cert.CertificateException {
-                            if (finalSys != null) finalSys.checkClientTrusted(chain, authType);
-                        }
+                final X509TrustManager finalSys = systemTm;
+                final X509TrustManager finalIsrg = isrgTm;
+                compositeIsrgTrustManager =
+                        new X509TrustManager() {
+                            @Override
+                            public void checkClientTrusted(
+                                    java.security.cert.X509Certificate[] chain, String authType)
+                                    throws java.security.cert.CertificateException {
+                                if (finalSys != null) finalSys.checkClientTrusted(chain, authType);
+                            }
 
-                        @Override
-                        public void checkServerTrusted(
-                                java.security.cert.X509Certificate[] chain, String authType)
-                                throws java.security.cert.CertificateException {
-                            try {
-                                if (finalSys != null) {
-                                    finalSys.checkServerTrusted(chain, authType);
-                                    return;
+                            @Override
+                            public void checkServerTrusted(
+                                    java.security.cert.X509Certificate[] chain, String authType)
+                                    throws java.security.cert.CertificateException {
+                                java.security.cert.CertificateException sysErr = null;
+                                try {
+                                    if (finalSys != null) {
+                                        finalSys.checkServerTrusted(chain, authType);
+                                        return;
+                                    }
+                                } catch (java.security.cert.CertificateException e) {
+                                    sysErr = e;
                                 }
-                            } catch (java.security.cert.CertificateException ignored) {
+                                if (finalIsrg != null) {
+                                    finalIsrg.checkServerTrusted(chain, authType);
+                                } else if (sysErr != null) {
+                                    throw sysErr;
+                                } else {
+                                    throw new java.security.cert.CertificateException(
+                                            "No trust manager available");
+                                }
                             }
-                            if (finalIsrg != null) {
-                                finalIsrg.checkServerTrusted(chain, authType);
-                            } else {
-                                throw new java.security.cert.CertificateException(
-                                        "No trust manager available");
-                            }
-                        }
 
-                        @Override
-                        public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                            List<java.security.cert.X509Certificate> out = new ArrayList<>();
-                            if (finalSys != null)
-                                out.addAll(Arrays.asList(finalSys.getAcceptedIssuers()));
-                            if (finalIsrg != null)
-                                out.addAll(Arrays.asList(finalIsrg.getAcceptedIssuers()));
-                            return out.toArray(new java.security.cert.X509Certificate[out.size()]);
-                        }
-                    };
-            SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[] {composite}, null);
-            return new SniOverrideSocketFactory(ctx.getSocketFactory(), null);
-        } catch (Throwable ignored) {
-            return null;
+                            @Override
+                            public java.security.cert.X509Certificate[] getAcceptedIssuers() {
+                                List<java.security.cert.X509Certificate> out = new ArrayList<>();
+                                if (finalSys != null)
+                                    out.addAll(Arrays.asList(finalSys.getAcceptedIssuers()));
+                                if (finalIsrg != null)
+                                    out.addAll(Arrays.asList(finalIsrg.getAcceptedIssuers()));
+                                return out.toArray(
+                                        new java.security.cert.X509Certificate[out.size()]);
+                            }
+                        };
+                return compositeIsrgTrustManager;
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    static SSLSocketFactory buildCompositeIsrgSocketFactory() {
+        SSLSocketFactory existing = compositeIsrgSocketFactory;
+        if (existing != null) return existing;
+        synchronized (Cms.class) {
+            if (compositeIsrgSocketFactory != null) return compositeIsrgSocketFactory;
+            try {
+                X509TrustManager composite = buildCompositeIsrgTrustManager();
+                if (composite == null) return null;
+                SSLContext ctx = SSLContext.getInstance("TLS");
+                ctx.init(null, new TrustManager[] {composite}, null);
+                compositeIsrgSocketFactory =
+                        new SniOverrideSocketFactory(ctx.getSocketFactory(), null);
+                return compositeIsrgSocketFactory;
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
     }
 
@@ -2461,12 +2640,17 @@ public final class Cms {
         }
 
         // Phase A: UA fallback (okhttp/3.15 -> Mobile Chrome UA -> TVBox UA -> Safari UA) when
-        // blocked (403) or reset after TCP handshake (skip if host failed DNS or refused TCP).
+        // blocked (403) or reset after TCP handshake (skip on DNS, TCP connect/timeout, or
+        // certificate/hostname validation errors where rotating User-Agent cannot help).
         boolean fastFail = RequestScope.isSearchFastFail();
+        NetworkFailureKind firstKind = classifyNetworkFailure(firstFailure);
         boolean tryUaFallback =
-                !(firstFailure instanceof UnknownHostException)
-                        && !(firstFailure instanceof ConnectException)
-                        && !(firstFailure instanceof SocketTimeoutException)
+                firstKind != NetworkFailureKind.DNS_NO_ADDRESS
+                        && firstKind != NetworkFailureKind.TCP_CONNECT
+                        && firstKind != NetworkFailureKind.TCP_TIMEOUT
+                        && firstKind != NetworkFailureKind.TLS_HOSTNAME_MISMATCH
+                        && firstKind != NetworkFailureKind.TLS_CERT_CHAIN
+                        && firstKind != NetworkFailureKind.TLS_CERT_TIME
                         && (!fastFail || RequestScope.remainingBudgetMs() > 1500L);
         String[] fallbackUas =
                 fastFail
@@ -2557,16 +2741,19 @@ public final class Cms {
         boolean forceDirect = false;
         for (int hop = 0; hop < 5; hop++) {
             RequestScope.checkCurrent();
-            InetAddress dohOverride = null;
+            boolean hasProxy = !forceDirect && hasActiveHttpProxy(next);
+            List<InetAddress> dohAddrs = null;
             if (useDoh) {
                 List<InetAddress> addrs = resolveViaDoh(next.getHost());
-                if (!addrs.isEmpty()) dohOverride = addrs.get(0);
-            } else if (!hasActiveHttpProxy(next)) {
-                dohOverride = preferredIpv4ForDualStackHost(next.getHost());
+                if (!addrs.isEmpty()) dohAddrs = addrs;
             }
-            boolean canFallbackDirect =
-                    !forceDirect && dohOverride == null && hasActiveHttpProxy(next);
-            HttpURLConnection c = openConnectionWithOverride(next, dohOverride, forceDirect);
+            boolean canFallbackDirect = hasProxy;
+            String diagMode =
+                    dohAddrs != null
+                            ? (forceDirect ? "doh_direct" : "doh")
+                            : (hasProxy ? "proxy" : (forceDirect ? "direct" : "system"));
+            HttpURLConnection c =
+                    openDualStackConnection(next, dohAddrs, dohAddrs != null, forceDirect);
             boolean fastFail = RequestScope.isSearchFastFail();
             int connectMs =
                     RequestScope.boundedTimeoutMs(fastFail ? 2500 : 6500, fastFail ? 700 : 1200);
@@ -2599,13 +2786,19 @@ public final class Cms {
                     status = c.getResponseCode();
                 } catch (ConnectException | SocketTimeoutException proxyIo) {
                     if (canFallbackDirect) {
+                        logNetworkDiagnostic(next, diagMode, proxyIo);
                         forceDirect = true;
                         hop--;
                         continue;
                     }
+                    logNetworkDiagnostic(next, diagMode, proxyIo);
                     throw proxyIo;
+                } catch (IOException ioErr) {
+                    logNetworkDiagnostic(next, diagMode, ioErr);
+                    throw ioErr;
                 }
                 if (canFallbackDirect && (status == 502 || status == 503 || status == 504)) {
+                    logNetworkDiagnostic(next, diagMode, new HttpStatusException(status));
                     forceDirect = true;
                     hop--;
                     continue;
@@ -2649,7 +2842,11 @@ public final class Cms {
                     next = target;
                     continue;
                 }
-                if (status < 200 || status >= 300) throw new HttpStatusException(status);
+                if (status < 200 || status >= 300) {
+                    HttpStatusException httpErr = new HttpStatusException(status);
+                    logNetworkDiagnostic(next, diagMode, httpErr);
+                    throw httpErr;
+                }
                 InputStream rawIn = c.getInputStream();
                 if ("gzip".equalsIgnoreCase(c.getContentEncoding())) {
                     rawIn = new java.util.zip.GZIPInputStream(rawIn);
@@ -2692,6 +2889,36 @@ public final class Cms {
         }
     }
 
+    /**
+     * Reorders dual-stack addresses so IPv4 entries precede IPv6 entries while preserving every
+     * IPv6 address afterward for automatic fallback. IPv4-only, IPv6-only, and IPv4-first lists
+     * retain their exact relative order (with duplicate IP strings removed).
+     */
+    static List<InetAddress> orderDualStackAddresses(List<InetAddress> addresses) {
+        if (addresses == null || addresses.isEmpty()) return Collections.emptyList();
+        List<InetAddress> v4 = new ArrayList<>();
+        List<InetAddress> v6 = new ArrayList<>();
+        List<InetAddress> other = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (InetAddress addr : addresses) {
+            if (addr == null) continue;
+            String key = addr.getHostAddress();
+            if (!seen.add(key)) continue;
+            if (addr instanceof java.net.Inet4Address) {
+                v4.add(addr);
+            } else if (addr instanceof Inet6Address) {
+                v6.add(addr);
+            } else {
+                other.add(addr);
+            }
+        }
+        List<InetAddress> out = new ArrayList<>(v4.size() + v6.size() + other.size());
+        out.addAll(v4);
+        out.addAll(v6);
+        out.addAll(other);
+        return out;
+    }
+
     static InetAddress pickPreferredIpv4IfIpv6First(InetAddress[] addrs) {
         if (addrs == null || addrs.length < 2 || !(addrs[0] instanceof Inet6Address)) {
             return null;
@@ -2704,43 +2931,64 @@ public final class Cms {
         return null;
     }
 
+    /**
+     * Opens an HTTP(S) connection that preserves the original URL, hostname, and port via OkHttp
+     * custom {@link okhttp3.Dns} ({@link TvDualStackHttp}) whenever OkHttp is available on the
+     * classpath. Never rewrites an HTTPS URL's hostname to an IP literal (which strips TLS SNI on
+     * Android 9+ Conscrypt).
+     */
+    static HttpURLConnection openDualStackConnection(
+            URL url, List<InetAddress> pinnedAddrs, boolean useDohPool, boolean forceDirect)
+            throws IOException {
+        if (url == null) throw new IOException("URL is null");
+        if (DUAL_STACK_OPEN != null) {
+            try {
+                return (HttpURLConnection)
+                        DUAL_STACK_OPEN.invoke(null, url, pinnedAddrs, useDohPool, forceDirect);
+            } catch (java.lang.reflect.InvocationTargetException ite) {
+                Throwable cause = ite.getCause();
+                if (cause instanceof IOException) throw (IOException) cause;
+                if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+                throw new IOException("Failed to open dual-stack connection", cause);
+            } catch (ReflectiveOperationException ignored) {
+            }
+        }
+        // Pure-JVM test fallback (when OkHttp is not on the minimal compile/runtime classpath):
+        // Never rewrite HTTPS URLs to IP literals; only cleartext HTTP may rewrite IP + Host.
+        if (!"https".equalsIgnoreCase(url.getProtocol())
+                && pinnedAddrs != null
+                && !pinnedAddrs.isEmpty()) {
+            InetAddress first = orderDualStackAddresses(pinnedAddrs).get(0);
+            final String originalHost = url.getHost();
+            int port = url.getPort();
+            String ipLiteral =
+                    first instanceof Inet6Address
+                            ? "[" + first.getHostAddress() + "]"
+                            : first.getHostAddress();
+            String hostHeader =
+                    port >= 0 && port != url.getDefaultPort()
+                            ? originalHost + ":" + port
+                            : originalHost;
+            URL rewritten = new URL("http", ipLiteral, port, url.getFile());
+            HttpURLConnection http = openHttpConnection(rewritten, forceDirect);
+            http.setRequestProperty("Host", hostHeader);
+            return http;
+        }
+        return openHttpConnection(url, forceDirect);
+    }
+
     static HttpURLConnection openConnectionWithOverride(
             URL url, InetAddress overrideIp, boolean forceDirect) throws IOException {
         if (overrideIp == null) {
-            return openHttpConnection(url, forceDirect);
+            return openDualStackConnection(url, null, false, forceDirect);
         }
-        final String originalHost = url.getHost();
-        int port = url.getPort();
-        String ipLiteral =
-                overrideIp instanceof Inet6Address
-                        ? "[" + overrideIp.getHostAddress() + "]"
-                        : overrideIp.getHostAddress();
-        String hostHeader =
-                port >= 0 && port != url.getDefaultPort()
-                        ? originalHost + ":" + port
-                        : originalHost;
-        if ("https".equalsIgnoreCase(url.getProtocol())) {
-            URL rewritten = new URL("https", ipLiteral, port, url.getFile());
-            HttpsURLConnection https =
-                    (HttpsURLConnection) openHttpConnection(rewritten, forceDirect);
-            https.setSSLSocketFactory(
-                    new SniOverrideSocketFactory(
-                            HttpsURLConnection.getDefaultSSLSocketFactory(), originalHost));
-            https.setHostnameVerifier(
-                    (h, session) ->
-                            HttpsURLConnection.getDefaultHostnameVerifier()
-                                    .verify(originalHost, session));
-            https.setRequestProperty("Host", hostHeader);
-            return https;
-        }
-        URL rewritten = new URL("http", ipLiteral, port, url.getFile());
-        HttpURLConnection http = openHttpConnection(rewritten, forceDirect);
-        http.setRequestProperty("Host", hostHeader);
-        return http;
+        return openDualStackConnection(
+                url, Collections.singletonList(overrideIp), false, forceDirect);
     }
 
     static List<InetAddress> resolveViaDoh(String hostname) {
         if (hostname == null) return Collections.emptyList();
+        if (Boolean.TRUE.equals(IN_DOH_RESOLVE.get())) return Collections.emptyList();
         String trimmed = hostname.trim();
         if (trimmed.isEmpty() || shouldBypassDoh(trimmed)) return Collections.emptyList();
         final String asciiHost;
@@ -2756,6 +3004,15 @@ public final class Cms {
         }
         String[] endpoints = dohEndpoints;
         if (endpoints == null || endpoints.length == 0) return Collections.emptyList();
+        IN_DOH_RESOLVE.set(Boolean.TRUE);
+        try {
+            return resolveViaDohUncached(asciiHost, endpoints);
+        } finally {
+            IN_DOH_RESOLVE.remove();
+        }
+    }
+
+    private static List<InetAddress> resolveViaDohUncached(String asciiHost, String[] endpoints) {
         CompletionService<IndexedDohQueryResult> race =
                 new ExecutorCompletionService<>(DOH_EXECUTOR);
         List<Future<IndexedDohQueryResult>> futures = new ArrayList<>(endpoints.length);
@@ -2879,7 +3136,26 @@ public final class Cms {
                         || lower.endsWith(".invalid"))) {
             return true;
         }
+        if (isDohEndpointHost(lower)) {
+            return true;
+        }
         return lower.matches("\\d{1,3}(?:\\.\\d{1,3}){3}");
+    }
+
+    private static boolean isDohEndpointHost(String lowerHost) {
+        String[] endpoints = dohEndpoints;
+        if (endpoints == null || lowerHost == null || lowerHost.isEmpty()) return false;
+        for (String ep : endpoints) {
+            if (ep == null || ep.isEmpty()) continue;
+            try {
+                String epHost = new URL(ep).getHost();
+                if (epHost != null && lowerHost.equals(epHost.toLowerCase(Locale.ROOT))) {
+                    return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 
     private static boolean isLoopbackEndpoint(String endpoint) {
@@ -2907,53 +3183,59 @@ public final class Cms {
 
     private static DohQueryResult queryDohEndpoint(String endpoint, String asciiHost)
             throws Exception {
-        boolean jsonResolve = endpoint.endsWith("/resolve") || endpoint.contains("/resolve?");
-        String urlStr;
-        if (jsonResolve) {
-            urlStr =
-                    endpoint
-                            + (endpoint.contains("?") ? "&" : "?")
-                            + "name="
-                            + java.net.URLEncoder.encode(asciiHost, "UTF-8")
-                            + "&type=A";
-        } else {
-            byte[] wireQuery = buildDnsWireQuery(asciiHost, 1);
-            String encoded = encodeBase64UrlNoPad(wireQuery);
-            urlStr = endpoint + (endpoint.contains("?") ? "&dns=" : "?dns=") + encoded;
-        }
-        boolean allowLoopback = isLoopbackEndpoint(endpoint);
-        HttpURLConnection conn = openHttpConnection(new URL(urlStr), allowLoopback);
-        conn.setConnectTimeout(3500);
-        conn.setReadTimeout(3500);
-        conn.setInstanceFollowRedirects(true);
-        conn.setRequestProperty(
-                "Accept",
-                jsonResolve
-                        ? "application/dns-json, application/json"
-                        : "application/dns-message, application/dns-json;q=0.8");
-        conn.setRequestProperty("User-Agent", USER_AGENT);
+        IN_DOH_RESOLVE.set(Boolean.TRUE);
         try {
-            if (conn.getResponseCode() != 200) return null;
-            byte[] payload;
-            try (InputStream in = conn.getInputStream();
-                    ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
-                byte[] buf = new byte[2048];
-                int n;
-                while ((n = in.read(buf)) != -1) {
-                    if (bos.size() + n > 65536) return null;
-                    bos.write(buf, 0, n);
+            boolean jsonResolve = endpoint.endsWith("/resolve") || endpoint.contains("/resolve?");
+            String urlStr;
+            if (jsonResolve) {
+                urlStr =
+                        endpoint
+                                + (endpoint.contains("?") ? "&" : "?")
+                                + "name="
+                                + java.net.URLEncoder.encode(asciiHost, "UTF-8")
+                                + "&type=A";
+            } else {
+                byte[] wireQuery = buildDnsWireQuery(asciiHost, 1);
+                String encoded = encodeBase64UrlNoPad(wireQuery);
+                urlStr = endpoint + (endpoint.contains("?") ? "&dns=" : "?dns=") + encoded;
+            }
+            boolean allowLoopback = isLoopbackEndpoint(endpoint);
+            HttpURLConnection conn = openHttpConnection(new URL(urlStr), allowLoopback);
+            conn.setConnectTimeout(3500);
+            conn.setReadTimeout(3500);
+            conn.setInstanceFollowRedirects(true);
+            conn.setRequestProperty(
+                    "Accept",
+                    jsonResolve
+                            ? "application/dns-json, application/json"
+                            : "application/dns-message, application/dns-json;q=0.8");
+            conn.setRequestProperty("User-Agent", USER_AGENT);
+            try {
+                if (conn.getResponseCode() != 200) return null;
+                byte[] payload;
+                try (InputStream in = conn.getInputStream();
+                        ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = in.read(buf)) != -1) {
+                        if (bos.size() + n > 65536) return null;
+                        bos.write(buf, 0, n);
+                    }
+                    payload = bos.toByteArray();
                 }
-                payload = bos.toByteArray();
+                if (payload.length == 0) return null;
+                String contentType = conn.getContentType();
+                if ((contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json"))
+                        || payload[0] == '{') {
+                    return parseDohJsonResponse(
+                            new String(payload, "UTF-8"), asciiHost, allowLoopback);
+                }
+                return parseDnsWireResponse(payload, asciiHost, allowLoopback);
+            } finally {
+                conn.disconnect();
             }
-            if (payload.length == 0) return null;
-            String contentType = conn.getContentType();
-            if ((contentType != null && contentType.toLowerCase(Locale.ROOT).contains("json"))
-                    || payload[0] == '{') {
-                return parseDohJsonResponse(new String(payload, "UTF-8"), asciiHost, allowLoopback);
-            }
-            return parseDnsWireResponse(payload, asciiHost, allowLoopback);
         } finally {
-            conn.disconnect();
+            IN_DOH_RESOLVE.remove();
         }
     }
 

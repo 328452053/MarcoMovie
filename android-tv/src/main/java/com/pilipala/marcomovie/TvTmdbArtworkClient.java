@@ -193,10 +193,10 @@ final class TvTmdbArtworkClient {
                                 if (ordered.isEmpty()) {
                                     ordered.addAll(doh);
                                 }
-                                return ordered;
+                                return Cms.orderDualStackAddresses(ordered);
                             }
                         }
-                        return okhttp3.Dns.SYSTEM.lookup(hostname);
+                        return TvDualStackHttp.dualStackSystemDns().lookup(hostname);
                     };
             java.util.concurrent.ThreadPoolExecutor okExec =
                     new java.util.concurrent.ThreadPoolExecutor(
@@ -217,33 +217,19 @@ final class TvTmdbArtworkClient {
                     new okhttp3.OkHttpClient.Builder()
                             .dispatcher(dispatcher)
                             .dns(dohDns)
+                            .proxySelector(TvDualStackHttp.dynamicProxySelector())
+                            .connectionSpecs(TvDualStackHttp.tlsConnectionSpecs())
                             .connectTimeout(3200, java.util.concurrent.TimeUnit.MILLISECONDS)
                             .readTimeout(4200, java.util.concurrent.TimeUnit.MILLISECONDS)
                             .writeTimeout(3200, java.util.concurrent.TimeUnit.MILLISECONDS)
                             .followRedirects(true)
                             .followSslRedirects(true)
                             .retryOnConnectionFailure(true)
+                            .fastFallback(true)
                             .connectionPool(
                                     new okhttp3.ConnectionPool(
                                             6, 3, java.util.concurrent.TimeUnit.MINUTES));
-            if (Build.VERSION.SDK_INT < 24) {
-                try {
-                    SSLSocketFactory compat = Cms.buildCompositeIsrgSocketFactory();
-                    if (compat != null) {
-                        javax.net.ssl.TrustManagerFactory tmf =
-                                javax.net.ssl.TrustManagerFactory.getInstance(
-                                        javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-                        tmf.init((java.security.KeyStore) null);
-                        for (javax.net.ssl.TrustManager tm : tmf.getTrustManagers()) {
-                            if (tm instanceof javax.net.ssl.X509TrustManager) {
-                                b.sslSocketFactory(compat, (javax.net.ssl.X509TrustManager) tm);
-                                break;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
+            TvDualStackHttp.applyApi23TrustIfNeeded(b);
             tmdbOkClient = b.build();
             return tmdbOkClient;
         }
@@ -1460,80 +1446,49 @@ final class TvTmdbArtworkClient {
 
     /**
      * Opens an HTTP/HTTPS connection with built-in DoH resolution (delegated to {@link
-     * Cms#resolveViaDoh(String)}) and API 23 ISRG Root X1 trust support. Never embeds literal DNS
-     * resolver IPs.
+     * Cms#resolveViaDoh(String)}) and API 23 ISRG Root X1 trust support via OkHttp custom {@link
+     * okhttp3.Dns} ({@link TvDualStackHttp}). Keeps the original HTTPS URL, hostname, and port
+     * intact so TLS SNI and certificate hostname verification always operate on the real domain.
      */
     static HttpURLConnection openDohConnection(
             URL url, boolean preferDohFirst, int connectMs, int readMs) throws IOException {
         Cms.ensureApi23RootTrust();
         String host = url.getHost();
-        InetAddress overrideIp = null;
+        List<InetAddress> dohCandidates = java.util.Collections.emptyList();
         if (preferDohFirst && host != null && !host.isEmpty()) {
             String lower = host.toLowerCase(Locale.ROOT);
             long now = System.currentTimeMillis();
+            List<InetAddress> ordered = new ArrayList<>();
+            Set<String> seen = new LinkedHashSet<>();
             InetAddress good = GOOD_HOST_IP.get(lower);
-            if (good != null && !isBadIp(lower, good, now)) {
-                overrideIp = good;
-            } else {
-                List<InetAddress> resolved = Cms.resolveViaDoh(host);
-                if (resolved != null) {
-                    for (InetAddress ip : resolved) {
-                        if (ip != null && !isBadIp(lower, ip, now)) {
-                            overrideIp = ip;
-                            break;
-                        }
+            if (good != null && !isBadIp(lower, good, now) && seen.add(good.getHostAddress())) {
+                ordered.add(good);
+            }
+            List<InetAddress> resolved = Cms.resolveViaDoh(host);
+            if (resolved != null) {
+                for (InetAddress ip : resolved) {
+                    if (ip != null && !isBadIp(lower, ip, now) && seen.add(ip.getHostAddress())) {
+                        ordered.add(ip);
                     }
-                    if (overrideIp == null && !resolved.isEmpty()) {
-                        overrideIp = resolved.get(0);
+                }
+                if (ordered.isEmpty()) {
+                    for (InetAddress ip : resolved) {
+                        if (ip != null && seen.add(ip.getHostAddress())) {
+                            ordered.add(ip);
+                        }
                     }
                 }
             }
-            if (overrideIp != null) {
-                LAST_HOST_IP.put(lower, overrideIp);
+            if (!ordered.isEmpty()) {
+                dohCandidates = Cms.orderDualStackAddresses(ordered);
+                LAST_HOST_IP.put(lower, dohCandidates.get(0));
             }
         }
-        HttpURLConnection conn = openConnectionWithIpOverride(url, overrideIp);
+        HttpURLConnection conn =
+                TvDualStackHttp.openConnection(url, dohCandidates, !dohCandidates.isEmpty(), false);
         conn.setConnectTimeout(connectMs);
         conn.setReadTimeout(readMs);
         return conn;
-    }
-
-    private static HttpURLConnection openConnectionWithIpOverride(URL url, InetAddress overrideIp)
-            throws IOException {
-        if (overrideIp == null) {
-            return ProxyAddress.openHttpConnection(url);
-        }
-        final String originalHost = url.getHost();
-        int port = url.getPort();
-        String ipLiteral =
-                overrideIp instanceof Inet6Address
-                        ? "[" + overrideIp.getHostAddress() + "]"
-                        : overrideIp.getHostAddress();
-        String hostHeader =
-                port >= 0 && port != url.getDefaultPort()
-                        ? originalHost + ":" + port
-                        : originalHost;
-        if ("https".equalsIgnoreCase(url.getProtocol())) {
-            URL rewritten = new URL("https", ipLiteral, port, url.getFile());
-            HttpsURLConnection https =
-                    (HttpsURLConnection) ProxyAddress.openHttpConnection(rewritten);
-            SSLSocketFactory baseFactory = HttpsURLConnection.getDefaultSSLSocketFactory();
-            if (Build.VERSION.SDK_INT < 24) {
-                SSLSocketFactory compat = Cms.buildCompositeIsrgSocketFactory();
-                if (compat != null) baseFactory = compat;
-            }
-            https.setSSLSocketFactory(new Cms.SniOverrideSocketFactory(baseFactory, originalHost));
-            https.setHostnameVerifier(
-                    (h, session) ->
-                            HttpsURLConnection.getDefaultHostnameVerifier()
-                                    .verify(originalHost, session));
-            https.setRequestProperty("Host", hostHeader);
-            return https;
-        }
-        URL rewritten = new URL("http", ipLiteral, port, url.getFile());
-        HttpURLConnection http = ProxyAddress.openHttpConnection(rewritten);
-        http.setRequestProperty("Host", hostHeader);
-        return http;
     }
 
     static boolean shouldUseDohForHost(String host) {

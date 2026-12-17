@@ -390,12 +390,8 @@ public final class LiveCatalog {
             long remaining = (deadline - System.nanoTime()) / 1000000L;
             if (remaining <= 0) throw new SocketTimeoutException("直播列表请求超时");
             boolean canFallbackDirect = !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
-            java.net.InetAddress ipv4Override =
-                    canFallbackDirect ? null : Cms.preferredIpv4ForDualStackHost(next.getHost());
             HttpURLConnection connection =
-                    ipv4Override != null
-                            ? Cms.openConnectionWithOverride(next, ipv4Override, forceDirect)
-                            : ProxyAddress.openHttpConnection(next, forceDirect);
+                    Cms.openDualStackConnection(next, null, false, forceDirect);
             connection.setConnectTimeout((int) Math.min(remaining, 12000));
             connection.setReadTimeout((int) Math.min(remaining, 12000));
             connection.setInstanceFollowRedirects(false);
@@ -409,12 +405,22 @@ public final class LiveCatalog {
                 try {
                     status = connection.getResponseCode();
                 } catch (ConnectException | SocketTimeoutException proxyIo) {
+                    Cms.logNetworkDiagnostic(
+                            next,
+                            canFallbackDirect ? "live_proxy" : "live_system",
+                            proxyIo);
                     if (canFallbackDirect) {
                         forceDirect = true;
                         hop--;
                         continue;
                     }
                     throw proxyIo;
+                } catch (IOException ioErr) {
+                    Cms.logNetworkDiagnostic(
+                            next,
+                            canFallbackDirect ? "live_proxy" : "live_system",
+                            ioErr);
+                    throw ioErr;
                 }
                 if (canFallbackDirect && ProxyAddress.shouldRetryDirectAfterStatus(status)) {
                     forceDirect = true;

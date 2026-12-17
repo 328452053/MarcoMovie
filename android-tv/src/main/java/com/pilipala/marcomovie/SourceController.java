@@ -917,10 +917,28 @@ final class SourceController {
                 && !s.isEmpty()) return s;
         if (e instanceof OutOfMemoryError) return "设备运行内存不足，已保护性中止加载。建议切换轻量片源。";
         if (e instanceof LinkageError) return "此片源扩展与当前电视系统版本不兼容，请切换其他片源。";
-        if (e instanceof java.net.UnknownHostException) return "无法解析来源域名，请检查网络或切换其他来源。";
-        if (e instanceof javax.net.ssl.SSLException) return "与来源建立安全连接失败，请检查设备时间或切换其他来源。";
-        if (e instanceof java.net.SocketTimeoutException) return "来源响应超时，请重试或切换其他来源。";
-        if (e instanceof java.net.ConnectException) return "无法连接来源服务，请重试或切换其他来源。";
+        Cms.NetworkFailureKind netKind = Cms.classifyNetworkFailure(e);
+        if (netKind == Cms.NetworkFailureKind.DNS_NO_ADDRESS) {
+            return "无法解析来源域名（DNS 无可用地址），请检查网络或切换其他来源。";
+        }
+        if (netKind == Cms.NetworkFailureKind.TLS_HOSTNAME_MISMATCH) {
+            return "来源 HTTPS 证书与域名不匹配，已安全拒绝连接。";
+        }
+        if (netKind == Cms.NetworkFailureKind.TLS_CERT_TIME) {
+            return "来源 HTTPS 证书已过期或设备时间不准确，请检查电视系统时间。";
+        }
+        if (netKind == Cms.NetworkFailureKind.TLS_CERT_CHAIN) {
+            return "来源 HTTPS 证书链校验失败（证书不受信任），已拒绝连接。";
+        }
+        if (netKind == Cms.NetworkFailureKind.TLS_HANDSHAKE) {
+            return "与来源建立 TLS 安全握手失败（协议不兼容或链路中断），请重试或切换其他来源。";
+        }
+        if (netKind == Cms.NetworkFailureKind.TCP_TIMEOUT) {
+            return "来源连接或响应超时，请重试或切换其他来源。";
+        }
+        if (netKind == Cms.NetworkFailureKind.TCP_CONNECT) {
+            return "无法建立来源 TCP 连接，请检查网络或切换其他来源。";
+        }
         if (s != null
                 && (s.startsWith("直播列表")
                         || s.startsWith("配置")
