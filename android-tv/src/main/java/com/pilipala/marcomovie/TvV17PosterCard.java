@@ -256,6 +256,15 @@ final class TvV17PosterCard {
         }
     }
 
+    static void bindArtworkContainer(View wrap, ImageView art) {
+        if (wrap == null || art == null) return;
+        wrap.setTag(TAG_POSTER_VIEW, art);
+        Drawable wrapBg = wrap.getBackground();
+        if (wrapBg != null && wrap.getTag(TAG_PLACEHOLDER_BG) == null) {
+            wrap.setTag(TAG_PLACEHOLDER_BG, wrapBg);
+        }
+    }
+
     static void artwork(MainActivity a, ImageView art) {
         art.setScaleType(ImageView.ScaleType.CENTER_CROP);
         Drawable bg =

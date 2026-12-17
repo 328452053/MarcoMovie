@@ -529,6 +529,91 @@ final class LiveAutoPlayPolicy {
     }
 
     /**
+     * Resolves a legacy {@link LiveLineMemory#lastChannel} key to a list focus location (group name
+     * + channel order key) when no confirmed {@code last_success_v1} record matched. Used solely to
+     * position channel-list focus after upgrading from pre-{@code last_success_v1} versions or
+     * across merge-mode transitions; NEVER triggers automatic playback.
+     *
+     * @return {@code String[]{groupName, channelOrderKey}}, or {@code null} if not uniquely found.
+     */
+    static String[] resolveLegacyListChannel(LiveSession session, String legacyLastChannelKey) {
+        if (session == null
+                || session.displayGroups == null
+                || legacyLastChannelKey == null
+                || legacyLastChannelKey.trim().isEmpty()) {
+            return null;
+        }
+        String key = legacyLastChannelKey.trim();
+        // Pass 1: exact LiveLineMemory.channelKey(ch) match (preserves pre-upgrade behavior).
+        for (LiveCatalog.Group group : session.displayGroups) {
+            if (group == null
+                    || group.channels == null
+                    || LiveSession.FAVORITES_GROUP_NAME.equals(group.name)
+                    || LiveSession.SEARCH_GROUP_NAME.equals(group.name)) {
+                continue;
+            }
+            for (int pos = 0; pos < group.channels.size(); pos++) {
+                LiveCatalog.Channel ch = group.channels.get(pos);
+                if (ch != null && key.equals(LiveLineMemory.channelKey(ch))) {
+                    return new String[] {
+                        group.name == null ? "" : group.name,
+                        LivePreferences.channelOrderKeyAt(group.channels, pos)
+                    };
+                }
+            }
+        }
+        // Pass 2: upgrade/merge-transition fallback via normalized mergeKey, rejecting stable ID
+        // conflicts and refusing ambiguous matches.
+        String legacyId = "";
+        String legacyName = key;
+        int pipe = key.indexOf('|');
+        if (pipe > 0 && pipe < key.length() - 1) {
+            legacyId = key.substring(0, pipe).trim().toLowerCase(java.util.Locale.ROOT);
+            legacyName = key.substring(pipe + 1).trim();
+        }
+        String legacyMergeKey = LiveQualityPolicy.singleSourceMergeKey(legacyName);
+        if (legacyMergeKey.isEmpty()) return null;
+        String[] uniqueHit = null;
+        for (LiveCatalog.Group group : session.displayGroups) {
+            if (group == null
+                    || group.channels == null
+                    || LiveSession.FAVORITES_GROUP_NAME.equals(group.name)
+                    || LiveSession.SEARCH_GROUP_NAME.equals(group.name)) {
+                continue;
+            }
+            for (int pos = 0; pos < group.channels.size(); pos++) {
+                LiveCatalog.Channel ch = group.channels.get(pos);
+                if (ch == null) continue;
+                if (!legacyId.isEmpty()) {
+                    String curId = LiveQualityPolicy.extractStableChannelIdForMerge(ch);
+                    if (!curId.isEmpty() && !legacyId.equals(curId)) continue;
+                    if (curId.isEmpty() && !ch.mergedRawIds.isEmpty()) {
+                        boolean idFound = false;
+                        for (String rawId : ch.mergedRawIds) {
+                            if (rawId != null
+                                    && legacyId.equals(
+                                            rawId.trim().toLowerCase(java.util.Locale.ROOT))) {
+                                idFound = true;
+                                break;
+                            }
+                        }
+                        if (!idFound) continue;
+                    }
+                }
+                if (legacyMergeKey.equals(effectiveMergeKey(ch))) {
+                    if (uniqueHit != null) return null; // ambiguous -> refuse to guess
+                    uniqueHit =
+                            new String[] {
+                                group.name == null ? "" : group.name,
+                                LivePreferences.channelOrderKeyAt(group.channels, pos)
+                            };
+                }
+            }
+        }
+        return uniqueHit;
+    }
+
+    /**
      * Pure gate determining whether a live playback callback may persist the confirmed-success
      * record. Rejects catchup replays, previews, privacy mode, unconfirmed output, stale
      * generations, stale playback sessions, and superseded tune attempts.

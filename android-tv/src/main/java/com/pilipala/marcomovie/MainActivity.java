@@ -3519,6 +3519,9 @@ public final class MainActivity extends Activity {
                             && s.focus.startsWith("home-video:")
                             && s.retainedHome.hasPendingVideoFocus(s.focus)) {
                         return;
+                    } else if (s.retainedSearch != null
+                            && s.retainedSearch.hasPendingRestoredResultFocus()) {
+                        return;
                     } else {
                         View first = tvInitialFocus;
                         if (first != null

@@ -3400,6 +3400,7 @@ final class PlaybackController {
                                                                             ep,
                                                                             ready,
                                                                             outputState,
+                                                                            activeSurface[0],
                                                                             latestVideoWidth[0],
                                                                             latestVideoHeight[0],
                                                                             liveSuccessRecorded);
@@ -3446,6 +3447,7 @@ final class PlaybackController {
                                                                             ep,
                                                                             ready,
                                                                             outputState,
+                                                                            activeSurface[0],
                                                                             latestVideoWidth[0],
                                                                             latestVideoHeight[0],
                                                                             liveSuccessRecorded);
@@ -3520,6 +3522,20 @@ final class PlaybackController {
                                                                             ready,
                                                                             outputState,
                                                                             activeSurface[0]);
+                                                                    if (configured) {
+                                                                        maybeRecordLiveSuccess(
+                                                                                a,
+                                                                                ticket,
+                                                                                sessionId,
+                                                                                s,
+                                                                                ep,
+                                                                                ready,
+                                                                                outputState,
+                                                                                activeSurface[0],
+                                                                                latestVideoWidth[0],
+                                                                                latestVideoHeight[0],
+                                                                                liveSuccessRecorded);
+                                                                    }
                                                                 }
                                                             });
                                                     ready.setOnPreparedListener(
@@ -3587,6 +3603,7 @@ final class PlaybackController {
                                                                         ep,
                                                                         ready,
                                                                         outputState,
+                                                                        activeSurface[0],
                                                                         latestVideoWidth[0],
                                                                         latestVideoHeight[0],
                                                                         liveSuccessRecorded);
@@ -3746,6 +3763,7 @@ final class PlaybackController {
                                                                             ep,
                                                                             ready,
                                                                             outputState,
+                                                                            activeSurface[0],
                                                                             w,
                                                                             h,
                                                                             liveSuccessRecorded);
@@ -5010,6 +5028,7 @@ final class PlaybackController {
             Cms.Episode ep,
             MoviePlayer mp,
             PlaybackOutputState outputState,
+            Surface activeSurface,
             int w,
             int h,
             boolean[] recordedFlag) {
@@ -5017,27 +5036,33 @@ final class PlaybackController {
         if (a == null || s == null || ep == null || mp == null || outputState == null) return;
         if (!"live".equals(s.key) || a.prefs == null) return;
         if (ep.media != null && ep.media.optBoolean("catchupReplay", false)) return;
-        if (!outputState.shouldRecordLiveSuccess()) return;
+        boolean mpvVoOk = mp instanceof MpvPlayer && isMpvVoConfigured(mp, activeSurface);
+        boolean outputConfirmed = outputState.shouldRecordLiveSuccess(mpvVoOk);
+        if (!outputConfirmed) return;
         if (outputState.videoTrack == PlaybackOutputState.VideoTrackPresence.PRESENT
                 && (w <= 0 || h <= 0)) {
             w = mp.getVideoWidth();
             h = mp.getVideoHeight();
             if (w <= 0 || h <= 0) return;
         }
-        recordedFlag[0] = true;
-        if (!a.privateMode) {
-            String updated =
-                    LiveQualityPolicy.recordStreamSuccess(
-                            a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
-                            ep.url,
-                            Math.max(0, w),
-                            Math.max(0, h),
-                            (int) Math.max(-1L, mp.getFirstFrameMs()),
-                            System.currentTimeMillis());
-            a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
+        if (a.privateMode) {
+            recordedFlag[0] = true;
+            return;
         }
-        LiveController.commitConfirmedLiveSuccess(
-                a, s, ep, ticket, sessionId, outputState.shouldRecordLiveSuccess());
+        boolean committed =
+                LiveController.commitConfirmedLiveSuccess(
+                        a, s, ep, ticket, sessionId, outputConfirmed);
+        if (!committed) return;
+        recordedFlag[0] = true;
+        String updated =
+                LiveQualityPolicy.recordStreamSuccess(
+                        a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
+                        ep.url,
+                        Math.max(0, w),
+                        Math.max(0, h),
+                        (int) Math.max(-1L, mp.getFirstFrameMs()),
+                        System.currentTimeMillis());
+        a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
     }
 
     private static void handleRecoverablePlaybackException(

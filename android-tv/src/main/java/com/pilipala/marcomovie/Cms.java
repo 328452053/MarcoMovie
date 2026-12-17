@@ -29,7 +29,13 @@ public final class Cms {
     private static final int MAX_DOH_CACHE_ENTRIES = 256;
     private static final long MIN_DOH_TTL_MS = 60_000L;
     private static final long MAX_DOH_TTL_MS = 600_000L;
+    private static final int MAX_DOH_DIAG_ENTRIES = 16;
+    private static final int MAX_DOH_FAILURE_HOST_ENTRIES = 64;
     private static final ConcurrentHashMap<String, DohCacheEntry> DOH_CACHE =
+            new ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentLinkedDeque<String> DOH_DIAG_HISTORY =
+            new java.util.concurrent.ConcurrentLinkedDeque<>();
+    private static final ConcurrentHashMap<String, String> LAST_DOH_FAILURE_BY_HOST =
             new ConcurrentHashMap<>();
     private static final ExecutorService DOH_EXECUTOR =
             Executors.newFixedThreadPool(
@@ -56,10 +62,27 @@ public final class Cms {
                         ? DEFAULT_DOH_ENDPOINTS
                         : endpoints.clone();
         DOH_CACHE.clear();
+        LAST_DOH_FAILURE_BY_HOST.clear();
     }
 
     static void clearDohCacheForTest() {
         DOH_CACHE.clear();
+        LAST_DOH_FAILURE_BY_HOST.clear();
+    }
+
+    static List<String> recentDohDiagnostics() {
+        return new ArrayList<>(DOH_DIAG_HISTORY);
+    }
+
+    static String lastDohFailureCategory(String host) {
+        if (host == null || host.trim().isEmpty()) return "";
+        String cat = LAST_DOH_FAILURE_BY_HOST.get(host.trim().toLowerCase(Locale.ROOT));
+        return cat == null ? "" : cat;
+    }
+
+    static void clearDohDiagnosticsForTest() {
+        DOH_DIAG_HISTORY.clear();
+        LAST_DOH_FAILURE_BY_HOST.clear();
     }
 
     /**
@@ -2121,10 +2144,74 @@ public final class Cms {
         return sb.toString();
     }
 
+    static String formatDohDiagnostic(
+            String endpointUrl, String category, int httpStatus, Throwable error, long elapsedMs) {
+        URL parsed = null;
+        if (endpointUrl != null && !endpointUrl.trim().isEmpty()) {
+            try {
+                parsed = new URL(endpointUrl.trim());
+            } catch (Exception ignored) {
+            }
+        }
+        String cat =
+                category != null && !category.trim().isEmpty()
+                        ? category.trim()
+                        : classifyNetworkFailure(error).tag;
+        StringBuilder sb = new StringBuilder();
+        sb.append("endpoint=")
+                .append(sanitizeEndpointForLog(parsed))
+                .append(" mode=doh_query cat=")
+                .append(cat);
+        if (httpStatus > 0) {
+            sb.append(" status=").append(httpStatus);
+        } else if (error instanceof HttpStatusException) {
+            sb.append(" status=").append(((HttpStatusException) error).status);
+        } else if (error != null) {
+            sb.append(" err=").append(error.getClass().getSimpleName());
+        }
+        if (elapsedMs >= 0L) {
+            sb.append(" ms=").append(elapsedMs);
+        }
+        return sb.toString();
+    }
+
+    private static void recordDohDiagnostic(
+            String endpointUrl, String category, int httpStatus, Throwable error, long elapsedMs) {
+        String line = formatDohDiagnostic(endpointUrl, category, httpStatus, error, elapsedMs);
+        DOH_DIAG_HISTORY.addLast(line);
+        while (DOH_DIAG_HISTORY.size() > MAX_DOH_DIAG_ENTRIES) {
+            DOH_DIAG_HISTORY.pollFirst();
+        }
+        if (APP_LOG_INFO != null) {
+            try {
+                APP_LOG_INFO.invoke(null, "NetDiag", line);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static void rememberDohFailureForHost(String asciiHost, String category) {
+        if (asciiHost == null || asciiHost.isEmpty() || category == null || category.isEmpty()) {
+            return;
+        }
+        if (LAST_DOH_FAILURE_BY_HOST.size() >= MAX_DOH_FAILURE_HOST_ENTRIES) {
+            Iterator<String> it = LAST_DOH_FAILURE_BY_HOST.keySet().iterator();
+            if (it.hasNext()) LAST_DOH_FAILURE_BY_HOST.remove(it.next());
+        }
+        LAST_DOH_FAILURE_BY_HOST.put(asciiHost.toLowerCase(Locale.ROOT), category);
+    }
+
     static void logNetworkDiagnostic(URL url, String mode, Throwable error) {
         if (APP_LOG_INFO == null || error == null) return;
         try {
-            APP_LOG_INFO.invoke(null, "NetDiag", formatNetworkDiagnostic(url, mode, error));
+            String line = formatNetworkDiagnostic(url, mode, error);
+            if (url != null) {
+                String dohCat = lastDohFailureCategory(url.getHost());
+                if (!dohCat.isEmpty()) {
+                    line = line + " doh=" + dohCat;
+                }
+            }
+            APP_LOG_INFO.invoke(null, "NetDiag", line);
         } catch (Throwable ignored) {
         }
     }
@@ -3016,14 +3103,43 @@ public final class Cms {
         CompletionService<IndexedDohQueryResult> race =
                 new ExecutorCompletionService<>(DOH_EXECUTOR);
         List<Future<IndexedDohQueryResult>> futures = new ArrayList<>(endpoints.length);
+        final long startAllNs = System.nanoTime();
         for (int idx = 0; idx < endpoints.length; idx++) {
             final int epIndex = idx;
             final String endpoint = endpoints[idx];
             futures.add(
                     race.submit(
-                            () ->
-                                    new IndexedDohQueryResult(
-                                            epIndex, queryDohEndpoint(endpoint, asciiHost))));
+                            () -> {
+                                long epStartNs = System.nanoTime();
+                                try {
+                                    DohQueryResult r = queryDohEndpoint(endpoint, asciiHost);
+                                    long elapsedMs =
+                                            Math.max(
+                                                    0L,
+                                                    TimeUnit.NANOSECONDS.toMillis(
+                                                            System.nanoTime() - epStartNs));
+                                    if (r == null || r.addresses == null || r.addresses.isEmpty()) {
+                                        recordDohDiagnostic(
+                                                endpoint, "doh_no_answer", 0, null, elapsedMs);
+                                        return new IndexedDohQueryResult(
+                                                epIndex, null, "doh_no_answer");
+                                    }
+                                    return new IndexedDohQueryResult(epIndex, r, "");
+                                } catch (Exception err) {
+                                    long elapsedMs =
+                                            Math.max(
+                                                    0L,
+                                                    TimeUnit.NANOSECONDS.toMillis(
+                                                            System.nanoTime() - epStartNs));
+                                    NetworkFailureKind kind = classifyNetworkFailure(err);
+                                    int status =
+                                            err instanceof HttpStatusException
+                                                    ? ((HttpStatusException) err).status
+                                                    : 0;
+                                    recordDohDiagnostic(endpoint, kind.tag, status, err, elapsedMs);
+                                    return new IndexedDohQueryResult(epIndex, null, kind.tag);
+                                }
+                            }));
         }
         long dohBudgetMs =
                 RequestScope.isSearchFastFail()
@@ -3031,6 +3147,8 @@ public final class Cms {
                         : 4000L;
         long deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(dohBudgetMs);
         IndexedDohQueryResult[] collected = new IndexedDohQueryResult[endpoints.length];
+        boolean[] finished = new boolean[endpoints.length];
+        String[] failureCats = new String[endpoints.length];
         boolean hasAnyAnswer = false;
         long mergeDeadlineNs = 0L;
         try {
@@ -3045,6 +3163,14 @@ public final class Cms {
                 if (done == null) break;
                 try {
                     IndexedDohQueryResult res = done.get();
+                    if (res != null
+                            && res.endpointIndex >= 0
+                            && res.endpointIndex < endpoints.length) {
+                        finished[res.endpointIndex] = true;
+                        if (res.failureCategory != null && !res.failureCategory.isEmpty()) {
+                            failureCats[res.endpointIndex] = res.failureCategory;
+                        }
+                    }
                     if (res != null && res.result != null && !res.result.addresses.isEmpty()) {
                         collected[res.endpointIndex] = res;
                         if (!hasAnyAnswer) {
@@ -3074,6 +3200,7 @@ public final class Cms {
                 }
             }
             if (!merged.isEmpty()) {
+                LAST_DOH_FAILURE_BY_HOST.remove(asciiHost);
                 long ttlSec = minTtlSec == Long.MAX_VALUE ? 120L : minTtlSec;
                 long ttlMs = Math.max(MIN_DOH_TTL_MS, Math.min(MAX_DOH_TTL_MS, ttlSec * 1000L));
                 if (DOH_CACHE.size() >= MAX_DOH_CACHE_ENTRIES) {
@@ -3086,16 +3213,33 @@ public final class Cms {
                 return immutable;
             }
         }
+        long elapsedAllMs =
+                Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startAllNs));
+        String primaryFailure = "";
+        for (int idx = 0; idx < endpoints.length; idx++) {
+            if (!finished[idx]) {
+                recordDohDiagnostic(endpoints[idx], "doh_budget_timeout", 0, null, elapsedAllMs);
+                failureCats[idx] = "doh_budget_timeout";
+            }
+            if (primaryFailure.isEmpty()
+                    && failureCats[idx] != null
+                    && !failureCats[idx].isEmpty()) {
+                primaryFailure = failureCats[idx];
+            }
+        }
+        rememberDohFailureForHost(asciiHost, primaryFailure);
         return Collections.emptyList();
     }
 
     private static final class IndexedDohQueryResult {
         final int endpointIndex;
         final DohQueryResult result;
+        final String failureCategory;
 
-        IndexedDohQueryResult(int endpointIndex, DohQueryResult result) {
+        IndexedDohQueryResult(int endpointIndex, DohQueryResult result, String failureCategory) {
             this.endpointIndex = endpointIndex;
             this.result = result;
+            this.failureCategory = failureCategory == null ? "" : failureCategory;
         }
     }
 
@@ -3211,7 +3355,8 @@ public final class Cms {
                             : "application/dns-message, application/dns-json;q=0.8");
             conn.setRequestProperty("User-Agent", USER_AGENT);
             try {
-                if (conn.getResponseCode() != 200) return null;
+                int responseCode = conn.getResponseCode();
+                if (responseCode != 200) throw new HttpStatusException(responseCode);
                 byte[] payload;
                 try (InputStream in = conn.getInputStream();
                         ByteArrayOutputStream bos = new ByteArrayOutputStream()) {

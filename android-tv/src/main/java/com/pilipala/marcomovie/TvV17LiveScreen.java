@@ -676,24 +676,12 @@ final class TvV17LiveScreen {
                 lookupDone = true;
             }
             if (resolved == null && !input.legacyLastChannelKey.isEmpty()) {
-                for (LiveCatalog.Group group : opened.displayGroups) {
-                    if (group == null
-                            || group.channels == null
-                            || LiveSession.FAVORITES_GROUP_NAME.equals(group.name)
-                            || LiveSession.SEARCH_GROUP_NAME.equals(group.name)) {
-                        continue;
-                    }
-                    for (int pos = 0; pos < group.channels.size(); pos++) {
-                        LiveCatalog.Channel ch = group.channels.get(pos);
-                        if (ch != null
-                                && input.legacyLastChannelKey.equals(
-                                        LiveLineMemory.channelKey(ch))) {
-                            legacyGroup = group.name == null ? "" : group.name;
-                            legacyOrderKey = LivePreferences.channelOrderKeyAt(group.channels, pos);
-                            break;
-                        }
-                    }
-                    if (!legacyOrderKey.isEmpty()) break;
+                String[] legacyHit =
+                        LiveAutoPlayPolicy.resolveLegacyListChannel(
+                                opened, input.legacyLastChannelKey);
+                if (legacyHit != null) {
+                    legacyGroup = legacyHit[0];
+                    legacyOrderKey = legacyHit[1];
                 }
             }
         }

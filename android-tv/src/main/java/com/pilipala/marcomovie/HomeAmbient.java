@@ -286,6 +286,15 @@ final class HomeAmbient extends View {
             }
         }
         if (tv) {
+            if (android.os.Build.VERSION.SDK_INT <= 28 && morphProgress < 1f) {
+                frameAccum += dt;
+                if (frameAccum >= 0.032f) {
+                    frameAccum = 0f;
+                    invalidate();
+                }
+                return true;
+            }
+            frameAccum = 0f;
             invalidate();
             if (morphProgress >= 1f) {
                 loopRunning = false;

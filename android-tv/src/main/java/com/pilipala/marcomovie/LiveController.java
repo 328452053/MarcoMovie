@@ -1380,6 +1380,9 @@ final class LiveController {
         LiveLineMemory memory = lineMemory(a);
         memory.recordLastSuccess(record);
         memory.rememberChannel(attempt.sourceScopeKey, record.channelKey);
+        if (a.prefs != null && attempt.sourceScopeKey != null && !attempt.sourceScopeKey.isEmpty()) {
+            a.prefs.edit().putString(Prefs.LIVE_LAST_SOURCE_URL, attempt.sourceScopeKey).apply();
+        }
         if (attempt.manualSelection && !record.lineDigest.isEmpty()) {
             memory.rememberPreferredStream(
                     attempt.sourceScopeKey,
