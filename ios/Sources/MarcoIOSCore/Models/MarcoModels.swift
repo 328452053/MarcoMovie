@@ -4365,6 +4365,39 @@ public struct UserProfile: Codable, Hashable, Sendable {
     }
 }
 
+/// Bottom floating navigation chrome style on iPhone & compact iPhone Duo postures.
+public enum IosBottomDockStyle: String, Codable, CaseIterable, Hashable, Sendable {
+    /// iOS 26/27 native Liquid Glass Dynamic Pill (swipeable 6-card glass deck + twin search/settings glass capsule).
+    case dynamicPill = "dynamic_pill"
+    /// Classic 4-tab Liquid Glass floating Dock + detached Search orb.
+    case classicDock = "classic_dock"
+
+    public static func fromId(_ raw: String?) -> IosBottomDockStyle {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "classic", "classic_dock", "dock", "tabs":
+            return .classicDock
+        case "pill", "dynamic_pill", "liquid_pill":
+            return .dynamicPill
+        default:
+            return .dynamicPill
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .dynamicPill: return "灵动丸（iOS 液态玻璃）"
+        case .classicDock: return "经典底部栏（四键悬浮）"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .dynamicPill: return "灵动丸"
+        case .classicDock: return "经典四键"
+        }
+    }
+}
+
 public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public static let supportedAmbientThemes = ["aurora", "twilight", "ocean", "amber", "nebula", "frost"]
     public static let supportedAmbientIntensities = ["soft", "standard", "vivid"]
@@ -4461,6 +4494,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var playerClearLogoOffsetY: Double
     public var subtitleFontSize: Double
     public var subtitleBottomOffsetPt: Double
+    public var iosBottomDockStyle: IosBottomDockStyle
 
     /// Aggregated visibility configuration for Home immersive Hero brand emblems & metadata tags.
     public var heroMetadataDisplayOptions: HeroMetadataDisplayOptions {
@@ -4552,7 +4586,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
         case playerClearLogoPosition, playerClearLogoVisibilityMode
         case playerClearLogoScale, playerClearLogoOffsetX, playerClearLogoOffsetY
-        case subtitleFontSize, subtitleBottomOffsetPt
+        case subtitleFontSize, subtitleBottomOffsetPt, iosBottomDockStyle
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -4713,7 +4747,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         playerClearLogoOffsetX: Double = 0.0,
         playerClearLogoOffsetY: Double = 0.0,
         subtitleFontSize: Double = PlaybackPreferences.subtitleDefaultFontSize,
-        subtitleBottomOffsetPt: Double = 0.0
+        subtitleBottomOffsetPt: Double = 0.0,
+        iosBottomDockStyle: IosBottomDockStyle = .dynamicPill
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
@@ -4789,6 +4824,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.playerClearLogoOffsetY = Self.clampPlayerClearLogoOffset(playerClearLogoOffsetY)
         self.subtitleFontSize = Self.clampSubtitleFontSize(subtitleFontSize)
         self.subtitleBottomOffsetPt = Self.clampSubtitleBottomOffset(subtitleBottomOffsetPt)
+        self.iosBottomDockStyle = iosBottomDockStyle
     }
 
     public init(from decoder: Decoder) throws {
@@ -4812,6 +4848,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedClearLogoOffsetY = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoOffsetY)) ?? 0.0
         let decodedSubtitleFontSize = (try? c.decodeIfPresent(Double.self, forKey: .subtitleFontSize)) ?? Self.subtitleDefaultFontSize
         let decodedSubtitleBottomOffset = (try? c.decodeIfPresent(Double.self, forKey: .subtitleBottomOffsetPt)) ?? 0.0
+        let decodedDockStyleRaw = try? c.decodeIfPresent(String.self, forKey: .iosBottomDockStyle)
+        let decodedDockStyle = IosBottomDockStyle.fromId(decodedDockStyleRaw)
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -4873,7 +4911,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             playerClearLogoOffsetX: decodedClearLogoOffsetX,
             playerClearLogoOffsetY: decodedClearLogoOffsetY,
             subtitleFontSize: decodedSubtitleFontSize,
-            subtitleBottomOffsetPt: decodedSubtitleBottomOffset
+            subtitleBottomOffsetPt: decodedSubtitleBottomOffset,
+            iosBottomDockStyle: decodedDockStyle
         )
     }
 }

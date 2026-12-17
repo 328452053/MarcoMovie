@@ -5355,6 +5355,51 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("kCMTextMarkupAttribute_BackgroundColorARGB", av_engine_src)
         self.assertIn("testPlaybackPreferencesSubtitleAppearanceClampingAndCodableDefaults", new_test_src)
 
+    def test_dynamic_pill_liquid_glass_guardrails(self) -> None:
+        """Native iOS 26/27 Liquid Glass Dynamic Pill structural, optical cohesion, and preference guardrails."""
+        math_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DynamicPillDeckMath.swift"
+        dock_path = IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDynamicPillDockView.swift"
+        unit_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "DynamicPillDeckMathTests.swift"
+        for required in (math_path, dock_path, unit_test_path):
+            self.assertTrue(required.is_file(), f"Missing Dynamic Pill source/test file: {required.relative_to(IOS_DIR)}")
+
+        dock_src = dock_path.read_text(encoding="utf-8")
+        for token in (
+            "public final class MarcoDynamicPillDockView",
+            "MarcoGlassContainerView(spacing: MarcoDynamicPillDockView.pillSpacing)",
+            "UIGlassEffect(style: .regular)",
+            "cornerConfiguration = .capsule()",
+            "BrandHorizontalDark",
+            "BrandHorizontalLight",
+            "DynamicPillDeckMath.shouldCommitOmniSwipe(",
+            "DynamicPillDeckMath.dragFollowSample(",
+            "DynamicPillDeckMath.peelApexOffset(",
+            "markPlaybackReturned(",
+        ):
+            self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
+
+        # Must NEVER mount opaque solid Android-style card backgrounds that block Liquid Glass refraction
+        self.assertNotIn("UIColor(white: 0.08, alpha: 1)", dock_src)
+        self.assertNotIn("shadowOpacity = 0.42", dock_src)
+
+        models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
+        for token in ("public enum IosBottomDockStyle", "public var iosBottomDockStyle: IosBottomDockStyle"):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        root_src = (IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift").read_text(encoding="utf-8")
+        for token in (
+            "MarcoDynamicPillDockView()",
+            "dynamicPillDockViewForTesting",
+            "syncDynamicPillLiveData(",
+            "handleDynamicPillCardTapped(",
+        ):
+            self.assertIn(token, root_src, f"RootNavigationCoordinator.swift missing {token}")
+
+        settings_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("marco.settings.appearance.bottom_dock_style", settings_src)
+
 
 if __name__ == "__main__":
     unittest.main()

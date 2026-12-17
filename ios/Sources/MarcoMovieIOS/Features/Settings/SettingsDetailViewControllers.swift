@@ -5216,7 +5216,7 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
         case 0: return 3
-        case 1: return 5
+        case 1: return 6
         case 2: return 4
         case 3: return 1
         default: return 0
@@ -5276,9 +5276,17 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
             case 3:
                 let label = Self.gridDensityLabels.first(where: { $0.id == prefs.gridDensity })?.title ?? "标准（推荐）"
                 return makeValueCell(title: "海报网格密度", detail: label, accessory: .disclosureIndicator)
-            default:
+            case 4:
                 let label = Self.cardSubtitleLabels.first(where: { $0.id == prefs.cardSubtitleMode })?.title ?? "更新状态 / 集数"
                 return makeValueCell(title: "卡片副标题模式", detail: label, accessory: .disclosureIndicator)
+            default:
+                let cell = makeValueCell(
+                    title: "底部导航栏样式",
+                    detail: prefs.iosBottomDockStyle.displayTitle,
+                    accessory: .disclosureIndicator
+                )
+                cell.accessibilityIdentifier = "marco.settings.appearance.bottom_dock_style"
+                return cell
             }
 
         case 2:
@@ -5380,6 +5388,24 @@ public final class AppearanceSettingsViewController: MarcoBaseSettingsTableContr
                 sheet.addAction(UIAlertAction(title: item.title, style: .default) { [weak self] _ in
                     guard let self = self else { return }
                     self.store.storage.updatePreferences { $0.cardSubtitleMode = item.id }
+                    NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                    self.tableView.reloadData()
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            present(sheet, animated: true)
+
+        case (1, 5):
+            let sheet = UIAlertController(
+                title: "选择底部导航栏样式",
+                message: "仅作用于 iPhone 及紧凑竖屏底部栏，切换后即时生效。",
+                preferredStyle: .actionSheet
+            )
+            anchorActionSheet(sheet, to: tappedCell)
+            for style in IosBottomDockStyle.allCases {
+                sheet.addAction(UIAlertAction(title: style.displayTitle, style: .default) { [weak self] _ in
+                    guard let self = self else { return }
+                    self.store.storage.updatePreferences { $0.iosBottomDockStyle = style }
                     NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
                     self.tableView.reloadData()
                 })

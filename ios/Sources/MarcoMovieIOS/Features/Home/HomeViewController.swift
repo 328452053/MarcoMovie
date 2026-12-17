@@ -11292,6 +11292,10 @@ public final class HomeViewController: UIViewController,
         )
     }
 
+    public func resumeWatchHistoryItem(_ item: WatchHistoryItem, autoResume: Bool = true) {
+        resumeHistory(item, autoResume: autoResume, sourceView: nil)
+    }
+
     private func resumeHistory(_ item: WatchHistoryItem, autoResume: Bool, sourceView: UIView? = nil) {
         let site = store.storage.resolveSite(matching: item.site, in: store.visibleAvailableSites())
             ?? store.activeSite

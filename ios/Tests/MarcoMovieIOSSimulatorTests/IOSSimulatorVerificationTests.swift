@@ -7445,5 +7445,115 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             "Textless key-art cache keys must strictly isolate anime, motion-comic, and standard entries"
         )
     }
+
+    func testSim20_DynamicPillLiquidGlassDock() async throws {
+        let env = simEnvironment()
+        guard !env.isPad else { return }
+
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: false,
+            wantLandscape: env.wantLandscape
+        )
+        defer {
+            coordinator.setBottomDockStyleOverrideForTesting(nil)
+            window.overrideUserInterfaceStyle = .unspecified
+            window.rootViewController = originalRoot
+        }
+
+        coordinator.setBottomDockStyleOverrideForTesting(.dynamicPill)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: 0.35)
+
+        let pill = try XCTUnwrap(
+            coordinator.dynamicPillDockViewForTesting,
+            "RootNavigationCoordinator must mount MarcoDynamicPillDockView"
+        )
+        let classicDock = try XCTUnwrap(
+            coordinator.floatingDockViewForTesting,
+            "RootNavigationCoordinator must retain MarcoFloatingDockView for classic mode"
+        )
+
+        XCTAssertFalse(pill.isHidden, "Dynamic Pill must be visible when .dynamicPill style is active")
+        XCTAssertGreaterThan(pill.alpha, 0.9, "Dynamic Pill alpha must be visible on iPhone Home")
+        XCTAssertTrue(pill.isUserInteractionEnabled, "Dynamic Pill must accept user interaction")
+        XCTAssertTrue(classicDock.isHidden || classicDock.alpha < 0.05, "Classic Dock must stay hidden when Dynamic Pill is active")
+
+        // Verify direct glass container siblings & zero dark drop shadows
+        let directSiblings = pill.glassContainerDirectSubviewsForTesting
+        XCTAssertTrue(
+            directSiblings.contains(where: { $0 === pill.deckBaseVisualEffectViewForTesting }),
+            "deckGlassView must be a direct sibling inside glassContainer.contentView"
+        )
+        XCTAssertTrue(
+            directSiblings.contains(where: { $0 === pill.actionVisualEffectViewForTesting }),
+            "actionGlassView must be a direct sibling inside glassContainer.contentView"
+        )
+        for view in [pill.deckBaseVisualEffectViewForTesting, pill.actionVisualEffectViewForTesting] {
+            XCTAssertEqual(view.layer.shadowOpacity, 0, accuracy: 0.001, "Liquid Glass sibling must have zero dark drop shadow")
+            #if compiler(>=6.2)
+            if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+                XCTAssertTrue(view.effect is UIGlassEffect, "iOS 26/27 Dynamic Pill capsules must render native UIGlassEffect")
+            }
+            #endif
+        }
+
+        // Verify >= 44pt HIG hit targets & accurate hitTest routing
+        for button in [
+            pill.deckActionButtonForTesting,
+            pill.searchActionButtonForTesting,
+            pill.settingsActionButtonForTesting,
+        ] {
+            XCTAssertGreaterThanOrEqual(button.bounds.width, 44.0, "Dynamic Pill control width must be >= 44pt")
+            XCTAssertGreaterThanOrEqual(button.bounds.height, 44.0, "Dynamic Pill control height must be >= 44pt")
+            let centerInPill = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: pill)
+            XCTAssertTrue(pill.hitTest(centerInPill, with: nil) === button, "Dynamic Pill hitTest must route directly to \(button.accessibilityIdentifier ?? "button")")
+        }
+
+        // Capture Dark Mode Home with Brand Liquid Glass Dynamic Pill
+        window.overrideUserInterfaceStyle = .dark
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        _ = try await captureWindow(window, filename: "\(env.prefix)_25_dynamic_pill_dark.png", settleSeconds: 0.35)
+
+        // Verify full 6-card cyclic advance + playback-return Resume activation + Light Mode capture
+        XCTAssertEqual(pill.frontCard, .brand)
+        for expected in [DynamicPillCardKind.resume, .source, .live, .cloud, .favorites, .brand] {
+            pill.advanceCardForTesting(animated: false)
+            XCTAssertEqual(pill.frontCard, expected)
+        }
+        pill.setHasWatchHistory(true)
+        pill.updateCard(
+            .resume,
+            content: MarcoDynamicPillCardContent(
+                title: "沙丘2",
+                subtitle: "正片 · 18:42 / 2:46:00",
+                badge: "续播",
+                progress: 0.34
+            )
+        )
+        pill.markPlaybackReturned(animated: false)
+        XCTAssertEqual(pill.frontCard, .resume, "Playback return with watch history must activate .resume card")
+
+        window.overrideUserInterfaceStyle = .light
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        _ = try await captureWindow(window, filename: "\(env.prefix)_26_dynamic_pill_resume_light.png", settleSeconds: 0.35)
+
+        // Verify AppearanceSettingsViewController exposes the bottom dock style selector cleanly
+        let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
+        appearanceVC.loadViewIfNeeded()
+        appearanceVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        appearanceVC.tableView.reloadData()
+        let dockRow = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 5, section: 1))
+        XCTAssertEqual(dockRow.accessibilityIdentifier, "marco.settings.appearance.bottom_dock_style")
+    }
 }
 #endif
