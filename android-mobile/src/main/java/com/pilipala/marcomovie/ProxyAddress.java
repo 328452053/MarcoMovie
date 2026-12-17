@@ -222,7 +222,7 @@ final class ProxyAddress {
             }
             int cp = tail.codePointAt(i);
             int count = Character.charCount(cp);
-            if (cp > 0x7F || isUnsafeMediaUrlChar(cp)) {
+            if (cp > 0x7F || cp == '%' || isUnsafeMediaUrlChar(cp)) {
                 byte[] utf8 = tail.substring(i, i + count).getBytes(StandardCharsets.UTF_8);
                 for (byte b : utf8) {
                     int v = b & 0xFF;

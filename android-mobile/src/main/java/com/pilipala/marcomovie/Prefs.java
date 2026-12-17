@@ -84,6 +84,7 @@ final class Prefs {
     static final String LIVE_FAVORITE_CHANNELS = "live_favorite_channels";
     static final String LIVE_BLOCKED_GROUPS = "live_blocked_groups";
     static final String LIVE_LAST_SOURCE_URL = "live_last_source_url";
+    static final String LIVE_LAST_CHANNEL_MAP = "live_last_channel_map";
     static final String SELECTED_SITE = "selected_site";
     static final String PREFERRED_SITE = "preferred_site_identity";
     static final String PREFERRED_LINE = "preferred_line";
@@ -149,6 +150,7 @@ final class Prefs {
     static final String THEME_MODE = "theme_mode";
     static final String MOBILE_UI_SCALE_PERCENT = "mobile_ui_scale_percent";
     static final String NAV_STYLE = "nav_style";
+    static final String SHELL_CHROME_STYLE = "shell_chrome_style";
     static final String NAV_HIDDEN_TAB = "nav_hidden_tab";
     static final String NAV_SCROLL_BEHAVIOR = "nav_scroll_behavior";
     static final String TABLET_DOCK_POSITION = "tablet_dock_position";
@@ -299,6 +301,7 @@ final class Prefs {
         THEME_MODE,
         MOBILE_UI_SCALE_PERCENT,
         NAV_STYLE,
+        SHELL_CHROME_STYLE,
         NAV_HIDDEN_TAB,
         NAV_SCROLL_BEHAVIOR,
         TABLET_DOCK_POSITION,
@@ -511,6 +514,7 @@ final class Prefs {
         mr.put(THEME_MODE, new int[] {0, 2});
         mr.put(MOBILE_UI_SCALE_PERCENT, new int[] {90, 120});
         mr.put(NAV_STYLE, new int[] {0, 1});
+        mr.put(SHELL_CHROME_STYLE, new int[] {0, 1});
         mr.put(NAV_HIDDEN_TAB, new int[] {-1, 3});
         mr.put(NAV_SCROLL_BEHAVIOR, new int[] {0, 2});
         mr.put(TABLET_DOCK_POSITION, new int[] {0, 4});

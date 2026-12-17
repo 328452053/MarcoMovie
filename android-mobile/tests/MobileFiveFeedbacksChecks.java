@@ -2,9 +2,12 @@ package com.pilipala.marcomovie;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -20,6 +23,8 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 import org.json.JSONObject;
 
 /**
@@ -58,6 +63,11 @@ public final class MobileFiveFeedbacksChecks {
         verifyItem3LiveInstantEntry(srcDir);
         verifyItem4SeekFluencyAndHud(srcDir);
         verifyItem5FloatingMiniPlayerAndDownloads(srcDir, manifestPath);
+        verifyLiveSeamlessFullscreenAndMemory(srcDir);
+        verifyPipAndMiniPlayerUnification(srcDir);
+        verifyBlurayIso3002DetectionProbeAndRangeReader(srcDir);
+        verifyLocalSubtitleImportAndMpvColorHardening(srcDir);
+        verifyDualShellChromeStylesAndSwitchers(srcDir);
 
         System.out.println("MobileFiveFeedbacksChecks: ALL " + passed + " CHECKS PASSED");
     }
@@ -181,9 +191,103 @@ public final class MobileFiveFeedbacksChecks {
 
         String mpvSrc = readUtf8(srcDir.resolve("MpvPlayer.java"));
         check(
-                mpvSrc.contains("MPVLib.setPropertyString(\"target-trc\", \"srgb\")")
-                        && mpvSrc.contains("MPVLib.setPropertyString(\"tone-mapping\", \"bt.2446a\")"),
-                "MpvPlayer configures sRGB target-trc + bt.2446a bright SDR tone-mapping");
+                mpvSrc.contains("MPVLib.setOptionString(\"tone-mapping\", \"bt.2390\")")
+                        && mpvSrc.contains("MPVLib.setOptionString(\"target-peak\", \"203\")")
+                        && mpvSrc.contains("MPVLib.setPropertyString(\"target-trc\", \"srgb\")")
+                        && mpvSrc.contains("MPVLib.setPropertyString(\"target-peak\", \"203\")")
+                        && mpvSrc.contains("MPVLib.setPropertyString(\"tone-mapping\", \"bt.2390\")"),
+                "MpvPlayer configures sRGB target-trc + target-peak=203 + bt.2390 bright HDR10 tone-mapping");
+        check(
+                !mpvSrc.contains("bt.2446a"),
+                "MpvPlayer no longer uses global-darkening bt.2446a with hdr-compute-peak=no");
+        check(
+                !mpvSrc.contains("if (!\"mediacodec\".equalsIgnoreCase(hwdecCurrent))"),
+                "MpvPlayer does not skip promoting opaque hwdec=mediacodec HDR10 streams to mediacodec-copy + gpu-next");
+
+        // 3. Preflight HDR / Bilibili detection & HDR hardware pipeline promotion
+        check(
+                MpvPlayer.isLikelyHdrPreflight(
+                                "https://upos-sz-mirrorcos.bilivideo.com/upgcxcode/ep46.m4s",
+                                "第46话",
+                                "主线",
+                                "default",
+                                "凡人修仙传")
+                        && MpvPlayer.isLikelyHdrPreflight(
+                                "http://127.0.0.1:19800/proxy/stream.mp4",
+                                "第46话 · 魔道争锋25",
+                                "B 站",
+                                "csp_bili",
+                                "凡人修仙传")
+                        && MpvPlayer.isLikelyHdrPreflight(
+                                "https://drive.quark.cn/video.mkv",
+                                "第1集 4K HDR10",
+                                "夸克原画",
+                                "quark",
+                                "测试片")
+                        && MpvPlayer.isLikelyHdrPreflight(
+                                "https://cdn.example/demo.mp4",
+                                "正片 10bit HLG",
+                                "主线",
+                                "vod",
+                                "测试片")
+                        && MpvPlayer.isLikelyHdrPreflight(
+                                "https://cdn.example/movie_4KHDR10.mkv",
+                                "正片",
+                                "主线",
+                                "vod",
+                                "测试片")
+                        && MpvPlayer.isLikelyHdrPreflight(
+                                "http://127.0.0.1:19800/proxy?do=bili&id=1",
+                                "第1集",
+                                "主线",
+                                "vod",
+                                "番剧"),
+                "isLikelyHdrPreflight detects Bilibili streams and explicit HDR10/4KHDR10/HLG/10bit/DV streams");
+        check(
+                !MpvPlayer.isLikelyHdrPreflight(
+                                "https://cdn.example/movie_1080p.mp4",
+                                "第01集",
+                                "夸克原画",
+                                "quark",
+                                "云初令（臻彩） 4KSDR")
+                        && !MpvPlayer.isLikelyHdrPreflight(
+                                "https://cdn.example/movie_1080p.mp4?hdr=0&hlg=false",
+                                "第01集 杜比全景声 Dolby Atmos",
+                                "夸克原画",
+                                "quark",
+                                "普通电影")
+                        && !MpvPlayer.isLikelyHdrPreflight(
+                                "https://live.example/cctv1.m3u8",
+                                "CCTV-1",
+                                "高清线路",
+                                "live B站直播源",
+                                "CCTV-1")
+                        && !MpvPlayer.isLikelyHdrPreflight(
+                                "file:///storage/emulated/0/Movies/ep01.mp4",
+                                "第01集",
+                                "本地下载",
+                                "local",
+                                "海上谋杀案"),
+                "isLikelyHdrPreflight keeps plain SDR, 4KSDR, Dolby Atmos SDR, ?hdr=0, and Live TV on fast zero-copy mediacodec + vo=gpu");
+        check(
+                Math.abs(MpvPlayer.resolveResyncTargetSec(0.0, 754.0, 1000L, 2500L) - 754.0) < 0.001
+                        && Math.abs(MpvPlayer.resolveResyncTargetSec(120.5, 754.0, 1000L, 9000L) - 120.5)
+                                < 0.001
+                        && Math.abs(MpvPlayer.resolveResyncTargetSec(42.0, -1.0, 0L, 2500L) - 42.0)
+                                < 0.001,
+                "resolveResyncTargetSec preserves active history resume seek instead of resetting to 00:00");
+        check(
+                MpvPlayer.shouldPromoteHdrHardwarePipeline(
+                                true, true, false, "mediacodec,mediacodec-copy", "gpu")
+                        && MpvPlayer.shouldPromoteHdrHardwarePipeline(
+                                true, true, false, "no", "gpu")
+                        && !MpvPlayer.shouldPromoteHdrHardwarePipeline(
+                                true, true, false, "mediacodec-copy", "gpu-next")
+                        && !MpvPlayer.shouldPromoteHdrHardwarePipeline(
+                                false, true, false, "mediacodec,mediacodec-copy", "gpu")
+                        && !MpvPlayer.shouldPromoteHdrHardwarePipeline(
+                                true, false, false, "mediacodec,mediacodec-copy", "gpu"),
+                "shouldPromoteHdrHardwarePipeline accurately promotes HDR10/HLG streams onto mediacodec-copy + gpu-next");
     }
 
     private static void verifyItem2MultiSearchGroups(Path srcDir) throws Exception {
@@ -675,6 +779,853 @@ public final class MobileFiveFeedbacksChecks {
             server.stop(0);
             deleteRecursively(tempRoot.toFile());
         }
+    }
+
+    private static void verifyLiveSeamlessFullscreenAndMemory(Path srcDir) throws Exception {
+        // 1. Last-watched live channel JSON persistence + 16-entry LRU eviction
+        String json = "";
+        for (int i = 0; i < 18; i++) {
+            json =
+                    MobileLivePage.upsertLastChannelJson(
+                            json,
+                            "https://live.example/src" + i + ".m3u",
+                            "卫视频道",
+                            i % 4,
+                            "湖南卫视 " + i,
+                            "https://stream.example/hn" + i + ".m3u8",
+                            1);
+            Thread.sleep(2L);
+        }
+        JSONObject parsedMap = new JSONObject(json);
+        check(parsedMap.length() == 16, "Live last-channel map enforces 16-entry LRU cap");
+        MobileLivePage.LiveRelayoutState latest =
+                MobileLivePage.parseLastChannelState(
+                        json,
+                        "https://live.example/src17.m3u",
+                        "https://live.example/src17.m3u");
+        check(
+                latest != null
+                        && "湖南卫视 17".equals(latest.channelName)
+                        && "卫视频道".equals(latest.groupName)
+                        && "https://stream.example/hn17.m3u8".equals(latest.streamUrl)
+                        && latest.streamIndex == 1,
+                "Live last-channel state round-trips group, channel, stream URL and stream index");
+        check(
+                MobileLivePage.parseLastChannelState(
+                                json,
+                                "https://live.example/src0.m3u",
+                                "https://live.example/src0.m3u")
+                        == null,
+                "Oldest live source entry evicted beyond 16 sources");
+
+        // 2. LiveSession group lookup and activeChannel helper
+        LiveCatalog.Source src = new LiveCatalog.Source();
+        src.name = "TestLive";
+        src.url = "https://live.example/a.m3u";
+        LiveCatalog.Group g0 = new LiveCatalog.Group();
+        g0.name = "央视";
+        LiveCatalog.Channel c0 = new LiveCatalog.Channel();
+        c0.name = "CCTV-1";
+        LiveCatalog.Stream s0 = new LiveCatalog.Stream();
+        s0.label = "主线";
+        s0.url = "https://stream.example/c1.m3u8";
+        c0.streams.add(s0);
+        g0.channels.add(c0);
+        LiveCatalog.Group g1 = new LiveCatalog.Group();
+        g1.name = "卫视";
+        LiveCatalog.Channel c1 = new LiveCatalog.Channel();
+        c1.name = "湖南卫视";
+        LiveCatalog.Stream s1 = new LiveCatalog.Stream();
+        s1.label = "主线";
+        s1.url = "https://stream.example/hn.m3u8";
+        c1.streams.add(s1);
+        g1.channels.add(c1);
+        LiveCatalog.Catalog cat = new LiveCatalog.Catalog();
+        cat.groups.add(g0);
+        cat.groups.add(g1);
+        LiveSession session = LiveSession.forChannel(src, cat, c1);
+        check(
+                session.findGroupIndexForChannel(c1) == 1 && session.activeChannel() == c1,
+                "LiveSession locates owning group index and active channel");
+
+        // 3. Static wiring checks for seamless live handoff & return
+        String liveSrc = readUtf8(srcDir.resolve("MobileLivePage.java"));
+        String pbCtrlSrc = readUtf8(srcDir.resolve("PlaybackController.java"));
+        String mainSrc = readUtf8(srcDir.resolve("MainActivity.java"));
+        check(
+                liveSrc.contains("class LiveReturnHandoff")
+                        && liveSrc.contains("enterFullscreenForChannel")
+                        && liveSrc.contains("adoptReturnHandoff")
+                        && liveSrc.contains("readLastChannelState("),
+                "MobileLivePage wires zero-reconnect fullscreen handoff, return handoff, and channel memory");
+        check(
+                pbCtrlSrc.contains("returnToMobileLivePreview(a)")
+                        && pbCtrlSrc.contains("MobileLivePage.stageReturnHandoff("),
+                "PlaybackController.leavePlayback hands live player back to MobileLivePage seamlessly");
+        check(
+                mainSrc.contains("MobileLivePage.releasePendingReturnHandoff()"),
+                "MainActivity releases any staged live return handoff on stop/destroy");
+    }
+
+    private static void verifyPipAndMiniPlayerUnification(Path srcDir) throws Exception {
+        String chromeSrc = readUtf8(srcDir.resolve("PlayerChrome.java"));
+        String controlsSrc = readUtf8(srcDir.resolve("PlaybackControls.java"));
+        String miniSrc = readUtf8(srcDir.resolve("MobileFloatingMiniPlayer.java"));
+        String detailSrc = readUtf8(srcDir.resolve("MobileDetailScreen.java"));
+        String inlineSrc = readUtf8(srcDir.resolve("MobileInlinePlayer.java"));
+        String mainSrc = readUtf8(srcDir.resolve("MainActivity.java"));
+        String settingsSrc = readUtf8(srcDir.resolve("MobileSettingsScreen.java"));
+
+        check(
+                !chromeSrc.contains("!narrowPortrait")
+                        || !chromeSrc.contains("!narrowPortrait\n                                    && MobilePlayerHudButtons"),
+                "Portrait fullscreen no longer hides mobilePipBtn");
+        check(
+                chromeSrc.contains("if (!a.enterAppPip())")
+                        && controlsSrc.contains("if (!a.enterAppPip())"),
+                "Fullscreen PiP button (portrait & landscape) short-tap enters System PiP directly");
+        check(
+                mainSrc.contains("mobilePrefs().getBoolean(Prefs.AUTO_PIP, true)")
+                        && settingsSrc.contains("Prefs.AUTO_PIP,\n                        true,")
+                        && controlsSrc.contains("a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, true)"),
+                "AUTO_PIP defaults to true consistently across MainActivity, Settings, and PlaybackControls");
+        check(
+                !miniSrc.contains("hudLayer.setBackgroundColor(0x44000000)")
+                        && miniSrc.contains("expandToDetailOrigin()")
+                        && miniSrc.contains("prePipHostW"),
+                "Floating mini-player removes dark wash, returns uniformly to detail playback page, and fixes post-PiP relayout");
+        check(
+                detailSrc.contains("static void setSystemPipMode(MainActivity a, boolean inPip)")
+                        && detailSrc.contains("static boolean isShowingVideo(")
+                        && inlineSrc.contains("void setSystemPipMode(boolean inPip)")
+                        && inlineSrc.contains("releaseInternalPlayer(true);"),
+                "Detail & InlinePlayer support in-place System PiP without forcing landscape and preserve leases on adopt");
+        check(
+                mainSrc.contains("isInPictureInPictureMode()")
+                        && !mainSrc.contains("boolean keepBgPlay =\n                isInPictureInPictureMode()")
+                        && !mainSrc.contains("keepBgPlay = isInPictureInPictureMode()")
+                        && mainSrc.contains("MobileDetailScreen.setSystemPipMode(this, true)")
+                        && mainSrc.contains("MobileFloatingMiniPlayer.expandToOrigin(MainActivity.this)"),
+                "MainActivity guards relayout during PiP, avoids PiP-close audio leak in onStop, enters in-place detail PiP, and returns to playback page from desktop PiP");
+    }
+
+    private static void verifyBlurayIso3002DetectionProbeAndRangeReader(Path srcDir)
+            throws Exception {
+        // 1. Filename / episode name detection with audio codec dots & double-encoded query
+        check(
+                BlurayIsoProxy.hasIsoEpisodeName("Naruto.Shippuden.BD01.1080p.FLAC.iso"),
+                "hasIsoEpisodeName accepts .FLAC.iso");
+        check(
+                BlurayIsoProxy.hasIsoEpisodeName("Movie.2024.BD.AAC.iso"),
+                "hasIsoEpisodeName accepts .AAC.iso");
+        check(
+                BlurayIsoProxy.hasIsoEpisodeName("Anime.BD01.TS.1080p.iso"),
+                "hasIsoEpisodeName accepts mid-filename .TS. before .iso");
+        check(
+                BlurayIsoProxy.hasIsoEpisodeName("Movie [1080p.TS] 蓝光原盘.iso"),
+                "hasIsoEpisodeName accepts bracketed .TS] when ending in .iso");
+        check(
+                BlurayIsoProxy.hasIsoEpisodeName("阿凡达.蓝光原盘.AAC"),
+                "hasIsoEpisodeName accepts 蓝光原盘 with audio codec suffix");
+        check(
+                !BlurayIsoProxy.hasIsoEpisodeName("Fake.BDISO.mp4"),
+                "hasIsoEpisodeName rejects explicit .mp4 container");
+        check(
+                !BlurayIsoProxy.hasIsoEpisodeName("阿凡达.原盘.mkv"),
+                "hasIsoEpisodeName rejects explicit .mkv container");
+        check(
+                BlurayIsoProxy.isIsoTarget(
+                        "https://dl.quark.cn/file?response-content-disposition=attachment%253Bfilename%253D%2522Naruto.iso%2522"),
+                "isIsoTarget decodes double-percent-encoded response-content-disposition .iso");
+        Cms.Episode epViaMeta = new Cms.Episode();
+        epViaMeta.name = "第 1 集";
+        epViaMeta.url = "http://127.0.0.1:6677/proxy?do=quark&id=abc123";
+        epViaMeta.media.put("_episodeName", "Naruto.BD01.FLAC.iso");
+        check(
+                BlurayIsoProxy.isIsoTarget(epViaMeta.url, epViaMeta),
+                "isIsoTarget falls back to ep.media _episodeName");
+        check(
+                BlurayIsoProxy.isIsoTarget(
+                        "https://cdn.example/Naruto.1080p.FLAC/stream_token_01", epViaMeta),
+                "isIsoTarget checks EXPLICIT_NON_ISO_EXT_PATTERN only on final path segment");
+
+        // 1b. resolveLocalFile + SSRF private/loopback host hardening + BDAV container magic
+        File spacedFile = BlurayIsoProxy.resolveLocalFile("file:///storage/emulated/0/Dune 2 [4K].iso");
+        check(
+                spacedFile != null && spacedFile.getPath().replace('\\', '/').endsWith("/storage/emulated/0/Dune 2 [4K].iso"),
+                "resolveLocalFile decodes unencoded spaces and brackets in file:// URI");
+        File singleSlashFile = BlurayIsoProxy.resolveLocalFile("file:/storage/emulated/0/disc.iso?x=1");
+        check(
+                singleSlashFile != null && singleSlashFile.getPath().replace('\\', '/').endsWith("/storage/emulated/0/disc.iso"),
+                "resolveLocalFile handles single-slash file:/ URI and strips query");
+        check(
+                BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("0.0.0.0")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("[::1]")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("[::ffff:127.0.0.1]")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("[fc00::1]")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("[fe80::1]")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("100.64.0.1")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("localhost.")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("sub.localhost")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("127.1")
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("0x7f000001")
+                        && !BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("dl-pc.quark.cn")
+                        && !BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost("8.8.8.8"),
+                "isPrivateOrLoopbackHost blocks IPv6/CGNAT/0.0.0.0/octal/hex/localhost. while allowing public hosts");
+        byte[] fakeSingle47 = new byte[256];
+        fakeSingle47[0] = 1;
+        fakeSingle47[4] = 0x47;
+        fakeSingle47[196] = 0x00;
+        check(
+                !PersonalNetdiskLibrary.isPlayableContainerMagic(fakeSingle47, fakeSingle47.length),
+                "isPlayableContainerMagic rejects false BDAV M2TS when byte 196 != 0x47");
+        byte[] validBdavM2ts = new byte[256];
+        validBdavM2ts[4] = 0x47;
+        validBdavM2ts[196] = 0x47;
+        check(
+                PersonalNetdiskLibrary.isPlayableContainerMagic(validBdavM2ts, validBdavM2ts.length),
+                "isPlayableContainerMagic accepts true BDAV M2TS with 0x47 at +4 and +196");
+
+        // 1c. applyCandidateHeaders clears stale ISO flags on quality switch
+        Cms.Site vodSite = makeSite("vod", true);
+        Cms.Episode switchEp = new Cms.Episode();
+        switchEp.url = "http://127.0.0.1:6677/proxy?do=quark&id=orig";
+        switchEp.media.put("_isoHint", true);
+        switchEp.media.put(PlaybackController.MEDIA_KEY_ISO_PROBE_ATTEMPTED, true);
+        switchEp.media.put(PlaybackController.MEDIA_KEY_PROACTIVE_BLURAY_MPV, true);
+        switchEp.media.put("_blurayLeaseId", "stale_lease_id");
+        JSONObject nextQuality = new JSONObject().put("url", "https://cdn.example/transcoded.mp4");
+        PlaybackController.applyCandidateHeaders(vodSite, switchEp, nextQuality);
+        check(
+                !switchEp.media.has("_isoHint")
+                        && !switchEp.media.has(PlaybackController.MEDIA_KEY_ISO_PROBE_ATTEMPTED)
+                        && !switchEp.media.has(PlaybackController.MEDIA_KEY_PROACTIVE_BLURAY_MPV)
+                        && !switchEp.media.has("_blurayLeaseId"),
+                "applyCandidateHeaders clears stale ISO flags and lease id when switching candidates");
+        String pbCtrlIsoSrc = readUtf8(srcDir.resolve("PlaybackController.java"));
+        String inlineIsoSrc = readUtf8(srcDir.resolve("MobileInlinePlayer.java"));
+        check(
+                pbCtrlIsoSrc.contains("ISO_PROBE_IN_FLIGHT.put(a, ready)")
+                        && pbCtrlIsoSrc.contains("PLAYER_RESOLVE.execute(")
+                        && inlineIsoSrc.contains("PlaybackController.PLAYER_RESOLVE.execute("),
+                "ISO error probes dispatch on PLAYER_RESOLVE with in-flight guard instead of blocking PLAYER_INIT");
+
+        // 2. Sector-16 magic & UDF AVDP checksum helpers
+        check(
+                BlurayIsoProxy.hasIsoMagicAtSector16(new byte[] {1, 'C', 'D', '0', '0', '1', 1, 0}),
+                "hasIsoMagicAtSector16 recognizes CD001");
+        check(
+                BlurayIsoProxy.hasIsoMagicAtSector16(new byte[] {0, 'B', 'E', 'A', '0', '1', 1, 0}),
+                "hasIsoMagicAtSector16 recognizes BEA01");
+        check(
+                BlurayIsoProxy.hasIsoMagicAtSector16(new byte[] {0, 'N', 'S', 'R', '0', '3', 1, 0}),
+                "hasIsoMagicAtSector16 recognizes NSR03");
+        check(
+                !BlurayIsoProxy.hasIsoMagicAtSector16(new byte[] {0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0, 0, 0, 0}),
+                "hasIsoMagicAtSector16 rejects MKV EBML bytes");
+        check(
+                BlurayIsoProxy.isIsoContentDisposition(
+                        "attachment; filename*=UTF-8''%E7%81%AB%E5%BD%B1%E5%BF%8D%E8%80%85.BD01.iso"),
+                "isIsoContentDisposition matches RFC 5987 UTF-8 .iso");
+
+        byte[] validAvdp = new byte[32];
+        validAvdp[0] = 2; // Tag ID = 2 (AVDP)
+        validAvdp[1] = 0;
+        validAvdp[12] = 0; // Tag location = 256 (0x00000100 LE)
+        validAvdp[13] = 1;
+        int csum = 0;
+        for (int i = 0; i < 16; i++) {
+            if (i == 4) continue;
+            csum += (validAvdp[i] & 0xFF);
+        }
+        validAvdp[4] = (byte) (csum & 0xFF);
+        check(BlurayIsoProxy.hasValidUdfAvdp(validAvdp, 256L), "hasValidUdfAvdp validates checksum + sector");
+        validAvdp[4] ^= 0x01;
+        check(!BlurayIsoProxy.hasValidUdfAvdp(validAvdp, 256L), "hasValidUdfAvdp rejects corrupted checksum");
+
+        // 3. PlanEngine & PlaybackError ISO probe policy
+        JSONObject blurayWithIjkHint = new JSONObject();
+        blurayWithIjkHint.put("playerType", 2);
+        blurayWithIjkHint.put(PlaybackController.MEDIA_KEY_PROACTIVE_BLURAY_MPV, true);
+        PlaybackController.EnginePlan plan =
+                PlaybackController.planEngine(
+                        PlaybackController.ENGINE_MEDIA3, blurayWithIjkHint, true);
+        check(
+                plan.engine == PlaybackController.ENGINE_MPV,
+                "Proactive Blu-ray MPV overrides spider playerType=2 (IJK)");
+
+        Cms.Episode probeEp = new Cms.Episode();
+        probeEp.url = "http://127.0.0.1:6677/proxy?do=quark&id=opaque";
+        check(
+                PlaybackController.shouldProbeIsoOnPlaybackError(false, false, 3002, false, probeEp),
+                "Media3 3002 triggers one-shot ISO probe");
+        check(
+                PlaybackController.shouldProbeIsoOnPlaybackError(false, true, -1, false, probeEp),
+                "Pre-prepared MPV -1 triggers one-shot ISO probe");
+        check(
+                !PlaybackController.shouldProbeIsoOnPlaybackError(false, true, -1, true, probeEp),
+                "Already-prepared MPV -1 does not trigger ISO probe");
+        check(
+                !PlaybackController.shouldProbeIsoOnPlaybackError(true, false, 3002, false, probeEp),
+                "Live stream never triggers ISO probe");
+        probeEp.media.put(PlaybackController.MEDIA_KEY_ISO_PROBE_ATTEMPTED, true);
+        check(
+                !PlaybackController.shouldProbeIsoOnPlaybackError(false, false, 3002, false, probeEp),
+                "ISO probe runs at most once per episode");
+
+        // 4. Live loopback HTTP tests: probeIsIsoStream + HttpRangeIsoReader (Origin sanitize, CJK 302, short 206 loop)
+        final byte[] fakeDisc = new byte[600 * 1024];
+        fakeDisc[32768 + 1] = 'N';
+        fakeDisc[32768 + 2] = 'S';
+        fakeDisc[32768 + 3] = 'R';
+        fakeDisc[32768 + 4] = '0';
+        fakeDisc[32768 + 5] = '3';
+        for (int i = 0; i < fakeDisc.length; i++) {
+            if (i < 32768 || i >= 32776) fakeDisc[i] = (byte) ((i * 31) & 0xFF);
+        }
+        final AtomicReference<String> seenLoopbackOrigin = new AtomicReference<>("");
+        final AtomicReference<String> seenMovieOrigin = new AtomicReference<>("");
+        final AtomicInteger chunk206Calls = new AtomicInteger(0);
+        HttpServer srv = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        srv.createContext(
+                "/proxy/redirect",
+                ex -> {
+                    seenLoopbackOrigin.set(String.valueOf(ex.getRequestHeaders().getFirst("Origin")));
+                    seenMovieOrigin.set(
+                            String.valueOf(ex.getRequestHeaders().getFirst("X-Movie-Origin")));
+                    ex.getResponseHeaders()
+                            .add("Location", "/proxy/Naruto [BD01] 1080p.bin");
+                    ex.sendResponseHeaders(302, -1);
+                    ex.close();
+                });
+        srv.createContext(
+                "/proxy/",
+                ex -> {
+                    chunk206Calls.incrementAndGet();
+                    String range = ex.getRequestHeaders().getFirst("Range");
+                    long start = 0L;
+                    long end = fakeDisc.length - 1L;
+                    if (range != null && range.startsWith("bytes=")) {
+                        String[] parts = range.substring(6).split("-", 2);
+                        start = Long.parseLong(parts[0].trim());
+                        if (parts.length > 1 && !parts[1].trim().isEmpty()) {
+                            end = Math.min(end, Long.parseLong(parts[1].trim()));
+                        }
+                    }
+                    // Simulate CDN capping each 206 response to 64 KiB
+                    long cappedEnd = Math.min(end, start + 65535L);
+                    int len = (int) (cappedEnd - start + 1L);
+                    ex.getResponseHeaders()
+                            .add(
+                                    "Content-Range",
+                                    "bytes " + start + "-" + cappedEnd + "/" + fakeDisc.length);
+                    ex.sendResponseHeaders(206, len);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(fakeDisc, (int) start, len);
+                    }
+                });
+        srv.createContext(
+                "/mkv",
+                ex -> {
+                    byte[] mkv = new byte[] {0x1A, 0x45, (byte) 0xDF, (byte) 0xA3, 0x01, 0x02, 0x03, 0x04};
+                    ex.getResponseHeaders().add("Content-Range", "bytes 32768-32775/1000000");
+                    ex.sendResponseHeaders(206, mkv.length);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(mkv);
+                    }
+                });
+        srv.createContext(
+                "/truncated",
+                ex -> {
+                    byte[] shortChunk = new byte[1024];
+                    ex.getResponseHeaders().add("Content-Range", "bytes 0-1023/65536");
+                    ex.sendResponseHeaders(206, 512);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(shortChunk, 0, 512);
+                    }
+                });
+        srv.start();
+        try {
+            String base = "http://127.0.0.1:" + srv.getAddress().getPort();
+            java.util.Map<String, String> hdrs = new java.util.LinkedHashMap<>();
+            hdrs.put("Origin", "https://pan.quark.cn");
+            hdrs.put("Cookie", "__puus=secret_token");
+
+            check(
+                    BlurayIsoProxy.probeIsIsoStream(base + "/proxy/redirect", hdrs),
+                    "probeIsIsoStream follows CJK+bracket 302 and detects NSR03 at sector 16");
+            check(
+                    "null".equals(seenLoopbackOrigin.get())
+                            && "https://pan.quark.cn".equals(seenMovieOrigin.get()),
+                    "HttpRangeIsoReader sanitizes loopback Origin to X-Movie-Origin");
+            check(
+                    !BlurayIsoProxy.probeIsIsoStream(base + "/mkv", hdrs),
+                    "probeIsIsoStream returns false for non-ISO MKV stream");
+
+            BlurayIsoProxy.HttpRangeIsoReader reader =
+                    new BlurayIsoProxy.HttpRangeIsoReader(base + "/proxy/redirect", hdrs);
+            try {
+                byte[] fullBlock = reader.readAt(0L, 256 * 1024);
+                check(
+                        fullBlock.length == 256 * 1024,
+                        "HttpRangeIsoReader.readAt loops across 64 KiB server-capped 206 chunks to fill 256 KiB block");
+                java.io.ByteArrayOutputStream streamed = new java.io.ByteArrayOutputStream();
+                reader.streamRange(
+                        0L,
+                        320 * 1024L,
+                        streamed,
+                        new java.util.concurrent.atomic.AtomicBoolean(false),
+                        null);
+                check(
+                        streamed.size() == 320 * 1024,
+                        "HttpRangeIsoReader.streamRange continues across >4 server-capped 206 chunks without aborting");
+            } finally {
+                reader.close();
+            }
+
+            // Truncated stream must throw EOFException instead of silently desyncing next extent
+            BlurayIsoProxy.HttpRangeIsoReader truncReader =
+                    new BlurayIsoProxy.HttpRangeIsoReader(base + "/truncated", hdrs);
+            boolean threwOnTruncated = false;
+            try {
+                truncReader.streamRange(
+                        0L,
+                        4096L,
+                        new java.io.ByteArrayOutputStream(),
+                        new java.util.concurrent.atomic.AtomicBoolean(false),
+                        null);
+            } catch (java.io.EOFException expected) {
+                threwOnTruncated = true;
+            } catch (java.io.IOException expected) {
+                threwOnTruncated = true;
+            } finally {
+                truncReader.close();
+            }
+            check(
+                    threwOnTruncated,
+                    "HttpRangeIsoReader.streamRange throws EOFException on truncated upstream instead of returning silently");
+        } finally {
+            srv.stop(0);
+        }
+    }
+
+    private static void verifyLocalSubtitleImportAndMpvColorHardening(Path srcDir)
+            throws Exception {
+        File tmpRoot = Files.createTempDirectory("mobile-local-sub-checks-").toFile();
+        try {
+            // 1. UTF-8 SRT staging -> clean ASCII cache path, preserved Chinese displayName
+            String utf8Srt =
+                    "\uFEFF1\r\n00:00:01,000 --> 00:00:04,500\r\n你好，凡人修仙传！\r\n\r\n"
+                            + "2\r\n00:00:05,000 --> 00:00:08,200\r\n第二句中文字幕。\r\n";
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s1 =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot,
+                            utf8Srt.getBytes(StandardCharsets.UTF_8),
+                            "凡人修仙传 第46话.srt");
+            check(
+                    s1.file.isFile()
+                            && "srt".equals(s1.formatExt)
+                            && "application/x-subrip".equals(s1.mimeType)
+                            && "凡人修仙传 第46话.srt".equals(s1.displayName)
+                            && s1.file.getName().matches("sub_[0-9a-f]+\\.srt"),
+                    "UTF-8 SRT stages to ASCII filename with preserved Chinese display label");
+            String s1Text = readUtf8(s1.file.toPath());
+            check(
+                    !s1Text.startsWith("\uFEFF")
+                            && !s1Text.contains("\r")
+                            && s1Text.contains("1\n00:00:01,000 --> 00:00:04,500\n你好，凡人修仙传！\n\n2\n00:00:05,000 --> 00:00:08,200\n"),
+                    "Staged UTF-8 SRT strips BOM, normalizes CRLF, and preserves exact cue-number + timestamp newlines");
+
+            // 2. GB18030 / GBK Chinese SRT -> transcoded to valid UTF-8
+            String gbkContent =
+                    "1\r\n00:00:10,000 --> 00:00:13,500\r\n这是GBK编码的简体中文字幕。\r\n";
+            byte[] gbkBytes = gbkContent.getBytes(Charset.forName("GB18030"));
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s2 =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot, gbkBytes, "海上谋杀案_gbk.srt");
+            check(
+                    "srt".equals(s2.formatExt)
+                            && readUtf8(s2.file.toPath()).contains("这是GBK编码的简体中文字幕。"),
+                    "GB18030/GBK Chinese SRT transcodes cleanly to UTF-8");
+
+            // 3. UTF-16LE BOM ASS with missing extension (common Android OEM SAF provider output)
+            String assText =
+                    "[Script Info]\r\nTitle: Demo\r\nScriptType: v4.00+\r\n\r\n"
+                            + "[Events]\r\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\r\n"
+                            + "Dialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,测试ASS特效字幕\r\n";
+            ByteArrayOutputStream utf16Bos = new ByteArrayOutputStream();
+            utf16Bos.write(0xFF);
+            utf16Bos.write(0xFE);
+            utf16Bos.write(assText.getBytes(StandardCharsets.UTF_16LE));
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s3 =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot, utf16Bos.toByteArray(), "msf:10042");
+            check(
+                    "ass".equals(s3.formatExt)
+                            && "text/x-ssa".equals(s3.mimeType)
+                            && readUtf8(s3.file.toPath()).contains("测试ASS特效字幕"),
+                    "UTF-16LE BOM ASS without .ass extension is sniffed as text/x-ssa and transcoded to UTF-8");
+
+            // 4. Dot-separated SRT normalizes to comma; headerless .vtt & short MM:SS.mmm VTT get
+            // WEBVTT header + dot timestamps; SRT containing <tt> tags is NOT misclassified as TTML
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4 =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot,
+                            "00:01:02,500 --> 00:01:05,000\n测试VTT字幕\n"
+                                    .getBytes(StandardCharsets.UTF_8),
+                            "demo.vtt");
+            String s4Text = readUtf8(s4.file.toPath());
+            check(
+                    "vtt".equals(s4.formatExt)
+                            && "text/vtt".equals(s4.mimeType)
+                            && s4Text.equals("WEBVTT\n\n00:01:02.500 --> 00:01:05.000\n测试VTT字幕\n"),
+                    "Headerless .vtt prepends WEBVTT header, keeps exact blank-line separation, and normalizes commas to dots");
+
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4ShortVtt =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot,
+                            "00:01.500 --> 00:04.200\n短时间戳WebVTT\n\n00:05.000 --> 00:07.500\n第二句\n"
+                                    .getBytes(StandardCharsets.UTF_8),
+                            "msf:9999");
+            String s4ShortVttText = readUtf8(s4ShortVtt.file.toPath());
+            check(
+                    "vtt".equals(s4ShortVtt.formatExt)
+                            && "text/vtt".equals(s4ShortVtt.mimeType)
+                            && s4ShortVttText.contains(
+                                    "WEBVTT\n\n00:01.500 --> 00:04.200\n短时间戳WebVTT\n\n00:05.000 --> 00:07.500\n"),
+                    "Extensionless 2-part MM:SS.mmm VTT preserves cue separation and is classified as text/vtt");
+
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4DotSrt =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot,
+                            "1\n00:00:01.500 --> 00:00:04.200\n<tt>格式化</tt>字幕\n\n2\n00:00:05.000 --> 00:00:06.100\n续行\n"
+                                    .getBytes(StandardCharsets.UTF_8),
+                            "movie.srt");
+            String s4DotSrtText = readUtf8(s4DotSrt.file.toPath());
+            check(
+                    "srt".equals(s4DotSrt.formatExt)
+                            && "application/x-subrip".equals(s4DotSrt.mimeType)
+                            && s4DotSrtText.contains(
+                                    "1\n00:00:01,500 --> 00:00:04,200\n<tt>格式化</tt>字幕\n\n2\n00:00:05,000 --> 00:00:06,100\n"),
+                    "SRT with <tt> tags and dot timestamps preserves cue newlines and normalizes dots to commas");
+
+            // 4b. Big5 Traditional Chinese (including ASS with >4KB ASCII header + 0x40..0x7E
+            // trail bytes) & Windows-1252 smart-quote Western SRT
+            String big5Str = "1\r\n00:00:02,000 --> 00:00:05,000\r\n這是繁體中文字幕。\r\n";
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4Big5 =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot, big5Str.getBytes(Charset.forName("Big5")), "tw_movie.srt");
+            check(
+                    readUtf8(s4Big5.file.toPath()).contains("這是繁體中文字幕。"),
+                    "Big5 subtitle without cht/big5 filename hint decodes strictly without GB18030 mojibake");
+
+            StringBuilder big5LongAss = new StringBuilder("[Script Info]\nTitle: LongHeader\n");
+            for (int hi = 0; hi < 120; hi++) {
+                big5LongAss.append(
+                        "; Style comment line padding ASCII header beyond 4096 bytes #"
+                                + hi
+                                + "\n");
+            }
+            big5LongAss.append(
+                    "[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n"
+                            + "Dialogue: 0,0:00:01.00,0:00:05.00,Default,,0,0,0,,你好，大人\n");
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4Big5Ass =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot,
+                            big5LongAss.toString().getBytes(Charset.forName("Big5")),
+                            "episode01.ass");
+            check(
+                    "ass".equals(s4Big5Ass.formatExt)
+                            && readUtf8(s4Big5Ass.file.toPath()).contains("你好，大人"),
+                    "Big5 ASS with >4KB ASCII header and 0x40..0x7E trail bytes decodes cleanly without Windows-1252 or GB18030 mojibake");
+
+            byte[] win1252Bytes =
+                    ("1\r\n00:00:01,000 --> 00:00:04,000\r\nI don't think caf\u00e9 is open.\r\n")
+                            .replace('\'', '\u2019')
+                            .getBytes(Charset.forName("windows-1252"));
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4Win =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot, win1252Bytes, "english.srt");
+            String s4WinText = readUtf8(s4Win.file.toPath());
+            check(
+                    s4WinText.contains("1\n00:00:01,000 --> 00:00:04,000\nI don\u2019t think caf\u00e9 is open.\n"),
+                    "Windows-1252 English/European SRT preserves smart quotes, accents, and cue newlines");
+
+            byte[] win1252QuoteOnly =
+                    ("1\r\n00:00:01,000 --> 00:00:04,000\r\nI don't know what's happening.\r\n\r\n"
+                                    + "2\r\n00:00:05,000 --> 00:00:08,000\r\nIt's fine, we're going to make it.\r\n\r\n"
+                                    + "3\r\n00:00:09,000 --> 00:00:12,000\r\nYou'll see I'm right, she's ready.\r\n\r\n"
+                                    + "4\r\n00:00:13,000 --> 00:00:16,000\r\nHe's here and they've arrived.\r\n")
+                            .replace('\'', '\u2019')
+                            .getBytes(Charset.forName("windows-1252"));
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s4WinQuote =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot, win1252QuoteOnly, "en_quote.srt");
+            String s4WinQuoteText = readUtf8(s4WinQuote.file.toPath());
+            check(
+                    s4WinQuoteText.contains("I don\u2019t know what\u2019s happening.")
+                            && s4WinQuoteText.contains("It\u2019s fine, we\u2019re going to make it.")
+                            && s4WinQuoteText.contains("He\u2019s here and they\u2019ve arrived."),
+                    "Multi-cue Windows-1252 SRT with 9 smart apostrophes decodes cleanly instead of GB18030 mojibake");
+
+            boolean rejectedDanmakuXml = false;
+            try {
+                OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                        tmpRoot,
+                        "<?xml version=\"1.0\"?><i><d p=\"1,1,25,16777215,0,0,0,0\">弹幕</d></i>"
+                                .getBytes(StandardCharsets.UTF_8),
+                        "danmu.xml");
+            } catch (IOException expected) {
+                rejectedDanmakuXml = true;
+            }
+            check(rejectedDanmakuXml, "Danmaku .xml without <tt> root is rejected instead of accepted as TTML");
+
+            // 4c. MoviePlayer unsupported pending subtitle returns FAILED_GIVE_UP (never wedges)
+            MoviePlayer.PendingSubtitleMount unsupportedPm =
+                    new MoviePlayer.PendingSubtitleMount("marco_ext_sub_1", "broken.srt", null);
+            MoviePlayer.MountReconcileResult giveUpRec =
+                    MoviePlayer.reconcilePendingSubtitleMount(
+                            unsupportedPm,
+                            Collections.singletonList(
+                                    new MoviePlayer.SubtitleTrackProbe(
+                                            0, 0, "marco_ext_sub_1", "broken.srt", false, false)));
+            check(
+                    giveUpRec.decision == MoviePlayer.MountDecision.FAILED_GIVE_UP
+                            && unsupportedPm.completed,
+                    "reconcilePendingSubtitleMount returns FAILED_GIVE_UP for unsupported target instead of wedging");
+
+            // 5. ZIP archive containing zip-slip entry, __MACOSX junk, English SRT & GBK Chinese ASS
+            ByteArrayOutputStream zipBos = new ByteArrayOutputStream();
+            try (ZipOutputStream zos = new ZipOutputStream(zipBos, Charset.forName("GB18030"))) {
+                zos.putNextEntry(new ZipEntry("../evil_traversal.ass"));
+                zos.write(assText.getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+
+                zos.putNextEntry(new ZipEntry("__MACOSX/._hidden.ass"));
+                zos.write(assText.getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+
+                zos.putNextEntry(new ZipEntry("subs/english.srt"));
+                zos.write(
+                        "1\n00:00:01,000 --> 00:00:02,000\nHello\n"
+                                .getBytes(StandardCharsets.UTF_8));
+                zos.closeEntry();
+
+                zos.putNextEntry(new ZipEntry("字幕/双语简体.ass"));
+                zos.write(assText.getBytes(Charset.forName("GB18030")));
+                zos.closeEntry();
+            }
+            OnlineSubtitleDanmakuService.StagedLocalSubtitle s5 =
+                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                            tmpRoot, zipBos.toByteArray(), "字幕包.zip");
+            check(
+                    "ass".equals(s5.formatExt)
+                            && "text/x-ssa".equals(s5.mimeType)
+                            && "双语简体.ass".equals(s5.displayName)
+                            && readUtf8(s5.file.toPath()).contains("测试ASS特效字幕"),
+                    "GBK-encoded ZIP ignores zip-slip/__MACOSX, picks bilingual Chinese ASS, and transcodes to UTF-8");
+
+            // 6. Reject binary MP4, RAR archive, and random non-subtitle text cleanly
+            boolean rejectedMp4 = false;
+            try {
+                byte[] mp4Header = new byte[] {0, 0, 0, 24, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm'};
+                OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                        tmpRoot, mp4Header, "video.mp4");
+            } catch (IOException expected) {
+                rejectedMp4 = true;
+            }
+            check(rejectedMp4, "Binary MP4 file is cleanly rejected by local subtitle stager");
+
+            boolean rejectedRar = false;
+            try {
+                byte[] rarHeader = new byte[] {'R', 'a', 'r', '!', 0x1A, 0x07, 0x00};
+                OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                        tmpRoot, rarHeader, "subs.rar");
+            } catch (IOException expected) {
+                rejectedRar = expected.getMessage() != null && expected.getMessage().contains("RAR");
+            }
+            check(rejectedRar, "RAR archive returns clear Chinese guidance message");
+
+            boolean rejectedPlainText = false;
+            try {
+                OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                        tmpRoot,
+                        "Just some random notes with no timestamps.".getBytes(StandardCharsets.UTF_8),
+                        "readme.txt");
+            } catch (IOException expected) {
+                rejectedPlainText = true;
+            }
+            check(rejectedPlainText, "Non-subtitle .txt without cues is cleanly rejected");
+        } finally {
+            deleteRecursively(tmpRoot);
+        }
+
+        // 7. End-to-end wiring checks across SourceController, MoviePlayer, MpvPlayer,
+        // PlaybackControls, MainActivity, PlaybackController, and MobileInlinePlayer
+        String sourceCtrlSrc = readUtf8(srcDir.resolve("SourceController.java"));
+        String moviePlayerSrc = readUtf8(srcDir.resolve("MoviePlayer.java"));
+        String mpvSrc = readUtf8(srcDir.resolve("MpvPlayer.java"));
+        String controlsSrc = readUtf8(srcDir.resolve("PlaybackControls.java"));
+        String mainSrc = readUtf8(srcDir.resolve("MainActivity.java"));
+        String playCtrlSrc = readUtf8(srcDir.resolve("PlaybackController.java"));
+        String inlineSrc = readUtf8(srcDir.resolve("MobileInlinePlayer.java"));
+
+        check(
+                sourceCtrlSrc.contains("stageLocalSubtitleBytes(")
+                        && sourceCtrlSrc.contains("onBeforeExternalSubtitleImport(")
+                        && sourceCtrlSrc.contains("upsertExternalSubtitle(")
+                        && sourceCtrlSrc.contains("ACTION_GET_CONTENT")
+                        && sourceCtrlSrc.contains("resumePlayerAfterSubtitlePick")
+                        && sourceCtrlSrc.contains("请先开始播放视频后再导入本地字幕"),
+                "SourceController stages SAF local subtitles off-UI, handles GET_CONTENT fallback, prevents silent drop, and resumes playback");
+        check(
+                moviePlayerSrc.contains("setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)")
+                        && moviePlayerSrc.contains("pendingMountInFlight")
+                        && moviePlayerSrc.contains("(televisionSubtitles || hasExternalSubs)")
+                        && moviePlayerSrc.contains("\"marco_src_sub_\"")
+                        && moviePlayerSrc.contains("MountDecision.FAILED_GIVE_UP"),
+                "MoviePlayer re-enables C.TRACK_TYPE_TEXT on import, prevents source ID collision, prevents pending mount wedge, and uses TvSubtitleSource for mobile external subtitles");
+        check(
+                mpvSrc.contains("prepareMpvFontConfigDir(")
+                        && mpvSrc.contains("MPVLib.setOptionString(\"config-dir\"")
+                        && mpvSrc.contains("MPVLib.setOptionString(\"sub-fonts-dir\"")
+                        && mpvSrc.contains("String mpvTarget = resolveMpvLoadTarget(rawUriStr)")
+                        && mpvSrc.contains("MPVLib.setPropertyString(\"sub-visibility\", \"yes\")")
+                        && mpvSrc.contains("if (isHdrTransferGamma(text))")
+                        && mpvSrc.contains("android.system.Os.readlink(")
+                        && mpvSrc.contains("resetToneMappingPropertiesIfDisabled()"),
+                "MpvPlayer provisions CJK libass fonts safely, unwraps file:// paths for sub-add, enables sub-visibility, preserves resume seek, and cleans up tone-mapping state");
+        check(
+                controlsSrc.contains("void onBeforeExternalSubtitleImport(")
+                        && mainSrc.contains("boolean resumePlayerAfterSubtitlePick"),
+                "PlaybackControls clears saved disabled subtitle preference on import and MainActivity tracks pre-pick playback state");
+        check(
+                playCtrlSrc.contains("ep.media.put(\"_siteKey\"")
+                        && inlineSrc.contains("ep.media.put(\"_siteKey\""),
+                "PlaybackController and MobileInlinePlayer pass _siteKey/_siteName/_videoTitle to MpvPlayer for Bilibili/HDR preflight");
+    }
+
+    private static void verifyDualShellChromeStylesAndSwitchers(Path srcDir) throws Exception {
+        // 1. Prefs invariant: Prefs.KEYS stays strictly 46 keys; SHELL_CHROME_STYLE is mobile-only [0, 1]
+        check(Prefs.KEYS.length == 46, "Prefs.KEYS remains strictly 46 keys");
+        boolean inMobileKeys = false;
+        for (String k : Prefs.MOBILE_KEYS) {
+            if (Prefs.SHELL_CHROME_STYLE.equals(k)) {
+                inMobileKeys = true;
+                break;
+            }
+        }
+        check(inMobileKeys, "Prefs.SHELL_CHROME_STYLE registered in Prefs.MOBILE_KEYS");
+        check(
+                Integer.valueOf(0).equals(Prefs.sanitizeMobileSetting(Prefs.SHELL_CHROME_STYLE, 0))
+                        && Integer.valueOf(1)
+                                .equals(Prefs.sanitizeMobileSetting(Prefs.SHELL_CHROME_STYLE, 1))
+                        && Prefs.sanitizeMobileSetting(Prefs.SHELL_CHROME_STYLE, -1) == null
+                        && Prefs.sanitizeMobileSetting(Prefs.SHELL_CHROME_STYLE, 2) == null,
+                "Prefs.sanitizeMobileSetting enforces [0, 1] range for SHELL_CHROME_STYLE");
+
+        // 2. Pure-JVM MobileRootShell style helpers & Settings long-press quick actions
+        check(
+                MobileRootShell.clampShellChromeStyle(0) == MobileRootShell.SHELL_STYLE_EDITORIAL
+                        && MobileRootShell.clampShellChromeStyle(1)
+                                == MobileRootShell.SHELL_STYLE_CLASSIC
+                        && MobileRootShell.clampShellChromeStyle(-9)
+                                == MobileRootShell.SHELL_STYLE_EDITORIAL
+                        && MobileRootShell.clampShellChromeStyle(42)
+                                == MobileRootShell.SHELL_STYLE_EDITORIAL,
+                "clampShellChromeStyle clamps invalid values safely to Editorial default");
+        check(
+                MobileRootShell.toggledShellChromeStyle(MobileRootShell.SHELL_STYLE_EDITORIAL)
+                                == MobileRootShell.SHELL_STYLE_CLASSIC
+                        && MobileRootShell.toggledShellChromeStyle(
+                                        MobileRootShell.SHELL_STYLE_CLASSIC)
+                                == MobileRootShell.SHELL_STYLE_EDITORIAL,
+                "toggledShellChromeStyle alternates cleanly between Editorial and Classic");
+        check(
+                "灵动胶囊".equals(MobileRootShell.shellChromeStyleLabel(0))
+                        && "经典悬浮".equals(MobileRootShell.shellChromeStyleLabel(1))
+                        && MobileRootShell.shellChromeToggleMenuLabel(0).contains("经典")
+                        && MobileRootShell.shellChromeToggleMenuLabel(1).contains("灵动胶囊"),
+                "Shell style display and quick-menu labels describe target mode accurately");
+
+        List<MobileRootShell.DockQuickAction> settingsActions =
+                MobileRootShell.quickActionsForTab(MobileRootShell.TAB_SETTINGS);
+        boolean hasToggleStyle = false;
+        boolean hasPrivacySpace = false;
+        for (MobileRootShell.DockQuickAction act : settingsActions) {
+            if ("toggle_shell_style".equals(act.id)) hasToggleStyle = true;
+            if ("privacy_space".equals(act.id)) hasPrivacySpace = true;
+        }
+        check(
+                hasToggleStyle && !hasPrivacySpace,
+                "TAB_SETTINGS long-press quick menu includes toggle_shell_style and keeps privacy_space excluded");
+
+        // 3. MobileSettingsIndex searchability & forbidden legacy keyword invariant
+        check(MobileSettingsIndex.hasUniqueKeys(), "MobileSettingsIndex preserves unique keys");
+        List<MobileSettingsIndex.Entry> styleHits =
+                MobileSettingsIndex.search("经典悬浮", false, false);
+        boolean foundStyleEntry = false;
+        for (MobileSettingsIndex.Entry e : styleHits) {
+            if ("ms-shell-chrome-style".equals(e.key)
+                    && e.subPage == MobileSettingsIndex.SUB_APPEARANCE) {
+                foundStyleEntry = true;
+                break;
+            }
+        }
+        check(
+                foundStyleEntry,
+                "MobileSettingsIndex finds ms-shell-chrome-style inside SUB_APPEARANCE");
+        check(
+                MobileSettingsIndex.search("dock", false, false).isEmpty()
+                        && MobileSettingsIndex.search("dock", false, true).isEmpty()
+                        && MobileSettingsIndex.search("毛玻璃", false, true).isEmpty(),
+                "MobileSettingsIndex preserves clean absence of legacy dock/毛玻璃 terms");
+
+        // 4. Static wiring across shell, home, live, library, search, and appearance settings
+        String shellSrc = readUtf8(srcDir.resolve("MobileRootShell.java"));
+        String homeSrc = readUtf8(srcDir.resolve("MobileHomePage.java"));
+        String liveSrc = readUtf8(srcDir.resolve("MobileLivePage.java"));
+        String libSrc = readUtf8(srcDir.resolve("MobileLibraryPage.java"));
+        String settingsSrc = readUtf8(srcDir.resolve("MobileSettingsScreen.java"));
+        String searchSrc = readUtf8(srcDir.resolve("MobileSearchPage.java"));
+        check(
+                shellSrc.contains("switchTabClassic(")
+                        && shellSrc.contains("buildFloatingHorizontalDock(p, topDock)")
+                        && shellSrc.contains("buildVerticalSideRail(p)")
+                        && shellSrc.contains("case \"toggle_shell_style\":")
+                        && shellSrc.contains("applyShellChromeStyle(")
+                        && shellSrc.contains("isClassicChromeStyle(a) != classicChromeStyle")
+                        && shellSrc.contains("a.isStalePostPipBounds(w, h)")
+                        && shellSrc.contains("requestDisallowInterceptTouchEvent(true)")
+                        && shellSrc.contains("captureScrollForTab(activeTab")
+                        && shellSrc.contains("!classicChromeStyle")
+                        && shellSrc.contains("tabChrome[resumedPrimaryIdx].overDarkHero"),
+                "MobileRootShell wires Classic dock/side-rail, PiP layout guard, side-rail touch disallow, resume polarity, and quick-menu toggle");
+        check(
+                homeSrc.contains("mountClassicFloatingTopBar(")
+                        && homeSrc.contains("\"home-classic-floating-topbar\"")
+                        && homeSrc.contains("\"home-depot-btn\"")
+                        && homeSrc.contains("\"source-switcher\"")
+                        && homeSrc.contains("\"home-config-center-btn\"")
+                        && homeSrc.contains("shell.getTopDockClearancePx() + a.dp(6)")
+                        && homeSrc.contains("new LinearLayout.LayoutParams(0, logoH, 1f)"),
+                "MobileHomePage restores responsive classic floating top bar with 多仓/换源/配置 and top-dock clearance");
+        check(
+                liveSrc.contains("\"live-classic-header\"")
+                        && liveSrc.contains("\"live-import-btn\"")
+                        && liveSrc.contains("shell.getTopDockClearancePx() + a.dp(8)")
+                        && libSrc.contains("\"library-classic-header\"")
+                        && libSrc.contains("\"library-cloud-drives\"")
+                        && libSrc.contains("\"library-cloud-sync\"")
+                        && libSrc.contains("shell.getTopDockClearancePx() + a.dp(10)"),
+                "MobileLivePage and MobileLibraryPage provide inline classic headers with full top-dock clearance");
+        check(
+                settingsSrc.contains("\"ms-shell-chrome-style\"")
+                        && settingsSrc.contains("shell.applyShellChromeStyle(idx, sv)")
+                        && settingsSrc.contains("if (!shell.isClassicChromeStyle())")
+                        && searchSrc.contains("if (!shell.isClassicChromeStyle())")
+                        && searchSrc.contains("a.isStalePostPipBounds(r - l, b - t)"),
+                "Settings Appearance exposes dedicated dual-style switcher, hides overlay-only back buttons in Classic mode, and guards Search grid against PiP resize");
     }
 
     private static DownloadManager newIsolatedDownloadManager(final File rootDir) {

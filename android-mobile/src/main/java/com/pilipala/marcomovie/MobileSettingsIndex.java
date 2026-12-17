@@ -65,6 +65,12 @@ final class MobileSettingsIndex {
         add(SUB_APPEARANCE, "ms-reduced-motion", "外观与导航", "减弱界面动态效果", "动画 动效 精简 流畅 减弱");
         add(
                 SUB_APPEARANCE,
+                "ms-shell-chrome-style",
+                "外观与导航",
+                "首页顶栏与底部导航样式",
+                "首页 顶栏 底部 底栏 导航 样式 风格 导航样式 经典悬浮 经典 悬浮 灵动胶囊 灵动 胶囊 切换 三键 多仓 换源 配置 旧版");
+        add(
+                SUB_APPEARANCE,
                 "ms-home-sections",
                 "外观与导航",
                 "首页栏目与展示",

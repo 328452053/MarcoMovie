@@ -67,6 +67,18 @@ final class MobileFloatingMiniPlayer {
         return cur != null ? cur.resolveAspectRatio() : null;
     }
 
+    static android.graphics.Rect activeCardScreenRect(MainActivity a) {
+        MobileFloatingMiniPlayer cur = getActive(a);
+        return cur != null ? cur.getCardScreenRect() : null;
+    }
+
+    static boolean expandToOrigin(MainActivity a) {
+        MobileFloatingMiniPlayer cur = getActive(a);
+        if (cur == null) return false;
+        cur.expandToOrigin();
+        return true;
+    }
+
     static String activeCloudLeaseId(MainActivity a) {
         MobileFloatingMiniPlayer cur = getActive(a);
         return cur != null ? cur.cloudLeaseId : "";
@@ -80,6 +92,11 @@ final class MobileFloatingMiniPlayer {
     static void onActivityStop(MainActivity a, boolean keepBgPlay) {
         MobileFloatingMiniPlayer cur = getActive(a);
         if (cur != null) cur.handleActivityStop(keepBgPlay);
+    }
+
+    static void onSystemPipDismissed(MainActivity a) {
+        MobileFloatingMiniPlayer cur = getActive(a);
+        if (cur != null) cur.handleSystemPipDismissed();
     }
 
     static void onActivityStart(MainActivity a) {
@@ -145,6 +162,7 @@ final class MobileFloatingMiniPlayer {
     private final PlaybackController.EnginePlan enginePlan;
     private final String cloudLeaseId;
     private final String blurayLeaseId;
+    private final boolean hasDetailOrigin;
     private final WatchHistory.Entry baseBookmark;
     private final String activeTmdbKey;
     private final String activeDoubanId;
@@ -154,9 +172,10 @@ final class MobileFloatingMiniPlayer {
     private int videoHeight;
     private final boolean hdrVideo;
     private boolean closed;
+    private boolean userPaused;
     private boolean pausedForBackground;
     private boolean inSystemPip;
-    private boolean hudVisible = true;
+    private boolean hudVisible;
     private boolean completed;
     private boolean playbackErrored;
     private int lastKnownPosMs;
@@ -177,6 +196,8 @@ final class MobileFloatingMiniPlayer {
     private int savedCardTopPx = -1;
     private int prePipCardLeftPx = -1;
     private int prePipCardTopPx = -1;
+    private int prePipHostW;
+    private int prePipHostH;
     private boolean awaitingPostPipRelayout;
     private int pipExitHostW;
     private int pipExitHostH;
@@ -189,7 +210,12 @@ final class MobileFloatingMiniPlayer {
                     if (closed || a.isFinishing()) return;
                     updateProgressUiAndCheckpoint();
                     if (!closed) {
-                        if (isCurrentlyPlaying()) {
+                        boolean activelyRunning =
+                                !userPaused
+                                        && !pausedForBackground
+                                        && !completed
+                                        && !playbackErrored;
+                        if (activelyRunning) {
                             a.ui.postDelayed(this, 500L);
                         } else {
                             syncPlayIcon(false);
@@ -218,6 +244,19 @@ final class MobileFloatingMiniPlayer {
                 (handoff.resolvedEpisode != null && handoff.resolvedEpisode.media != null)
                         ? handoff.resolvedEpisode.media.optString("_blurayLeaseId", "")
                         : "";
+        this.hasDetailOrigin =
+                handoff.hasDetailOrigin
+                        && this.site != null
+                        && !"live".equals(this.site.key)
+                        && !"download".equals(this.site.key)
+                        && !"cast".equals(this.site.key)
+                        && !PersonalNetdiskLibrary.isPersonalCloudSiteKey(this.site.key)
+                        && this.video != null
+                        && !PersonalNetdiskLibrary.isPersonalCloudPlayId(this.video.id)
+                        && this.activeLine != null
+                        && this.rawEpisode != null;
+        this.userPaused = !handoff.playing;
+        this.hudVisible = this.userPaused;
 
         try {
             this.lastKnownPosMs = Math.max(0, handoff.player.getCurrentPosition());
@@ -307,14 +346,12 @@ final class MobileFloatingMiniPlayer {
 
         cardView = new FrameLayout(a);
         cardView.setTag(CARD_TAG);
-        GradientDrawable cardBg = a.bg(0xFF0A0B0E, 14);
-        cardBg.setStroke(Math.max(1, a.dp(1f)), 0x38FFFFFF);
-        cardView.setBackground(cardBg);
+        cardView.setBackground(buildMiniCardBackground());
         if (Build.VERSION.SDK_INT >= 21) {
             cardView.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
             UiCompat.setClipToOutline(cardView, true);
         }
-        UiCompat.setElevation(cardView, a.dp(16f));
+        UiCompat.setElevation(cardView, a.dp(12f));
 
         if (player instanceof MpvPlayer) {
             ((MpvPlayer) player).armSurfaceReattachOnResize();
@@ -379,78 +416,81 @@ final class MobileFloatingMiniPlayer {
                     }
                 });
 
-        // Subtle HUD layer (Expand + Title at top-left, Close at top-right, Play/Pause at center)
+        // Clean, borderless-feel HUD layer (hidden while playing, revealed on single tap)
         hudLayer = new FrameLayout(a);
-        hudLayer.setBackgroundColor(0x44000000);
 
         LinearLayout topBar = a.row();
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setPadding(a.dp(7), a.dp(6), a.dp(7), a.dp(6));
+        topBar.setPadding(a.dp(6), a.dp(5), a.dp(6), a.dp(5));
         topBar.setBackground(
                 new GradientDrawable(
                         GradientDrawable.Orientation.TOP_BOTTOM,
-                        new int[] {0xB8000000, 0x00000000}));
+                        new int[] {0x7A000000, 0x00000000}));
 
         FrameLayout expandBtn = new FrameLayout(a);
         expandBtn.setTag("floating-mini-expand");
-        expandBtn.setContentDescription("返回全屏播放");
-        expandBtn.setBackground(a.bg(0x55000000, 999));
+        expandBtn.setContentDescription(hasDetailOrigin ? "返回播放页" : "返回全屏播放");
+        expandBtn.setBackground(a.bg(0x52000000, 999));
         MobileIcons.IconView expIc =
-                MobileIcons.create(a, MobileIcons.IC_FULLSCREEN, 13.5f, Color.WHITE);
+                MobileIcons.create(a, MobileIcons.IC_FULLSCREEN, 13f, Color.WHITE);
         expandBtn.addView(
-                expIc, new FrameLayout.LayoutParams(a.dp(14), a.dp(14), Gravity.CENTER));
+                expIc, new FrameLayout.LayoutParams(a.dp(13), a.dp(13), Gravity.CENTER));
         MobileMotion.bindPress(expandBtn, 0.90f);
-        expandBtn.setOnClickListener(v -> expandToFullscreen());
-        topBar.addView(expandBtn, new LinearLayout.LayoutParams(a.dp(28), a.dp(28)));
+        expandBtn.setOnClickListener(v -> expandToOrigin());
+        topBar.addView(expandBtn, new LinearLayout.LayoutParams(a.dp(26), a.dp(26)));
 
-        String displayTitle = buildDisplayTitle();
-        TextView titleTv = a.text(displayTitle, 11f, Color.WHITE);
-        titleTv.setTypeface(null, Typeface.BOLD);
-        titleTv.setSingleLine(true);
-        titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        titleTv.setPadding(a.dp(6), 0, a.dp(6), 0);
-        titleTv.setShadowLayer(a.dp(2), 0, a.dp(1), 0xAA000000);
-        topBar.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+        if (cardWidthPx >= a.dp(240)) {
+            String displayTitle = buildDisplayTitle();
+            TextView titleTv = a.text(displayTitle, 11f, Color.WHITE);
+            titleTv.setTypeface(null, Typeface.BOLD);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(TextUtils.TruncateAt.END);
+            titleTv.setPadding(a.dp(6), 0, a.dp(6), 0);
+            titleTv.setShadowLayer(a.dp(2), 0, a.dp(1), 0x88000000);
+            topBar.addView(titleTv, new LinearLayout.LayoutParams(0, -2, 1f));
+        } else {
+            topBar.addView(new View(a), new LinearLayout.LayoutParams(0, 1, 1f));
+        }
 
         FrameLayout closeBtn = new FrameLayout(a);
         closeBtn.setTag("floating-mini-close");
         closeBtn.setContentDescription("关闭悬浮小窗");
-        closeBtn.setBackground(a.bg(0x55000000, 999));
+        closeBtn.setBackground(a.bg(0x52000000, 999));
         MobileIcons.IconView closeIc =
-                MobileIcons.create(a, MobileIcons.IC_CLOSE, 13f, Color.WHITE);
+                MobileIcons.create(a, MobileIcons.IC_CLOSE, 12f, Color.WHITE);
         closeBtn.addView(
-                closeIc, new FrameLayout.LayoutParams(a.dp(13), a.dp(13), Gravity.CENTER));
+                closeIc, new FrameLayout.LayoutParams(a.dp(12), a.dp(12), Gravity.CENTER));
         MobileMotion.bindPress(closeBtn, 0.90f);
         closeBtn.setOnClickListener(v -> close(true, true));
-        topBar.addView(closeBtn, new LinearLayout.LayoutParams(a.dp(28), a.dp(28)));
+        topBar.addView(closeBtn, new LinearLayout.LayoutParams(a.dp(26), a.dp(26)));
 
-        hudLayer.addView(topBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+        hudLayer.addView(topBar, new FrameLayout.LayoutParams(-1, a.dp(36), Gravity.TOP));
 
         FrameLayout centerPlayBtn = new FrameLayout(a);
         centerPlayBtn.setTag("floating-mini-play-pause");
         centerPlayBtn.setContentDescription("播放或暂停");
-        GradientDrawable playBg = a.bg(0x7A000000, 999);
-        playBg.setStroke(Math.max(1, a.dp(1f)), 0x40FFFFFF);
+        GradientDrawable playBg = a.bg(0x66000000, 999);
+        playBg.setStroke(MobileTheme.hairlinePx(a), 0x28FFFFFF);
         centerPlayBtn.setBackground(playBg);
         playPauseIcon =
                 MobileIcons.create(
                         a,
                         startPlaying ? MobileIcons.IC_PAUSE : MobileIcons.IC_PLAY,
-                        18f,
+                        16f,
                         Color.WHITE);
         playPauseIcon.setFilled(true);
         centerPlayBtn.addView(
-                playPauseIcon, new FrameLayout.LayoutParams(a.dp(18), a.dp(18), Gravity.CENTER));
+                playPauseIcon, new FrameLayout.LayoutParams(a.dp(16), a.dp(16), Gravity.CENTER));
         MobileMotion.bindPress(centerPlayBtn, 0.90f);
         centerPlayBtn.setOnClickListener(v -> togglePlayPause());
         hudLayer.addView(
-                centerPlayBtn, new FrameLayout.LayoutParams(a.dp(38), a.dp(38), Gravity.CENTER));
+                centerPlayBtn, new FrameLayout.LayoutParams(a.dp(34), a.dp(34), Gravity.CENTER));
 
         cardView.addView(hudLayer, new FrameLayout.LayoutParams(-1, -1));
 
-        // Thin 2.5dp bottom progress bar
+        // Ultra-slim 2dp bottom progress bar
         progressTrack = new FrameLayout(a);
-        progressTrack.setBackgroundColor(0x38FFFFFF);
+        progressTrack.setBackgroundColor(0x24FFFFFF);
         progressFill = new View(a);
         progressFill.setBackgroundColor(p.accent);
         ((FrameLayout) progressTrack)
@@ -459,7 +499,7 @@ final class MobileFloatingMiniPlayer {
             progressTrack.setVisibility(View.GONE);
         }
         cardView.addView(
-                progressTrack, new FrameLayout.LayoutParams(-1, a.dp(2.5f), Gravity.BOTTOM));
+                progressTrack, new FrameLayout.LayoutParams(-1, a.dp(2f), Gravity.BOTTOM));
 
         bindDragAndTapGestures();
         bindPlayerListeners();
@@ -560,6 +600,7 @@ final class MobileFloatingMiniPlayer {
                     } else {
                         applyMiniAspect();
                     }
+                    a.syncAutoPip();
                 });
         player.setOnCompletionListener(
                 mp -> {
@@ -602,7 +643,7 @@ final class MobileFloatingMiniPlayer {
                             @Override
                             public boolean onDoubleTap(MotionEvent e) {
                                 if (!inSystemPip) {
-                                    expandToFullscreen();
+                                    expandToOrigin();
                                 }
                                 return true;
                             }
@@ -727,7 +768,24 @@ final class MobileFloatingMiniPlayer {
                 .translationX(0f)
                 .setDuration(180L)
                 .setInterpolator(MotionTokens.createDecelerateInterpolator())
+                .withEndAction(() -> a.syncAutoPip())
                 .start();
+    }
+
+    private GradientDrawable buildMiniCardBackground() {
+        GradientDrawable cardBg = a.bg(0xFF000000, 16);
+        cardBg.setStroke(MobileTheme.hairlinePx(a), 0x1EFFFFFF);
+        return cardBg;
+    }
+
+    private android.graphics.Rect getCardScreenRect() {
+        if (closed || cardView == null || cardView.getWidth() <= 0 || cardView.getHeight() <= 0) {
+            return null;
+        }
+        int[] loc = new int[2];
+        cardView.getLocationOnScreen(loc);
+        return new android.graphics.Rect(
+                loc[0], loc[1], loc[0] + cardView.getWidth(), loc[1] + cardView.getHeight());
     }
 
     private void mount() {
@@ -749,11 +807,20 @@ final class MobileFloatingMiniPlayer {
                     int newW = r - l;
                     int newH = b - t;
                     if (awaitingPostPipRelayout) {
-                        if (newW > pipExitHostW || newH > pipExitHostH) {
+                        boolean restoredHostSize =
+                                prePipHostW > 0 && prePipHostH > 0
+                                        ? (newW >= Math.round(prePipHostW * 0.75f)
+                                                || newH >= Math.round(prePipHostH * 0.75f))
+                                        : (newW > pipExitHostW || newH > pipExitHostH);
+                        if (restoredHostSize) {
                             awaitingPostPipRelayout = false;
                             computeCardDimensions();
                             applyClampedCardPosition(prePipCardLeftPx, prePipCardTopPx, true);
                             applyMiniAspect();
+                            if (userPaused || completed || playbackErrored) {
+                                setHudVisible(true);
+                            }
+                            a.syncAutoPip();
                         }
                         return;
                     }
@@ -781,7 +848,16 @@ final class MobileFloatingMiniPlayer {
                     .setInterpolator(MotionTokens.createDecelerateInterpolator())
                     .start();
         }
-        setHudVisible(true);
+        if (userPaused) {
+            hudLayer.setAlpha(1f);
+            hudLayer.setVisibility(View.VISIBLE);
+            hudVisible = true;
+        } else {
+            hudLayer.setAlpha(0f);
+            hudLayer.setVisibility(View.GONE);
+            hudVisible = false;
+        }
+        cardView.post(() -> a.syncAutoPip());
         a.ui.removeCallbacks(progressTicker);
         a.ui.post(progressTicker);
     }
@@ -827,11 +903,12 @@ final class MobileFloatingMiniPlayer {
     private void togglePlayPause() {
         if (closed || player == null) return;
         if (playbackErrored) {
-            expandToFullscreen();
+            expandToOrigin();
             return;
         }
         try {
-            if (player.isPlaying()) {
+            if (!userPaused && !completed) {
+                userPaused = true;
                 player.pause();
                 pausedForBackground = false;
                 saveHistoryProgress(true);
@@ -839,6 +916,7 @@ final class MobileFloatingMiniPlayer {
                 syncKeepScreenOn(false);
                 a.ui.removeCallbacks(hideHudRunnable);
             } else {
+                userPaused = false;
                 if (completed) {
                     completed = false;
                     player.seekTo(0);
@@ -961,7 +1039,12 @@ final class MobileFloatingMiniPlayer {
     }
 
     private boolean canEnterSystemPip() {
-        return !closed && player != null && isCurrentlyPlaying();
+        return !closed
+                && player != null
+                && !userPaused
+                && !pausedForBackground
+                && !completed
+                && !playbackErrored;
     }
 
     private android.util.Rational resolveAspectRatio() {
@@ -981,6 +1064,14 @@ final class MobileFloatingMiniPlayer {
         this.inSystemPip = inPip;
         if (inPip) {
             awaitingPostPipRelayout = false;
+            prePipHostW =
+                    overlayHost != null && overlayHost.getWidth() > 0
+                            ? overlayHost.getWidth()
+                            : a.windowWidth();
+            prePipHostH =
+                    overlayHost != null && overlayHost.getHeight() > 0
+                            ? overlayHost.getHeight()
+                            : a.windowHeight();
             prePipCardLeftPx = savedCardLeftPx;
             prePipCardTopPx = savedCardTopPx;
             cardView.animate().cancel();
@@ -1003,10 +1094,13 @@ final class MobileFloatingMiniPlayer {
         } else {
             pipExitHostW = overlayHost != null ? overlayHost.getWidth() : 0;
             pipExitHostH = overlayHost != null ? overlayHost.getHeight() : 0;
-            awaitingPostPipRelayout = pipExitHostW > 0 && pipExitHostH > 0;
-            GradientDrawable cardBg = a.bg(0xFF0A0B0E, 14);
-            cardBg.setStroke(Math.max(1, a.dp(1f)), 0x38FFFFFF);
-            cardView.setBackground(cardBg);
+            boolean alreadyFullHost =
+                    prePipHostW > 0
+                            && prePipHostH > 0
+                            && (pipExitHostW >= Math.round(prePipHostW * 0.75f)
+                                    || pipExitHostH >= Math.round(prePipHostH * 0.75f));
+            awaitingPostPipRelayout = !alreadyFullHost && pipExitHostW > 0 && pipExitHostH > 0;
+            cardView.setBackground(buildMiniCardBackground());
             if (Build.VERSION.SDK_INT >= 21) {
                 cardView.setOutlineProvider(android.view.ViewOutlineProvider.BACKGROUND);
                 UiCompat.setClipToOutline(cardView, true);
@@ -1019,17 +1113,22 @@ final class MobileFloatingMiniPlayer {
                         if (closed || inSystemPip || cardView == null) return;
                         int curHostW = overlayHost != null ? overlayHost.getWidth() : 0;
                         int curHostH = overlayHost != null ? overlayHost.getHeight() : 0;
-                        if (awaitingPostPipRelayout
-                                && curHostW <= pipExitHostW
-                                && curHostH <= pipExitHostH) {
-                            setHudVisible(true);
+                        boolean hostRestored =
+                                prePipHostW > 0 && prePipHostH > 0
+                                        ? (curHostW >= Math.round(prePipHostW * 0.75f)
+                                                || curHostH >= Math.round(prePipHostH * 0.75f))
+                                        : (curHostW > pipExitHostW || curHostH > pipExitHostH);
+                        if (awaitingPostPipRelayout && !hostRestored) {
                             return;
                         }
                         awaitingPostPipRelayout = false;
                         computeCardDimensions();
                         applyClampedCardPosition(prePipCardLeftPx, prePipCardTopPx, true);
                         applyMiniAspect();
-                        setHudVisible(true);
+                        if (userPaused || completed || playbackErrored) {
+                            setHudVisible(true);
+                        }
+                        a.syncAutoPip();
                     };
             if (overlayHost != null) {
                 overlayHost.post(restoreAfterPip);
@@ -1046,7 +1145,7 @@ final class MobileFloatingMiniPlayer {
             // R3 invariant: pause unconditionally when background play is disabled, even if
             // currently buffering.
             try {
-                pausedForBackground = player.isPlaying();
+                pausedForBackground = !userPaused && !completed && !playbackErrored;
                 player.pause();
             } catch (Throwable ignored) {
             }
@@ -1055,9 +1154,23 @@ final class MobileFloatingMiniPlayer {
         }
     }
 
+    private void handleSystemPipDismissed() {
+        if (closed || player == null) return;
+        saveHistoryProgress(true);
+        userPaused = true;
+        pausedForBackground = false;
+        try {
+            player.pause();
+        } catch (Throwable ignored) {
+        }
+        syncPlayIcon(false);
+        syncKeepScreenOn(false);
+        a.syncAutoPip();
+    }
+
     private void handleActivityStart() {
         if (closed || player == null) return;
-        if (pausedForBackground) {
+        if (pausedForBackground && !userPaused) {
             pausedForBackground = false;
             try {
                 player.start();
@@ -1068,10 +1181,156 @@ final class MobileFloatingMiniPlayer {
                 if (hudVisible) scheduleHudHide();
             } catch (Throwable ignored) {
             }
+            a.syncAutoPip();
+        }
+    }
+
+    void expandToOrigin() {
+        if (closed || player == null || site == null || video == null || resolvedEpisode == null) {
+            close(true, false);
+            return;
+        }
+        if (hasDetailOrigin) {
+            expandToDetailOrigin();
+            return;
+        }
+        expandToFullscreenPlayer();
+    }
+
+    private void expandToDetailOrigin() {
+        final int resumePos = Math.max(0, lastKnownPosMs);
+        final int epNumber =
+                activeLine != null && rawEpisode != null
+                        ? Math.max(1, activeLine.episodes.indexOf(rawEpisode) + 1)
+                        : 1;
+        final org.json.JSONObject media = resolvedEpisode != null ? resolvedEpisode.media : null;
+        final int tmdbId = media != null ? media.optInt("_tmdbId", 0) : 0;
+        final boolean isTv = media == null || media.optBoolean("_isTv", true);
+        final int seasonNum = media != null ? Math.max(1, media.optInt("_seasonNum", 1)) : 1;
+
+        MoviePlayer live = null;
+        VideoOutput.RetainedSurface retained = null;
+        boolean pausedNow = userPaused || completed;
+        if (!playbackErrored) {
+            saveHistoryProgress(true);
+            live = this.player;
+            pausedNow = userPaused || completed || (!isCurrentlyPlaying() && pausedForBackground);
+            PlaybackController.detachAllPlayerListeners(live);
+            if (videoOutput != null) {
+                retained = videoOutput.detachTextureForHandoff();
+            }
+            if (retained == null && live != null) {
+                try {
+                    live.setSurface(null);
+                } catch (Throwable ignored) {
+                }
+            }
+            this.player = null;
+        }
+        close(false, false, true);
+
+        boolean handedOff = false;
+        a.inlineReturnLeaseId = cloudLeaseId;
+        a.inlineReturnBlurayLeaseId = blurayLeaseId;
+        try {
+            a.applyMobileSystemBars(false);
+            float density =
+                    a.getResources() != null && a.getResources().getDisplayMetrics() != null
+                            ? Math.max(1f, a.getResources().getDisplayMetrics().density)
+                            : 2.5f;
+            float smallestDp = Math.min(a.windowWidth(), a.windowHeight()) / density;
+            if (smallestDp < 600f && a.usableWidth > a.usableHeight && a.usableHeight > 0) {
+                a.setRequestedOrientation(
+                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                int tmp = a.usableWidth;
+                a.usableWidth = a.usableHeight;
+                a.usableHeight = tmp;
+                a.ui.postDelayed(
+                        () -> {
+                            if (!a.isFinishing() && (a.current == null || !a.current.player)) {
+                                a.setRequestedOrientation(
+                                        android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER);
+                            }
+                        },
+                        450L);
+            }
+            boolean alreadyOnTargetDetail =
+                    a.current != null
+                            && a.current.mobileDetail
+                            && MobileDetailScreen.isShowingVideo(a, site, video);
+            if (!alreadyOnTargetDetail) {
+                a.dismissOnboarding();
+                a.cancelActiveTransition();
+                MainActivity.Screen detailScreen =
+                        new MainActivity.Screen(() -> a.detail(site, video, video));
+                detailScreen.mobileDetail = true;
+                a.openScreenNow(detailScreen, a.current != null && !a.current.player);
+            }
+            MobileInlinePlayer inline = MobileDetailScreen.obtainInlinePlayer(a);
+            if (inline != null) {
+                if (live != null) {
+                    inline.adoptLivePlayer(
+                            live,
+                            site,
+                            video,
+                            activeLine,
+                            rawEpisode,
+                            resolvedEpisode,
+                            tmdbId,
+                            isTv,
+                            seasonNum,
+                            epNumber,
+                            pausedNow,
+                            enginePlan,
+                            retained);
+                } else {
+                    a.resumeAt = resumePos;
+                    inline.startEpisode(
+                            site,
+                            video,
+                            activeLine,
+                            rawEpisode,
+                            tmdbId,
+                            isTv,
+                            seasonNum,
+                            epNumber,
+                            resolvedEpisode,
+                            false);
+                }
+                handedOff = true;
+            }
+        } finally {
+            if (!handedOff) {
+                if (live != null) {
+                    try {
+                        live.setSurface(null);
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        live.release();
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (retained != null) {
+                    retained.releaseIfUnconsumed();
+                }
+                if (!cloudLeaseId.isEmpty() && a.player == null && a.inlinePlayer == null) {
+                    PersonalNetdiskBrowser.releaseLeaseById(cloudLeaseId);
+                }
+                if (a.player == null && a.inlinePlayer == null) {
+                    BlurayIsoProxy.releaseInactiveLeases(a, "");
+                }
+            }
+            a.inlineReturnLeaseId = "";
+            a.inlineReturnBlurayLeaseId = "";
         }
     }
 
     void expandToFullscreen() {
+        expandToOrigin();
+    }
+
+    private void expandToFullscreenPlayer() {
         if (closed || player == null || site == null || video == null || resolvedEpisode == null) {
             close(true, false);
             return;
@@ -1115,12 +1374,10 @@ final class MobileFloatingMiniPlayer {
         }
         saveHistoryProgress(true);
         final MoviePlayer live = this.player;
-        final boolean wasPlaying = isCurrentlyPlaying() && !completed;
+        final boolean wasPlaying = !userPaused && !completed;
         PlaybackController.detachAllPlayerListeners(live);
         VideoOutput.RetainedSurface retained =
-                (live instanceof MpvPlayer && videoOutput != null)
-                        ? videoOutput.detachTextureForHandoff()
-                        : null;
+                videoOutput != null ? videoOutput.detachTextureForHandoff() : null;
         if (retained == null) {
             try {
                 live.setSurface(null);
@@ -1157,7 +1414,8 @@ final class MobileFloatingMiniPlayer {
                         hdrVideo,
                         true,
                         cloudLeaseId,
-                        retained);
+                        retained,
+                        false);
         PlaybackController.openPlayer(a, site, video, resolvedEpisode);
     }
 
@@ -1196,10 +1454,10 @@ final class MobileFloatingMiniPlayer {
             }
         }
         if (!preserveLeasesForHandoff) {
-            if (!cloudLeaseId.isEmpty() && a.player == null && a.inlinePlayer == null) {
+            if (!cloudLeaseId.isEmpty() && !cloudLeaseId.equals(a.inlineReturnLeaseId)) {
                 PersonalNetdiskBrowser.releaseLeaseById(cloudLeaseId);
             }
-            if (!blurayLeaseId.isEmpty() && a.player == null && a.inlinePlayer == null) {
+            if (!blurayLeaseId.isEmpty() && !blurayLeaseId.equals(a.inlineReturnBlurayLeaseId)) {
                 BlurayIsoProxy.releaseInactiveLeases(a, "");
             }
         }

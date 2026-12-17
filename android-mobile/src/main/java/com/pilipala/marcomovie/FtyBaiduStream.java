@@ -10,7 +10,12 @@ import org.json.JSONObject;
 /** Routes FTY's Baidu range reads to the drive in the spider that resolved the episode. */
 final class FtyBaiduStream {
     static final String ACTION = "mm_fty_baidu";
+    private static final int MAX_ACTIVE_STREAMS = 16;
     private static volatile FtyBaiduStream current;
+    private static final Map<String, FtyBaiduStream> activeStreams =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.ArrayDeque<String> streamOrder =
+            new java.util.ArrayDeque<>();
     private final String id = UUID.randomUUID().toString();
     private final Method read;
     private final CspEngine owner;
@@ -22,16 +27,46 @@ final class FtyBaiduStream {
         this.accountDigest = NetdiskStore.sha256Hex(cookie);
     }
 
+    private static void registerStream(FtyBaiduStream stream) {
+        if (stream == null) return;
+        current = stream;
+        activeStreams.put(stream.id, stream);
+        synchronized (streamOrder) {
+            streamOrder.addLast(stream.id);
+            while (streamOrder.size() > MAX_ACTIVE_STREAMS) {
+                String oldId = streamOrder.pollFirst();
+                if (oldId != null) activeStreams.remove(oldId);
+            }
+        }
+    }
+
+    private static FtyBaiduStream lookupStream(String id) {
+        if (id == null || id.isEmpty()) return null;
+        FtyBaiduStream found = activeStreams.get(id);
+        if (found != null) return found;
+        FtyBaiduStream cur = current;
+        return cur != null && cur.id.equals(id) ? cur : null;
+    }
+
+    private static boolean isBaiduLineFlag(String flag) {
+        if (flag == null || flag.isEmpty()) return false;
+        return flag.contains("嘟嘟")
+                || "baidu".equals(NetdiskStore.detectDriveKeyFromLineName(flag));
+    }
+
     static boolean matches(String flag, String address) {
-        if (flag == null || !flag.contains("嘟嘟")) return false;
+        if (!isBaiduLineFlag(flag)) return false;
         try {
             URI uri = URI.create(ProxyAddress.normalizeMediaHttpUrl(address));
+            String path = uri.getPath();
             return "http".equalsIgnoreCase(uri.getScheme())
                     && "127.0.0.1".equals(uri.getHost())
                     && uri.getUserInfo() == null
                     && uri.getPort() >= 6677
                     && uri.getPort() < 7000
-                    && uri.getPath().startsWith("/proxy/play/嘟嘟盘/");
+                    && path != null
+                    && (path.startsWith("/proxy/play/嘟嘟盘/")
+                            || path.startsWith("/proxy/play/百度"));
         } catch (IllegalArgumentException invalid) {
             return false;
         }
@@ -40,8 +75,7 @@ final class FtyBaiduStream {
     static String route(CspEngine engine, String flag, String raw) {
         if (engine == null
                 || engine.site == null
-                || flag == null
-                || !flag.contains("嘟嘟")
+                || !isBaiduLineFlag(flag)
                 || ProxyAddress.port <= 0) return raw;
         try {
             JSONObject result = new JSONObject(raw);
@@ -70,7 +104,7 @@ final class FtyBaiduStream {
                     LocalProxy.rewrite(
                             "http://127.0.0.1:9978/proxy?do=" + ACTION + "&stream=" + stream.id);
             result.put("url", url);
-            current = stream;
+            registerStream(stream);
             AppLog.i("CloudPlayback", "Baidu drive reader selected");
             return result.toString();
         } catch (Exception | LinkageError unavailable) {
@@ -99,9 +133,9 @@ final class FtyBaiduStream {
     }
 
     static Object[] resolve(String id, Map<String, String> requestHeaders) throws Exception {
-        FtyBaiduStream stream = current;
+        FtyBaiduStream stream = lookupStream(id);
         MainActivity activity = MainActivity.activeActivity;
-        if (stream == null || !stream.id.equals(id) || activity == null || activity.privateMode)
+        if (stream == null || activity == null || activity.privateMode)
             return null;
         String cookie =
                 NetdiskCookieSync.authorizedSiteAccounts(
@@ -110,9 +144,14 @@ final class FtyBaiduStream {
         if (cookie == null || !stream.accountDigest.equals(NetdiskStore.sha256Hex(cookie)))
             return null;
         Map<String, String> headers = new HashMap<>();
-        for (String name : new String[] {"range", "user-agent", "accept"}) {
-            String value = requestHeaders.get(name);
-            if (value != null) headers.put(name, value);
+        if (requestHeaders != null) {
+            for (String name : new String[] {"range", "user-agent", "accept"}) {
+                String value = requestHeaders.get(name);
+                if (value != null) headers.put(name, value);
+            }
+        }
+        if (!headers.containsKey("range")) {
+            headers.put("range", "bytes=0-");
         }
         Object[] result =
                 (Object[]) stream.read.invoke(null, new HashMap<String, String>(), headers, "");

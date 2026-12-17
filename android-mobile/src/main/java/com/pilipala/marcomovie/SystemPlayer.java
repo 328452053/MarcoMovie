@@ -856,8 +856,8 @@ public final class SystemPlayer extends MoviePlayer {
                                             throw new InterruptedIOException(
                                                     "Subtitle load cancelled");
                                         total += n;
-                                        if (total > AiAssistantService.MAX_DISK_CACHE_BYTES)
-                                            throw new IOException("字幕文件超过4MiB");
+                                        if (total > 9 * 1024 * 1024)
+                                            throw new IOException("字幕文件超过9MiB");
                                         out.write(buffer, 0, n);
                                     }
                                 }

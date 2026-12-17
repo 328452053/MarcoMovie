@@ -791,23 +791,25 @@ final class PlayerChrome {
                             MobileIcons.IC_PIP,
                             18f,
                             "player-pip",
-                            "悬浮小窗（长按系统桌面画中画）",
+                            "画中画（长按应用内悬浮小窗）",
                             () -> {
-                                if (PlaybackController.shrinkToFloatingMiniPlayer(a)) {
-                                    return;
-                                }
                                 if (!a.prepared) {
-                                    a.toast("视频正在加载，画面就绪后即可切换悬浮小窗");
+                                    a.toast("视频正在加载，画面就绪后即可开启画中画");
                                     return;
                                 }
                                 if (!a.enterAppPip()) {
-                                    a.toast("当前设备或播放模式暂不支持切换小窗");
+                                    if (!PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                                        a.toast("当前设备或安卓版本不支持画中画小窗");
+                                    }
                                 }
                             });
             mobilePipBtn.setOnLongClickListener(
                     v -> {
-                        if (!a.enterAppPip()) {
-                            a.toast("当前设备或安卓版本不支持系统桌面画中画");
+                        if (!PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                            a.toast(
+                                    a.prepared
+                                            ? "当前播放模式暂不支持应用内悬浮小窗"
+                                            : "视频正在加载，画面就绪后即可切换悬浮小窗");
                         }
                         return true;
                     });
@@ -1773,9 +1775,8 @@ final class PlayerChrome {
                         && overlay.getWidth() < a.dp(440);
         if (mobilePipBtn != null) {
             mobilePipBtn.setVisibility(
-                    !narrowPortrait
-                                    && MobilePlayerHudButtons.isToggleEnabled(
-                                            toggles, MobilePlayerHudButtons.TOGGLE_TOP_PIP)
+                    MobilePlayerHudButtons.isToggleEnabled(
+                                    toggles, MobilePlayerHudButtons.TOGGLE_TOP_PIP)
                             ? View.VISIBLE
                             : View.GONE);
         }

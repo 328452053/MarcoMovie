@@ -57,6 +57,39 @@ final class MobileRootShell {
     static final int DOCK_POS_LEFT = 3;
     static final int DOCK_POS_RIGHT = 4;
 
+    static final int SHELL_STYLE_EDITORIAL = 0;
+    static final int SHELL_STYLE_CLASSIC = 1;
+
+    static int clampShellChromeStyle(int raw) {
+        return raw == SHELL_STYLE_CLASSIC ? SHELL_STYLE_CLASSIC : SHELL_STYLE_EDITORIAL;
+    }
+
+    static int resolveShellChromeStyle(MainActivity a) {
+        if (a == null) return SHELL_STYLE_EDITORIAL;
+        return clampShellChromeStyle(
+                a.mobilePrefs().getInt(Prefs.SHELL_CHROME_STYLE, SHELL_STYLE_EDITORIAL));
+    }
+
+    static boolean isClassicChromeStyle(MainActivity a) {
+        return resolveShellChromeStyle(a) == SHELL_STYLE_CLASSIC;
+    }
+
+    static int toggledShellChromeStyle(int current) {
+        return clampShellChromeStyle(current) == SHELL_STYLE_CLASSIC
+                ? SHELL_STYLE_EDITORIAL
+                : SHELL_STYLE_CLASSIC;
+    }
+
+    static String shellChromeStyleLabel(int style) {
+        return clampShellChromeStyle(style) == SHELL_STYLE_CLASSIC ? "经典悬浮" : "灵动胶囊";
+    }
+
+    static String shellChromeToggleMenuLabel(int currentStyle) {
+        return clampShellChromeStyle(currentStyle) == SHELL_STYLE_CLASSIC
+                ? "切换灵动胶囊样式"
+                : "切换经典顶栏与底栏";
+    }
+
     private static final String FEATURE_HINGE_ANGLE = "android.hardware.sensor.hinge_angle";
 
     private static final String[] TAB_NAMES = {"发现", "直播", "我的", "设置", "搜索"};
@@ -146,6 +179,11 @@ final class MobileRootShell {
     private int renderedDockPref = DOCK_POS_AUTO;
     private int hiddenDockTab;
     private boolean unifiedDock;
+    boolean classicChromeStyle;
+
+    boolean isClassicChromeStyle() {
+        return classicChromeStyle;
+    }
 
     /** Stable tab IDs in display order. Detached search is rendered separately. */
     static int[] dockTabs(int hidden, boolean includeSearch) {
@@ -421,6 +459,11 @@ final class MobileRootShell {
         return resolveDockPosition(pref, isTabletOrFoldable(a), widthDp, a.isPortrait());
     }
 
+    private static int effectiveDockPositionForCurrentStyle(MainActivity a) {
+        if (!isClassicChromeStyle(a)) return DOCK_POS_BOTTOM;
+        return currentEffectiveDockPosition(a);
+    }
+
     int getSideRailLeftPx() {
         if (activeDockPosition != DOCK_POS_LEFT) return 0;
         if (sideRailWrap != null && sideRailWrap.getWidth() > 0) {
@@ -474,6 +517,9 @@ final class MobileRootShell {
     }
 
     int getPersistentTopBarHeightPx() {
+        if (classicChromeStyle) {
+            return Math.max(a.statusBarHeight(), lastInsetTop);
+        }
         if (persistentTopBar != null && persistentTopBar.getVisibility() == View.VISIBLE) {
             return persistentTopBar.getBarHeightPx();
         }
@@ -499,6 +545,41 @@ final class MobileRootShell {
         persistentTopBar.setOverHero(st.overDarkHero);
         persistentTopBar.setScrolled(st.scrolled);
         a.updateMobileStatusBarIconPolarity(st.overDarkHero);
+    }
+
+    boolean isHomeTabActive() {
+        return activeTab == TAB_HOME
+                && a != null
+                && !a.isFinishing()
+                && a.root == shellRoot;
+    }
+
+    void updateTopBarOverHero(int targetTab, boolean overHero) {
+        int slot = MobileEditorialChrome.indexOfPrimaryTab(targetTab);
+        if (slot >= 0) {
+            tabChrome[slot].overDarkHero = overHero;
+        }
+        if (persistentTopBar != null
+                && activeTab == targetTab
+                && a != null
+                && !a.isFinishing()
+                && a.root == shellRoot) {
+            persistentTopBar.setOverHero(overHero);
+        }
+    }
+
+    void updateTopBarScrolled(int targetTab, boolean scrolled) {
+        int slot = MobileEditorialChrome.indexOfPrimaryTab(targetTab);
+        if (slot >= 0) {
+            tabChrome[slot].scrolled = scrolled;
+        }
+        if (persistentTopBar != null
+                && activeTab == targetTab
+                && a != null
+                && !a.isFinishing()
+                && a.root == shellRoot) {
+            persistentTopBar.setScrolled(scrolled);
+        }
     }
 
     void updateTopBarOverHero(boolean overHero) {
@@ -610,11 +691,21 @@ final class MobileRootShell {
     }
 
     int getTopDockClearancePx() {
+        if (classicChromeStyle) {
+            int topInset = Math.max(a.statusBarHeight(), lastInsetTop);
+            return activeDockPosition == DOCK_POS_TOP ? (topInset + a.dp(74)) : topInset;
+        }
         return getPersistentTopBarHeightPx();
     }
 
     int getBottomDockClearancePx() {
         int botInset = Math.max(a.navigationBarHeight(), lastInsetBottom);
+        if (classicChromeStyle) {
+            if (isSideRailLayout || activeDockPosition == DOCK_POS_TOP) {
+                return botInset + a.dp(18);
+            }
+            return botInset + a.dp(82);
+        }
         MobilePostureLayout.AdaptiveShellSpec adaptive = currentAdaptiveSpec();
         int dockH =
                 floatingDockWrap != null && floatingDockWrap.getHeight() > 0
@@ -651,7 +742,7 @@ final class MobileRootShell {
                 || a.root != shellRoot) {
             return;
         }
-        int nextDockPos = currentEffectiveDockPosition(a);
+        int nextDockPos = effectiveDockPositionForCurrentStyle(a);
         String nextSig = adaptiveLayoutSignature(currentAdaptiveSpec());
         boolean postureTierChanged =
                 !lastAdaptiveLayoutSig.isEmpty() && !lastAdaptiveLayoutSig.equals(nextSig);
@@ -713,6 +804,9 @@ final class MobileRootShell {
                 break;
             case TAB_SETTINGS:
                 out.add(new DockQuickAction("toggle_theme", "切换日夜模式", MobileIcons.IC_MOON));
+                out.add(
+                        new DockQuickAction(
+                                "toggle_shell_style", "切换顶栏与底栏样式", MobileIcons.IC_SLIDERS));
                 out.add(new DockQuickAction("settings_playback", "播放与画质", MobileIcons.IC_PLAY));
                 out.add(new DockQuickAction("replay_onboarding", "新手引导", MobileIcons.IC_SPARKLE));
                 break;
@@ -923,11 +1017,14 @@ final class MobileRootShell {
     }
 
     static void show(MainActivity a) {
-        if (a != null
-                && a.mobileShell == null
-                && activeTab == TAB_HOME
-                && a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) == TAB_HOME) {
-            activeTab = TAB_LIVE;
+        if (a != null && a.mobileShell != null) {
+            if (a.mobileShell.pendingCrossSwapCancel != null) {
+                Runnable cancelPrev = a.mobileShell.pendingCrossSwapCancel;
+                a.mobileShell.pendingCrossSwapCancel = null;
+                cancelPrev.run();
+            }
+            a.mobileShell.stopDockSpring();
+            a.mobileShell.dismissQuickMenu(false);
         }
         if (a != null && a.mobileShell != null && a.mobileShell.contentContainer != null) {
             if (activeTab == TAB_HOME) {
@@ -935,13 +1032,20 @@ final class MobileRootShell {
             }
             if (activeTab == TAB_LIVE) {
                 MobileLivePage.captureForRelayout();
+                MobileLivePage.onPageExit();
             }
-            int curScroll = findFirstScrollY(a.mobileShell.contentContainer);
+            int curScroll = captureScrollForTab(activeTab, a.mobileShell.getActivePageContainer());
             if (curScroll > 0) {
                 recordRelayoutScrollState(activeTab, curScroll);
                 if (activeTab == TAB_SETTINGS && a.pendingSettingsScrollY < 0) {
                     a.pendingSettingsScrollY = curScroll;
                 }
+            }
+            ImageLoader.detachImageViews(a.mobileShell.contentContainer);
+            a.mobileShell.contentContainer.removeAllViews();
+            if (a.mobileShell.overlayPageHost != null) {
+                ImageLoader.detachImageViews(a.mobileShell.overlayPageHost);
+                a.mobileShell.overlayPageHost.removeAllViews();
             }
         }
         MobileRootShell shell = new MobileRootShell(a);
@@ -952,6 +1056,10 @@ final class MobileRootShell {
     static void openTab(MainActivity a, int tab) {
         // Programmatic navigation may replace detail without ever remounting the search view.
         if (activeTab == TAB_SEARCH && tab != TAB_SEARCH) MobileSearchPage.onPageExit();
+        if (activeTab == TAB_LIVE && tab != TAB_LIVE) {
+            MobileLivePage.onPageExit();
+            MobileLivePage.releasePendingReturnHandoff();
+        }
         activeTab = tab;
         if (tab == TAB_SETTINGS) settingsSubPage = 0;
         if (a.current != null && a.current.home && a.mobileShell != null) {
@@ -974,11 +1082,11 @@ final class MobileRootShell {
                 || a.isPortrait() != renderedPortrait
                 || MobileTheme.isDark(a) != renderedDark
                 || a.mobileAccentColor() != renderedAccent
-                || a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1) != hiddenDockTab
                 || (a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1) != unifiedDock
+                || isClassicChromeStyle(a) != classicChromeStyle
                 || a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO)
                         != renderedDockPref
-                || currentEffectiveDockPosition(a) != activeDockPosition
+                || effectiveDockPositionForCurrentStyle(a) != activeDockPosition
                 || a.isFinishing()) {
             return false;
         }
@@ -1022,6 +1130,10 @@ final class MobileRootShell {
         if (activeTab == TAB_LIVE) {
             MobileLivePage.onPageEnter();
         }
+        int resumedPrimaryIdx = MobileEditorialChrome.indexOfPrimaryTab(activeTab);
+        if (resumedPrimaryIdx >= 0) {
+            a.updateMobileStatusBarIconPolarity(tabChrome[resumedPrimaryIdx].overDarkHero);
+        }
         ImageLoader.resumeMissingPosters(a, shellRoot);
         return true;
     }
@@ -1037,16 +1149,17 @@ final class MobileRootShell {
             return true;
         }
         if (activeTab == TAB_SETTINGS && settingsSubPage != 0) {
+            a.pendingSettingsScrollY = -1;
             settingsSubPage = 0;
             settingsHighlightKey = "";
             switchTab(TAB_SETTINGS);
             return true;
         }
-        if (activeTab == TAB_SETTINGS || activeTab == TAB_SEARCH) {
+        if (!classicChromeStyle && (activeTab == TAB_SETTINGS || activeTab == TAB_SEARCH)) {
             returnFromOverlayTab();
             return true;
         }
-        int landingTab = hiddenDockTab == TAB_HOME ? TAB_LIVE : TAB_HOME;
+        int landingTab = TAB_HOME;
         if (activeTab != landingTab) {
             switchTab(landingTab);
             return true;
@@ -1141,7 +1254,10 @@ final class MobileRootShell {
                         dynamicPill.notifyPageScrolled(sy);
                     }
                     int behavior = a.mobilePrefs().getInt(Prefs.NAV_SCROLL_BEHAVIOR, 1);
-                    if (behavior == 0 || floatingDockWrap == null) return;
+                    if (!classicChromeStyle
+                            || behavior == 0
+                            || floatingDockWrap == null
+                            || expandedDockLayer == null) return;
                     long nowMs = SystemClock.uptimeMillis();
                     tracker.syncCollapsed(dockCollapsed, nowMs);
                     int action =
@@ -1249,7 +1365,7 @@ final class MobileRootShell {
     }
 
     private void driveDockSpringTo(float target) {
-        if (floatingDockWrap == null) return;
+        if (!classicChromeStyle || floatingDockWrap == null || expandedDockLayer == null) return;
         ensureDockSpring();
         if (MobileMotion.isReduced(a) || !UiCompat.isAttached(floatingDockWrap)) {
             stopDockSpring();
@@ -1277,7 +1393,7 @@ final class MobileRootShell {
     }
 
     private void collapseDock(boolean fullHide) {
-        if (floatingDockWrap == null) return;
+        if (!classicChromeStyle || floatingDockWrap == null || expandedDockLayer == null) return;
         if (dockCollapsed && dockCollapseFullHide == fullHide) return;
         dockCollapsed = true;
         dockCollapseFullHide = fullHide;
@@ -1285,12 +1401,21 @@ final class MobileRootShell {
     }
 
     void expandDock() {
-        if (floatingDockWrap == null) return;
+        if (!classicChromeStyle || floatingDockWrap == null || expandedDockLayer == null) return;
         if (!dockCollapsed && (dockCollapseSpring == null || dockCollapseSpring.value <= 0.005f)) {
             return;
         }
         dockCollapsed = false;
         driveDockSpringTo(0f);
+    }
+
+    private static int captureScrollForTab(int tab, View root) {
+        if (root == null || tab == TAB_LIVE) return 0;
+        if (tab == TAB_SEARCH) {
+            View hit = root.findViewWithTag("search-result-scroll");
+            return hit instanceof ScrollView ? hit.getScrollY() : 0;
+        }
+        return findFirstScrollY(root);
     }
 
     private static int findFirstScrollY(View root) {
@@ -1315,7 +1440,7 @@ final class MobileRootShell {
             MobileLivePage.captureForRelayout();
             MobileLivePage.onPageExit();
         }
-        int curScroll = findFirstScrollY(getActivePageContainer());
+        int curScroll = captureScrollForTab(activeTab, getActivePageContainer());
         if (curScroll > 0) {
             recordRelayoutScrollState(activeTab, curScroll);
             if (activeTab == TAB_SETTINGS && a.pendingSettingsScrollY < 0) {
@@ -1371,12 +1496,21 @@ final class MobileRootShell {
         MobileTheme.Palette p = MobileTheme.of(a);
         renderedDark = p.isDark;
         renderedAccent = p.accent;
-        hiddenDockTab = a.mobilePrefs().getInt(Prefs.NAV_HIDDEN_TAB, -1);
+        hiddenDockTab = -1;
         unifiedDock = a.mobilePrefs().getInt(Prefs.NAV_STYLE, 0) == 1;
+        classicChromeStyle = isClassicChromeStyle(a);
         dockCollapsed = false;
         dockCollapseFullHide = false;
         dockCollapseSpring = null;
         lastRenderedTab = -1;
+        if (contentContainer != null) {
+            ImageLoader.detachImageViews(contentContainer);
+            contentContainer.removeAllViews();
+        }
+        if (overlayPageHost != null) {
+            ImageLoader.detachImageViews(overlayPageHost);
+            overlayPageHost.removeAllViews();
+        }
         statusBarVeil = null;
         persistentTopBar = null;
         dynamicPill = null;
@@ -1422,8 +1556,11 @@ final class MobileRootShell {
         a.watchRootLayout(shellRoot);
         renderedPortrait = a.isPortrait();
         renderedDockPref = a.mobilePrefs().getInt(Prefs.TABLET_DOCK_POSITION, DOCK_POS_AUTO);
-        activeDockPosition = DOCK_POS_BOTTOM;
-        isSideRailLayout = false;
+        activeDockPosition = effectiveDockPositionForCurrentStyle(a);
+        isSideRailLayout =
+                classicChromeStyle
+                        && (activeDockPosition == DOCK_POS_LEFT
+                                || activeDockPosition == DOCK_POS_RIGHT);
         final MobilePostureLayout.AdaptiveShellSpec adaptive = currentAdaptiveSpec();
         lastAdaptiveLayoutSig = adaptiveLayoutSignature(adaptive);
         final boolean builtPortrait = renderedPortrait;
@@ -1433,13 +1570,20 @@ final class MobileRootShell {
         shellRoot.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
                     int w = r - l, h = b - t;
-                    if (w <= 0 || h <= 0 || a.root != shellRoot) return;
+                    if (w <= 0
+                            || h <= 0
+                            || a.root != shellRoot
+                            || a.isInPipModeSafe()
+                            || !a.foreground
+                            || a.isStalePostPipBounds(w, h)) {
+                        return;
+                    }
                     a.usableWidth = w;
                     a.usableHeight = h;
                     if (builtWidthRef[0] <= 0) {
                         builtWidthRef[0] = w;
                     }
-                    int nextDockPos = DOCK_POS_BOTTOM;
+                    int nextDockPos = effectiveDockPositionForCurrentStyle(a);
                     if (shouldRelayoutForResize(
                             builtPortrait,
                             builtWidthRef[0],
@@ -1453,6 +1597,8 @@ final class MobileRootShell {
                                 () -> {
                                     if (!a.isFinishing()
                                             && !a.isDestroyed()
+                                            && a.foreground
+                                            && !a.isInPipModeSafe()
                                             && a.root == shellRoot
                                             && a.current != null
                                             && a.current.home) {
@@ -1465,75 +1611,164 @@ final class MobileRootShell {
         ambientCanvas = new AmbientCanvasView(a);
         shellRoot.addView(ambientCanvas, new FrameLayout.LayoutParams(-1, -1));
 
-        // 1. 120fps persistent 3-page ViewPager stage wrapping primary tabs (发现 ↔ 直播 ↔ 我的),
-        // keeping all 3 primary tabs cached & warm so horizontal swipes track 1:1 with ZERO rebuild.
-        swipeHost =
-                new MobileEditorialChrome.HorizontalTabSwipeContainer(
-                        a,
-                        MobileHomePage::isPointInsideHeroBillboard,
-                        new MobileEditorialChrome.HorizontalTabSwipeContainer.PagerCallbacks() {
-                            @Override
-                            public void ensurePrimaryPageReady(int primaryIdx) {
-                                ensurePrimarySlotRendered(primaryIdx, false);
-                            }
+        if (classicChromeStyle) {
+            if (isSideRailLayout) {
+                boolean rightRail = activeDockPosition == DOCK_POS_RIGHT;
+                LinearLayout mainRow = a.row();
+                mainRow.setGravity(Gravity.TOP);
+                shellRoot.addView(mainRow, new FrameLayout.LayoutParams(-1, -1));
 
-                            @Override
-                            public void onSwipeProgress(float fractionalIdx) {
-                                if (persistentTopBar != null) {
-                                    persistentTopBar.setSwipeIndicatorProgress(fractionalIdx);
+                FrameLayout railWrap = new FrameLayout(a);
+                railWrap.setTag(rightRail ? "mobile-right-rail" : "mobile-left-rail");
+                railWrap.setPadding(
+                        a.dp(rightRail ? 6 : 12),
+                        a.statusBarHeight() + a.dp(12),
+                        a.dp(rightRail ? 12 : 6),
+                        a.navigationBarHeight() + a.dp(12));
+
+                ScrollView railScroll = new ScrollView(a);
+                railScroll.setTag("mobile-side-rail-scroll");
+                railScroll.setFillViewport(true);
+                railScroll.setVerticalScrollBarEnabled(false);
+                railScroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                FrameLayout railCenterHost = new FrameLayout(a);
+                LinearLayout rail = buildVerticalSideRail(p);
+                railCenterHost.addView(
+                        rail, new FrameLayout.LayoutParams(a.dp(76), -2, Gravity.CENTER_VERTICAL));
+                railScroll.addView(railCenterHost, new FrameLayout.LayoutParams(-2, -2));
+                railWrap.addView(railScroll, new FrameLayout.LayoutParams(-2, -1));
+                sideRailWrap = railWrap;
+
+                contentContainer = new FrameLayout(a);
+                if (rightRail) {
+                    mainRow.addView(contentContainer, new LinearLayout.LayoutParams(0, -1, 1f));
+                    mainRow.addView(railWrap, new LinearLayout.LayoutParams(-2, -1));
+                } else {
+                    mainRow.addView(railWrap, new LinearLayout.LayoutParams(-2, -1));
+                    mainRow.addView(contentContainer, new LinearLayout.LayoutParams(0, -1, 1f));
+                }
+
+                statusBarVeil = new View(a);
+                statusBarVeil.setClickable(false);
+                statusBarVeil.setFocusable(false);
+                statusBarVeil.setBackground(
+                        new GradientDrawable(
+                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                new int[] {
+                                    MobileTheme.withAlpha(p.bgCanvas, 0xEB),
+                                    MobileTheme.withAlpha(p.bgCanvas, 0x85),
+                                    Color.TRANSPARENT
+                                }));
+                shellRoot.addView(
+                        statusBarVeil,
+                        new FrameLayout.LayoutParams(
+                                -1, a.statusBarHeight() + a.dp(14), Gravity.TOP));
+            } else {
+                boolean topDock = activeDockPosition == DOCK_POS_TOP;
+                contentContainer = new FrameLayout(a);
+                shellRoot.addView(contentContainer, new FrameLayout.LayoutParams(-1, -1));
+
+                statusBarVeil = new View(a);
+                statusBarVeil.setClickable(false);
+                statusBarVeil.setFocusable(false);
+                statusBarVeil.setBackground(
+                        new GradientDrawable(
+                                GradientDrawable.Orientation.TOP_BOTTOM,
+                                new int[] {
+                                    MobileTheme.withAlpha(p.bgCanvas, 0xEB),
+                                    MobileTheme.withAlpha(p.bgCanvas, 0x85),
+                                    Color.TRANSPARENT
+                                }));
+                shellRoot.addView(
+                        statusBarVeil,
+                        new FrameLayout.LayoutParams(
+                                -1,
+                                a.statusBarHeight() + a.dp(topDock ? 74 : 14),
+                                Gravity.TOP));
+
+                floatingDockWrap = buildFloatingHorizontalDock(p, topDock);
+                FrameLayout.LayoutParams dockLp =
+                        new FrameLayout.LayoutParams(
+                                -1, a.dp(64), topDock ? Gravity.TOP : Gravity.BOTTOM);
+                if (topDock) {
+                    dockLp.topMargin = a.statusBarHeight() + a.dp(8);
+                } else {
+                    dockLp.bottomMargin = a.navigationBarHeight() + a.dp(10);
+                }
+                shellRoot.addView(floatingDockWrap, dockLp);
+            }
+        } else {
+            // 1. 120fps persistent 3-page ViewPager stage wrapping primary tabs (发现 ↔ 直播 ↔ 我的),
+            // keeping all 3 primary tabs cached & warm so horizontal swipes track 1:1 with ZERO rebuild.
+            swipeHost =
+                    new MobileEditorialChrome.HorizontalTabSwipeContainer(
+                            a,
+                            MobileHomePage::isPointInsideHeroBillboard,
+                            new MobileEditorialChrome.HorizontalTabSwipeContainer.PagerCallbacks() {
+                                @Override
+                                public void ensurePrimaryPageReady(int primaryIdx) {
+                                    ensurePrimarySlotRendered(primaryIdx, false);
                                 }
-                            }
 
-                            @Override
-                            public void onPrimaryPageCommitted(int targetTab, boolean fromSwipe) {
-                                onPrimaryTabSelected(targetTab, fromSwipe);
-                            }
-
-                            @Override
-                            public void onSlideSettled(int settledTab) {
-                                if (settledTab == TAB_LIVE && activeTab == TAB_LIVE) {
-                                    MobileLivePage.onPageEnter();
+                                @Override
+                                public void onSwipeProgress(float fractionalIdx) {
+                                    if (persistentTopBar != null) {
+                                        persistentTopBar.setSwipeIndicatorProgress(fractionalIdx);
+                                    }
                                 }
-                            }
-                        });
-        contentContainer = swipeHost;
-        shellRoot.addView(swipeHost, new FrameLayout.LayoutParams(-1, -1));
 
-        // 1b. Dedicated overlay host for Search & Settings so opening/closing them NEVER destroys
-        // or rebuilds the warm primary tab pages underneath!
-        overlayPageHost = new FrameLayout(a);
-        overlayPageHost.setTag("mobile-overlay-page-host");
-        overlayPageHost.setBackgroundColor(p.bgCanvas);
-        overlayPageHost.setVisibility(View.GONE);
-        overlayPageHost.setClickable(true);
-        shellRoot.addView(overlayPageHost, new FrameLayout.LayoutParams(-1, -1));
+                                @Override
+                                public void onPrimaryPageCommitted(
+                                        int targetTab, boolean fromSwipe) {
+                                    onPrimaryTabSelected(targetTab, fromSwipe);
+                                }
 
-        // 2. Always-pinned Editorial Top Bar (发现 · 直播 · 我的 + unified frosted right actions).
-        persistentTopBar =
-                new MobileEditorialChrome.PersistentTopBarView(
-                        a, adaptive, this::onDockTabTapped);
-        shellRoot.addView(
-                persistentTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+                                @Override
+                                public void onSlideSettled(int settledTab) {
+                                    if (settledTab == TAB_LIVE && activeTab == TAB_LIVE) {
+                                        MobileLivePage.onPageEnter();
+                                    }
+                                }
+                            });
+            contentContainer = swipeHost;
+            shellRoot.addView(swipeHost, new FrameLayout.LayoutParams(-1, -1));
 
-        // 3. Floating Bottom Dynamic Pill (120fps stacked card deck + instant Search & Settings).
-        dynamicPill =
-                new MobileDynamicPill.Controller(
-                        this,
-                        adaptive,
-                        v -> {
-                            showDockQuickMenu(v, TAB_SEARCH);
-                            return true;
-                        },
-                        v -> {
-                            showDockQuickMenu(v, TAB_SETTINGS);
-                            return true;
-                        });
-        floatingDockWrap = dynamicPill.hostStage;
-        FrameLayout.LayoutParams dockLp =
-                new FrameLayout.LayoutParams(
-                        -1, a.dp(adaptive.dynamicPillHeightDp), Gravity.BOTTOM);
-        dockLp.bottomMargin = a.navigationBarHeight() + a.dp(22);
-        shellRoot.addView(floatingDockWrap, dockLp);
+            // 1b. Dedicated overlay host for Search & Settings so opening/closing them NEVER destroys
+            // or rebuilds the warm primary tab pages underneath!
+            overlayPageHost = new FrameLayout(a);
+            overlayPageHost.setTag("mobile-overlay-page-host");
+            overlayPageHost.setBackgroundColor(p.bgCanvas);
+            overlayPageHost.setVisibility(View.GONE);
+            overlayPageHost.setClickable(true);
+            shellRoot.addView(overlayPageHost, new FrameLayout.LayoutParams(-1, -1));
+
+            // 2. Always-pinned Editorial Top Bar (发现 · 直播 · 我的 + unified frosted right actions).
+            persistentTopBar =
+                    new MobileEditorialChrome.PersistentTopBarView(
+                            a, adaptive, this::onDockTabTapped);
+            shellRoot.addView(
+                    persistentTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+            // 3. Floating Bottom Dynamic Pill (120fps stacked card deck + instant Search & Settings).
+            dynamicPill =
+                    new MobileDynamicPill.Controller(
+                            this,
+                            adaptive,
+                            v -> {
+                                showDockQuickMenu(v, TAB_SEARCH);
+                                return true;
+                            },
+                            v -> {
+                                showDockQuickMenu(v, TAB_SETTINGS);
+                                return true;
+                            });
+            floatingDockWrap = dynamicPill.hostStage;
+            FrameLayout.LayoutParams dockLp =
+                    new FrameLayout.LayoutParams(
+                            -1, a.dp(adaptive.dynamicPillHeightDp), Gravity.BOTTOM);
+            dockLp.bottomMargin = a.navigationBarHeight() + a.dp(22);
+            shellRoot.addView(floatingDockWrap, dockLp);
+        }
 
         // Live Android 15/16 WindowInsets listener keeps status-bar veil, horizontal dock
         // left/right cutouts, and side-rail opposite-edge content padding pixel-locked on all 4
@@ -1572,7 +1807,12 @@ final class MobileRootShell {
                             }
                             if (statusBarVeil != null && topInset > 0) {
                                 ViewGroup.LayoutParams slp = statusBarVeil.getLayoutParams();
-                                int targetH = topInset + a.dp(14);
+                                int targetH =
+                                        topInset
+                                                + a.dp(
+                                                        activeDockPosition == DOCK_POS_TOP
+                                                                ? 74
+                                                                : 14);
                                 if (slp != null && slp.height != targetH) {
                                     slp.height = targetH;
                                     statusBarVeil.setLayoutParams(slp);
@@ -1594,7 +1834,9 @@ final class MobileRootShell {
                                     } else {
                                         int clampedBottom =
                                                 Math.max(0, Math.min(a.dp(56), bottomInset));
-                                        int targetBottom = clampedBottom + a.dp(22);
+                                        int targetBottom =
+                                                clampedBottom
+                                                        + a.dp(classicChromeStyle ? 10 : 22);
                                         if (dlp.bottomMargin != targetBottom) {
                                             dlp.bottomMargin = targetBottom;
                                             changed = true;
@@ -1659,13 +1901,14 @@ final class MobileRootShell {
                     if (a.isFinishing()
                             || (Build.VERSION.SDK_INT >= 17 && a.isDestroyed())
                             || a.root != builtRoot
-                            || swipeHost == null
                             || activeTab != TAB_HOME) {
                         return;
                     }
-                    int libIdx = MobileEditorialChrome.indexOfPrimaryTab(TAB_LIBRARY);
-                    if (libIdx >= 0 && !primaryPageRendered[libIdx]) {
-                        ensurePrimarySlotRendered(libIdx, false);
+                    if (swipeHost != null) {
+                        int libIdx = MobileEditorialChrome.indexOfPrimaryTab(TAB_LIBRARY);
+                        if (libIdx >= 0 && !primaryPageRendered[libIdx]) {
+                            ensurePrimarySlotRendered(libIdx, false);
+                        }
                     }
                     LiveController.prewarmDefaultCatalogAsync(a);
                 },
@@ -1873,104 +2116,13 @@ final class MobileRootShell {
      * Unified tactile Dock gesture controller bound to EVERY Dock tab &amp; Search FAB:
      * <ul>
      *   <li><b>Tap</b>: switches immediately to {@code tabIdx}.
-     *   <li><b>Long-press (~260ms) or upward pull (&gt;= 28dp)</b>: blooms a sleek frosted
-     *       quick-action menu directly above the button.
+     *   <li><b>Long-press (~360ms) or inward pull (&gt;= 28dp)</b>: blooms a sleek frosted
+     *       quick-action menu anchored cleanly away from the Dock edge.
      *   <li><b>Long-press + slide &amp; release</b>: tracks finger 1:1 across quick actions with
      *       live accent pill highlight &amp; micro-tick haptics, executing on release!
      *   <li><b>Long-press + lift in place</b>: pins the floating menu open for comfortable tap.
      * </ul>
      */
-    /** Builds tap + long-press quick-menu gesture for the Dynamic Pill's Search & Settings keys. */
-    private View.OnTouchListener buildDynamicPillButtonGesture(final int tabIdx) {
-        final float[] downX = {0f};
-        final float[] downY = {0f};
-        final boolean[] menuActive = {false};
-        final boolean[] draggedDuringMenu = {false};
-        final float touchSlop = ViewConfiguration.get(a).getScaledTouchSlop();
-        final QuickMenuSession[] sessionRef = {null};
-        final Runnable[] holdTimerRef = {null};
-        return (v, ev) -> {
-            int act = ev.getActionMasked();
-            boolean reduced = MobileMotion.isReduced(a);
-            Runnable cancelHold =
-                    () -> {
-                        if (holdTimerRef[0] != null) {
-                            v.removeCallbacks(holdTimerRef[0]);
-                            holdTimerRef[0] = null;
-                        }
-                    };
-            Runnable openMenuNow =
-                    () -> {
-                        if (menuActive[0]
-                                || !UiCompat.isAttached(v)
-                                || a.isFinishing()
-                                || a.root != shellRoot) return;
-                        menuActive[0] = true;
-                        draggedDuringMenu[0] = false;
-                        cancelHold.run();
-                        try {
-                            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                        } catch (Throwable ignored) {
-                        }
-                        MobileMotion.popBounce(v);
-                        sessionRef[0] = showDockQuickMenu(v, tabIdx);
-                    };
-            if (act == MotionEvent.ACTION_DOWN) {
-                downX[0] = ev.getRawX();
-                downY[0] = ev.getRawY();
-                menuActive[0] = false;
-                draggedDuringMenu[0] = false;
-                sessionRef[0] = null;
-                cancelHold.run();
-                if (!reduced) {
-                    v.animate().scaleX(0.90f).scaleY(0.90f).setDuration(80).start();
-                }
-                holdTimerRef[0] = openMenuNow;
-                v.postDelayed(openMenuNow, 360L);
-                return true;
-            } else if (act == MotionEvent.ACTION_MOVE) {
-                if (menuActive[0] && sessionRef[0] != null) {
-                    if (Math.hypot(ev.getRawX() - downX[0], ev.getRawY() - downY[0]) > touchSlop) {
-                        draggedDuringMenu[0] = true;
-                    }
-                    sessionRef[0].updateHover(ev.getRawX(), ev.getRawY());
-                } else if (Math.hypot(ev.getRawX() - downX[0], ev.getRawY() - downY[0])
-                        > touchSlop * 1.4f) {
-                    cancelHold.run();
-                }
-                return true;
-            } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
-                cancelHold.run();
-                if (!reduced) {
-                    v.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
-                } else {
-                    v.setScaleX(1f);
-                    v.setScaleY(1f);
-                }
-                if (menuActive[0]) {
-                    QuickMenuSession s = sessionRef[0];
-                    menuActive[0] = false;
-                    sessionRef[0] = null;
-                    if (act == MotionEvent.ACTION_UP && s != null) {
-                        if (draggedDuringMenu[0]) s.updateHover(ev.getRawX(), ev.getRawY());
-                        if (s.hoveredIndex >= 0) s.commitHovered();
-                        else if (draggedDuringMenu[0]) dismissQuickMenu(true);
-                    } else {
-                        dismissQuickMenu(true);
-                    }
-                    return true;
-                }
-                if (act == MotionEvent.ACTION_UP
-                        && Math.hypot(ev.getRawX() - downX[0], ev.getRawY() - downY[0])
-                                <= Math.max(touchSlop * 2.4f, a.dp(24))) {
-                    toggleOverlayTab(tabIdx);
-                }
-                return true;
-            }
-            return false;
-        };
-    }
-
     private void bindDockTabQuickGestures(final View view, final int tabIdx) {
         final float[] downX = {0f};
         final float[] downY = {0f};
@@ -2003,6 +2155,9 @@ final class MobileRootShell {
                     menuActive[0] = true;
                     draggedDuringMenu[0] = false;
                     cancelHold.run();
+                    if (view.getParent() != null) {
+                        view.getParent().requestDisallowInterceptTouchEvent(true);
+                    }
                     view.animate().cancel();
                     view.setTranslationX(0f);
                     view.setTranslationY(0f);
@@ -2062,6 +2217,9 @@ final class MobileRootShell {
                             if (crossAxis > touchSlop * 1.4f && inwardPull < touchSlop) {
                                 cancelHold.run();
                             }
+                            if (inwardPull > touchSlop * 0.5f && v.getParent() != null) {
+                                v.getParent().requestDisallowInterceptTouchEvent(true);
+                            }
                             if (inwardPull > 0f && !reduced) {
                                 float rb = MobileMotion.rubberBand(inwardPull, maxPullPx);
                                 if (activeDockPosition == DOCK_POS_TOP) {
@@ -2089,6 +2247,9 @@ final class MobileRootShell {
                         }
                         return true;
                     } else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL) {
+                        if (v.getParent() != null) {
+                            v.getParent().requestDisallowInterceptTouchEvent(false);
+                        }
                         cancelHold.run();
                         v.animate().cancel();
                         if (reduced) {
@@ -2269,7 +2430,7 @@ final class MobileRootShell {
         final List<LinearLayout> rowViews = new ArrayList<>();
         final List<MobileIcons.IconView> rowIcons = new ArrayList<>();
         final List<TextView> rowLabels = new ArrayList<>();
-        int menuW = a.dp(178);
+        int menuW = a.dp(188);
 
         for (int i = 0; i < actions.size(); i++) {
             final DockQuickAction act = actions.get(i);
@@ -2282,6 +2443,8 @@ final class MobileRootShell {
             if ("toggle_theme".equals(act.id)) {
                 iconId = p.isDark ? MobileIcons.IC_SUN : MobileIcons.IC_MOON;
                 label = p.isDark ? "切换浅色日间" : "切换深色夜间";
+            } else if ("toggle_shell_style".equals(act.id)) {
+                label = shellChromeToggleMenuLabel(resolveShellChromeStyle(a));
             }
             MobileIcons.IconView ic = MobileIcons.create(a, iconId, 16.5f, p.textSecondary);
             LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f));
@@ -2290,6 +2453,7 @@ final class MobileRootShell {
 
             TextView tv = a.text(label, 14f, p.textPrimary);
             tv.setSingleLine(true);
+            tv.setEllipsize(android.text.TextUtils.TruncateAt.END);
             row.addView(tv, new LinearLayout.LayoutParams(0, -2, 1f));
 
             MobileMotion.bindPress(row, 0.96f);
@@ -2459,6 +2623,9 @@ final class MobileRootShell {
                 int nextMode = currentlyDark ? MobileTheme.MODE_LIGHT : MobileTheme.MODE_DARK;
                 a.mobilePrefs().edit().putInt(Prefs.THEME_MODE, nextMode).apply();
                 a.applyMobileThemeNow();
+                break;
+            case "toggle_shell_style":
+                applyShellChromeStyle(toggledShellChromeStyle(resolveShellChromeStyle(a)), null);
                 break;
             case "settings_playback":
                 settingsSubPage = MobileSettingsIndex.SUB_PLAYBACK;
@@ -3000,6 +3167,7 @@ final class MobileRootShell {
     private void onDockTabTapped(int index) {
         if (index == activeTab && lastRenderedTab == index && contentContainer != null) {
             if (index == TAB_SETTINGS && settingsSubPage != 0) {
+                a.pendingSettingsScrollY = -1;
                 settingsSubPage = 0;
                 switchTab(TAB_SETTINGS);
                 return;
@@ -3082,6 +3250,7 @@ final class MobileRootShell {
         int prevTab = lastRenderedTab;
         if (prevTab == TAB_LIVE && targetTab != TAB_LIVE) {
             MobileLivePage.onPageExit();
+            MobileLivePage.releasePendingReturnHandoff();
         }
         activeTab = targetTab;
         lastPrimaryTab = targetTab;
@@ -3107,6 +3276,20 @@ final class MobileRootShell {
         }
     }
 
+    void applyShellChromeStyle(int rawStyle, ScrollView preserveSettingsScroll) {
+        int next = clampShellChromeStyle(rawStyle);
+        int cur = resolveShellChromeStyle(a);
+        a.mobilePrefs().edit().putInt(Prefs.SHELL_CHROME_STYLE, next).apply();
+        if (next == cur && classicChromeStyle == (next == SHELL_STYLE_CLASSIC)) {
+            return;
+        }
+        if (preserveSettingsScroll != null) {
+            a.pendingSettingsScrollY = preserveSettingsScroll.getScrollY();
+        }
+        show(a);
+        a.toast("已切换为" + shellChromeStyleLabel(next) + "样式");
+    }
+
     void switchTab(int index) {
         switchTab(index, false);
     }
@@ -3127,6 +3310,7 @@ final class MobileRootShell {
         }
         if (activeTab == TAB_LIVE && index != TAB_LIVE) {
             MobileLivePage.onPageExit();
+            MobileLivePage.releasePendingReturnHandoff();
         }
         if (activeTab == TAB_SETTINGS && index != TAB_SETTINGS) {
             a.pendingSettingsScrollY = -1;
@@ -3135,6 +3319,11 @@ final class MobileRootShell {
         boolean switched = prevTab >= 0 && prevTab != index;
         int primaryIdx = MobileEditorialChrome.indexOfPrimaryTab(index);
         boolean wasPrimary = MobileEditorialChrome.indexOfPrimaryTab(prevTab) >= 0;
+
+        if (classicChromeStyle) {
+            switchTabClassic(index, prevTab, switched, primaryIdx);
+            return;
+        }
 
         activeTab = index;
         if (primaryIdx >= 0) {
@@ -3212,6 +3401,169 @@ final class MobileRootShell {
             View nextPage = overlayPageHost.getChildAt(overlayPageHost.getChildCount() - 1);
             int dir = settingsSubDir != 0 ? settingsSubDir : 1;
             MobileMotion.animatePageSwap(nextPage, dir, settingsSubDir != 0 ? 22f : 12f);
+        }
+    }
+
+    private void switchTabClassic(int index, int prevTab, boolean switched, int primaryIdx) {
+        if (switched) {
+            clearPendingRelayoutScrollState();
+            MobileLivePage.clearRelayoutState();
+        }
+        activeTab = index;
+        if (primaryIdx >= 0) {
+            lastPrimaryTab = index;
+        }
+        lastRenderedTab = index;
+        MobileShell.syncFromRootTab(index);
+        expandDock();
+        a.cancelPageRequests();
+
+        MobileTheme.Palette p = MobileTheme.of(a);
+        if (activeNavTrack != null) {
+            View selected = index >= 0 && index < tabItemViews.length ? tabItemViews[index] : null;
+            activeNavTrack.setActiveIndex(
+                    selected == null ? -1 : activeNavTrack.indexOfChild(selected), switched);
+        }
+        if (switched) {
+            performTabHaptic(activeNavTrack != null ? activeNavTrack : shellRoot);
+        }
+
+        for (int i = 0; i < 5; i++) {
+            boolean sel = (i == index);
+            if (tabIconViews[i] != null) {
+                tabIconViews[i].setTint(sel ? p.accent : p.textSecondary);
+                tabIconViews[i].setFilled(sel);
+                if (sel && switched) {
+                    MobileMotion.popBounce(tabIconViews[i]);
+                }
+            }
+            if (tabLabelViews[i] != null) {
+                tabLabelViews[i].setTextColor(sel ? p.accent : p.textSecondary);
+                tabLabelViews[i].setTypeface(null, sel ? Typeface.BOLD : Typeface.NORMAL);
+            }
+        }
+
+        if (collapsedPillIcon != null && collapsedPillLabel != null) {
+            int safeIdx = index >= 0 && index < TAB_ICON_IDS.length ? index : TAB_HOME;
+            collapsedPillIcon.setIcon(TAB_ICON_IDS[safeIdx]);
+            collapsedPillIcon.setTint(p.accent);
+            collapsedPillIcon.setFilled(true);
+            collapsedPillLabel.setText(TAB_NAMES[safeIdx]);
+        }
+
+        if (searchBubble instanceof FrameLayout) {
+            FrameLayout sb = (FrameLayout) searchBubble;
+            boolean sSel = (index == TAB_SEARCH);
+            sb.setBackground(
+                    sSel ? MobileTheme.accentPillBg(a, 18f) : MobileTheme.dockFrostBg(a, 28f));
+            if (searchBubbleIcon != null) {
+                searchBubbleIcon.setTint(sSel ? p.accentOnFill : p.textPrimary);
+            }
+            if (sSel && switched) {
+                MobileMotion.popBounce(sb);
+            }
+        }
+        if (collapsedSearchBubble instanceof FrameLayout) {
+            FrameLayout csb = (FrameLayout) collapsedSearchBubble;
+            boolean sSel = (index == TAB_SEARCH);
+            csb.setBackground(
+                    sSel ? MobileTheme.accentPillBg(a, 15f) : MobileTheme.dockFrostBg(a, 23f));
+            if (collapsedSearchIcon != null) {
+                collapsedSearchIcon.setTint(sSel ? p.accentOnFill : p.textPrimary);
+            }
+        }
+
+        if (contentContainer == null) return;
+        if (exitingPageView != null) {
+            exitingPageView.animate().cancel();
+            if (exitingPageView.getParent() == contentContainer) {
+                contentContainer.removeView(exitingPageView);
+            }
+            ImageLoader.detachImageViews(exitingPageView);
+            exitingPageView = null;
+        }
+        int settingsSubDir =
+                (!switched && index == TAB_SETTINGS)
+                        ? MobileSettingsScreen.computeTransitionDirection(
+                                lastRenderedSettingsSub, settingsSubPage)
+                        : 0;
+        lastRenderedSettingsSub = index == TAB_SETTINGS ? settingsSubPage : 0;
+        boolean wantCrossSwap =
+                (switched || settingsSubDir != 0)
+                        && contentContainer.getChildCount() > 0
+                        && !MobileMotion.isReduced(a);
+        final View outgoingPage =
+                wantCrossSwap
+                        ? contentContainer.getChildAt(contentContainer.getChildCount() - 1)
+                        : null;
+
+        setStatusBarVeilAlpha(1f);
+        a.applyMobileSystemBars(false, false);
+        if (primaryIdx >= 0 && primaryIdx < tabChrome.length) {
+            tabChrome[primaryIdx].overDarkHero = false;
+        }
+        if (outgoingPage != null) {
+            for (int c = contentContainer.getChildCount() - 1; c >= 0; c--) {
+                View child = contentContainer.getChildAt(c);
+                if (child != outgoingPage) {
+                    ImageLoader.detachImageViews(child);
+                    contentContainer.removeViewAt(c);
+                }
+            }
+        } else {
+            ImageLoader.detachImageViews(contentContainer);
+            contentContainer.removeAllViews();
+        }
+        resolveActiveSite();
+
+        switch (index) {
+            case TAB_LIVE:
+                cachedLiveCatalogRev = LiveController.catalogRevision();
+                MobileLivePage.render(this, contentContainer);
+                MobileLivePage.onPageEnter();
+                break;
+            case TAB_LIBRARY:
+                renderedHistoryRev = WatchHistory.revision();
+                MobileLibraryPage.render(this, contentContainer);
+                break;
+            case TAB_SETTINGS:
+                MobileSettingsScreen.render(this, contentContainer);
+                break;
+            case TAB_SEARCH:
+                MobileSearchPage.render(this, contentContainer);
+                break;
+            case TAB_HOME:
+            default:
+                renderedHomeSectionsRev = MobileHomeSections.revision();
+                renderedHistoryRev = WatchHistory.revision();
+                MobileHomePage.render(this, contentContainer);
+                break;
+        }
+
+        if (contentContainer.getChildCount() > 0) {
+            View nextPage = contentContainer.getChildAt(contentContainer.getChildCount() - 1);
+            if (outgoingPage != null && nextPage != outgoingPage) {
+                int dir = switched ? (index > prevTab ? 1 : -1) : settingsSubDir;
+                float slideDp = switched ? 14f : 24f;
+                exitingPageView = outgoingPage;
+                pendingCrossSwapCancel =
+                        MobileMotion.animateCrossSwapCancellable(
+                                contentContainer,
+                                outgoingPage,
+                                nextPage,
+                                dir,
+                                slideDp,
+                                () -> {
+                                    if (exitingPageView == outgoingPage) {
+                                        exitingPageView = null;
+                                        pendingCrossSwapCancel = null;
+                                    }
+                                    ImageLoader.detachImageViews(outgoingPage);
+                                });
+            } else if (switched) {
+                int dir = index > prevTab ? 1 : -1;
+                MobileMotion.animatePageSwap(nextPage, dir, 12f);
+            }
         }
     }
 

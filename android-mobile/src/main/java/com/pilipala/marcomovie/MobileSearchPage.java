@@ -1589,10 +1589,18 @@ final class MobileSearchPage {
         MobilePostureLayout.AdaptiveShellSpec adaptive = shell.currentAdaptiveSpec();
         int padH = a.dp(adaptive.horizontalPaddingDp);
         if (adaptive.contentMaxWidthDp > 0) {
-            int extraSide = Math.max(0, (a.windowWidth() - a.dp(adaptive.contentMaxWidthDp)) / 2);
+            int extraSide =
+                    Math.max(
+                            0,
+                            (shell.getContentStageWidthPx() - a.dp(adaptive.contentMaxWidthDp))
+                                    / 2);
             padH = Math.max(padH, extraSide);
         }
-        page.setPadding(padH, a.statusBarHeight() + a.dp(10), padH, 0);
+        int topPad =
+                shell.isClassicChromeStyle()
+                        ? (shell.getTopDockClearancePx() + a.dp(10))
+                        : (a.statusBarHeight() + a.dp(10));
+        page.setPadding(padH, topPad, padH, 0);
         page.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
@@ -1632,24 +1640,26 @@ final class MobileSearchPage {
                 });
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
-        // 1. Borderless Search Input Row (Back + Search Bar + Paste + Search CTA)
+        // 1. Borderless Search Input Row (Overlay Back + Search Bar + Paste + Search CTA)
         LinearLayout searchRow = a.row();
         searchRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        FrameLayout backChip = new FrameLayout(a);
-        backChip.setTag("search-back-btn");
-        backChip.setContentDescription("返回");
-        backChip.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
-        MobileIcons.IconView backIc =
-                MobileIcons.create(a, MobileIcons.IC_BACK, 16.5f, p.textPrimary);
-        backIc.setStrokeWidthUnits(2.1f);
-        backChip.addView(
-                backIc, new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
-        MobileMotion.bindPress(backChip, 0.90f);
-        backChip.setOnClickListener(v -> shell.returnFromOverlayTab());
-        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(38));
-        bkLp.rightMargin = a.dp(8);
-        searchRow.addView(backChip, bkLp);
+        if (!shell.isClassicChromeStyle()) {
+            FrameLayout backChip = new FrameLayout(a);
+            backChip.setTag("search-back-btn");
+            backChip.setContentDescription("返回");
+            backChip.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
+            MobileIcons.IconView backIc =
+                    MobileIcons.create(a, MobileIcons.IC_BACK, 16.5f, p.textPrimary);
+            backIc.setStrokeWidthUnits(2.1f);
+            backChip.addView(
+                    backIc, new FrameLayout.LayoutParams(a.dp(16.5f), a.dp(16.5f), Gravity.CENTER));
+            MobileMotion.bindPress(backChip, 0.90f);
+            backChip.setOnClickListener(v -> shell.returnFromOverlayTab());
+            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(38), a.dp(38));
+            bkLp.rightMargin = a.dp(8);
+            searchRow.addView(backChip, bkLp);
+        }
 
         final EditText input = new EditText(a);
         LinearLayout searchBar = MobileSectionGroup.searchBar(a, input, "搜索电影、剧集、动漫、演员…", null);
@@ -2151,7 +2161,10 @@ final class MobileSearchPage {
         final int[] mountedStageWidth = {0};
         final int[] mountedSidebarWidth = {0};
         final Runnable[] runSearch = new Runnable[1];
-        final int bottomPad = a.navigationBarHeight() + a.dp(106);
+        final int bottomPad =
+                shell.isClassicChromeStyle()
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(106));
 
         final Runnable syncSearchControls =
                 () -> {
@@ -2599,10 +2612,19 @@ final class MobileSearchPage {
 
         resultsStage.addOnLayoutChangeListener(
                 (v, l, t, r, b, ol, ot, or, ob) -> {
-                    if (r - l == or - ol || r <= l || displayedSession[0] == null) return;
+                    if (r - l == or - ol
+                            || r <= l
+                            || displayedSession[0] == null
+                            || a.isInPipModeSafe()
+                            || !a.foreground
+                            || a.isStalePostPipBounds(r - l, b - t)) return;
                     resultsStage.post(
                             () -> {
-                                if (UiCompat.isAttached(resultsStage)) rebuildResults.run();
+                                if (UiCompat.isAttached(resultsStage)
+                                        && a.foreground
+                                        && !a.isInPipModeSafe()) {
+                                    rebuildResults.run();
+                                }
                             });
                 });
 
@@ -4526,6 +4548,7 @@ final class MobileSearchPage {
         }
         final List<String> depotUrls = new ArrayList<>();
         final List<String> depotNames = new ArrayList<>();
+        final List<Integer> depotOrigIndices = new ArrayList<>();
         if (activeConfig != null && activeConfig.depots != null && !SELECTED_DEPOT_URLS.isEmpty()) {
             for (int i = 0; i < activeConfig.depots.length(); i++) {
                 JSONObject dep = activeConfig.depots.optJSONObject(i);
@@ -4535,6 +4558,7 @@ final class MobileSearchPage {
                 if (!u.isEmpty() && SELECTED_DEPOT_URLS.contains(u)) {
                     depotUrls.add(u);
                     depotNames.add(n);
+                    depotOrigIndices.add(i);
                 }
             }
         }
@@ -4567,7 +4591,8 @@ final class MobileSearchPage {
         // Bound multi-depot config resolution so 1 dead sub-depot never stalls global search.
         a.ui.postDelayed(deliverReady, 7000L);
         for (int i = 0; i < total; i++) {
-            final int dIdx = i;
+            final int slotIdx = i;
+            final int origDepotIdx = depotOrigIndices.get(i);
             final String dUrl = depotUrls.get(i);
             final String dName = depotNames.get(i);
             a.worker.execute(
@@ -4592,7 +4617,10 @@ final class MobileSearchPage {
                                                     }
                                                     Cms.Site clonedSite =
                                                             cloneDepotSite(
-                                                                    s, dIdx, dName, depotCfg);
+                                                                    s,
+                                                                    origDepotIdx,
+                                                                    dName,
+                                                                    depotCfg);
                                                     if (SourceController.available(
                                                             a, activeConfig, clonedSite)) {
                                                         cloned.add(clonedSite);
@@ -4603,7 +4631,7 @@ final class MobileSearchPage {
                         } catch (Exception ignored) {
                         }
                         synchronized (perDepot) {
-                            perDepot.set(dIdx, resolved);
+                            perDepot.set(slotIdx, resolved);
                         }
                         if (remaining.decrementAndGet() == 0) {
                             a.ui.removeCallbacks(deliverReady);
@@ -4635,8 +4663,11 @@ final class MobileSearchPage {
         c.playUrl = src.playUrl;
         c.danmakuUrl = src.danmakuUrl;
         c.jar = src.jar;
-        c.originalKey = src.originalKey;
-        c.originalApi = src.originalApi;
+        c.originalKey = src.siteId();
+        c.originalApi =
+                (src.originalApi != null && !src.originalApi.isEmpty())
+                        ? src.originalApi
+                        : src.api;
         c.group = src.group;
         c.sourceOrigin = src.sourceOrigin;
         c.type = src.type;

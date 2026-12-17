@@ -14,6 +14,31 @@
   <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
   <uses-feature android:name="android.hardware.camera" android:required="false" />
   <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
+  <queries>
+    <package android:name="com.quark.browser" />
+    <package android:name="com.baidu.netdisk" />
+    <package android:name="com.UCMobile" />
+    <package android:name="com.alicloud.databox" />
+    <package android:name="com.ylmf.androidclient" />
+    <package android:name="com.xunlei.downloadprovider" />
+    <package android:name="com.cn21.ecloud" />
+    <package android:name="com.chinamobile.mcloud" />
+    <package android:name="com.cloud.pan123" />
+    <package android:name="com.pikpak.cloud" />
+    <package android:name="tv.danmaku.bili" />
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:scheme="qklink" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:scheme="uclink" />
+    </intent>
+    <intent>
+      <action android:name="android.intent.action.VIEW" />
+      <data android:scheme="bdnetdisk" />
+    </intent>
+  </queries>
   <application android:label="Marco Movie" android:theme="@style/AppTheme" android:icon="@mipmap/mm_launcher" android:allowBackup="false" android:requestLegacyExternalStorage="true" android:usesCleartextTraffic="true" android:hardwareAccelerated="true" android:largeHeap="true">
     <uses-library android:name="androidx.window.extensions" android:required="false" />
     <uses-library android:name="androidx.window.sidecar" android:required="false" />

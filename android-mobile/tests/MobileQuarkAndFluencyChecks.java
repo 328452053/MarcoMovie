@@ -130,8 +130,8 @@ public final class MobileQuarkAndFluencyChecks {
     private static void testDirectVodLineNeverMisclassifiedAsQuark() {
         // Non-netdisk VOD site whose name happens to contain a misleading token
         Cms.Site vodWithQuarkWord =
-                makeSite("vod_qk", "夸克影视采集", "https://example.com/api.php/provide/vod/", true);
-        Cms.Line m3u8Line = makeLine("量子m3u8", "第01集", "https://cdn.example.com/play/ep1.m3u8");
+                makeSite("vod_qk", "夸克影视采集", "https://cms.example/api.php/provide/vod/", true);
+        Cms.Line m3u8Line = makeLine("量子m3u8", "第01集", "https://cdn.example/play/ep1.m3u8");
 
         check(
                 PlaybackController.isExplicitDirectLineLabel(m3u8Line),
@@ -139,7 +139,7 @@ public final class MobileQuarkAndFluencyChecks {
         check(
                 "".equals(
                         PlaybackController.detectNetdiskDriveFromLine(
-                                vodWithQuarkWord, m3u8Line, "https://cdn.example.com/play/ep1.m3u8")),
+                                vodWithQuarkWord, m3u8Line, "https://cdn.example/play/ep1.m3u8")),
                 "direct m3u8 URL on VOD site must never be classified as quark");
 
         Cms.Line genericLine = makeLine("HD线路1", "第01集", "vod-ep-10086");
@@ -284,7 +284,7 @@ public final class MobileQuarkAndFluencyChecks {
         Cms.Video v1 = new Cms.Video();
         v1.id = "101";
         v1.title = "凡人修仙传";
-        v1.poster = "https://img.example.com/101.jpg";
+        v1.poster = "https://img.example/101.jpg";
 
         String favJson = Favorites.toggle("[]", "liangzi", v1);
         check(Favorites.contains(favJson, "liangzi", "101"), "Favorites.contains hits O(1) cache");
@@ -535,7 +535,7 @@ public final class MobileQuarkAndFluencyChecks {
         mixedVideo.id = "mv-1";
         mixedVideo.title = "庆余年 第二季";
         mixedVideo.lines.add(makeLine("夸克4K", "第01集", "https://pan.quark.cn/s/abcdef123456"));
-        mixedVideo.lines.add(makeLine("量子m3u8", "第01集", "https://vip.lzcdn.com/2026/ep01/index.m3u8"));
+        mixedVideo.lines.add(makeLine("量子m3u8", "第01集", "https://cdn.stream.example/2026/ep01/index.m3u8"));
         Cms.Video filteredPlayable =
                 MobileDetailRoutePicker.filterPlayableLinesView(null, mixedSite, mixedVideo);
         check(
@@ -647,7 +647,7 @@ public final class MobileQuarkAndFluencyChecks {
         for (int i = 1; i <= 3; i++) {
             Cms.Episode e = new Cms.Episode();
             e.name = "第0" + i + "集";
-            e.url = "https://vip.lzcdn.com/2026/ep0" + i + "/index.m3u8";
+            e.url = "https://cdn.stream.example/2026/ep0" + i + "/index.m3u8";
             directM3u8Line.episodes.add(e);
         }
         mixedMultiEp.lines.add(unauthQuarkLine);
@@ -712,7 +712,7 @@ public final class MobileQuarkAndFluencyChecks {
         for (int i = 1; i <= 80; i++) {
             Cms.Episode e = new Cms.Episode();
             e.name = "第" + i + "集";
-            e.url = "https://vip.lzcdn.com/ep" + i + ".m3u8";
+            e.url = "https://cdn.stream.example/ep" + i + ".m3u8";
             longLine.episodes.add(e);
         }
         Cms.Video longVid = new Cms.Video();

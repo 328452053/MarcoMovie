@@ -29,6 +29,12 @@ TEST_AUTHORITIES = {
     'android-tv/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-tv/tests/GuardChecks.java': {'user:pass@media.test'},
     'android-mobile/tests/MobileIos077ParityChecks.java': {'115.com', 'account.bilibili.com', 'yun.123pan.cn', 'evil.invalid@yun.123pan.cn'},
+    'android-mobile/tests/MobileFiveFeedbacksChecks.java': {'dl.quark.cn', 'upos.bilivideo.com', 'upos-sz-mirrorcos.bilivideo.com'},
+    'android-mobile/tests/MobileFourFeedbacksChecks.java': {'d.pcs.baidu.com', 'dl-pc-zb.quark.cn', 'dl-pc-zb.quark.cn:8443', 'qdall01.baidupcs.com'},
+    'android-mobile/tests/MobileQuarkAndFluencyChecks.java': {
+        '115.com', '115cdn.com', 'anxia.com', 'caiyun.139.com', 'cloud.189.cn',
+        'mypikpak.com', 'pan.xunlei.com', 'www.123684.com', 'www.guangyapan.com',
+    },
     'android-mobile/tests/DrpyChecks.java': {'new:login@127.0.0.1:', 'user:p%2Bss@', 'user:pass@', 'user:p%2Bss@source.test', 'user:pass@source.test'},
     'android-mobile/tests/MobileUiRedesignChecks.java': {'puui.qpic.cn', 'pic1.iqiyipic.com', '1img.hitv.com'},
     'android-mobile/tests/GuardChecks.java': {'user:pass@media.test'},

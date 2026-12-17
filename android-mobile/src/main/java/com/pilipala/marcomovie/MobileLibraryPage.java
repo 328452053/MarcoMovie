@@ -132,8 +132,15 @@ final class MobileLibraryPage {
         }
         final int effectiveContentW = Math.max(a.dp(240), stageW - padH * 2);
 
+        final boolean classicStyle = shell.isClassicChromeStyle();
         LinearLayout page = a.vertical();
-        page.setPadding(padH, shell.getPersistentTopBarHeightPx() + a.dp(8), padH, 0);
+        page.setPadding(
+                padH,
+                classicStyle
+                        ? (shell.getTopDockClearancePx() + a.dp(10))
+                        : (shell.getPersistentTopBarHeightPx() + a.dp(8)),
+                padH,
+                0);
         container.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
         final String[] subNames = {"观影历史", "我的收藏", "追剧日历", "下载管理"};
@@ -142,7 +149,13 @@ final class MobileLibraryPage {
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
         final LinearLayout listBody = a.vertical();
-        listBody.setPadding(0, a.dp(2), 0, a.navigationBarHeight() + a.dp(116));
+        listBody.setPadding(
+                0,
+                a.dp(2),
+                0,
+                classicStyle
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(116)));
         sv.addView(listBody, new ScrollView.LayoutParams(-1, -2));
 
         final int[] lastRenderedSub = {-1};
@@ -170,8 +183,58 @@ final class MobileLibraryPage {
                     }
                 };
 
-        // Mount unified frosted top-right actions (云盘 | 同步) in persistent Top Bar
-        shell.setTopBarActions(buildLibraryTopActions(a, refreshSubTab));
+        // Mount unified frosted top-right actions (云盘 | 同步) in persistent Top Bar, OR classic inline row
+        if (classicStyle) {
+            LinearLayout topRow = a.row();
+            topRow.setTag("library-classic-header");
+            topRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title = a.text("我的", 22f, p.textPrimary);
+            title.setTypeface(null, Typeface.BOLD);
+            topRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+
+            LinearLayout cloudPill = a.row();
+            cloudPill.setTag("library-cloud-drives");
+            cloudPill.setGravity(Gravity.CENTER_VERTICAL);
+            cloudPill.setPadding(a.dp(11), a.dp(7), a.dp(12), a.dp(7));
+            cloudPill.setBackground(MobileTheme.cardBg(a, 999));
+            if (!p.isDark) UiCompat.setElevation(cloudPill, a.dp(2f));
+            MobileIcons.IconView driveIcon =
+                    MobileIcons.create(a, MobileIcons.IC_FOLDER, 14f, p.textPrimary);
+            LinearLayout.LayoutParams diLp = new LinearLayout.LayoutParams(a.dp(14), a.dp(14));
+            diLp.rightMargin = a.dp(5);
+            cloudPill.addView(driveIcon, diLp);
+            TextView cloudLbl = a.text("云盘中心", 12.5f, p.textPrimary);
+            cloudLbl.setTypeface(null, Typeface.BOLD);
+            cloudPill.addView(cloudLbl);
+            MobileMotion.bindPress(cloudPill, 0.94f);
+            cloudPill.setOnClickListener(v -> AccountPanel.show(a));
+            LinearLayout.LayoutParams cpLp = new LinearLayout.LayoutParams(-2, -2);
+            cpLp.rightMargin = a.dp(8);
+            topRow.addView(cloudPill, cpLp);
+
+            LinearLayout syncPill = a.row();
+            syncPill.setTag("library-cloud-sync");
+            syncPill.setGravity(Gravity.CENTER_VERTICAL);
+            syncPill.setPadding(a.dp(12), a.dp(7), a.dp(13), a.dp(7));
+            syncPill.setBackground(MobileTheme.cardBg(a, 999));
+            if (!p.isDark) UiCompat.setElevation(syncPill, a.dp(2f));
+            MobileIcons.IconView cloudIcon =
+                    MobileIcons.create(a, MobileIcons.IC_CLOUD_SYNC, 15f, p.accent);
+            LinearLayout.LayoutParams ciLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
+            ciLp.rightMargin = a.dp(6);
+            syncPill.addView(cloudIcon, ciLp);
+            TextView syncLbl = a.text("云同步", 12.5f, p.accent);
+            syncLbl.setTypeface(null, Typeface.BOLD);
+            syncPill.addView(syncLbl);
+            MobileMotion.bindPress(syncPill, 0.94f);
+            syncPill.setOnClickListener(v -> CloudSyncDialog.show(a, refreshSubTab));
+            topRow.addView(syncPill);
+
+            page.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
+            a.gap(page, 10);
+        } else {
+            shell.setTopBarActions(buildLibraryTopActions(a, refreshSubTab));
+        }
 
         LinearLayout segBar =
                 MobileSectionGroup.segmentedControl(

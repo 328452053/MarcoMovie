@@ -10,6 +10,10 @@ final class LiveSession {
     volatile LiveEpgService.Guide epgGuide;
     int index = -1;
     String digits = "";
+    String currentGroupName = "";
+    int currentGroupIndex = -1;
+    String currentStreamUrl = "";
+    int currentStreamIndex = 0;
 
     LiveSession(LiveCatalog.Source selected, LiveCatalog.Catalog catalog) {
         source = selected;
@@ -17,6 +21,21 @@ final class LiveSession {
         for (LiveCatalog.Group group : catalog.groups)
             for (LiveCatalog.Channel channel : group.channels)
                 if (!channel.streams.isEmpty()) channels.add(channel);
+    }
+
+    int findGroupIndexForChannel(LiveCatalog.Channel target) {
+        if (target == null || catalog == null || catalog.groups == null) return -1;
+        for (int gi = 0; gi < catalog.groups.size(); gi++) {
+            LiveCatalog.Group g = catalog.groups.get(gi);
+            if (g != null && g.channels != null && g.channels.contains(target)) {
+                return gi;
+            }
+        }
+        return -1;
+    }
+
+    LiveCatalog.Channel activeChannel() {
+        return index >= 0 && index < channels.size() ? channels.get(index) : null;
     }
 
     static LiveSession forChannel(

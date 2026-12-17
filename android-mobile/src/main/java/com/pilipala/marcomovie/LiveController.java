@@ -1168,8 +1168,17 @@ final class LiveController {
         MobileFloatingMiniPlayer.closeIfActive(a, true);
         String udpxy = a.prefs != null ? a.prefs.getString(Prefs.LIVE_UDPXY_URL, "") : "";
         boolean preferHq = a.prefs == null || a.prefs.getBoolean(Prefs.LIVE_HIGH_QUALITY, true);
-        if (a.liveSession != null && a.liveSession.source == source)
+        if (a.liveSession != null && a.liveSession.source == source) {
             a.liveSession.index = a.liveSession.channels.indexOf(channel);
+            int gIdx = a.liveSession.findGroupIndexForChannel(channel);
+            if (gIdx >= 0
+                    && a.liveSession.catalog != null
+                    && gIdx < a.liveSession.catalog.groups.size()) {
+                a.liveSession.currentGroupIndex = gIdx;
+                LiveCatalog.Group g = a.liveSession.catalog.groups.get(gIdx);
+                a.liveSession.currentGroupName = g != null && g.name != null ? g.name : "";
+            }
+        }
         if (a.config != null) {
             try {
                 a.ensureProxy(a.config);
@@ -1213,10 +1222,27 @@ final class LiveController {
             if (fallback != null) {
                 chosen = fallback;
             } else {
+                releaseUnusedPendingLiveHandoff(a);
                 a.toast("此频道为运营商组播源，请在设置或直播管理中配置路由器 udpxy 网关地址");
                 return;
             }
         }
+
+        if (a.liveSession != null && a.liveSession.source == source) {
+            a.liveSession.currentStreamUrl = chosen.url != null ? chosen.url : "";
+            a.liveSession.currentStreamIndex =
+                    channel != null ? Math.max(0, channel.streams.indexOf(chosen)) : 0;
+        }
+        LiveCatalog.Group owningGroup = null;
+        int owningGroupIdx = -1;
+        if (a.liveSession != null
+                && a.liveSession.catalog != null
+                && a.liveSession.currentGroupIndex >= 0
+                && a.liveSession.currentGroupIndex < a.liveSession.catalog.groups.size()) {
+            owningGroupIdx = a.liveSession.currentGroupIndex;
+            owningGroup = a.liveSession.catalog.groups.get(owningGroupIdx);
+        }
+        MobileLivePage.saveLastChannel(a, source, owningGroup, owningGroupIdx, channel, chosen);
 
         a.activeLine = null;
         a.activeEpisode = null;
@@ -1287,16 +1313,31 @@ final class LiveController {
         } catch (Exception ignored) {
         }
         if (resolvedUrl != null && resolvedUrl.regionMatches(true, 0, "webview://", 0, 10)) {
+            releaseUnusedPendingLiveHandoff(a);
             ep.url = resolvedUrl.substring(10).trim();
             site.api = ep.url;
             PlaybackController.resolveWebPage(a, site, video, ep, "");
             return;
         }
         if (LiveQualityPolicy.isEmbyLiveUrl(resolvedUrl)) {
+            releaseUnusedPendingLiveHandoff(a);
             playEmbyLiveAsync(a, site, video, ep, resolvedUrl);
             return;
         }
         openLivePlayerScreen(a, site, video, ep);
+    }
+
+    private static void releaseUnusedPendingLiveHandoff(MainActivity a) {
+        if (a == null || a.pendingLiveHandoff == null) return;
+        PlaybackController.LivePlayerHandoff stale = a.pendingLiveHandoff;
+        a.pendingLiveHandoff = null;
+        try {
+            if (stale.player != null) stale.player.release();
+        } catch (Throwable ignored) {
+        }
+        if (stale.retainedSurface != null) {
+            stale.retainedSurface.releaseIfUnconsumed();
+        }
     }
 
     private static void openLivePlayerScreen(

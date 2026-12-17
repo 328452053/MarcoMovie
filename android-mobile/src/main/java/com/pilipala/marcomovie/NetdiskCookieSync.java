@@ -1177,6 +1177,12 @@ final class NetdiskCookieSync {
                     obj.put("token", ali);
                     changed = true;
                 }
+                String baidu = vault.get("baidu");
+                if (isValidCredentialForDrive("baidu", baidu)
+                        && !baidu.equals(obj.optString("baiduCookie", ""))) {
+                    obj.put("baiduCookie", baidu);
+                    changed = true;
+                }
             } catch (Throwable ignored) {
                 continue;
             }
@@ -1681,12 +1687,8 @@ final class NetdiskCookieSync {
         return enriched;
     }
 
-    // This release of Pan reads the Baidu field as a file URL during spider.init().
-    private static final String PAN_FILE_ADAPTER_SHA256 =
-            "767edff08eb9cd63c69e3a82059cd5b4cbed082d5aa377370c9f857fe00de6dd";
-
+    // Pan spider reads the Baidu field as a loopback file URL during spider.init().
     static boolean isPanFileAdapter(String digest, Class<?> type) {
-        if (!PAN_FILE_ADAPTER_SHA256.equals(digest)) return false;
         for (; type != null; type = type.getSuperclass()) {
             if ("com.github.catvod.spider.Pan".equals(type.getName())) return true;
         }
@@ -2376,6 +2378,7 @@ final class NetdiskCookieSync {
             }
             if (depotIdx >= 0) {
                 writeJsSiteStorageForKey(ctx, s, "d" + depotIdx + ":" + s.key, vault);
+                writeJsSiteStorageForKey(ctx, s, "d" + (depotIdx + 1) + ":" + s.key, vault);
             }
         }
     }
@@ -3066,6 +3069,7 @@ final class NetdiskCookieSync {
                 obj.put("ucTvToken", tvTok);
             }
             if (values.containsKey("ali")) obj.put("token", values.get("ali"));
+            if (values.containsKey("baidu")) obj.put("baiduCookie", values.get("baidu"));
             return obj.length() == 0 ? null : obj.toString();
         }
         return values.get(resource);
@@ -3114,6 +3118,129 @@ final class NetdiskCookieSync {
             return accounts != null && !accounts.isEmpty();
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    /**
+     * Returns {@code true} iff the user has explicitly consented/synced the <em>current</em>
+     * credential of {@code driveKey} into {@code shared_accounts} (never treating a previous Quark
+     * sync as consent for an unsynced Baidu login or a switched account).
+     */
+    static boolean isDriveCredentialSynced(Context ctx, String driveKey) {
+        if (ctx == null || driveKey == null || driveKey.trim().isEmpty()) return false;
+        try {
+            Context app = ctx.getApplicationContext();
+            if (app == null) app = ctx;
+            String dk = driveKey.trim().toLowerCase(Locale.ROOT);
+            SharedPreferences sp = app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
+            Set<String> accounts =
+                    sp.getStringSet("shared_accounts", Collections.<String>emptySet());
+            if (accounts == null || accounts.isEmpty()) return false;
+            Map<String, String> values = readUnifiedVaultMap(app);
+            String currentCred = values.get(dk);
+            if (currentCred == null || currentCred.isEmpty()) {
+                if ("uc".equals(dk)) {
+                    String ucTv = NetdiskStore.getUcTvRefreshToken(app);
+                    if (!ucTv.isEmpty()) {
+                        return accounts.contains(
+                                sha256(NetdiskStore.DRIVE_UC_TV + ":" + ucTv));
+                    }
+                }
+                return false;
+            }
+            return accounts.contains(sha256(dk + ":" + currentCred));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Authorizes a newly encountered sub-depot {@code extraConfig} for {@code site} ONLY when the
+     * user's current credential for {@code driveKey} is ALREADY consented in {@code
+     * shared_accounts}, without calling {@link #syncAllSources} or modifying {@code
+     * shared_accounts} (so an unconsented personal-only login on another drive is never exported).
+     * Serialized under {@link #SYNC_LOCK} so parallel download workers never race or double-evict
+     * engines; returns {@code true} only for the worker that transitioned {@code site} from
+     * unauthorized to authorized.
+     */
+    static boolean authorizeExtraConfigIfDriveAlreadyConsented(
+            MainActivity a,
+            Cms.Config primaryCfg,
+            Cms.Config extraCfg,
+            Cms.Site site,
+            String driveKey) {
+        if (a == null
+                || a.privateMode
+                || site == null
+                || driveKey == null
+                || driveKey.trim().isEmpty()) {
+            return false;
+        }
+        String dk = driveKey.trim().toLowerCase(Locale.ROOT);
+        Cms.Config effCfg = extraCfg != null ? extraCfg : primaryCfg;
+        String scope = siteScope(effCfg, site);
+        if (scope.isEmpty() || effCfg == null) return false;
+        if (!isDriveCredentialSynced(a, dk)) return false;
+        if (authorizedSiteAccounts(a, scope).containsKey(dk)) return false;
+        Context app = a.getApplicationContext();
+        if (app == null) app = a;
+        synchronized (SYNC_LOCK) {
+            if (!isDriveCredentialSynced(app, dk)) return false;
+            if (authorizedSiteAccounts(app, scope).containsKey(dk)) return false;
+            SharedPreferences vaultSp =
+                    app.getSharedPreferences(VAULT_PREF_NAME, Context.MODE_PRIVATE);
+            Set<String> accounts =
+                    vaultSp.getStringSet("shared_accounts", Collections.<String>emptySet());
+            if (accounts == null || accounts.isEmpty()) return false;
+            Map<String, String> consentedOnly = readUnifiedVaultMap(app);
+            String ucTv = NetdiskStore.getUcTvRefreshToken(app);
+            if (!ucTv.isEmpty()) {
+                consentedOnly.put(NetdiskStore.DRIVE_UC_TV, ucTv);
+            }
+            Iterator<Map.Entry<String, String>> it = consentedOnly.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<String, String> entry = it.next();
+                if (!accounts.contains(sha256(entry.getKey() + ":" + entry.getValue()))) {
+                    it.remove();
+                }
+            }
+            boolean hasDrive =
+                    consentedOnly.containsKey(dk)
+                            || ("uc".equals(dk)
+                                    && consentedOnly.containsKey(NetdiskStore.DRIVE_UC_TV));
+            if (!hasDrive) return false;
+
+            Set<String> existingSites =
+                    vaultSp.getStringSet("shared_sites", Collections.<String>emptySet());
+            Set<String> updatedSites =
+                    existingSites == null
+                            ? new LinkedHashSet<String>()
+                            : new LinkedHashSet<String>(existingSites);
+            updatedSites.add(scope);
+            if (effCfg.sites != null) {
+                for (Cms.Site s : effCfg.sites) {
+                    if (s == null) continue;
+                    String sc = siteScope(effCfg, s);
+                    if (!sc.isEmpty()) updatedSites.add(sc);
+                }
+            }
+            vaultSp.edit().putStringSet("shared_sites", updatedSites).apply();
+
+            int depotIdx = -1;
+            if (site.key != null && site.key.length() > 3 && site.key.charAt(0) == 'd') {
+                int colon = site.key.indexOf(':');
+                if (colon > 1) {
+                    try {
+                        depotIdx = Integer.parseInt(site.key.substring(1, colon));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+            mirrorToJsSites(app, effCfg, depotIdx, consentedOnly);
+            return authorizedSiteAccounts(app, scope).containsKey(dk)
+                    || ("uc".equals(dk)
+                            && authorizedSiteAccounts(app, scope)
+                                    .containsKey(NetdiskStore.DRIVE_UC_TV));
         }
     }
 

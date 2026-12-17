@@ -475,8 +475,44 @@ final class MobileDetailScreen {
         if (host == null || host.a != a || host.generation != a.generation || host.root != a.root) {
             return;
         }
+        if (host.inSystemPip) return;
         MobilePostureLayout.Spec spec = computeDetailPostureSpec(a);
         host.applyPostureLayout(spec);
+    }
+
+    static boolean isShowingVideo(MainActivity a, Cms.Site s, Cms.Video v) {
+        if (a == null || s == null || v == null) return false;
+        DetailPostureHost host = sActiveHost.get();
+        if (host == null || host.a != a || host.generation != a.generation || host.root != a.root) {
+            return false;
+        }
+        Cms.Site curS =
+                host.activeSiteRef != null && host.activeSiteRef.length > 0
+                        ? host.activeSiteRef[0]
+                        : null;
+        Cms.Video curV =
+                host.activeVideoRef != null && host.activeVideoRef.length > 0
+                        ? host.activeVideoRef[0]
+                        : null;
+        if (curS == null || curV == null) return false;
+        if (!Objects.equals(curS.key, s.key)) return false;
+        String curId = curV.id == null ? "" : curV.id.trim();
+        String wantId = v.id == null ? "" : v.id.trim();
+        if (!curId.isEmpty() && !wantId.isEmpty()) {
+            return curId.equals(wantId);
+        }
+        String curTitle = curV.title == null ? "" : curV.title.trim();
+        String wantTitle = v.title == null ? "" : v.title.trim();
+        return !curTitle.isEmpty() && curTitle.equals(wantTitle);
+    }
+
+    static void setSystemPipMode(MainActivity a, boolean inPip) {
+        if (a == null) return;
+        DetailPostureHost host = sActiveHost.get();
+        if (host == null || host.a != a || host.generation != a.generation || host.root != a.root) {
+            return;
+        }
+        host.setSystemPipMode(inPip);
     }
 
     private static final class DetailPostureHost {
@@ -659,10 +695,86 @@ final class MobileDetailScreen {
 
         private boolean relayoutInProgress;
         private boolean lastPlayingInline;
+        private boolean inSystemPip;
+        private final List<View> pipHiddenViews = new ArrayList<>();
+        private final List<Integer> pipHiddenVisibilities = new ArrayList<>();
+        private final List<View> pipExpandedAncestors = new ArrayList<>();
+        private final List<ViewGroup.LayoutParams> pipSavedAncestorLps = new ArrayList<>();
+        private android.graphics.drawable.Drawable pipSavedRootBg;
+        private int pipSavedScrollY;
         private ScrollView activeScrollView;
 
+        void setSystemPipMode(boolean inPip) {
+            if (this.inSystemPip == inPip) return;
+            this.inSystemPip = inPip;
+            if (inPip) {
+                pipHiddenViews.clear();
+                pipHiddenVisibilities.clear();
+                pipExpandedAncestors.clear();
+                pipSavedAncestorLps.clear();
+                pipSavedScrollY = scrollView != null ? scrollView.getScrollY() : 0;
+                if (scrollView != null && pipSavedScrollY != 0) {
+                    scrollView.scrollTo(0, 0);
+                }
+                pipSavedRootBg = root.getBackground();
+                root.setBackgroundColor(Color.BLACK);
+                View cur = inlineSlot;
+                while (cur != null && cur != root) {
+                    ViewParent vp = cur.getParent();
+                    if (!(vp instanceof ViewGroup)) break;
+                    ViewGroup parent = (ViewGroup) vp;
+                    for (int i = 0; i < parent.getChildCount(); i++) {
+                        View sibling = parent.getChildAt(i);
+                        if (sibling != cur && sibling.getVisibility() != View.GONE) {
+                            pipHiddenViews.add(sibling);
+                            pipHiddenVisibilities.add(sibling.getVisibility());
+                            sibling.setVisibility(View.GONE);
+                        }
+                    }
+                    ViewGroup.LayoutParams oldLp = cur.getLayoutParams();
+                    pipExpandedAncestors.add(cur);
+                    pipSavedAncestorLps.add(oldLp);
+                    ViewGroup.LayoutParams fullLp;
+                    if (parent instanceof LinearLayout) {
+                        fullLp = new LinearLayout.LayoutParams(-1, -1);
+                    } else if (parent instanceof FrameLayout) {
+                        fullLp = new FrameLayout.LayoutParams(-1, -1);
+                    } else {
+                        fullLp = new ViewGroup.LayoutParams(-1, -1);
+                    }
+                    cur.setLayoutParams(fullLp);
+                    if (parent == root) break;
+                    cur = parent;
+                }
+            } else {
+                root.setBackground(pipSavedRootBg);
+                pipSavedRootBg = null;
+                for (int i = pipExpandedAncestors.size() - 1; i >= 0; i--) {
+                    View v = pipExpandedAncestors.get(i);
+                    ViewGroup.LayoutParams lp = pipSavedAncestorLps.get(i);
+                    if (v != null && lp != null) {
+                        v.setLayoutParams(lp);
+                    }
+                }
+                for (int i = 0; i < pipHiddenViews.size(); i++) {
+                    View v = pipHiddenViews.get(i);
+                    int vis = pipHiddenVisibilities.get(i);
+                    if (v != null) v.setVisibility(vis);
+                }
+                pipHiddenViews.clear();
+                pipHiddenVisibilities.clear();
+                pipExpandedAncestors.clear();
+                pipSavedAncestorLps.clear();
+                final int restoreY = pipSavedScrollY;
+                pipSavedScrollY = 0;
+                if (scrollView != null && restoreY > 0) {
+                    scrollView.post(() -> scrollView.scrollTo(0, restoreY));
+                }
+            }
+        }
+
         void syncInlineDisplayState() {
-            if (relayoutInProgress) return;
+            if (relayoutInProgress || inSystemPip) return;
             if (activeSpec == null) {
                 activeSpec = computeDetailPostureSpec(a);
             }
@@ -670,7 +782,7 @@ final class MobileDetailScreen {
         }
 
         void applyPostureLayout(MobilePostureLayout.Spec spec) {
-            if (relayoutInProgress) return;
+            if (relayoutInProgress || inSystemPip) return;
             relayoutInProgress = true;
             try {
                 applyPostureLayoutInner(spec);
@@ -3475,6 +3587,7 @@ final class MobileDetailScreen {
 
         a.root = new FrameLayout(a);
         a.root.setBackgroundColor(p.bgCanvas);
+        a.watchRootLayout(a.root);
         if (!a.suppressTransitionContentView) {
             a.setContentView(a.root);
         }

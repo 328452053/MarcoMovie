@@ -54,6 +54,7 @@ public final class MobileFourFeedbacksChecks {
         verifyBug3HomeHeroSeamlessAtmosphere(srcDir);
         verifyBug4MpvGrayFrameAndFreezeElimination(srcDir);
         verifyBug5WebViewIsolatedExitReportFiltering(srcDir);
+        verifyBug6QuarkHttp500AndBaiduEmptyUrlFixes(srcDir);
 
         System.out.println("MobileFourFeedbacksChecks: ALL " + passed + " CHECKS PASSED");
     }
@@ -599,6 +600,379 @@ public final class MobileFourFeedbacksChecks {
                 "CatPawSettings isolates WebView onRenderProcessGone on API 26+ and detaches WebView before destroy");
     }
 
+    private static void verifyBug6QuarkHttp500AndBaiduEmptyUrlFixes(Path srcDir)
+            throws Exception {
+        // 1. Provider-scoped cloud CDN redirect cookie rules (Quark, UC, Baidu PCS)
+        java.net.URL loopbackSpider =
+                new java.net.URL("http://127.0.0.1:6677/proxy/play/quark/video.mkv");
+        java.net.URL quarkApi = new java.net.URL("https://drive-pc.quark.cn/1/clouddrive/file");
+        java.net.URL quarkCdn = new java.net.URL("https://dl-pc-zb.quark.cn/file/stream.mkv");
+        java.net.URL baiduPcs =
+                new java.net.URL("https://d.pcs.baidu.com/file/Proxies.2026.2160p.mkv");
+        java.net.URL baiduEdge =
+                new java.net.URL("https://qdall01.baidupcs.com/file/Proxies.2026.2160p.mkv");
+        java.net.URL thirdParty = new java.net.URL("https://cdn.unrelated.example/file.mkv");
+        java.net.URL insecureQuark = new java.net.URL("http://dl-pc-zb.quark.cn/file/stream.mkv");
+        java.net.URL customPortQuark =
+                new java.net.URL("https://dl-pc-zb.quark.cn:8443/file/stream.mkv");
+
+        check(
+                DownloadManager.allowScopedCloudRedirectCookie(loopbackSpider, quarkCdn)
+                        && DownloadManager.allowScopedCloudRedirectCookie(quarkApi, quarkCdn)
+                        && DownloadManager.allowScopedCloudRedirectCookie(baiduPcs, baiduEdge)
+                        && DownloadManager.allowScopedCloudRedirectCookie(loopbackSpider, baiduEdge)
+                        && !DownloadManager.allowScopedCloudRedirectCookie(quarkApi, baiduEdge)
+                        && !DownloadManager.allowScopedCloudRedirectCookie(quarkApi, thirdParty)
+                        && !DownloadManager.allowScopedCloudRedirectCookie(
+                                loopbackSpider, thirdParty)
+                        && !DownloadManager.allowScopedCloudRedirectCookie(quarkApi, insecureQuark)
+                        && !DownloadManager.allowScopedCloudRedirectCookie(
+                                quarkApi, customPortQuark),
+                "Scoped cloud redirect cookie rule allows only loopback/same-vendor -> standard-port HTTPS cloud CDN");
+
+        check(
+                "__puus=qk_val; __pus=qk_pus"
+                                .equals(
+                                        DownloadManager.filterScopedCloudRedirectCookie(
+                                                quarkCdn,
+                                                "session=drop_me; __puus=qk_val; other=1; __pus=qk_pus"))
+                        && "BDUSS=bd_secret_123456; STOKEN=bd_st"
+                                .equals(
+                                        DownloadManager.filterScopedCloudRedirectCookie(
+                                                baiduEdge,
+                                                "BAIDUID=drop; BDUSS=bd_secret_123456; STOKEN=bd_st; session=drop"))
+                        && DownloadManager.filterScopedCloudRedirectCookie(
+                                        thirdParty, "__puus=qk_val; BDUSS=bd_secret")
+                                .isEmpty(),
+                "Scoped cloud redirect cookie filter forwards only exact provider media cookies and drops arbitrary cookies");
+
+        // 2. Real HTTP server:
+        //    (a) Spider loopback proxy returning HTTP 500 when Range is absent, rejecting raw
+        //        Origin header (403), and serving unencoded '[3.72GB] （2026） 西班牙...' path
+        //    (b) Multi-quality fallback when primary '代理原画' always returns HTTP 500 while
+        //        secondary '原画' succeeds using inherited result.header User-Agent & Referer
+        Path tempRoot = Files.createTempDirectory("mm-dl-quark-baidu-");
+        byte[] sampleBytes = new byte[96 * 1024];
+        for (int i = 0; i < sampleBytes.length; i++) {
+            sampleBytes[i] = (byte) ((i * 53 + 7) & 0xFF);
+        }
+        AtomicInteger rangeRequiredHits = new AtomicInteger();
+        AtomicInteger always500Hits = new AtomicInteger();
+        AtomicInteger fallbackDirectHits = new AtomicInteger();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext(
+                "/proxy/quark/",
+                (HttpExchange ex) -> {
+                    rangeRequiredHits.incrementAndGet();
+                    // Simulate LocalProxy.isAllowedRequest rejecting unsanitized Origin headers
+                    String rawOrigin = ex.getRequestHeaders().getFirst("Origin");
+                    String safeMovieOrigin = ex.getRequestHeaders().getFirst("X-Movie-Origin");
+                    if (rawOrigin != null && !rawOrigin.isEmpty()) {
+                        ex.sendResponseHeaders(403, -1);
+                        ex.close();
+                        return;
+                    }
+                    if (!"https://pan.quark.cn".equals(safeMovieOrigin)) {
+                        ex.sendResponseHeaders(400, -1);
+                        ex.close();
+                        return;
+                    }
+                    // Simulate spider NanoHTTPD throwing HTTP 500 when Range header is null
+                    String range = ex.getRequestHeaders().getFirst("Range");
+                    if (range == null || !range.startsWith("bytes=0-")) {
+                        ex.sendResponseHeaders(500, -1);
+                        ex.close();
+                        return;
+                    }
+                    ex.getResponseHeaders().set("Content-Type", "application/octet-stream");
+                    ex.getResponseHeaders()
+                            .set(
+                                    "Content-Range",
+                                    "bytes 0-"
+                                            + (sampleBytes.length - 1)
+                                            + "/"
+                                            + sampleBytes.length);
+                    ex.sendResponseHeaders(206, sampleBytes.length);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(sampleBytes);
+                    }
+                });
+        server.createContext(
+                "/proxy/dead500.mkv",
+                (HttpExchange ex) -> {
+                    always500Hits.incrementAndGet();
+                    ex.sendResponseHeaders(500, -1);
+                    ex.close();
+                });
+        server.createContext(
+                "/direct/quark-raw.mkv",
+                (HttpExchange ex) -> {
+                    fallbackDirectHits.incrementAndGet();
+                    String ua = ex.getRequestHeaders().getFirst("User-Agent");
+                    String ref = ex.getRequestHeaders().getFirst("Referer");
+                    if (!"quark-cloud-drive/3.14.2".equals(ua)
+                            || !"https://pan.quark.cn/".equals(ref)) {
+                        ex.sendResponseHeaders(403, -1);
+                        ex.close();
+                        return;
+                    }
+                    ex.getResponseHeaders().set("Content-Type", "video/x-matroska");
+                    ex.sendResponseHeaders(200, sampleBytes.length);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(sampleBytes);
+                    }
+                });
+        server.start();
+        int port = server.getAddress().getPort();
+        String base = "http://127.0.0.1:" + port;
+        DownloadManager dm = newIsolatedDownloadManager(tempRoot.toFile());
+        dm.retryBaseDelayMs = 10L;
+        try {
+            Cms.Site directSite = new Cms.Site();
+            directSite.key = "quark_direct_test";
+            directSite.name = "夸克测试";
+            directSite.type = 1;
+            directSite.api = base + "/api";
+
+            Cms.Video video = new Cms.Video();
+            video.id = "vid_proxies_2026";
+            video.title = "以他人之名";
+
+            Cms.Line quarkLine = new Cms.Line();
+            quarkLine.name = "夸父原画";
+
+            // Case A: Unencoded brackets, spaces, full-width parens, CJK + Origin header + HTTP 500 on missing Range
+            Cms.Episode epA = new Cms.Episode();
+            epA.name = "[3.72GB] （2026） 西班牙 Proxies.2026.mkv";
+            epA.url = base + "/proxy/quark/[3.72GB] （2026） 西班牙 Proxies.2026.mkv";
+            epA.headers.put("Origin", "https://pan.quark.cn");
+
+            check(
+                    dm.enqueue(directSite, video, quarkLine, Collections.singletonList(epA)) == 1,
+                    "Enqueue Quark episode with raw brackets/spaces/CJK and Origin header");
+            DownloadManager.Task taskA = dm.snapshot().get(0);
+            awaitTerminal(taskA, 10_000L);
+            check(
+                    taskA.state == DownloadManager.DONE
+                            && taskA.retryCount == 0
+                            && rangeRequiredHits.get() == 2
+                            && taskA.path.endsWith(".mkv")
+                            && Arrays.equals(
+                                    sampleBytes, Files.readAllBytes(Paths.get(taskA.path))),
+                    "Quark loopback proxy HTTP 500 without Range immediately recovers via Range: bytes=0- with URL normalization and Origin sanitization (state="
+                            + taskA.state
+                            + ", error="
+                            + taskA.error
+                            + ")");
+
+            // Case B: Multi-quality result where primary '代理原画' always returns HTTP 500 and
+            // secondary '原画' succeeds with inherited top-level result headers
+            org.json.JSONObject spiderResult =
+                    new org.json.JSONObject()
+                            .put(
+                                    "url",
+                                    new org.json.JSONArray()
+                                            .put("代理原画")
+                                            .put(base + "/proxy/dead500.mkv")
+                                            .put("原画")
+                                            .put(base + "/direct/quark-raw.mkv"))
+                            .put(
+                                    "header",
+                                    new org.json.JSONObject()
+                                            .put("User-Agent", "quark-cloud-drive/3.14.2")
+                                            .put("Referer", "https://pan.quark.cn/"));
+            Cms.Episode seedEp = new Cms.Episode();
+            seedEp.name = "[3.72GB] 原画回退测试.mkv";
+            seedEp.url = "share_ep_2";
+            Cms.Episode resolvedMulti = MediaOptions.episode(directSite, seedEp, spiderResult);
+            java.util.List<DownloadManager.QualityCandidate> extracted =
+                    DownloadManager.extractFallbackQualities(
+                            directSite,
+                            seedEp,
+                            spiderResult,
+                            resolvedMulti.media,
+                            resolvedMulti.url);
+            check(
+                    extracted.size() == 1
+                            && (base + "/direct/quark-raw.mkv").equals(extracted.get(0).url)
+                            && "quark-cloud-drive/3.14.2"
+                                    .equals(extracted.get(0).headers.get("User-Agent"))
+                            && "https://pan.quark.cn/"
+                                    .equals(extracted.get(0).headers.get("Referer")),
+                    "extractFallbackQualities preserves top-level spider result headers for alternate qualities");
+
+            // Attach qualities with inherited headers on a direct-site episode and verify automatic fallback
+            resolvedMulti
+                    .media
+                    .getJSONArray("qualities")
+                    .getJSONObject(1)
+                    .put(
+                            "headers",
+                            new org.json.JSONObject()
+                                    .put("User-Agent", "quark-cloud-drive/3.14.2")
+                                    .put("Referer", "https://pan.quark.cn/"));
+            check(
+                    dm.enqueue(
+                                    directSite,
+                                    video,
+                                    quarkLine,
+                                    Collections.singletonList(resolvedMulti))
+                            == 1,
+                    "Enqueue multi-quality Quark episode");
+            DownloadManager.Task taskB = dm.snapshot().get(1);
+            awaitTerminal(taskB, 10_000L);
+            check(
+                    taskB.state == DownloadManager.DONE
+                            && taskB.retryCount == 0
+                            && always500Hits.get() >= 2
+                            && fallbackDirectHits.get() == 1
+                            && Arrays.equals(
+                                    sampleBytes, Files.readAllBytes(Paths.get(taskB.path))),
+                    "DownloadManager automatically falls back from broken HTTP 500 代理原画 to working 原画 quality (state="
+                            + taskB.state
+                            + ", error="
+                            + taskB.error
+                            + ")");
+        } finally {
+            server.stop(0);
+            dm.pool.shutdownNow();
+            dm.saver.shutdown();
+            dm.saver.awaitTermination(3, TimeUnit.SECONDS);
+            deleteRecursively(tempRoot.toFile());
+        }
+
+        // 3. Baidu Netdisk: cloud-drive.json + Cloud-drive.txt baiduCookie, cloneDepotSite siteScope
+        //    preservation, FtyBaiduStream Baidu line matching, and CspEngine/SourceController hooks
+        java.util.Map<String, String> baiduOnly =
+                Collections.singletonMap(
+                        "baidu", "BDUSS=bduss_valid_1234567890; STOKEN=st_valid_123");
+        String scopedCloudJson =
+                NetdiskCookieSync.scopedAccountPayload("cloud-drive.json", baiduOnly);
+        check(
+                scopedCloudJson != null
+                        && "BDUSS=bduss_valid_1234567890; STOKEN=st_valid_123"
+                                .equals(
+                                        new org.json.JSONObject(scopedCloudJson)
+                                                .optString("baiduCookie")),
+                "scopedAccountPayload(cloud-drive.json) includes baiduCookie even when only Baidu is logged in");
+
+        Path syncTmp = Files.createTempDirectory("mm-baidu-sync-");
+        try {
+            File tvDir = new File(syncTmp.toFile(), "TV");
+            NetdiskCookieSync.mirrorVaultToDirectories(
+                    baiduOnly,
+                    Collections.singletonList(tvDir),
+                    Collections.<File>emptyList(),
+                    Collections.<File>emptyList(),
+                    Collections.<File>emptyList(),
+                    "baidu,quark,uc,ali");
+            org.json.JSONObject onDiskCloudDrive =
+                    new org.json.JSONObject(
+                            NetdiskCookieSync.readTextFile(
+                                    new File(tvDir, "Cloud-drive.txt"), 65536));
+            check(
+                    "BDUSS=bduss_valid_1234567890; STOKEN=st_valid_123"
+                            .equals(onDiskCloudDrive.optString("baiduCookie")),
+                    "On-disk Cloud-drive.txt includes baiduCookie");
+            NetdiskCookieSync.purgeDriveFromDirectory(tvDir, "baidu");
+            org.json.JSONObject afterPurge =
+                    new org.json.JSONObject(
+                            NetdiskCookieSync.readTextFile(
+                                    new File(tvDir, "Cloud-drive.txt"), 65536));
+            check(
+                    afterPurge.optString("baiduCookie", "").isEmpty(),
+                    "purgeDriveFromDirectory scrubs baiduCookie on Baidu logout");
+        } finally {
+            deleteRecursively(syncTmp.toFile());
+        }
+
+        // Sub-depot cloneDepotSite must preserve siteId() so NetdiskCookieSync.siteScope matches shared_sites
+        Cms.Config subDepotCfg = new Cms.Config();
+        subDepotCfg.origin = "https://depot.example/fty.json";
+        subDepotCfg.spider = "https://depot.example/fty.jar;md5;abcd";
+        Cms.Site rawSubSite = new Cms.Site();
+        rawSubSite.key = "csp_WoGGGuard";
+        rawSubSite.name = "玩偶哥哥";
+        rawSubSite.api = "csp_WoGGGuard";
+        rawSubSite.sourceOrigin = subDepotCfg.origin;
+        rawSubSite.ownerConfig = subDepotCfg;
+        Cms.Site clonedSubSite =
+                MobileSearchPage.cloneDepotSite(rawSubSite, 1, "饭太硬", subDepotCfg);
+        check(
+                "d1:csp_WoGGGuard".equals(clonedSubSite.key)
+                        && "csp_WoGGGuard".equals(clonedSubSite.siteId())
+                        && NetdiskCookieSync.siteScope(subDepotCfg, rawSubSite)
+                                .equals(NetdiskCookieSync.siteScope(subDepotCfg, clonedSubSite)),
+                "MobileSearchPage.cloneDepotSite preserves original siteId() so sub-depot netdisk siteScope matches shared_sites");
+
+        check(
+                FtyBaiduStream.matches(
+                                "百度原画",
+                                "http://127.0.0.1:6678/proxy/play/%E5%98%9F%E5%98%9F%E7%9B%98/a.mkv")
+                        && FtyBaiduStream.matches(
+                                "嘟嘟无限2",
+                                "http://127.0.0.1:6678/proxy/play/嘟嘟盘/100%纯真.mkv")
+                        && !FtyBaiduStream.matches(
+                                "夸父原2", "http://127.0.0.1:6678/proxy/play/嘟嘟盘/a.mkv"),
+                "FtyBaiduStream matches both 百度* and 嘟嘟* Baidu flags (even with literal % in filename) while rejecting non-Baidu lines");
+
+        // Literal non-hex % in raw media filename must percent-encode to %25 without double-encoding valid %XX
+        String normLiteralPct =
+                ProxyAddress.normalizeMediaHttpUrl(
+                        "http://127.0.0.1:6677/proxy/play/100%纯真 100% Love %E4%B8%AD.mkv");
+        check(
+                normLiteralPct.contains("100%25%E7%BA%AF%E7%9C%9F%20100%25%20Love%20%E4%B8%AD.mkv")
+                        && java.net.URI.create(normLiteralPct).getPath().contains("100%纯真 100% Love 中.mkv"),
+                "ProxyAddress.normalizeMediaHttpUrl encodes bare literal % to %25 while preserving valid %XX escapes");
+
+        // _mm_token rotation and dynamic loopback /proxy ports (9978..9999) canonicalize to identical mediaIdentity
+        check(
+                DownloadManager.mediaIdentity(
+                                "http://127.0.0.1:9978/proxy?do=quark&fid=abc&_mm_token=uuid-session-1")
+                        .equals(
+                                DownloadManager.mediaIdentity(
+                                        "http://localhost:9985/proxy?do=quark&fid=abc&_mm_token=uuid-session-2")),
+                "DownloadManager canonicalizes dynamic loopback /proxy ports and strips per-session _mm_token for cross-restart 206 resume");
+
+        String cspSrc = readUtf8(srcDir.resolve("CspEngine.java"));
+        String scSrc = readUtf8(srcDir.resolve("SourceController.java"));
+        String searchSrc = readUtf8(srcDir.resolve("MobileSearchPage.java"));
+        String dmSrc = readUtf8(srcDir.resolve("DownloadManager.java"));
+        String syncSrc = readUtf8(srcDir.resolve("NetdiskCookieSync.java"));
+        String pcSrc = readUtf8(srcDir.resolve("PlaybackController.java"));
+        check(
+                cspSrc.contains("if (isBaiduLine) prepareBaiduDrive();")
+                        && !cspSrc.contains("&& !(initExt instanceof JSONObject)")
+                        && cspSrc.contains("ProxyAddress.sanitizeLoopbackHeaders(targetUrl.getHost(), headers)"),
+                "CspEngine refreshes Baidu session on player(), initializes Pan for Guard JSONObject sites, and sanitizes Origin in deliversLocalProxyBytes");
+        check(
+                scSrc.contains("static Cms.Site findSiteForDownload(")
+                        && scSrc.contains("static String resolvePlayerForDownload(")
+                        && scSrc.contains("NetdiskCookieSync.authorizeExtraConfigIfDriveAlreadyConsented(")
+                        && scSrc.contains("!NetdiskCookieSync.isDriveCredentialSynced(a, drive)")
+                        && scSrc.contains("diagnoseEmptyDownloadResult(")
+                        && syncSrc.contains("Map<String, String> consentedOnly = readUnifiedVaultMap(app);")
+                        && pcSrc.contains("MobileSearchPage.cloneDepotSite("),
+                "SourceController, NetdiskCookieSync & PlaybackController enforce consented-only sub-depot grant without exporting unsynced drives and clone sub-depot push sites safely");
+        check(
+                searchSrc.contains("depotOrigIndices.add(i);")
+                        && dmSrc.contains("resetBeforeQualityFallback(run, t);")
+                        && dmSrc.contains("name.matches(\"[va]_init_[0-9]+\\\\.mp4\")")
+                        && dmSrc.contains("isPermanentZeroRangeRejection(probeErr)"),
+                "MobileSearchPage preserves original sub-depot indices and DownloadManager resets single/multi-init fMP4/ext state before quality fallback without transient probe poisoning");
+
+        // Quark Android native AppKey deep link (b20b84fd735a8dd3f7541129bacc4e9a, NOT iOS key)
+        String quarkHandoffSrc = readUtf8(srcDir.resolve("QuarkAppHandoff.java"));
+        String qrBrowserSrc = readUtf8(srcDir.resolve("PersonalNetdiskBrowser.java"));
+        check(
+                quarkHandoffSrc.contains("qklink://www.uc.cn/b20b84fd735a8dd3f7541129bacc4e9a?")
+                        && !quarkHandoffSrc.contains("656bdcddd4758b39206a8181c91a7d14")
+                        && qrBrowserSrc.contains("intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)")
+                        && qrBrowserSrc.contains("statusTv.setText(tip)"),
+                "QuarkAppHandoff targets Android com.quark.browser AppKey b20b84fd735a8dd3f7541129bacc4e9a with NEW_TASK and QR sheet updates visible statusTv on failure");
+    }
+
     private static double relativeLuminance(int argb) {
         double r = linearize(((argb >> 16) & 0xFF) / 255.0);
         double g = linearize(((argb >> 8) & 0xFF) / 255.0);
@@ -646,6 +1020,16 @@ public final class MobileFourFeedbacksChecks {
             if (videoId.equals(t.videoId)) return t;
         }
         return null;
+    }
+
+    private static void awaitTerminal(DownloadManager.Task task, long timeoutMs)
+            throws InterruptedException {
+        long deadline = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < deadline
+                && (task.state == DownloadManager.WAITING
+                        || task.state == DownloadManager.RUNNING)) {
+            Thread.sleep(10L);
+        }
     }
 
     private static String readUtf8(Path path) throws Exception {

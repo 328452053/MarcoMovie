@@ -1620,7 +1620,7 @@ final class PersonalNetdiskLibrary {
         boolean isDiscImage = false;
         if (fileNameLower.endsWith(".iso")) {
             MediaProbeResult headerProbe =
-                    probeMediaRangeWithStatus(validatedAddress, media, 0L, 192);
+                    probeMediaRangeWithStatus(validatedAddress, media, 0L, 256);
             if (headerProbe.httpCode == 412 && !refreshedFor412 && guard.isCurrent()) {
                 refreshedFor412 = true;
                 AppLog.i(
@@ -1652,7 +1652,7 @@ final class PersonalNetdiskLibrary {
                     if (validatedRetry != null) {
                         validatedAddress = validatedRetry;
                         media = buildQuarkMediaHeaders(validatedAddress, cookies, downloadUa);
-                        headerProbe = probeMediaRangeWithStatus(validatedAddress, media, 0L, 192);
+                        headerProbe = probeMediaRangeWithStatus(validatedAddress, media, 0L, 256);
                     }
                 }
             }
@@ -1701,21 +1701,13 @@ final class PersonalNetdiskLibrary {
                                     + ")");
                     validatedAddress = validatedFmp4;
                     media = buildQuarkMediaHeaders(validatedAddress, cookies, downloadUa);
-                } else if (headerBytes.length == 0) {
+                } else {
                     isDiscImage = true;
                     AppLog.i(
                             "CloudPlayback",
-                            "Quark share .iso header probe unavailable; attempting original stream for BlurayIsoProxy");
-                } else {
-                    AppLog.i(
-                            "CloudPlayback",
-                            "Quark share real .iso has no transcoded fMP4 (magic="
+                            "Quark share .iso has no transcoded fMP4 (magic="
                                     + magicHex
-                                    + ")");
-                    throw new PersonalCloudException(
-                            "quark_iso_unsupported",
-                            "当前夸克网盘文件为光盘镜像(.iso)且网盘未提供在线转码，请切换其他线路",
-                            false);
+                                    + "); routing original stream through BlurayIsoProxy");
                 }
             }
         }
@@ -1813,13 +1805,12 @@ final class PersonalNetdiskLibrary {
         if (b0 == 0x30 && b1 == 0x26 && b2 == 0xB2 && b3 == 0x75) return true;
         // MPEG-PS / elementary stream pack header
         if (b0 == 0x00 && b1 == 0x00 && b2 == 0x01 && (b3 == 0xBA || b3 == 0xB3)) return true;
-        // MPEG-TS (188-byte packet sync 0x47) or BDAV M2TS (192-byte packet sync at +4)
+        // MPEG-TS (188-byte packet sync 0x47) or BDAV M2TS (192-byte packet sync at +4 and +196)
         if (b0 == 0x47 && (len < 189 || (header[188] & 0xFF) == 0x47)) return true;
-        if (len >= 5 && (header[4] & 0xFF) == 0x47 && (len < 192 || (header[4] & 0xFF) == 0x47)) {
-            if (len >= 192
-                    && (header[0] != 0 || header[1] != 0 || header[2] != 0 || header[3] != 0)) {
-                return true;
-            }
+        if (len >= 197
+                && (header[4] & 0xFF) == 0x47
+                && (header[196] & 0xFF) == 0x47) {
+            return true;
         }
         return false;
     }
@@ -1849,20 +1840,18 @@ final class PersonalNetdiskLibrary {
             return true;
         }
         byte[] pvd = probeMediaRangeBytes(mediaUrl, mediaHeaders, 16L * 2048L, 16);
-        if (pvd.length >= 6
-                && pvd[1] == 0x43
-                && pvd[2] == 0x44
-                && pvd[3] == 0x30
-                && pvd[4] == 0x30
-                && pvd[5] == 0x31) {
+        if (BlurayIsoProxy.hasIsoMagicAtSector16(pvd)) {
             return true;
         }
         if (fileSize >= 258L * 2048L) {
             long totalSectors = fileSize / 2048L;
-            byte[] tailAvdp =
-                    probeMediaRangeBytes(mediaUrl, mediaHeaders, (totalSectors - 257L) * 2048L, 32);
-            if (tailAvdp.length >= 2 && BlurayIsoProxy.IsoFilesystem.u16LE(tailAvdp, 0) == 2) {
-                return true;
+            long[] tailCandidates = new long[] {totalSectors - 257L, totalSectors - 1L};
+            for (long sec : tailCandidates) {
+                if (sec <= 256L) continue;
+                byte[] tailAvdp = probeMediaRangeBytes(mediaUrl, mediaHeaders, sec * 2048L, 32);
+                if (tailAvdp.length >= 2 && BlurayIsoProxy.IsoFilesystem.u16LE(tailAvdp, 0) == 2) {
+                    return true;
+                }
             }
         }
         return false;
@@ -1885,27 +1874,87 @@ final class PersonalNetdiskLibrary {
 
     private MediaProbeResult probeMediaRangeWithStatus(
             String mediaUrl, Map<String, String> mediaHeaders, long offset, int length) {
-        if (offset < 0L || length <= 0) return new MediaProbeResult(new byte[0], -1);
-        String current = mediaUrl;
+        if (offset < 0L || length <= 0 || mediaUrl == null || mediaUrl.trim().isEmpty()) {
+            return new MediaProbeResult(new byte[0], -1);
+        }
+        String current = ProxyAddress.normalizeMediaHttpUrl(mediaUrl.trim());
+        java.net.URI originUri;
+        try {
+            originUri = new URL(current).toURI();
+        } catch (Exception invalid) {
+            return new MediaProbeResult(new byte[0], -1);
+        }
+        boolean allowTestLoopback =
+                customProxy != null && ProxyAddress.isLoopbackHost(originUri.getHost());
+        boolean crossedOrigin = false;
+        boolean leftVendorCloud = false;
         for (int hop = 0; hop < 4; hop++) {
             HttpURLConnection conn = null;
             try {
                 URL url = new URL(current);
+                java.net.URI hopUri = url.toURI();
+                String scheme =
+                        hopUri.getScheme() == null
+                                ? ""
+                                : hopUri.getScheme().toLowerCase(Locale.ROOT);
+                if ((!"http".equals(scheme) && !"https".equals(scheme))
+                        || hopUri.getHost() == null
+                        || hopUri.getHost().isEmpty()
+                        || hopUri.getUserInfo() != null) {
+                    return new MediaProbeResult(new byte[0], -1);
+                }
+                String host = hopUri.getHost().toLowerCase(Locale.ROOT);
+                boolean targetIsTestLoopback =
+                        allowTestLoopback && ProxyAddress.isLoopbackHost(host);
+                if (!targetIsTestLoopback
+                        && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(host)) {
+                    return new MediaProbeResult(new byte[0], -1);
+                }
+                boolean sameOrigin = !crossedOrigin && CloudMediaProxy.isSameOrigin(originUri, hopUri);
+                if (!sameOrigin) {
+                    crossedOrigin = true;
+                }
+                boolean isHttps = "https".equals(scheme);
+                if (!targetIsTestLoopback
+                        && (!isHttps
+                                || !host.endsWith(".quark.cn")
+                                || (hopUri.getPort() != -1 && hopUri.getPort() != 443))) {
+                    leftVendorCloud = true;
+                }
+                boolean allowFullCookie =
+                        targetIsTestLoopback
+                                || (sameOrigin && isHttps && host.endsWith(".quark.cn"));
+                boolean allowScopedVendorCookie =
+                        !allowFullCookie
+                                && !leftVendorCloud
+                                && isHttps
+                                && host.endsWith(".quark.cn");
                 conn = ProxyAddress.openHttpConnection(url);
                 conn.setInstanceFollowRedirects(false);
                 conn.setConnectTimeout(4000);
                 conn.setReadTimeout(4000);
                 conn.setRequestMethod("GET");
-                String host = url.getHost() == null ? "" : url.getHost().toLowerCase(Locale.ROOT);
-                boolean allowCookie =
-                        host.endsWith(".quark.cn")
-                                || (customProxy != null && ProxyAddress.isLoopbackHost(host));
                 if (mediaHeaders != null) {
                     for (Map.Entry<String, String> entry : mediaHeaders.entrySet()) {
                         String k = entry.getKey();
                         String v = entry.getValue();
                         if (k == null || v == null || k.isEmpty() || v.isEmpty()) continue;
-                        if ("cookie".equalsIgnoreCase(k) && !allowCookie) continue;
+                        if (CloudMediaProxy.isSensitiveHeader(k)) {
+                            if ("cookie".equalsIgnoreCase(k)) {
+                                if (allowFullCookie) {
+                                    conn.setRequestProperty(k, v);
+                                } else if (allowScopedVendorCookie) {
+                                    String scoped =
+                                            CloudMediaProxy.filterVendorRedirectCookie(hopUri, v);
+                                    if (!scoped.isEmpty()) {
+                                        conn.setRequestProperty(k, scoped);
+                                    }
+                                }
+                            } else if (sameOrigin && (isHttps || targetIsTestLoopback)) {
+                                conn.setRequestProperty(k, v);
+                            }
+                            continue;
+                        }
                         conn.setRequestProperty(k, v);
                     }
                 }
@@ -1916,7 +1965,29 @@ final class PersonalNetdiskLibrary {
                     if (loc == null || loc.trim().isEmpty()) {
                         return new MediaProbeResult(new byte[0], code);
                     }
-                    current = new URL(url, loc.trim()).toString();
+                    String nextStr =
+                            ProxyAddress.normalizeMediaHttpUrl(new URL(url, loc.trim()).toString());
+                    java.net.URI nextUri = java.net.URI.create(nextStr);
+                    String nextScheme =
+                            nextUri.getScheme() == null
+                                    ? ""
+                                    : nextUri.getScheme().toLowerCase(Locale.ROOT);
+                    if ((!"http".equals(nextScheme) && !"https".equals(nextScheme))
+                            || nextUri.getHost() == null
+                            || nextUri.getHost().isEmpty()
+                            || nextUri.getUserInfo() != null) {
+                        return new MediaProbeResult(new byte[0], -1);
+                    }
+                    boolean nextIsTestLoopback =
+                            allowTestLoopback
+                                    && targetIsTestLoopback
+                                    && ProxyAddress.isLoopbackHost(nextUri.getHost());
+                    if (!nextIsTestLoopback
+                            && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(
+                                    nextUri.getHost())) {
+                        return new MediaProbeResult(new byte[0], -1);
+                    }
+                    current = nextStr;
                     continue;
                 }
                 if (code != 200 && code != 206) {

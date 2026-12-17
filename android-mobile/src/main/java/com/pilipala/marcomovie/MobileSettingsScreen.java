@@ -142,8 +142,15 @@ final class MobileSettingsScreen {
             int extraSide = Math.max(0, (stageW - maxW) / 2);
             padH = Math.max(padH, extraSide);
         }
-        body.setPadding(
-                padH, a.statusBarHeight() + a.dp(12), padH, a.navigationBarHeight() + a.dp(116));
+        int topPad =
+                shell.isClassicChromeStyle()
+                        ? (shell.getTopDockClearancePx() + a.dp(12))
+                        : (a.statusBarHeight() + a.dp(12));
+        int bottomPad =
+                shell.isClassicChromeStyle()
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(116));
+        body.setPadding(padH, topPad, padH, bottomPad);
         sv.addView(body, new ScrollView.LayoutParams(-1, -2));
         container.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
@@ -290,19 +297,22 @@ final class MobileSettingsScreen {
 
         LinearLayout headerRow = a.row();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout backBtn = new FrameLayout(a);
-        backBtn.setTag("settings-back-btn");
-        backBtn.setContentDescription("返回");
-        backBtn.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
-        MobileIcons.IconView backIc =
-                MobileIcons.create(a, MobileIcons.IC_BACK, 17f, p.textPrimary);
-        backIc.setStrokeWidthUnits(2.1f);
-        backBtn.addView(backIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
-        MobileMotion.bindPress(backBtn, 0.90f);
-        backBtn.setOnClickListener(v -> shell.returnFromOverlayTab());
-        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
-        bkLp.rightMargin = a.dp(12);
-        headerRow.addView(backBtn, bkLp);
+        if (!shell.isClassicChromeStyle()) {
+            FrameLayout backBtn = new FrameLayout(a);
+            backBtn.setTag("settings-back-btn");
+            backBtn.setContentDescription("返回");
+            backBtn.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
+            MobileIcons.IconView backIc =
+                    MobileIcons.create(a, MobileIcons.IC_BACK, 17f, p.textPrimary);
+            backIc.setStrokeWidthUnits(2.1f);
+            backBtn.addView(
+                    backIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
+            MobileMotion.bindPress(backBtn, 0.90f);
+            backBtn.setOnClickListener(v -> shell.returnFromOverlayTab());
+            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
+            bkLp.rightMargin = a.dp(12);
+            headerRow.addView(backBtn, bkLp);
+        }
 
         TextView heading = a.text("设置", 24f, p.textPrimary);
         heading.setTypeface(null, Typeface.BOLD);
@@ -461,13 +471,16 @@ final class MobileSettingsScreen {
             case MobileSettingsIndex.SUB_APPEARANCE:
                 {
                     String themeLabel = MobileTheme.themeModeLabel(MobileTheme.themeMode(a));
+                    String styleLabel =
+                            MobileRootShell.shellChromeStyleLabel(
+                                    MobileRootShell.resolveShellChromeStyle(a));
                     return tagged(
                             MobileSectionGroup.navRow(
                                     a,
                                     MobileIcons.IC_PALETTE,
                                     p.accent,
                                     "外观与导航",
-                                    themeLabel,
+                                    themeLabel + " · " + styleLabel,
                                     () ->
                                             openSubPage(
                                                     shell, MobileSettingsIndex.SUB_APPEARANCE, "")),
@@ -675,6 +688,28 @@ final class MobileSettingsScreen {
 
         // Section ②: 首页与布局
         List<View> homeNavRows = new ArrayList<>();
+        int curChromeStyle = MobileRootShell.resolveShellChromeStyle(a);
+        LinearLayout chromeStyleRow = a.vertical();
+        chromeStyleRow.setTag("ms-shell-chrome-style");
+        chromeStyleRow.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
+        chromeStyleRow.addView(
+                buildInlineControlHeader(
+                        a,
+                        p,
+                        MobileIcons.IC_SLIDERS,
+                        TINT_BLUE,
+                        "首页顶栏与底部导航样式",
+                        MobileRootShell.shellChromeStyleLabel(curChromeStyle)),
+                new LinearLayout.LayoutParams(-1, -2));
+        a.gap(chromeStyleRow, 10);
+        LinearLayout chromeStyleSeg =
+                MobileSectionGroup.segmentedControl(
+                        a,
+                        new String[] {"灵动胶囊", "经典悬浮"},
+                        curChromeStyle,
+                        idx -> shell.applyShellChromeStyle(idx, sv));
+        chromeStyleRow.addView(chromeStyleSeg, new LinearLayout.LayoutParams(-1, -2));
+        homeNavRows.add(chromeStyleRow);
         homeNavRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
@@ -718,7 +753,12 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2},
                         0,
                         false));
-        addSection(a, body, "首页与布局", null, homeNavRows);
+        addSection(
+                a,
+                body,
+                "首页与布局",
+                "灵动胶囊：顶部常驻标签栏 + 底部灵动胶囊；经典悬浮：首页顶部三键（多仓 / 换源 / 配置）+ 经典悬浮底栏。长按底部「设置」图标也可随时快捷切换。",
+                homeNavRows);
     }
 
     // =========================================================================
@@ -1216,7 +1256,7 @@ final class MobileSettingsScreen {
                         TINT_GREEN,
                         "播放时返回桌面自动画中画",
                         Prefs.AUTO_PIP,
-                        false,
+                        true,
                         () -> a.syncAutoPip()));
         addSection(a, body, "触控手势与状态栏", null, hudGestureRows);
 
