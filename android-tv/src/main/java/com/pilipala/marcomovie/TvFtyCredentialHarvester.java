@@ -77,12 +77,8 @@ final class TvFtyCredentialHarvester {
             if (quarkPair != null && quarkPair.length >= 2) {
                 String qWeb = sanitizeCookieCandidate("quark", quarkPair[0]);
                 if (!qWeb.isEmpty()) {
-                    out.credentials.put("quark", qWeb);
-                    out.quarkWebSource = "live_singleton";
-                    if (TvFtyQuarkSession.validQuarkServiceTicket(quarkPair[1])) {
-                        out.quarkMobileTicket = quarkPair[1].trim();
-                        out.quarkTicketSource = "live_singleton";
-                    }
+                    recordQuarkWebAndOptionalSameRecordTicket(
+                            out, qWeb, quarkPair[1], "live_singleton");
                 } else if (TvFtyQuarkSession.validQuarkServiceTicket(quarkPair[1])) {
                     out.quarkMobileTicket = quarkPair[1].trim();
                     out.quarkTicketSource = "live_singleton";
@@ -105,7 +101,7 @@ final class TvFtyCredentialHarvester {
 
         // 4. Live Cloud_quark / Cloud_uc / Cloud_baidu / Cloud_ali singletons & Pan fields
         try {
-            harvestLiveCloudSingletons(csp.spider, loaders, dexDecrypt, out.credentials);
+            harvestLiveCloudSingletons(csp.spider, loaders, dexDecrypt, out);
         } catch (Throwable ignored) {
         }
 
@@ -114,12 +110,12 @@ final class TvFtyCredentialHarvester {
         // CatPaw, Wex, PG, Pan, and native playback all get full web cookies.
         exchangeHarvestedTicketsIfNeeded(out, new TvNetdiskDirectQr());
 
-        // Enforce same-source pairing: never emit a Quark mobile ticket alongside a web cookie
-        // harvested from a different storage source (prevents cross-account / stale ticket mix).
-        if (out.credentials.containsKey("quark")
-                && !out.quarkMobileTicket.isEmpty()
-                && !out.quarkWebSource.isEmpty()
-                && !out.quarkWebSource.equals(out.quarkTicketSource)) {
+        // Strict same-record / verified-exchange pairing invariant:
+        // NEVER emit a Quark mobile ticket unless a Quark web cookie exists AND both share an
+        // identical non-empty trusted source (same live singleton, same single file/pref record,
+        // or official ticket exchange). Unknown or mismatched origins are always dropped.
+        if (!out.credentials.containsKey("quark")
+                || !hasVerifiedQuarkTicketPairing(out.quarkWebSource, out.quarkTicketSource)) {
             out.quarkMobileTicket = "";
             out.quarkTicketSource = "";
         }
@@ -199,14 +195,77 @@ final class TvFtyCredentialHarvester {
         }
     }
 
+    static boolean isTrustedQuarkPairingSource(String source) {
+        if (source == null) return false;
+        String s = source.trim();
+        return "live_singleton".equals(s)
+                || "ticket_exchange".equals(s)
+                || (s.startsWith("file:") && s.length() > "file:".length())
+                || (s.startsWith("pref:") && s.length() > "pref:".length());
+    }
+
+    static boolean hasVerifiedQuarkTicketPairing(String webSource, String ticketSource) {
+        if (!isTrustedQuarkPairingSource(webSource)
+                || !isTrustedQuarkPairingSource(ticketSource)) {
+            return false;
+        }
+        return webSource.trim().equals(ticketSource.trim());
+    }
+
+    private static void recordQuarkWebAndOptionalSameRecordTicket(
+            HarvestResult out, String webCookie, String sameRecordTicket, String recordSource) {
+        if (out == null || webCookie == null || webCookie.trim().isEmpty()) return;
+        String src = recordSource == null ? "" : recordSource.trim();
+        out.credentials.put("quark", webCookie.trim());
+        out.quarkWebSource = src;
+        if (!src.isEmpty() && TvFtyQuarkSession.validQuarkServiceTicket(sameRecordTicket)) {
+            out.quarkMobileTicket = sameRecordTicket.trim();
+            out.quarkTicketSource = src;
+        } else if (src.isEmpty() || !src.equals(out.quarkTicketSource)) {
+            // Clear any earlier orphan ticket collected from another storage source so it can
+            // never be spliced onto this web cookie.
+            out.quarkMobileTicket = "";
+            out.quarkTicketSource = "";
+        }
+    }
+
+    private static String fileSourceId(Context app, File file) {
+        if (file == null) return "unknown";
+        try {
+            File base = app != null ? app.getFilesDir() : null;
+            if (base != null) {
+                String basePath = base.getCanonicalPath();
+                String filePath = file.getCanonicalPath();
+                if (filePath.startsWith(basePath)) {
+                    String rel = filePath.substring(basePath.length());
+                    while (rel.startsWith("/") || rel.startsWith("\\")) rel = rel.substring(1);
+                    if (!rel.isEmpty()) return rel.replace('\\', '/');
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        String name = file.getName();
+        return (name == null || name.trim().isEmpty()) ? "unknown" : name.trim();
+    }
+
     static void persistHarvestedQuarkTicket(Context ctx, String webCookie, String mobileTicket) {
+        persistHarvestedQuarkTicket(ctx, webCookie, mobileTicket, "");
+    }
+
+    static void persistHarvestedQuarkTicket(
+            Context ctx, String webCookie, String mobileTicket, String source) {
         if (ctx == null
                 || webCookie == null
                 || webCookie.trim().isEmpty()
                 || !TvFtyQuarkSession.validQuarkServiceTicket(mobileTicket)) {
             return;
         }
-        TvFtyQuarkSession.saveQuarkServiceTicket(ctx, webCookie.trim(), mobileTicket.trim());
+        String src = source == null ? "" : source.trim();
+        if (!src.isEmpty() && !"verified_sync".equals(src) && !isTrustedQuarkPairingSource(src)) {
+            return;
+        }
+        TvFtyQuarkSession.saveQuarkServiceTicketWithSource(
+                ctx, webCookie.trim(), mobileTicket.trim(), src);
     }
 
     private static Method findDexNativeDecrypt(Set<ClassLoader> loaders) {
@@ -347,13 +406,19 @@ final class TvFtyCredentialHarvester {
             }
             String raw = readSmallFile(f, 65536).trim();
             if (raw.isEmpty()) continue;
+            String fileSource = "file:" + fileSourceId(app, f);
             String driveHint = detectPrefDrive(name);
             if (driveHint != null && !out.credentials.containsKey(driveHint)) {
                 String val = extractCredentialCandidate(driveHint, raw, dexDecrypt);
                 if (!val.isEmpty()) {
-                    out.credentials.put(driveHint, val);
-                    if ("quark".equals(driveHint) && out.quarkMobileTicket.isEmpty()) {
-                        out.quarkMobileTicket = extractQuarkTicketCandidate(raw, dexDecrypt);
+                    if ("quark".equals(driveHint)) {
+                        recordQuarkWebAndOptionalSameRecordTicket(
+                                out,
+                                val,
+                                extractQuarkTicketCandidate(raw, dexDecrypt),
+                                fileSource);
+                    } else {
+                        out.credentials.put(driveHint, val);
                     }
                     continue;
                 }
@@ -367,9 +432,11 @@ final class TvFtyCredentialHarvester {
                 if (inferred != null && !out.credentials.containsKey(inferred)) {
                     String norm = normalizeExtractedValue(inferred, v);
                     if (!norm.isEmpty()) {
-                        out.credentials.put(inferred, norm);
-                        if ("quark".equals(inferred) && out.quarkMobileTicket.isEmpty()) {
-                            out.quarkMobileTicket = extractQuarkTicketFromPlain(v);
+                        if ("quark".equals(inferred)) {
+                            recordQuarkWebAndOptionalSameRecordTicket(
+                                    out, norm, extractQuarkTicketFromPlain(v), fileSource);
+                        } else {
+                            out.credentials.put(inferred, norm);
                         }
                         break;
                     }
@@ -411,22 +478,30 @@ final class TvFtyCredentialHarvester {
                     String raw = ((String) kv.getValue()).trim();
                     if (key == null || raw.length() < 8) continue;
                     String combinedHint = prefName + "." + key;
+                    String entrySource = "pref:" + prefName + ":" + key;
                     if (isQuarkTicketKey(key)) {
-                        String prefSource = "pref:" + prefName;
                         if (!out.credentials.containsKey("quark")) {
                             String directCk = extractCredentialCandidate("quark", raw, dexDecrypt);
                             if (!directCk.isEmpty()) {
-                                out.credentials.put("quark", directCk);
-                                out.quarkWebSource = prefSource;
+                                recordQuarkWebAndOptionalSameRecordTicket(
+                                        out,
+                                        directCk,
+                                        extractQuarkTicketCandidate(raw, dexDecrypt),
+                                        entrySource);
+                            } else if (out.quarkMobileTicket.isEmpty()) {
+                                String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
+                                if (!tk.isEmpty()) {
+                                    out.quarkMobileTicket = tk;
+                                    out.quarkTicketSource = entrySource;
+                                }
                             }
-                        }
-                        if (out.quarkMobileTicket.isEmpty()
-                                && (out.quarkWebSource.isEmpty()
-                                        || prefSource.equals(out.quarkWebSource))) {
+                        } else if (out.quarkMobileTicket.isEmpty()
+                                && !out.quarkWebSource.isEmpty()
+                                && entrySource.equals(out.quarkWebSource)) {
                             String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
                             if (!tk.isEmpty()) {
                                 out.quarkMobileTicket = tk;
-                                out.quarkTicketSource = prefSource;
+                                out.quarkTicketSource = entrySource;
                             }
                         }
                         continue;
@@ -448,17 +523,14 @@ final class TvFtyCredentialHarvester {
                     if (drive != null && !out.credentials.containsKey(drive)) {
                         String extracted = extractCredentialCandidate(drive, raw, dexDecrypt);
                         if (!extracted.isEmpty()) {
-                            out.credentials.put(drive, extracted);
                             if ("quark".equals(drive)) {
-                                String prefSource = "pref:" + prefName;
-                                out.quarkWebSource = prefSource;
-                                if (out.quarkMobileTicket.isEmpty()) {
-                                    String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
-                                    if (!tk.isEmpty()) {
-                                        out.quarkMobileTicket = tk;
-                                        out.quarkTicketSource = prefSource;
-                                    }
-                                }
+                                recordQuarkWebAndOptionalSameRecordTicket(
+                                        out,
+                                        extracted,
+                                        extractQuarkTicketCandidate(raw, dexDecrypt),
+                                        entrySource);
+                            } else {
+                                out.credentials.put(drive, extracted);
                             }
                             continue;
                         }
@@ -473,17 +545,11 @@ final class TvFtyCredentialHarvester {
                         if (inferred != null && !out.credentials.containsKey(inferred)) {
                             String norm = normalizeExtractedValue(inferred, v);
                             if (!norm.isEmpty()) {
-                                out.credentials.put(inferred, norm);
                                 if ("quark".equals(inferred)) {
-                                    String prefSource = "pref:" + prefName;
-                                    out.quarkWebSource = prefSource;
-                                    if (out.quarkMobileTicket.isEmpty()) {
-                                        String tk = extractQuarkTicketFromPlain(v);
-                                        if (!tk.isEmpty()) {
-                                            out.quarkMobileTicket = tk;
-                                            out.quarkTicketSource = prefSource;
-                                        }
-                                    }
+                                    recordQuarkWebAndOptionalSameRecordTicket(
+                                            out, norm, extractQuarkTicketFromPlain(v), entrySource);
+                                } else {
+                                    out.credentials.put(inferred, norm);
                                 }
                                 break;
                             }
@@ -891,7 +957,7 @@ final class TvFtyCredentialHarvester {
     }
 
     private static void harvestLiveCloudSingletons(
-            Object spider, Set<ClassLoader> loaders, Method dexDecrypt, Map<String, String> out) {
+            Object spider, Set<ClassLoader> loaders, Method dexDecrypt, HarvestResult out) {
         String[][] cloudClasses = {
             {"quark", "com.github.catvod.spider.Cloud_quark"},
             {"uc", "com.github.catvod.spider.Cloud_uc"},
@@ -902,7 +968,7 @@ final class TvFtyCredentialHarvester {
         };
         for (String[] entry : cloudClasses) {
             String drive = entry[0];
-            if (out.containsKey(drive)) continue;
+            if (out.credentials.containsKey(drive)) continue;
             for (ClassLoader cl : loaders) {
                 if (cl == null || cl == TvFtyCredentialHarvester.class.getClassLoader()) continue;
                 try {
@@ -910,7 +976,12 @@ final class TvFtyCredentialHarvester {
                     if (cls.getClassLoader() != cl) continue;
                     String found = inspectCloudClass(drive, cls, dexDecrypt);
                     if (!found.isEmpty()) {
-                        out.put(drive, found);
+                        if ("quark".equals(drive)) {
+                            recordQuarkWebAndOptionalSameRecordTicket(
+                                    out, found, "", "cloud_singleton:" + cls.getName());
+                        } else {
+                            out.credentials.put(drive, found);
+                        }
                         break;
                     }
                 } catch (Throwable ignored) {
@@ -929,10 +1000,15 @@ final class TvFtyCredentialHarvester {
                         drive = "uc";
                     else if (typeName.contains("baidu")) drive = "baidu";
                     else if (typeName.contains("ali")) drive = "ali";
-                    if (drive == null || out.containsKey(drive)) continue;
+                    if (drive == null || out.credentials.containsKey(drive)) continue;
                     String found = inspectCloudClass(drive, f.getType(), dexDecrypt);
                     if (!found.isEmpty()) {
-                        out.put(drive, found);
+                        if ("quark".equals(drive)) {
+                            recordQuarkWebAndOptionalSameRecordTicket(
+                                    out, found, "", "cloud_singleton:" + f.getType().getName());
+                        } else {
+                            out.credentials.put(drive, found);
+                        }
                     }
                 }
             }

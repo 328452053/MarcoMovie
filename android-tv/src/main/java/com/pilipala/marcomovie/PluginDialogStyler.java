@@ -96,6 +96,40 @@ final class PluginDialogStyler {
     private static final long DIRECT_DRIVE_FORWARD_TTL_MS = 10000L;
     private static final long FORWARD_DISMISS_GRACE_MS = 2800L;
     private static volatile boolean continuousMonitorScheduled;
+    private static final java.util.concurrent.atomic.AtomicInteger MANAGED_PLAYBACK_RESOLVE_DEPTH =
+            new java.util.concurrent.atomic.AtomicInteger();
+    private static final java.util.concurrent.atomic.AtomicInteger SUPPRESSED_PLAYBACK_QR_SEQ =
+            new java.util.concurrent.atomic.AtomicInteger();
+
+    static int beginManagedPlaybackResolve() {
+        MANAGED_PLAYBACK_RESOLVE_DEPTH.incrementAndGet();
+        return SUPPRESSED_PLAYBACK_QR_SEQ.get();
+    }
+
+    static void noteSuppressedPlaybackQr() {
+        SUPPRESSED_PLAYBACK_QR_SEQ.incrementAndGet();
+    }
+
+    static boolean endManagedPlaybackResolve(int startSeq) {
+        int remaining = MANAGED_PLAYBACK_RESOLVE_DEPTH.decrementAndGet();
+        if (remaining < 0) MANAGED_PLAYBACK_RESOLVE_DEPTH.compareAndSet(remaining, 0);
+        return SUPPRESSED_PLAYBACK_QR_SEQ.get() != startSeq;
+    }
+
+    static boolean isManagedPlaybackResolveActive() {
+        return MANAGED_PLAYBACK_RESOLVE_DEPTH.get() > 0;
+    }
+
+    static boolean shouldSuppressUnsolicitedPlaybackPluginQrDialog(
+            boolean managedPlaybackResolveActive,
+            boolean accountDialogShowing,
+            boolean qrBubbleActive,
+            boolean qrInputActive) {
+        return managedPlaybackResolveActive
+                && !accountDialogShowing
+                && !qrBubbleActive
+                && !qrInputActive;
+    }
 
     private static String pendingForwardDriveKey;
     private static boolean pendingForwardToggleEnable;
@@ -379,6 +413,12 @@ final class PluginDialogStyler {
                             a.accountDialog != null && a.accountDialog.isShowing(),
                             NetdiskQrBubble.isArmedOrShowing(),
                             TvQrInputHelper.isActive());
+            boolean suppressPlaybackQr =
+                    shouldSuppressUnsolicitedPlaybackPluginQrDialog(
+                            isManagedPlaybackResolveActive(),
+                            a.accountDialog != null && a.accountDialog.isShowing(),
+                            NetdiskQrBubble.isArmedOrShowing(),
+                            TvQrInputHelper.isActive());
 
             long now = SystemClock.uptimeMillis();
             for (int i = 0; i < pluginDecors.size(); i++) {
@@ -410,6 +450,14 @@ final class PluginDialogStyler {
                 if (!qrCandidate && shouldPreserveBoundedPopup(a, decor, content)) continue;
                 if (qrCandidate) {
                     clearDirectDriveForward();
+                    if (suppressPlaybackQr) {
+                        noteSuppressedPlaybackQr();
+                        decor.setAlpha(0f);
+                        if (decor.isAttachedToWindow()) {
+                            dismissPluginDecor(decor, content);
+                        }
+                        continue;
+                    }
                     if (NetdiskQrBubble.tryCapturePluginQrWindow(a, decor, content)) {
                         CAPTURED_QR_DECORS.add(decor);
                         AccountPanel.setTvOverlaySuspended(a, false, decor);

@@ -1923,13 +1923,72 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private static int beginManagedPlaybackResolveReflectively() {
+        try {
+            Object res =
+                    Class.forName("com.pilipala.marcomovie.PluginDialogStyler")
+                            .getDeclaredMethod("beginManagedPlaybackResolve")
+                            .invoke(null);
+            return res instanceof Integer ? ((Integer) res) : 0;
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean endManagedPlaybackResolveReflectively(int startSeq) {
+        try {
+            Object res =
+                    Class.forName("com.pilipala.marcomovie.PluginDialogStyler")
+                            .getDeclaredMethod("endManagedPlaybackResolve", int.class)
+                            .invoke(null, startSeq);
+            return Boolean.TRUE.equals(res);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String cloudErrorPlayerJson(int code, String msg) throws JSONException {
+        return new JSONObject()
+                .put("url", "")
+                .put("parse", 0)
+                .put("code", code)
+                .put("msg", msg == null ? "" : msg)
+                .toString();
+    }
+
+    static boolean shouldShortCircuitUnauthorizedGuardQuark(
+            boolean isGuardSite,
+            boolean isQuarkLine,
+            boolean siteApprovedForQuark,
+            boolean vaultHasQuarkLogin,
+            boolean pluginHasIndependentLiveAccount) {
+        return isGuardSite
+                && isQuarkLine
+                && !siteApprovedForQuark
+                && vaultHasQuarkLogin
+                && !pluginHasIndependentLiveAccount;
+    }
+
+    static boolean shouldBlockPluginFallthroughAfterWebOnlyDirectNull(
+            boolean isGuardSite,
+            boolean isQuarkLine,
+            TvFtyQuarkSession.RestoreOutcome outcome,
+            boolean hasQuarkSpec) {
+        return isGuardSite
+                && isQuarkLine
+                && outcome == TvFtyQuarkSession.RestoreOutcome.WEB_ONLY_NO_TICKET
+                && hasQuarkSpec;
+    }
+
     private String recoverGuardCloudResult(
             String drive,
             String flag,
             String id,
             String raw,
             String grantedCookie,
-            String grantedUcTvToken) {
+            String grantedUcTvToken,
+            boolean pluginTriedQr,
+            String restoredQuarkTicket) {
         if (grantedCookie == null || grantedCookie.trim().isEmpty()) return raw;
         try {
             String trimmed = raw == null ? "" : raw.trim();
@@ -1962,7 +2021,7 @@ public final class CspEngine implements SourceEngine {
                             && !TvCloudShareResolver.deliversLocalProxyBytes(
                                     Cms.normalizeHttp(selected), probeHeaders);
             boolean emptyUrl = selected.isEmpty() && result.optString("playUrl", "").isEmpty();
-            if (!deadLocalProxy && !emptyUrl && !loginRequired) return raw;
+            if (!deadLocalProxy && !emptyUrl && !loginRequired && !pluginTriedQr) return raw;
 
             String recovered = null;
             try {
@@ -1990,36 +2049,31 @@ public final class CspEngine implements SourceEngine {
                                     grantedUcTvToken);
                 }
             } catch (TvCloudShareResolver.CloudAuthExpiredException authErr) {
-                return new JSONObject()
-                        .put("url", "")
-                        .put("parse", 0)
-                        .put("code", 401)
-                        .put("msg", authErr.getMessage())
-                        .toString();
+                return cloudErrorPlayerJson(401, authErr.getMessage());
+            } catch (TvCloudShareResolver.CloudSharePasscodeException passErr) {
+                return cloudErrorPlayerJson(422, passErr.getMessage());
             } catch (TvCloudShareResolver.CloudShareInvalidException shareErr) {
-                return new JSONObject()
-                        .put("url", "")
-                        .put("parse", 0)
-                        .put("code", 404)
-                        .put("msg", shareErr.getMessage())
-                        .toString();
+                return cloudErrorPlayerJson(404, shareErr.getMessage());
             } catch (IOException netErr) {
-                return new JSONObject()
-                        .put("url", "")
-                        .put("parse", 0)
-                        .put("code", 503)
-                        .put("msg", "连接网盘超时或网络异常，请检查网络后重试")
-                        .toString();
+                return cloudErrorPlayerJson(503, "连接网盘超时或网络异常，请检查网络后重试");
             }
             if (recovered != null && !recovered.trim().isEmpty()) {
+                // Safe recovery for upgraded users carrying a legacy mis-paired or expired mobile
+                // ticket: web cookie direct resolution succeeded after plugin failed / tried QR,
+                // so clear ONLY that rejected mobile ticket while keeping web login & site grants.
+                if ("quark".equals(drive)
+                        && TvFtyQuarkSession.validQuarkServiceTicket(restoredQuarkTicket)
+                        && (loginRequired || emptyUrl || pluginTriedQr)) {
+                    TvFtyQuarkSession.invalidateRejectedTicket(
+                            unwrapApplication(app), grantedCookie, restoredQuarkTicket);
+                }
                 return recovered;
             }
             if (deadLocalProxy) {
-                return new JSONObject()
-                        .put("url", "")
-                        .put("parse", 0)
-                        .put("msg", "网盘本地代理不可用，请重试或切换其他线路")
-                        .toString();
+                return cloudErrorPlayerJson(503, "网盘本地代理不可用，请重试或切换其他线路");
+            }
+            if ("quark".equals(drive) && pluginTriedQr) {
+                return cloudErrorPlayerJson(503, "夸克网盘直连解析暂未获取到播放地址，请重试或切换其他线路");
             }
         } catch (Throwable ignored) {
         }
@@ -2088,9 +2142,36 @@ public final class CspEngine implements SourceEngine {
                             prepareUcDrive(approved.get("uc"));
                         }
 
+                        TvFtyQuarkSession.RestoreOutcome quarkRestoreOutcome =
+                                TvFtyQuarkSession.RestoreOutcome.NOT_APPLICABLE;
+                        String restoredQuarkTicket = "";
+                        boolean vaultHasQuark =
+                                isQuarkLine
+                                        && !approved.containsKey("quark")
+                                        && NetdiskCookieSync.hasVaultCredential(
+                                                unwrapApplication(app), "quark");
+                        if (isGuardSite && vaultHasQuark) {
+                            boolean pluginIndependentLive =
+                                    TvFtyQuarkSession.hasIndependentLiveAccount(
+                                            unwrapApplication(app),
+                                            spider,
+                                            pluginArtifact,
+                                            collectPluginLoaders(spiderLoader, spider));
+                            if (shouldShortCircuitUnauthorizedGuardQuark(
+                                    isGuardSite,
+                                    isQuarkLine,
+                                    false,
+                                    vaultHasQuark,
+                                    pluginIndependentLive)) {
+                                return cloudErrorPlayerJson(
+                                        403,
+                                        "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步");
+                            }
+                        }
+
                         if (isGuardSite && isQuarkLine && approved.containsKey("quark")) {
                             String quarkCookie = approved.get("quark");
-                            TvFtyQuarkSession.RestoreOutcome outcome =
+                            quarkRestoreOutcome =
                                     TvFtyQuarkSession.restore(
                                             unwrapApplication(app),
                                             quarkCookie,
@@ -2098,9 +2179,16 @@ public final class CspEngine implements SourceEngine {
                                             spider,
                                             pluginArtifact,
                                             pluginSha256);
+                            if (quarkRestoreOutcome
+                                    == TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL) {
+                                restoredQuarkTicket =
+                                        TvFtyQuarkSession.readQuarkServiceTicket(
+                                                unwrapApplication(app), quarkCookie);
+                            }
                             // When no FTY mobile ticket exists for this synced Quark web cookie,
                             // resolve the share directly before Cloud_quark can pop up a QR dialog.
-                            if (outcome != TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
+                            if (quarkRestoreOutcome
+                                            != TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL
                                     && quarkSpec != null) {
                                 try {
                                     String direct =
@@ -2115,45 +2203,61 @@ public final class CspEngine implements SourceEngine {
                                         return direct;
                                     }
                                 } catch (TvCloudShareResolver.CloudAuthExpiredException authErr) {
-                                    return new JSONObject()
-                                            .put("url", "")
-                                            .put("parse", 0)
-                                            .put("code", 401)
-                                            .put("msg", authErr.getMessage())
-                                            .toString();
+                                    return cloudErrorPlayerJson(401, authErr.getMessage());
+                                } catch (TvCloudShareResolver.CloudSharePasscodeException passErr) {
+                                    return cloudErrorPlayerJson(422, passErr.getMessage());
                                 } catch (TvCloudShareResolver.CloudShareInvalidException shareErr) {
-                                    return new JSONObject()
-                                            .put("url", "")
-                                            .put("parse", 0)
-                                            .put("code", 404)
-                                            .put("msg", shareErr.getMessage())
-                                            .toString();
+                                    return cloudErrorPlayerJson(404, shareErr.getMessage());
                                 } catch (IOException netErr) {
-                                    return new JSONObject()
-                                            .put("url", "")
-                                            .put("parse", 0)
-                                            .put("code", 503)
-                                            .put("msg", "连接夸克网盘超时或网络异常，请检查网络后重试")
-                                            .toString();
+                                    return cloudErrorPlayerJson(
+                                            503, "连接夸克网盘超时或网络异常，请检查网络后重试");
+                                }
+                                if (shouldBlockPluginFallthroughAfterWebOnlyDirectNull(
+                                        isGuardSite,
+                                        isQuarkLine,
+                                        quarkRestoreOutcome,
+                                        quarkSpec != null)) {
+                                    boolean stillApproved =
+                                            quarkCookie.equals(
+                                                    NetdiskCookieSync.approvedCredentials(
+                                                                    unwrapApplication(app),
+                                                                    config,
+                                                                    site)
+                                                            .get("quark"));
+                                    return stillApproved
+                                            ? cloudErrorPlayerJson(
+                                                    503, "夸克网盘直连解析暂未获取到播放地址，请重试或切换其他线路")
+                                            : cloudErrorPlayerJson(401, "夸克网盘授权状态已变化，请重试");
                                 }
                             }
                         }
 
-                        String resolved = resolveSpiderPlayer(spider, flag, id);
+                        boolean suppressUnsolicitedPluginQr =
+                                isQuarkLine && (approved.containsKey("quark") || vaultHasQuark);
+                        int qrSuppressSeq =
+                                suppressUnsolicitedPluginQr
+                                        ? beginManagedPlaybackResolveReflectively()
+                                        : 0;
+                        String resolved;
+                        boolean pluginTriedQr = false;
+                        try {
+                            resolved = resolveSpiderPlayer(spider, flag, id);
+                        } finally {
+                            if (suppressUnsolicitedPluginQr) {
+                                pluginTriedQr =
+                                        endManagedPlaybackResolveReflectively(qrSuppressSeq);
+                            }
+                        }
                         if (isQuarkLine
                                 && !approved.containsKey("quark")
-                                && NetdiskCookieSync.hasVaultCredential(
-                                        unwrapApplication(app), "quark")
-                                && resolved != null
-                                && PlaybackFailure.requiresNetdiskLogin(resolved)) {
-                            return new JSONObject()
-                                    .put("url", "")
-                                    .put("parse", 0)
-                                    .put("code", 403)
-                                    .put(
-                                            "msg",
-                                            "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步")
-                                    .toString();
+                                && vaultHasQuark
+                                && (pluginTriedQr
+                                        || (resolved != null
+                                                && PlaybackFailure.requiresNetdiskLogin(
+                                                        resolved)))) {
+                            return cloudErrorPlayerJson(
+                                    403,
+                                    "当前来源尚未获得本机夸克账号授权，如需复用请在「网盘登录」中手动确认同步");
                         }
                         if (isQuarkLine && approved.containsKey("quark")) {
                             String before = resolved;
@@ -2164,7 +2268,9 @@ public final class CspEngine implements SourceEngine {
                                             id,
                                             resolved,
                                             approved.get("quark"),
-                                            null);
+                                            null,
+                                            pluginTriedQr,
+                                            restoredQuarkTicket);
                             if (resolved == before
                                     && before != null
                                     && PlaybackFailure.requiresNetdiskLogin(before)) {
@@ -2189,7 +2295,9 @@ public final class CspEngine implements SourceEngine {
                                             id,
                                             resolved,
                                             approved.get("uc"),
-                                            approved.get("uc_tv"));
+                                            approved.get("uc_tv"),
+                                            false,
+                                            "");
                         } else if (isGuardSite
                                 && "baidu".equals(lineDrive)
                                 && resolved != null

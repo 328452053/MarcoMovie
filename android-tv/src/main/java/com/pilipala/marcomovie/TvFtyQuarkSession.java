@@ -43,6 +43,7 @@ final class TvFtyQuarkSession {
     private static final String STRING = "Ljava/lang/String;";
     private static final String KEY_QUARK_ST_VAL = "quark_st_val";
     private static final String KEY_QUARK_ST_COOKIE_SHA = "quark_st_cookie_sha";
+    private static final String KEY_QUARK_ST_SOURCE = "quark_st_source";
     private static final String KEY_VAULT_QUARK_CRED = "cred_quark";
     private static final String KEY_VAULT_QUARK_TS = "ts_quark";
     private static final Object TICKET_LOCK = new Object();
@@ -104,18 +105,43 @@ final class TvFtyQuarkSession {
         }
     }
 
+    static String readQuarkServiceTicketSource(Context context, String cookie) {
+        if (context == null || cookie == null || cookie.trim().isEmpty()) return "";
+        String cleanCookie = cookie.trim();
+        synchronized (TICKET_LOCK) {
+            try {
+                SharedPreferences sp =
+                        context.getApplicationContext()
+                                .getSharedPreferences(
+                                        NetdiskCookieSync.VAULT_PREF_NAME, Context.MODE_PRIVATE);
+                if (!vaultAllowsQuarkAccount(sp, cleanCookie)) return "";
+                String boundSha = sp.getString(KEY_QUARK_ST_COOKIE_SHA, "");
+                if (!boundSha.isEmpty() && boundSha.equals(sha256Hex(cleanCookie))) {
+                    return sp.getString(KEY_QUARK_ST_SOURCE, "").trim();
+                }
+            } catch (Throwable ignored) {
+            }
+            return "";
+        }
+    }
+
     static void saveQuarkServiceTicket(Context context, String cookie, String ticket) {
-        saveQuarkServiceTicketIfAllowed(context, cookie, ticket, -1L);
+        saveQuarkServiceTicketIfAllowed(context, cookie, ticket, -1L, "");
+    }
+
+    static boolean saveQuarkServiceTicketWithSource(
+            Context context, String cookie, String ticket, String source) {
+        return saveQuarkServiceTicketIfAllowed(context, cookie, ticket, -1L, source);
     }
 
     static boolean saveQuarkServiceTicketAtRevision(
             Context context, String cookie, String ticket, long expectedRevision) {
         if (expectedRevision < 0L) return false;
-        return saveQuarkServiceTicketIfAllowed(context, cookie, ticket, expectedRevision);
+        return saveQuarkServiceTicketIfAllowed(context, cookie, ticket, expectedRevision, "");
     }
 
     private static boolean saveQuarkServiceTicketIfAllowed(
-            Context context, String cookie, String ticket, long expectedRevision) {
+            Context context, String cookie, String ticket, long expectedRevision, String source) {
         if (context == null
                 || cookie == null
                 || cookie.trim().isEmpty()
@@ -124,6 +150,7 @@ final class TvFtyQuarkSession {
         }
         String cleanCookie = cookie.trim();
         String cleanTicket = ticket.trim();
+        String cleanSource = source == null ? "" : source.trim();
         synchronized (TICKET_LOCK) {
             try {
                 SharedPreferences sp =
@@ -135,10 +162,16 @@ final class TvFtyQuarkSession {
                         && sp.getLong(KEY_VAULT_QUARK_TS, 0L) != expectedRevision) {
                     return false;
                 }
-                sp.edit()
-                        .putString(KEY_QUARK_ST_COOKIE_SHA, sha256Hex(cleanCookie))
-                        .putString(KEY_QUARK_ST_VAL, cleanTicket)
-                        .apply();
+                SharedPreferences.Editor edit =
+                        sp.edit()
+                                .putString(KEY_QUARK_ST_COOKIE_SHA, sha256Hex(cleanCookie))
+                                .putString(KEY_QUARK_ST_VAL, cleanTicket);
+                if (cleanSource.isEmpty()) {
+                    edit.remove(KEY_QUARK_ST_SOURCE);
+                } else {
+                    edit.putString(KEY_QUARK_ST_SOURCE, cleanSource);
+                }
+                edit.apply();
                 return true;
             } catch (Throwable ignored) {
                 return false;
@@ -157,10 +190,59 @@ final class TvFtyQuarkSession {
                         .edit()
                         .remove(KEY_QUARK_ST_COOKIE_SHA)
                         .remove(KEY_QUARK_ST_VAL)
+                        .remove(KEY_QUARK_ST_SOURCE)
                         .apply();
             } catch (Throwable ignored) {
             }
         }
+    }
+
+    /**
+     * Safe recovery for legacy mis-paired or expired mobile tickets: clears ONLY the specific
+     * rejected mobile ticket bound to {@code cookie} (leaving {@code cred_quark} and all site
+     * grants intact) and scrubs that rejected mobile field from app-restored plugin singletons.
+     */
+    static boolean invalidateRejectedTicket(
+            Context context, String cookie, String rejectedTicket) {
+        if (context == null
+                || cookie == null
+                || cookie.trim().isEmpty()
+                || !validQuarkServiceTicket(rejectedTicket)) {
+            return false;
+        }
+        String cleanCookie = cookie.trim();
+        String cleanTicket = rejectedTicket.trim();
+        String cookieSha = sha256Hex(cleanCookie);
+        String ticketSha = sha256Hex(cleanTicket);
+        boolean clearedVault = false;
+        synchronized (TICKET_LOCK) {
+            try {
+                SharedPreferences sp =
+                        context.getApplicationContext()
+                                .getSharedPreferences(
+                                        NetdiskCookieSync.VAULT_PREF_NAME, Context.MODE_PRIVATE);
+                if (vaultAllowsQuarkAccount(sp, cleanCookie)) {
+                    String boundSha = sp.getString(KEY_QUARK_ST_COOKIE_SHA, "");
+                    String curTicket = sp.getString(KEY_QUARK_ST_VAL, "").trim();
+                    if (cookieSha.equals(boundSha) && cleanTicket.equals(curTicket)) {
+                        sp.edit()
+                                .remove(KEY_QUARK_ST_COOKIE_SHA)
+                                .remove(KEY_QUARK_ST_VAL)
+                                .remove(KEY_QUARK_ST_SOURCE)
+                                .apply();
+                        clearedVault = true;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        boolean clearedLive = clearRejectedMobileFromRestoredAccounts(cookieSha, ticketSha);
+        if (clearedVault || clearedLive) {
+            AppLog.i(
+                    "CloudPlayback",
+                    "Cleared rejected Quark mobile ticket while preserving web login and grants");
+        }
+        return clearedVault || clearedLive;
     }
 
     static RestoreOutcome restore(
@@ -278,11 +360,18 @@ final class TvFtyQuarkSession {
             if (ticket.isEmpty()) {
                 // Capture the plugin's verified live pair for this exact account without overwriting
                 // or claiming ownership of the plugin's own fields.
-                saveQuarkServiceTicket(context, cleanCookie, existingMobile);
+                saveQuarkServiceTicketWithSource(
+                        context, cleanCookie, existingMobile, "live_singleton");
             } else if (!ticket.equals(existingMobile)) {
-                // Conflict between a local cached ticket and a live matching plugin ticket of
-                // unknown relative freshness: NEVER overwrite the live plugin ticket with a
-                // potentially older local value, and never blindly overwrite the local vault.
+                // Conflict between a local cached ticket and a live matching plugin ticket:
+                // NEVER overwrite the live plugin ticket with a local value. If the stored local
+                // ticket has no verified provenance (legacy pre-fix entry), safely heal it with
+                // the live plugin's matching ticket.
+                String storedSource = readQuarkServiceTicketSource(context, cleanCookie);
+                if (storedSource.isEmpty()) {
+                    saveQuarkServiceTicketWithSource(
+                            context, cleanCookie, existingMobile, "live_singleton");
+                }
                 AppLog.i(
                         "CloudPlayback",
                         "FTY Quark live ticket differs from cached value; preserving live session");
@@ -413,6 +502,14 @@ final class TvFtyQuarkSession {
         } catch (Throwable ignored) {
             return null;
         }
+    }
+
+    static boolean hasIndependentLiveAccount(
+            Context context, Object spider, File jar, Iterable<ClassLoader> extraLoaders) {
+        String[] pair = readLiveAccount(context, spider, jar, extraLoaders);
+        return pair != null
+                && pair.length >= 2
+                && (!pair[0].trim().isEmpty() || validQuarkServiceTicket(pair[1]));
     }
 
     static Binding packagedBinding(File jar) throws IOException {
@@ -571,6 +668,34 @@ final class TvFtyQuarkSession {
         RESTORED.clear();
     }
 
+    private static synchronized boolean clearRejectedMobileFromRestoredAccounts(
+            String cookieSha, String ticketSha) {
+        boolean cleared = false;
+        java.util.List<Object> demoteKeys = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<Object, RestoredAccount> entry : RESTORED.entrySet()) {
+            Object account = entry.getKey();
+            RestoredAccount ra = entry.getValue();
+            if (account == null || ra == null) continue;
+            if (ra.wroteMobile
+                    && cookieSha.equals(ra.webDigest)
+                    && ticketSha.equals(ra.mobileDigest)) {
+                ra.clearMobileMatching(account);
+                demoteKeys.add(account);
+                cleared = true;
+            }
+        }
+        for (Object account : demoteKeys) {
+            RestoredAccount ra = RESTORED.get(account);
+            if (ra != null) {
+                RESTORED.put(
+                        account,
+                        new RestoredAccount(
+                                ra.webName, "", ra.webDigest, "", ra.wroteWeb, false, true));
+            }
+        }
+        return cleared;
+    }
+
     private static final class RestoredAccount {
         private final String webName, mobileName, webDigest, mobileDigest;
         private final boolean wroteWeb, wroteMobile, webOnlyByApp;
@@ -596,6 +721,10 @@ final class TvFtyQuarkSession {
             if (wroteWeb && !webName.isEmpty() && !webDigest.isEmpty()) {
                 clearField(account, webName, webDigest);
             }
+            clearMobileMatching(account);
+        }
+
+        void clearMobileMatching(Object account) {
             if (wroteMobile && !mobileName.isEmpty() && !mobileDigest.isEmpty()) {
                 clearField(account, mobileName, mobileDigest);
             }

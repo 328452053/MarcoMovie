@@ -113,6 +113,12 @@ final class TvCloudShareResolver {
         }
     }
 
+    static final class CloudSharePasscodeException extends IOException {
+        CloudSharePasscodeException(String message) {
+            super(message);
+        }
+    }
+
     static final class StreamLease {
         final String id = UUID.randomUUID().toString().replace("-", "");
         final String upstreamUrl;
@@ -616,7 +622,10 @@ final class TvCloudShareResolver {
                     && dlCode == 0) {
                 break;
             }
-            if (attempt == 0 && (dlRes.code == 404 || dlCode == 21001)) {
+            if (attempt == 0
+                    && (dlRes.code == 404
+                            || dlCode == 21001
+                            || isQuarkTransientHttpFailure(dlRes))) {
                 try {
                     Thread.sleep(350L);
                 } catch (InterruptedException ie) {
@@ -625,6 +634,7 @@ final class TvCloudShareResolver {
                 }
                 continue;
             }
+            checkQuarkTransientHttpFailure(dlRes);
             break;
         }
         if (dlRes != null
@@ -666,6 +676,7 @@ final class TvCloudShareResolver {
                             playBody.toString(),
                             cookies);
             checkQuarkAuthFailure(pRes);
+            checkQuarkTransientHttpFailure(pRes);
             JSONObject pJson = parseJsonSafe(pRes.body);
             JSONObject pData = pJson != null ? pJson.optJSONObject("data") : null;
             JSONArray vList = pData != null ? pData.optJSONArray("video_list") : null;
@@ -695,8 +706,12 @@ final class TvCloudShareResolver {
             }
         } catch (CloudAuthExpiredException authErr) {
             throw authErr;
+        } catch (CloudSharePasscodeException passErr) {
+            throw passErr;
         } catch (CloudShareInvalidException shareErr) {
             throw shareErr;
+        } catch (IOException netErr) {
+            if (originalProxyUrl == null) throw netErr;
         } catch (Exception ignored) {
         }
 
@@ -1649,16 +1664,107 @@ final class TvCloudShareResolver {
     }
 
     private static void checkQuarkAuthFailure(HttpRes response) throws CloudAuthExpiredException {
+        if (response == null) return;
         JSONObject json = parseJsonSafe(response.body);
         int status = json != null ? json.optInt("status", 200) : 200;
         int code = json != null ? json.optInt("code", 0) : 0;
-        if (response.code == 401 || status == 401 || code == 31001) {
+        String msg = json != null ? json.optString("message", "") : "";
+        boolean textAuthExpired = false;
+        if (msg != null && !msg.isEmpty()) {
+            String lower = msg.toLowerCase(java.util.Locale.ROOT);
+            boolean mentionsAuth =
+                    lower.contains("登录")
+                            || lower.contains("登陆")
+                            || lower.contains("授权")
+                            || lower.contains("cookie")
+                            || lower.contains("token")
+                            || lower.contains("login")
+                            || lower.contains("auth");
+            boolean mentionsInvalid =
+                    lower.contains("过期")
+                            || lower.contains("失效")
+                            || lower.contains("无效")
+                            || lower.contains("未")
+                            || lower.contains("重新")
+                            || lower.contains("expired")
+                            || lower.contains("invalid")
+                            || lower.contains("required");
+            textAuthExpired =
+                    (mentionsAuth && mentionsInvalid)
+                            || lower.contains("请先登录")
+                            || lower.contains("未登录")
+                            || lower.contains("need login");
+        }
+        if (response.code == 401
+                || status == 401
+                || code == 31001
+                || code == 31002
+                || code == 31003
+                || textAuthExpired) {
             throw new CloudAuthExpiredException("夸克网盘授权已失效，请在「网盘登录」重新扫码并同步");
         }
     }
 
+    static boolean isQuarkPasscodeErrorResponse(
+            int httpCode, int status, int code, String message) {
+        if (httpCode == 401 || status == 401 || code == 31001 || code == 31002 || code == 31003) {
+            return false;
+        }
+        if (code == 41009) return true;
+        if (message != null && !message.isEmpty()) {
+            String lower = message.toLowerCase(java.util.Locale.ROOT);
+            if (lower.contains("提取码")
+                    || lower.contains("访问码")
+                    || lower.contains("分享密码")
+                    || lower.contains("passcode")) {
+                return true;
+            }
+            if (code == 41008 && lower.contains("密码")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void checkQuarkPasscodeFailure(HttpRes response)
+            throws CloudSharePasscodeException {
+        if (response == null) return;
+        JSONObject json = parseJsonSafe(response.body);
+        int status = json != null ? json.optInt("status", 200) : 200;
+        int code = json != null ? json.optInt("code", 0) : 0;
+        String msg = json != null ? json.optString("message", "") : "";
+        if (isQuarkPasscodeErrorResponse(response.code, status, code, msg)) {
+            throw new CloudSharePasscodeException("该夸克分享提取码错误或缺失，请切换其他线路");
+        }
+    }
+
     static boolean isQuarkShareInvalidResponse(int httpCode, int status, int code, String message) {
+        if (httpCode == 401 || status == 401 || code == 31001 || code == 31002 || code == 31003) {
+            return false;
+        }
+        if (code == 41009) return false;
+        String lower = message == null ? "" : message.toLowerCase(java.util.Locale.ROOT);
+        if (!lower.isEmpty()) {
+            if (lower.contains("提取码")
+                    || lower.contains("访问码")
+                    || lower.contains("分享密码")
+                    || lower.contains("passcode")) {
+                return false;
+            }
+            boolean mentionsAuth =
+                    lower.contains("登录")
+                            || lower.contains("登陆")
+                            || lower.contains("授权")
+                            || lower.contains("cookie")
+                            || lower.contains("token")
+                            || lower.contains("login")
+                            || lower.contains("auth");
+            if (mentionsAuth) {
+                return false;
+            }
+        }
         if (httpCode == 404 || status == 404) return true;
+        if (code == 41008 && lower.contains("密码")) return false;
         if (code == 41003
                 || code == 41004
                 || code == 41008
@@ -1669,14 +1775,16 @@ final class TvCloudShareResolver {
                 || code == 41025) {
             return true;
         }
-        if (message != null && !message.isEmpty()) {
-            return message.contains("分享不存在")
-                    || message.contains("分享已失效")
-                    || message.contains("已过期")
-                    || message.contains("已取消")
-                    || message.contains("违规")
-                    || message.contains("提取码")
-                    || message.contains("文件不存在");
+        if (!lower.isEmpty()) {
+            return lower.contains("分享不存在")
+                    || lower.contains("分享已失效")
+                    || lower.contains("分享已过期")
+                    || lower.contains("链接已失效")
+                    || lower.contains("链接已过期")
+                    || lower.contains("已过期")
+                    || lower.contains("已取消")
+                    || lower.contains("违规")
+                    || lower.contains("文件不存在");
         }
         return false;
     }
@@ -1691,6 +1799,31 @@ final class TvCloudShareResolver {
         if (isQuarkShareInvalidResponse(response.code, status, code, msg)) {
             throw new CloudShareInvalidException("该夸克分享链接已失效或文件不存在，请切换其他线路");
         }
+    }
+
+    static boolean isQuarkTransientHttpFailure(HttpRes response) {
+        if (response == null) return true;
+        return response.code <= 0
+                || response.code == 408
+                || response.code == 429
+                || response.code >= 500;
+    }
+
+    private static void checkQuarkTransientHttpFailure(HttpRes response) throws IOException {
+        if (isQuarkTransientHttpFailure(response)) {
+            throw new IOException("Quark transient HTTP " + (response == null ? 0 : response.code));
+        }
+    }
+
+    static void checkQuarkResponse(HttpRes response) throws IOException {
+        checkQuarkAuthFailure(response);
+        checkQuarkPasscodeFailure(response);
+        checkQuarkShareInvalid(response);
+        checkQuarkTransientHttpFailure(response);
+    }
+
+    static void checkQuarkResponseStatusBody(int httpCode, String body) throws IOException {
+        checkQuarkResponse(new HttpRes(httpCode, body == null ? "" : body));
     }
 
     private static String extractSavedQuarkFid(JSONObject data) {
@@ -1721,6 +1854,7 @@ final class TvCloudShareResolver {
             HttpRes res =
                     httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
             checkQuarkAuthFailure(res);
+            checkQuarkTransientHttpFailure(res);
             JSONObject data = quarkOkData(res);
             JSONArray rows = data == null ? null : data.optJSONArray("list");
             if (rows == null) break;
@@ -1751,6 +1885,7 @@ final class TvCloudShareResolver {
                         createBody.toString(),
                         cookies);
         checkQuarkAuthFailure(created);
+        checkQuarkTransientHttpFailure(created);
         JSONObject data = quarkOkData(created);
         return data == null ? "" : data.optString("fid", "").trim();
     }
@@ -1866,7 +2001,7 @@ final class TvCloudShareResolver {
                         quarkCookieHeaders(cookies, true),
                         body.toString(),
                         cookies);
-        checkQuarkAuthFailure(res);
+        checkQuarkResponse(res);
         JSONObject data = quarkOkData(res);
         if (data == null) return "";
         String taskId = data.optString("task_id", "").trim();
@@ -1884,6 +2019,7 @@ final class TvCloudShareResolver {
                         httpRequest(
                                 "GET", taskUrl, quarkCookieHeaders(cookies, false), null, cookies);
                 checkQuarkAuthFailure(taskRes);
+                checkQuarkTransientHttpFailure(taskRes);
                 JSONObject taskData = quarkOkData(taskRes);
                 int status = taskData == null ? -1 : taskData.optInt("status", -1);
                 if (status == 2) {
@@ -1927,8 +2063,7 @@ final class TvCloudShareResolver {
                         quarkCookieHeaders(cookies, true),
                         tokenBody.toString(),
                         cookies);
-        checkQuarkAuthFailure(tokenRes);
-        checkQuarkShareInvalid(tokenRes);
+        checkQuarkResponse(tokenRes);
         JSONObject tokenData = quarkOkData(tokenRes);
         String stoken = tokenData == null ? "" : tokenData.optString("stoken", "").trim();
         if (stoken.isEmpty()) return null;
@@ -1962,8 +2097,7 @@ final class TvCloudShareResolver {
                                 + "&_size=100&_fetch_banner=0&_fetch_share=0&_fetch_total=1";
                 HttpRes res =
                         httpRequest("GET", url, quarkCookieHeaders(cookies, false), null, cookies);
-                checkQuarkAuthFailure(res);
-                checkQuarkShareInvalid(res);
+                checkQuarkResponse(res);
                 JSONObject data = quarkOkData(res);
                 JSONArray list = data == null ? null : data.optJSONArray("list");
                 if (list == null || list.length() == 0) break;
