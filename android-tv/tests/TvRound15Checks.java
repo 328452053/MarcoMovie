@@ -211,10 +211,10 @@ public final class TvRound15Checks {
     private static void testHomeSettleStaggeringAndFadeGating() {
         // 1. settleNavigation offscreen backfill staggering past Hero bitmap upload on API <= 28
         check(
-                HomeScreen.settleBackfillDeferMs(28, true) == 64L
+                HomeScreen.settleBackfillDeferMs(28, true) == 180L
                         && HomeScreen.settleBackfillDeferMs(28, false) == 0L
                         && HomeScreen.settleBackfillDeferMs(29, true) == 0L,
-                "settleBackfillDeferMs staggers offscreen backfill by 64ms only on API <= 28 when Hero load is pending");
+                "settleBackfillDeferMs staggers offscreen backfill past Hero decode/upload on API <= 28 when Hero load is pending");
 
         // 2. API <= 28 backfill dispatch cap & 30fps continuation pacing
         check(

@@ -255,6 +255,13 @@ final class HomeAmbient extends View {
     final AsyncRenderGate tvRenderGate = new AsyncRenderGate();
     final TvTextureSyncState tvTextureState = new TvTextureSyncState();
     final TvBackdropFramePacer backdropFramePacer = new TvBackdropFramePacer();
+    private int tvTerminalWaitTicks = 0;
+
+    static boolean shouldDeferTerminalAmbientDraw(
+            TvBackdropFramePacer pacer, long nowMs, int waitedTicks) {
+        if (pacer == null || waitedTicks >= 2) return false;
+        return !pacer.tryAcquire(nowMs, false);
+    }
 
     boolean isMorphing() {
         return morphProgress < 1f;
@@ -348,12 +355,13 @@ final class HomeAmbient extends View {
                 if (morphProgress >= 1f && a.root != null) {
                     com.pilipala.glass.GlassworkSurface.invalidateBackdrop(a.root);
                 }
-            } else if (morphProgress >= 1f) {
+            } else if (morphProgress >= 1f && android.os.Build.VERSION.SDK_INT > 28) {
                 cachedPrevBitmap = null;
             }
         }
         if (tv) {
             if (android.os.Build.VERSION.SDK_INT <= 28 && morphProgress < 1f) {
+                tvTerminalWaitTicks = 0;
                 frameAccum += dt;
                 long nowMs = android.os.SystemClock.uptimeMillis();
                 if ((frameAccum >= 0.032f || backdropFramePacer.canCoalesce(nowMs))
@@ -363,10 +371,18 @@ final class HomeAmbient extends View {
                 }
                 return true;
             }
-            frameAccum = 0f;
-            if (android.os.Build.VERSION.SDK_INT <= 28) {
-                backdropFramePacer.recordSubmission(android.os.SystemClock.uptimeMillis());
+            if (android.os.Build.VERSION.SDK_INT <= 28 && morphProgress >= 1f) {
+                long nowMs = android.os.SystemClock.uptimeMillis();
+                if (shouldDeferTerminalAmbientDraw(
+                        backdropFramePacer, nowMs, tvTerminalWaitTicks)) {
+                    tvTerminalWaitTicks++;
+                    return true;
+                }
+                tvTerminalWaitTicks = 0;
+                cachedPrevBitmap = null;
+                backdropFramePacer.recordSubmission(nowMs);
             }
+            frameAccum = 0f;
             invalidate();
             if (morphProgress >= 1f) {
                 loopRunning = false;
@@ -1236,6 +1252,9 @@ final class HomeAmbient extends View {
             }
             dstRect.set(0, 0, w, h);
             if (morphProgress < 1f && cachedPrevBitmap != null && !cachedPrevBitmap.isRecycled()) {
+                if (android.os.Build.VERSION.SDK_INT <= 28) {
+                    backdropFramePacer.recordSubmission(android.os.SystemClock.uptimeMillis());
+                }
                 c.drawBitmap(cachedPrevBitmap, null, dstRect, cacheDrawPaint);
                 cacheCrossfadePaint.setAlpha(
                         Math.max(0, Math.min(255, Math.round(cubicEaseOut(morphProgress) * 255f))));

@@ -698,6 +698,45 @@ final class TvArtisticTitleView extends FrameLayout {
         private int lastLayoutAvailW = -1;
         private float cachedContentH = 0f;
         private float cachedShaderTop = -1f;
+        private float cachedOrnPadX = -1f;
+        private float cachedOrnBarY = -1f;
+        private float cachedOrnBarW = -1f;
+        private int cachedOrnVariant = -1;
+        private final android.util.LruCache<String, CachedCalligraphyLayout> layoutCache =
+                new android.util.LruCache<>(16);
+
+        private final class CachedCalligraphyLayout {
+            final String[] lines;
+            final String seal;
+            final float textSizePx;
+            final float lineHeight;
+            final float sealH;
+            final float sealGap;
+            final boolean sealOnNewLine;
+            final int measuredW;
+            final float contentH;
+
+            CachedCalligraphyLayout(
+                    String[] lines,
+                    String seal,
+                    float textSizePx,
+                    float lineHeight,
+                    float sealH,
+                    float sealGap,
+                    boolean sealOnNewLine,
+                    int measuredW,
+                    float contentH) {
+                this.lines = lines;
+                this.seal = seal;
+                this.textSizePx = textSizePx;
+                this.lineHeight = lineHeight;
+                this.sealH = sealH;
+                this.sealGap = sealGap;
+                this.sealOnNewLine = sealOnNewLine;
+                this.measuredW = measuredW;
+                this.contentH = contentH;
+            }
+        }
 
         void markContentDirty() {
             layoutDirty = true;
@@ -720,6 +759,37 @@ final class TvArtisticTitleView extends FrameLayout {
             }
 
             cachedSeal = buildSealText();
+            String cacheKey =
+                    title
+                            + "|"
+                            + cachedSeal
+                            + "|"
+                            + availW
+                            + "|"
+                            + (compactMode ? 1 : 0)
+                            + "|"
+                            + maxTextHeightPx
+                            + "|"
+                            + Math.round(baseTextSizeSp * 10f);
+            CachedCalligraphyLayout hit = layoutCache.get(cacheKey);
+            if (hit != null) {
+                cachedLines = hit.lines;
+                cachedSeal = hit.seal;
+                cachedTextSizePx = hit.textSizePx;
+                cachedLineHeight = hit.lineHeight;
+                cachedSealH = hit.sealH;
+                cachedSealGap = hit.sealGap;
+                cachedSealOnNewLine = hit.sealOnNewLine;
+                cachedMeasuredW = hit.measuredW;
+                cachedContentH = hit.contentH;
+                fillPaint.setTextSize(cachedTextSizePx);
+                strokePaint.setTextSize(cachedTextSizePx);
+                strokePaint.setStrokeWidth(Math.max(1.0f, 1.25f * density));
+                shadowPaint.setTextSize(cachedTextSizePx);
+                boolean tight = compactMode || cachedTextSizePx <= spToPx(20f) || maxTextHeightPx > 0;
+                sealTextPaint.setTextSize(spToPx(tight ? 10f : 11f));
+                return;
+            }
             float chosenSp = baseTextSizeSp;
             float minSp = maxTextHeightPx > 0 ? 15f : Math.max(18f, baseTextSizeSp * 0.68f);
             String[] lines = null;
@@ -820,6 +890,18 @@ final class TvArtisticTitleView extends FrameLayout {
                 mh = Math.min(maxTextHeightPx, mh);
             }
             cachedContentH = mh;
+            layoutCache.put(
+                    cacheKey,
+                    new CachedCalligraphyLayout(
+                            cachedLines,
+                            cachedSeal,
+                            cachedTextSizePx,
+                            cachedLineHeight,
+                            cachedSealH,
+                            cachedSealGap,
+                            cachedSealOnNewLine,
+                            cachedMeasuredW,
+                            cachedContentH));
         }
 
         private int cachedMeasuredW = 1;
@@ -897,17 +979,26 @@ final class TvArtisticTitleView extends FrameLayout {
                     Math.min(Math.max(54f * density, lastLineW * 0.44f), getWidth() - padX * 2f);
             float barY = lastBaseline + Math.max(2f * density, fm.descent * 0.52f);
             if (barW > 20f && barY + 2f * density < getHeight()) {
-                int barStart = styleVariant == STYLE_WARM_JADE ? 0xc8a7d8c5 : 0xd8f2d282;
-                int barEnd = styleVariant == STYLE_WARM_JADE ? 0x00a7d8c5 : 0x00d4a94d;
-                ornamentPaint.setShader(
-                        new LinearGradient(
-                                padX,
-                                barY,
-                                padX + barW,
-                                barY,
-                                new int[] {barStart, barEnd},
-                                new float[] {0f, 1f},
-                                Shader.TileMode.CLAMP));
+                if (Math.abs(cachedOrnPadX - padX) > 0.5f
+                        || Math.abs(cachedOrnBarY - barY) > 0.5f
+                        || Math.abs(cachedOrnBarW - barW) > 0.5f
+                        || cachedOrnVariant != styleVariant) {
+                    cachedOrnPadX = padX;
+                    cachedOrnBarY = barY;
+                    cachedOrnBarW = barW;
+                    cachedOrnVariant = styleVariant;
+                    int barStart = styleVariant == STYLE_WARM_JADE ? 0xc8a7d8c5 : 0xd8f2d282;
+                    int barEnd = styleVariant == STYLE_WARM_JADE ? 0x00a7d8c5 : 0x00d4a94d;
+                    ornamentPaint.setShader(
+                            new LinearGradient(
+                                    padX,
+                                    barY,
+                                    padX + barW,
+                                    barY,
+                                    new int[] {barStart, barEnd},
+                                    new float[] {0f, 1f},
+                                    Shader.TileMode.CLAMP));
+                }
                 canvas.drawRect(
                         padX,
                         barY,

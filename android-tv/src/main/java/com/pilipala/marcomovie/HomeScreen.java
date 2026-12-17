@@ -82,6 +82,10 @@ final class HomeScreen {
     private List<Cms.Video> activeHeroList;
     private String activeHeroDisplayKey = "";
     private boolean heroPreviewActive;
+    private Cms.Video pendingOffscreenHeroTextItem;
+    private String pendingOffscreenHeroTextLabel = "";
+    private String pendingOffscreenHeroLogoUrl = "";
+    private Runnable pendingHeroLogoApply;
     private Runnable pendingHeroPreview, deferredHeroDisplay;
     private View heroPreviewAnchorView;
     private final int[] heroPreviewToken = new int[1];
@@ -761,7 +765,35 @@ final class HomeScreen {
     }
 
     static long settleBackfillDeferMs(int sdkInt, boolean heroLoadPending) {
-        return (sdkInt <= 28 && heroLoadPending) ? 64L : 0L;
+        return (sdkInt <= 28 && heroLoadPending) ? 180L : 0L;
+    }
+
+    static long heroLogoStaggerDelayMs(int sdkInt) {
+        return sdkInt <= 28 ? 36L : 0L;
+    }
+
+    static boolean isHeroTextBlockOffscreen(
+            int scrollY, int textBlockBottomPx, int emptyBottomPadPx) {
+        int effectiveBottom = textBlockBottomPx - Math.max(0, emptyBottomPadPx);
+        return effectiveBottom > 0 && scrollY >= effectiveBottom;
+    }
+
+    /**
+     * Pure-JVM gate for {@link HeroCoverImageView}'s crossfade animator updates. Stops redundant
+     * redraws once the drawable has already reached steady state and uses linear animation fraction
+     * (never decelerated value) for terminal completion so cubic decelerate cannot trigger 2-3
+     * consecutive 16.7ms full-screen redraws at the end of every crossfade.
+     */
+    static boolean shouldAdvanceHeroCrossfadeFrame(
+            HomeAmbient.TvBackdropFramePacer pacer,
+            long nowMs,
+            float animatedValue,
+            float animatedFraction,
+            boolean crossfadeFinished) {
+        if (crossfadeFinished || animatedValue <= 0f) return false;
+        if (pacer == null) return true;
+        boolean atEnd = animatedFraction >= 0.999f;
+        return pacer.tryAcquire(nowMs, atEnd);
     }
 
     static int maxBackfillDispatchesPerFrame(int sdkInt) {
@@ -801,6 +833,10 @@ final class HomeScreen {
         if (pendingHeroLoad != null) {
             a.ui.removeCallbacks(pendingHeroLoad);
             pendingHeroLoad = null;
+        }
+        if (pendingHeroLogoApply != null) {
+            a.ui.removeCallbacks(pendingHeroLogoApply);
+            pendingHeroLogoApply = null;
         }
         if (pendingHeroPrewarm != null) {
             a.ui.removeCallbacks(pendingHeroPrewarm);
@@ -2654,6 +2690,13 @@ final class HomeScreen {
         activeHeroList = null;
         activeHeroDisplayKey = "";
         heroPreviewActive = false;
+        pendingOffscreenHeroTextItem = null;
+        pendingOffscreenHeroTextLabel = "";
+        pendingOffscreenHeroLogoUrl = "";
+        if (pendingHeroLogoApply != null) {
+            a.ui.removeCallbacks(pendingHeroLogoApply);
+            pendingHeroLogoApply = null;
+        }
         curatedHistoryCards.clear();
         curatedDramaCards.clear();
         curatedMovieCards.clear();
@@ -3667,7 +3710,84 @@ final class HomeScreen {
                 || heroVisibleForArtwork(scrollY, heroBackdropStageHeightPx, topLibraryRow);
     }
 
+    private int heroTextBlockBottomInScroll() {
+        if (heroDescTv == null || a.scroll == null || heroDescTv.getHeight() <= 0) return 0;
+        int top = 0;
+        View cur = heroDescTv;
+        while (cur != null && cur != a.scroll) {
+            top += cur.getTop();
+            android.view.ViewParent p = cur.getParent();
+            cur = p instanceof View ? (View) p : null;
+        }
+        return cur == a.scroll ? (top + heroDescTv.getHeight()) : 0;
+    }
+
+    private void applyHeroTextViews(
+            Cms.Video item,
+            String label,
+            ImmersivePoster.ArtworkBundle cachedArt,
+            String overrideLogoUrl) {
+        if (item == null || heroArtisticTitle == null) return;
+        String heroSub = TvArtisticTitleView.extractEnglishSubtitle(item);
+        String logoUrl =
+                (overrideLogoUrl != null && !overrideLogoUrl.isEmpty())
+                        ? overrideLogoUrl
+                        : (cachedArt != null ? cachedArt.logoUrl : "");
+        if (heroEyebrowView != null && !TextUtils.equals(heroEyebrowView.getText(), label)) {
+            heroEyebrowView.setText(label);
+        }
+        heroArtisticTitle.setTitleContent(item.title, heroSub, item.year, logoUrl);
+        if (heroMetaTv != null) {
+            String meta = formatCuratedHeroMeta(item);
+            if (meta.isEmpty() && item.remarks != null && !item.remarks.trim().isEmpty()) {
+                meta = item.remarks.trim();
+            }
+            if (!TextUtils.equals(heroMetaTv.getText(), meta)) {
+                heroMetaTv.setText(meta);
+            }
+        }
+        if (heroScorePill != null) {
+            if (item.doubanScore != null && !item.doubanScore.isEmpty()) {
+                String scoreText = "评分 " + item.doubanScore;
+                if (!TextUtils.equals(heroScorePill.getText(), scoreText)) {
+                    heroScorePill.setText(scoreText);
+                }
+                if (heroScorePill.getVisibility() != View.VISIBLE) {
+                    heroScorePill.setVisibility(View.VISIBLE);
+                }
+            } else if (heroScorePill.getVisibility() != View.INVISIBLE) {
+                heroScorePill.setVisibility(View.INVISIBLE);
+            }
+        }
+        if (heroMetaRow instanceof FixedBoundsLinearLayout) {
+            ((FixedBoundsLinearLayout) heroMetaRow).flushLocalRelayout();
+        }
+        if (heroDescTv != null) {
+            String summary = formatCuratedHeroSummary(item);
+            if (!TextUtils.equals(heroDescTv.getText(), summary)) {
+                heroDescTv.setText(summary);
+            }
+        }
+    }
+
+    private void flushPendingOffscreenHeroTextIfVisible(int scrollY) {
+        if (pendingOffscreenHeroTextItem == null) return;
+        if (isHeroTextBlockOffscreen(scrollY, heroTextBlockBottomInScroll(), a.dp(6))) return;
+        Cms.Video pendingItem = pendingOffscreenHeroTextItem;
+        String pendingLabel = pendingOffscreenHeroTextLabel;
+        String pendingLogo = pendingOffscreenHeroLogoUrl;
+        pendingOffscreenHeroTextItem = null;
+        pendingOffscreenHeroTextLabel = "";
+        pendingOffscreenHeroLogoUrl = "";
+        applyHeroTextViews(
+                pendingItem,
+                pendingLabel,
+                ImmersivePoster.peekMemoryArtwork(pendingItem),
+                pendingLogo);
+    }
+
     private void syncBackdropScrollState(int scrollY) {
+        flushPendingOffscreenHeroTextIfVisible(scrollY);
         if (heroBackdropStage == null) return;
         if (heroBackdropStageHeightPx > 0
                 && scrollY >= heroBackdropStageHeightPx
@@ -3946,6 +4066,10 @@ final class HomeScreen {
             a.ui.removeCallbacks(pendingHeroLoad);
             pendingHeroLoad = null;
         }
+        if (pendingHeroLogoApply != null) {
+            a.ui.removeCallbacks(pendingHeroLogoApply);
+            pendingHeroLogoApply = null;
+        }
         if (pendingHeroPrewarm != null) {
             a.ui.removeCallbacks(pendingHeroPrewarm);
             pendingHeroPrewarm = null;
@@ -4039,7 +4163,6 @@ final class HomeScreen {
         activeHeroDisplayKey = nextKey;
         heroPreviewActive = isPreview;
 
-        String heroSub = TvArtisticTitleView.extractEnglishSubtitle(item);
         ImmersivePoster.ArtworkBundle cachedArt = ImmersivePoster.peekMemoryArtwork(item);
         if (heroAmbientPlaceholder != null
                 && heroAmbientPlaceholder.getVisibility() == View.VISIBLE) {
@@ -4048,41 +4171,21 @@ final class HomeScreen {
                 heroAmbientPlaceholder.setColors(cachedArt.leftColor, cachedArt.rightColor);
             }
         }
-        if (heroEyebrowView != null && !TextUtils.equals(heroEyebrowView.getText(), label)) {
-            heroEyebrowView.setText(label);
-        }
-        heroArtisticTitle.setTitleContent(
-                item.title, heroSub, item.year, cachedArt != null ? cachedArt.logoUrl : "");
-        if (heroMetaTv != null) {
-            String meta = formatCuratedHeroMeta(item);
-            if (meta.isEmpty() && item.remarks != null && !item.remarks.trim().isEmpty()) {
-                meta = item.remarks.trim();
-            }
-            if (!TextUtils.equals(heroMetaTv.getText(), meta)) {
-                heroMetaTv.setText(meta);
-            }
-        }
-        if (heroScorePill != null) {
-            if (item.doubanScore != null && !item.doubanScore.isEmpty()) {
-                String scoreText = "评分 " + item.doubanScore;
-                if (!TextUtils.equals(heroScorePill.getText(), scoreText)) {
-                    heroScorePill.setText(scoreText);
-                }
-                if (heroScorePill.getVisibility() != View.VISIBLE) {
-                    heroScorePill.setVisibility(View.VISIBLE);
-                }
-            } else if (heroScorePill.getVisibility() != View.INVISIBLE) {
-                heroScorePill.setVisibility(View.INVISIBLE);
-            }
-        }
-        if (heroMetaRow instanceof FixedBoundsLinearLayout) {
-            ((FixedBoundsLinearLayout) heroMetaRow).flushLocalRelayout();
-        }
-        if (heroDescTv != null) {
-            String summary = formatCuratedHeroSummary(item);
-            if (!TextUtils.equals(heroDescTv.getText(), summary)) {
-                heroDescTv.setText(summary);
-            }
+        int curScrollY = a.scroll != null ? a.scroll.getScrollY() : 0;
+        boolean textBlockOffscreen =
+                fullBleedTvHero
+                        && isHeroTextBlockOffscreen(
+                                curScrollY, heroTextBlockBottomInScroll(), a.dp(6));
+        if (textBlockOffscreen) {
+            pendingOffscreenHeroTextItem = item;
+            pendingOffscreenHeroTextLabel = label;
+            pendingOffscreenHeroLogoUrl =
+                    cachedArt != null && cachedArt.logoUrl != null ? cachedArt.logoUrl : "";
+        } else {
+            pendingOffscreenHeroTextItem = null;
+            pendingOffscreenHeroTextLabel = "";
+            pendingOffscreenHeroLogoUrl = "";
+            applyHeroTextViews(item, label, cachedArt, null);
         }
         if (!isPreview) {
             if (heroSyncLeftEdge != null) heroSyncLeftEdge.run();
@@ -4133,6 +4236,10 @@ final class HomeScreen {
         if (pendingHeroLoad != null) {
             a.ui.removeCallbacks(pendingHeroLoad);
             pendingHeroLoad = null;
+        }
+        if (pendingHeroLogoApply != null) {
+            a.ui.removeCallbacks(pendingHeroLogoApply);
+            pendingHeroLogoApply = null;
         }
         if (pendingHeroPrewarm != null) {
             a.ui.removeCallbacks(pendingHeroPrewarm);
@@ -4246,12 +4353,42 @@ final class HomeScreen {
 
                                 @Override
                                 public void onHeroLogo(String logoUrl) {
-                                    if (active()
-                                            && heroTicket == ticket
-                                            && reqToken == heroImageToken[0]
-                                            && targetTitle != null
-                                            && logoUrl != null
-                                            && !logoUrl.isEmpty()) {
+                                    if (!active()
+                                            || heroTicket != ticket
+                                            || reqToken != heroImageToken[0]
+                                            || targetTitle == null
+                                            || logoUrl == null
+                                            || logoUrl.isEmpty()) {
+                                        return;
+                                    }
+                                    if (pendingOffscreenHeroTextItem == item) {
+                                        pendingOffscreenHeroLogoUrl = logoUrl;
+                                        return;
+                                    }
+                                    long staggerMs =
+                                            heroLogoStaggerDelayMs(android.os.Build.VERSION.SDK_INT);
+                                    if (staggerMs > 0L) {
+                                        if (pendingHeroLogoApply != null) {
+                                            a.ui.removeCallbacks(pendingHeroLogoApply);
+                                        }
+                                        final String resolvedUrl = logoUrl;
+                                        Runnable applyLogo =
+                                                () -> {
+                                                    pendingHeroLogoApply = null;
+                                                    if (!active()
+                                                            || heroTicket != ticket
+                                                            || reqToken != heroImageToken[0]) {
+                                                        return;
+                                                    }
+                                                    if (pendingOffscreenHeroTextItem == item) {
+                                                        pendingOffscreenHeroLogoUrl = resolvedUrl;
+                                                        return;
+                                                    }
+                                                    targetTitle.updateLogoUrl(resolvedUrl);
+                                                };
+                                        pendingHeroLogoApply = applyLogo;
+                                        a.ui.postDelayed(applyLogo, staggerMs);
+                                    } else {
                                         targetTitle.updateLogoUrl(logoUrl);
                                     }
                                 }
@@ -4514,6 +4651,13 @@ final class HomeScreen {
         activeHeroList = heroList;
         activeHeroDisplayKey = "";
         heroPreviewActive = false;
+        pendingOffscreenHeroTextItem = null;
+        pendingOffscreenHeroTextLabel = "";
+        pendingOffscreenHeroLogoUrl = "";
+        if (pendingHeroLogoApply != null) {
+            a.ui.removeCallbacks(pendingHeroLogoApply);
+            pendingHeroLogoApply = null;
+        }
 
         final int[] lastBoundHeroIdx = new int[] {-1};
         final int[] lastSlideDir = new int[] {1};
@@ -7951,6 +8095,15 @@ final class HomeScreen {
         android.graphics.Bitmap currBmp;
         float progress = 1f;
         private int drawableAlpha = 255;
+        private HomeAmbient.TvBackdropFramePacer drawPacer;
+
+        void setDrawPacer(HomeAmbient.TvBackdropFramePacer pacer) {
+            drawPacer = pacer;
+        }
+
+        boolean isFinished() {
+            return progress >= 0.999f && prevBmp == null;
+        }
 
         HeroCrossfadeDrawable() {
             // Normal SRC_OVER alpha compositing: previous bitmap stays at full alpha underneath
@@ -7982,11 +8135,16 @@ final class HomeScreen {
         }
 
         void setProgress(float p) {
-            progress = Math.max(0f, Math.min(1f, p));
-            if (progress >= 0.999f) {
+            float next = Math.max(0f, Math.min(1f, p));
+            if (next >= 0.999f) {
+                if (progress >= 0.999f && prevBmp == null) return;
                 progress = 1f;
                 prevBmp = null;
+                invalidateSelf();
+                return;
             }
+            if (Math.abs(next - progress) < 0.002f) return;
+            progress = next;
             invalidateSelf();
         }
 
@@ -8025,6 +8183,9 @@ final class HomeScreen {
                 steadyPaint.setAlpha(drawableAlpha);
                 drawCenterCropped(canvas, cur, bounds, steadyPaint);
                 return;
+            }
+            if (drawPacer != null) {
+                drawPacer.recordSubmission(android.os.SystemClock.uptimeMillis());
             }
             prevPaint.setAlpha(drawableAlpha);
             int currAlpha =
@@ -8181,6 +8342,7 @@ final class HomeScreen {
                                     ? backdropFramePacer
                                     : new HomeAmbient.TvBackdropFramePacer(minFrameIntervalMs, 6L))
                             : null;
+            crossfade.setDrawPacer(pacer);
             if (pacer != null) {
                 pacer.recordSubmission(android.os.SystemClock.uptimeMillis());
             }
@@ -8190,14 +8352,16 @@ final class HomeScreen {
             anim.addUpdateListener(
                     a -> {
                         float val = (Float) a.getAnimatedValue();
-                        if (val <= 0f) return;
-                        boolean terminal = val >= 0.999f;
-                        if (pacer != null
-                                && !pacer.tryAcquire(
-                                        android.os.SystemClock.uptimeMillis(), terminal)) {
+                        float frac = a.getAnimatedFraction();
+                        if (!shouldAdvanceHeroCrossfadeFrame(
+                                pacer,
+                                android.os.SystemClock.uptimeMillis(),
+                                val,
+                                frac,
+                                crossfade.isFinished())) {
                             return;
                         }
-                        crossfade.setProgress(val);
+                        crossfade.setProgress(frac >= 0.999f ? 1f : val);
                     });
             animator = anim;
             anim.start();
