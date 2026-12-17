@@ -480,36 +480,145 @@ final class TvFtyQuarkSession {
             }
             Object account = factory.invoke(null);
             if (account == null) return null;
-            String webStr;
-            String mobStr;
-            boolean untrustedWebOnlyMobile;
-            synchronized (TvFtyQuarkSession.class) {
-                Object rawWeb = web.get(account);
-                Object rawMobile = mobile.get(account);
-                webStr = rawWeb instanceof String ? ((String) rawWeb).trim() : "";
-                mobStr = rawMobile instanceof String ? ((String) rawMobile).trim() : "";
-                RestoredAccount prior = RESTORED.get(account);
-                untrustedWebOnlyMobile =
-                        prior != null
-                                && prior.webOnlyByApp
-                                && !webStr.isEmpty()
-                                && sha256Hex(webStr).equals(prior.webDigest);
-            }
-            if (webStr.isEmpty() && mobStr.isEmpty()) return null;
-            String safeMobile =
-                    !untrustedWebOnlyMobile && validQuarkServiceTicket(mobStr) ? mobStr : "";
-            return new String[] {webStr, safeMobile};
+            return readAccountState(account, web, mobile);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
+    private static synchronized String[] readAccountState(Object account, Field web, Field mobile)
+            throws IllegalAccessException {
+        Object rawWeb = web.get(account);
+        Object rawMobile = mobile.get(account);
+        String webStr = rawWeb instanceof String ? ((String) rawWeb).trim() : "";
+        String mobStr = rawMobile instanceof String ? ((String) rawMobile).trim() : "";
+        RestoredAccount prior = RESTORED.get(account);
+        boolean untrustedWebOnlyMobile =
+                prior != null
+                        && prior.webOnlyByApp
+                        && !webStr.isEmpty()
+                        && sha256Hex(webStr).equals(prior.webDigest);
+        if (webStr.isEmpty() && mobStr.isEmpty()) return null;
+        String safeMobile =
+                !untrustedWebOnlyMobile && validQuarkServiceTicket(mobStr) ? mobStr : "";
+        return new String[] {webStr, safeMobile};
+    }
+
+    /**
+     * Returns {@code true} ONLY when the plugin's live Quark singleton carries a genuine
+     * plugin-owned login (not an account written onto the shared singleton by this app via {@link
+     * #restore}). Checks {@link #RESTORED} provenance against live {@code web} and {@code mobile}
+     * fields so an unauthorized site sharing the same plugin singleton or ClassLoader can never
+     * ride on another authorized site's app-restored login.
+     */
     static boolean hasIndependentLiveAccount(
             Context context, Object spider, File jar, Iterable<ClassLoader> extraLoaders) {
-        String[] pair = readLiveAccount(context, spider, jar, extraLoaders);
-        return pair != null
-                && pair.length >= 2
-                && (!pair[0].trim().isEmpty() || validQuarkServiceTicket(pair[1]));
+        if (context == null || spider == null) return false;
+        try {
+            Class<?> cloud = null;
+            Class<?> pan = findPanClass(spider);
+            if (pan != null) {
+                for (Field field : pan.getDeclaredFields()) {
+                    if (!CLOUD.equals(field.getType().getName())) continue;
+                    cloud = field.getType();
+                    break;
+                }
+            }
+            if (cloud == null) {
+                java.util.LinkedHashSet<ClassLoader> loaders = new java.util.LinkedHashSet<>();
+                if (spider.getClass().getClassLoader() != null) {
+                    loaders.add(spider.getClass().getClassLoader());
+                }
+                if (extraLoaders != null) {
+                    for (ClassLoader cl : extraLoaders) {
+                        if (cl != null) loaders.add(cl);
+                    }
+                }
+                for (ClassLoader cl : loaders) {
+                    try {
+                        Class<?> candidate = Class.forName(CLOUD, false, cl);
+                        if (candidate.getClassLoader()
+                                != TvFtyQuarkSession.class.getClassLoader()) {
+                            cloud = candidate;
+                            break;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            }
+            if (cloud == null) return false;
+            ClassLoader loader = cloud.getClassLoader();
+            Binding binding;
+            synchronized (BINDINGS) {
+                binding = BINDINGS.get(cloud);
+            }
+            if (binding == null) {
+                File contract =
+                        loader == spider.getClass().getClassLoader()
+                                ? jar
+                                : delegateFile(context, loader);
+                binding = contract == null ? null : find(contract);
+                if (binding == null
+                        && jar != null
+                        && loader != spider.getClass().getClassLoader()) {
+                    binding = packagedBinding(jar);
+                }
+                if (binding == null && jar != null) {
+                    binding = find(jar);
+                }
+                if (binding == null) return false;
+                synchronized (BINDINGS) {
+                    BINDINGS.put(cloud, binding);
+                }
+            }
+            Class<?> type = Class.forName(binding.owner, false, loader);
+            if (type.getClassLoader() != loader) return false;
+            Method factory = type.getMethod(binding.factory);
+            Field web = type.getField(binding.webField);
+            Field mobile = type.getField(binding.mobileField);
+            if (!Modifier.isStatic(factory.getModifiers())
+                    || factory.getReturnType() != type
+                    || web.getDeclaringClass() != type
+                    || mobile.getDeclaringClass() != type
+                    || !accountField(web)
+                    || !accountField(mobile)) {
+                return false;
+            }
+            Object account = factory.invoke(null);
+            if (account == null) return false;
+            synchronized (TvFtyQuarkSession.class) {
+                Object rawWeb = web.get(account);
+                Object rawMobile = mobile.get(account);
+                String webStr = rawWeb instanceof String ? ((String) rawWeb).trim() : "";
+                String mobStr = rawMobile instanceof String ? ((String) rawMobile).trim() : "";
+                boolean hasWeb = !webStr.isEmpty();
+                boolean hasValidMobile = validQuarkServiceTicket(mobStr);
+                if (!hasWeb && !hasValidMobile) return false;
+                RestoredAccount prior = RESTORED.get(account);
+                if (prior == null) return true;
+                boolean webWrittenByApp =
+                        prior.wroteWeb
+                                && hasWeb
+                                && sha256Hex(webStr).equals(prior.webDigest);
+                boolean mobileWrittenByApp =
+                        prior.wroteMobile
+                                && hasValidMobile
+                                && sha256Hex(mobStr).equals(prior.mobileDigest);
+                if (webWrittenByApp) {
+                    // The live web session currently on this singleton was injected by this app.
+                    // Neither web-only injection nor full app restoration counts as an independent
+                    // plugin login; only if the plugin replaced web with its own different account
+                    // (webWrittenByApp == false) is it treated as independent.
+                    return false;
+                }
+                if (!hasWeb && mobileWrittenByApp) {
+                    return false;
+                }
+                return true;
+            }
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static Binding packagedBinding(File jar) throws IOException {

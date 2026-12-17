@@ -96,28 +96,214 @@ final class PluginDialogStyler {
     private static final long DIRECT_DRIVE_FORWARD_TTL_MS = 10000L;
     private static final long FORWARD_DISMISS_GRACE_MS = 2800L;
     private static volatile boolean continuousMonitorScheduled;
-    private static final java.util.concurrent.atomic.AtomicInteger MANAGED_PLAYBACK_RESOLVE_DEPTH =
-            new java.util.concurrent.atomic.AtomicInteger();
-    private static final java.util.concurrent.atomic.AtomicInteger SUPPRESSED_PLAYBACK_QR_SEQ =
-            new java.util.concurrent.atomic.AtomicInteger();
+    static final long MANAGED_PLAYBACK_POST_RETURN_GRACE_MS = 1800L;
+    private static final long MANAGED_PLAYBACK_ACTIVE_CAP_MS = 30_000L;
+    private static final Object MANAGED_PLAYBACK_LOCK = new Object();
+    private static final List<ManagedPlaybackQrLease> MANAGED_PLAYBACK_LEASES = new ArrayList<>();
+    private static int nextManagedPlaybackLeaseId = 1;
+
+    private static final class ManagedPlaybackQrLease {
+        final int id;
+        final String siteKey;
+        final String driveKey;
+        final long startedAtMs;
+        boolean active;
+        boolean cancelled;
+        long graceUntilMs;
+        boolean suppressedQr;
+        int suppressedCount;
+
+        ManagedPlaybackQrLease(int id, String siteKey, String driveKey, long nowMs) {
+            this.id = id;
+            this.siteKey = siteKey == null ? "" : siteKey.trim();
+            this.driveKey = driveKey == null ? "" : driveKey.trim().toLowerCase(Locale.ROOT);
+            this.startedAtMs = nowMs;
+            this.active = true;
+            this.graceUntilMs = nowMs + MANAGED_PLAYBACK_ACTIVE_CAP_MS;
+        }
+
+        boolean isAlive(long nowMs) {
+            return !cancelled && nowMs <= graceUntilMs;
+        }
+
+        boolean matchesTarget(String targetSiteKey, String targetDriveKey) {
+            String ts = targetSiteKey == null ? "" : targetSiteKey.trim();
+            String td =
+                    targetDriveKey == null ? "" : targetDriveKey.trim().toLowerCase(Locale.ROOT);
+            if (!ts.isEmpty() && !siteKey.isEmpty() && !ts.equals(siteKey)) {
+                return false;
+            }
+            if (!td.isEmpty() && !driveKey.isEmpty() && !td.equals(driveKey)) {
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private static long monotonicNowMs() {
+        return System.nanoTime() / 1_000_000L;
+    }
+
+    private static void pruneManagedPlaybackLeasesLocked(long nowMs) {
+        for (int i = MANAGED_PLAYBACK_LEASES.size() - 1; i >= 0; i--) {
+            if (!MANAGED_PLAYBACK_LEASES.get(i).isAlive(nowMs)) {
+                MANAGED_PLAYBACK_LEASES.remove(i);
+            }
+        }
+    }
 
     static int beginManagedPlaybackResolve() {
-        MANAGED_PLAYBACK_RESOLVE_DEPTH.incrementAndGet();
-        return SUPPRESSED_PLAYBACK_QR_SEQ.get();
+        return beginManagedPlaybackResolve("", "");
+    }
+
+    static int beginManagedPlaybackResolve(String siteKey, String driveKey) {
+        int id = beginManagedPlaybackResolveAt(siteKey, driveKey, monotonicNowMs());
+        try {
+            final MainActivity act = MainActivity.activeActivity;
+            if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                mainHandler().post(() -> watch(act));
+            }
+        } catch (Throwable ignored) {
+        }
+        return id;
+    }
+
+    static int beginManagedPlaybackResolveAt(String siteKey, String driveKey, long nowMs) {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            pruneManagedPlaybackLeasesLocked(nowMs);
+            int id = nextManagedPlaybackLeaseId++;
+            if (nextManagedPlaybackLeaseId <= 0) nextManagedPlaybackLeaseId = 1;
+            MANAGED_PLAYBACK_LEASES.add(new ManagedPlaybackQrLease(id, siteKey, driveKey, nowMs));
+            return id;
+        }
     }
 
     static void noteSuppressedPlaybackQr() {
-        SUPPRESSED_PLAYBACK_QR_SEQ.incrementAndGet();
+        noteSuppressedPlaybackQrAt("", "", monotonicNowMs());
     }
 
-    static boolean endManagedPlaybackResolve(int startSeq) {
-        int remaining = MANAGED_PLAYBACK_RESOLVE_DEPTH.decrementAndGet();
-        if (remaining < 0) MANAGED_PLAYBACK_RESOLVE_DEPTH.compareAndSet(remaining, 0);
-        return SUPPRESSED_PLAYBACK_QR_SEQ.get() != startSeq;
+    static int noteSuppressedPlaybackQr(String siteKey, String driveKey) {
+        return noteSuppressedPlaybackQrAt(siteKey, driveKey, monotonicNowMs());
+    }
+
+    static int noteSuppressedPlaybackQrAt(String siteKey, String driveKey, long nowMs) {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            pruneManagedPlaybackLeasesLocked(nowMs);
+            ManagedPlaybackQrLease chosen = null;
+            // Priority 1: matching active lease not yet attributed (prevents one event marking two
+            // overlapping requests).
+            for (ManagedPlaybackQrLease lease : MANAGED_PLAYBACK_LEASES) {
+                if (lease.active
+                        && lease.suppressedCount == 0
+                        && lease.matchesTarget(siteKey, driveKey)) {
+                    chosen = lease;
+                    break;
+                }
+            }
+            // Priority 2: any matching active lease.
+            if (chosen == null) {
+                for (ManagedPlaybackQrLease lease : MANAGED_PLAYBACK_LEASES) {
+                    if (lease.active && lease.matchesTarget(siteKey, driveKey)) {
+                        chosen = lease;
+                        break;
+                    }
+                }
+            }
+            // Priority 3: most recently started matching post-return grace lease (handles async
+            // plugin QR dialogs posted 40ms / 300ms / 1000ms after resolveSpiderPlayer returns).
+            if (chosen == null) {
+                for (int i = MANAGED_PLAYBACK_LEASES.size() - 1; i >= 0; i--) {
+                    ManagedPlaybackQrLease lease = MANAGED_PLAYBACK_LEASES.get(i);
+                    if (!lease.active && lease.matchesTarget(siteKey, driveKey)) {
+                        chosen = lease;
+                        break;
+                    }
+                }
+            }
+            if (chosen == null) return 0;
+            chosen.suppressedQr = true;
+            chosen.suppressedCount++;
+            return chosen.id;
+        }
+    }
+
+    static boolean endManagedPlaybackResolve(int leaseId) {
+        return endManagedPlaybackResolveAt(leaseId, monotonicNowMs(), true);
+    }
+
+    static boolean endManagedPlaybackResolveAt(
+            int leaseId, long nowMs, boolean keepPostReturnGrace) {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            pruneManagedPlaybackLeasesLocked(nowMs);
+            for (int i = MANAGED_PLAYBACK_LEASES.size() - 1; i >= 0; i--) {
+                ManagedPlaybackQrLease lease = MANAGED_PLAYBACK_LEASES.get(i);
+                if (lease.id != leaseId) continue;
+                boolean suppressed = lease.suppressedQr;
+                lease.active = false;
+                if (keepPostReturnGrace && !lease.cancelled) {
+                    lease.graceUntilMs = nowMs + MANAGED_PLAYBACK_POST_RETURN_GRACE_MS;
+                } else {
+                    MANAGED_PLAYBACK_LEASES.remove(i);
+                }
+                return suppressed;
+            }
+            return false;
+        }
+    }
+
+    static void cancelManagedPlaybackResolve(int leaseId) {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            for (int i = MANAGED_PLAYBACK_LEASES.size() - 1; i >= 0; i--) {
+                ManagedPlaybackQrLease lease = MANAGED_PLAYBACK_LEASES.get(i);
+                if (lease.id == leaseId) {
+                    lease.active = false;
+                    lease.cancelled = true;
+                    lease.graceUntilMs = 0L;
+                    MANAGED_PLAYBACK_LEASES.remove(i);
+                    return;
+                }
+            }
+        }
+    }
+
+    static void clearManagedPlaybackGraceForExplicitLogin() {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            for (int i = MANAGED_PLAYBACK_LEASES.size() - 1; i >= 0; i--) {
+                ManagedPlaybackQrLease lease = MANAGED_PLAYBACK_LEASES.get(i);
+                if (!lease.active) {
+                    lease.cancelled = true;
+                    lease.graceUntilMs = 0L;
+                    MANAGED_PLAYBACK_LEASES.remove(i);
+                }
+            }
+        }
+    }
+
+    static void resetManagedPlaybackLeasesForTest() {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            MANAGED_PLAYBACK_LEASES.clear();
+            nextManagedPlaybackLeaseId = 1;
+        }
     }
 
     static boolean isManagedPlaybackResolveActive() {
-        return MANAGED_PLAYBACK_RESOLVE_DEPTH.get() > 0;
+        return isManagedPlaybackResolveActiveAt(monotonicNowMs(), "", "");
+    }
+
+    static boolean isManagedPlaybackResolveActiveFor(String siteKey, String driveKey) {
+        return isManagedPlaybackResolveActiveAt(monotonicNowMs(), siteKey, driveKey);
+    }
+
+    static boolean isManagedPlaybackResolveActiveAt(long nowMs, String siteKey, String driveKey) {
+        synchronized (MANAGED_PLAYBACK_LOCK) {
+            pruneManagedPlaybackLeasesLocked(nowMs);
+            for (ManagedPlaybackQrLease lease : MANAGED_PLAYBACK_LEASES) {
+                if (lease.isAlive(nowMs) && lease.matchesTarget(siteKey, driveKey)) {
+                    return true;
+                }
+            }
+            return false;
+        }
     }
 
     static boolean shouldSuppressUnsolicitedPlaybackPluginQrDialog(
@@ -140,6 +326,7 @@ final class PluginDialogStyler {
 
     static void armDirectDriveForward(
             final MainActivity a, final String driveKey, final boolean toggleEnableOnly) {
+        clearManagedPlaybackGraceForExplicitLogin();
         if (driveKey == null || driveKey.trim().isEmpty()) {
             clearDirectDriveForward();
             return;
@@ -324,6 +511,8 @@ final class PluginDialogStyler {
                                                 || a.searchScreen.retryCoordinator != null);
                         if (NetdiskQrBubble.isArmedOrShowing()) {
                             mainHandler().postDelayed(this, 180);
+                        } else if (isManagedPlaybackResolveActive()) {
+                            mainHandler().postDelayed(this, 120);
                         } else if (activeSearch) {
                             mainHandler().postDelayed(this, 300);
                         } else if (anyPlugin) {
@@ -407,18 +596,18 @@ final class PluginDialogStyler {
                 }
             }
 
+            boolean accountShowing = a.accountDialog != null && a.accountDialog.isShowing();
+            boolean qrBubbleActive = NetdiskQrBubble.isArmedOrShowing();
+            boolean qrInputActive = TvQrInputHelper.isActive();
+            if (accountShowing || qrBubbleActive || qrInputActive) {
+                clearManagedPlaybackGraceForExplicitLogin();
+            }
             boolean suppressForSearch =
                     shouldSuppressUnsolicitedSearchPluginDialog(
                             a.searchScreen != null,
-                            a.accountDialog != null && a.accountDialog.isShowing(),
-                            NetdiskQrBubble.isArmedOrShowing(),
-                            TvQrInputHelper.isActive());
-            boolean suppressPlaybackQr =
-                    shouldSuppressUnsolicitedPlaybackPluginQrDialog(
-                            isManagedPlaybackResolveActive(),
-                            a.accountDialog != null && a.accountDialog.isShowing(),
-                            NetdiskQrBubble.isArmedOrShowing(),
-                            TvQrInputHelper.isActive());
+                            accountShowing,
+                            qrBubbleActive,
+                            qrInputActive);
 
             long now = SystemClock.uptimeMillis();
             for (int i = 0; i < pluginDecors.size(); i++) {
@@ -450,8 +639,18 @@ final class PluginDialogStyler {
                 if (!qrCandidate && shouldPreserveBoundedPopup(a, decor, content)) continue;
                 if (qrCandidate) {
                     clearDirectDriveForward();
-                    if (suppressPlaybackQr) {
-                        noteSuppressedPlaybackQr();
+                    StringBuilder qrText = new StringBuilder();
+                    collectTexts(content, qrText, 0);
+                    String qrDrive = detectDriveKeyFromLabel(qrText.toString());
+                    boolean suppressThisPlaybackQr =
+                            shouldSuppressUnsolicitedPlaybackPluginQrDialog(
+                                    isManagedPlaybackResolveActiveFor(
+                                            "", qrDrive == null ? "" : qrDrive),
+                                    accountShowing,
+                                    qrBubbleActive,
+                                    qrInputActive);
+                    if (suppressThisPlaybackQr) {
+                        noteSuppressedPlaybackQr("", qrDrive == null ? "" : qrDrive);
                         decor.setAlpha(0f);
                         if (decor.isAttachedToWindow()) {
                             dismissPluginDecor(decor, content);

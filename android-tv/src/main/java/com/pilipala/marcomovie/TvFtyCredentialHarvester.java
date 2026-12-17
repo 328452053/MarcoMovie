@@ -409,18 +409,22 @@ final class TvFtyCredentialHarvester {
             String fileSource = "file:" + fileSourceId(app, f);
             String driveHint = detectPrefDrive(name);
             if (driveHint != null && !out.credentials.containsKey(driveHint)) {
-                String val = extractCredentialCandidate(driveHint, raw, dexDecrypt);
-                if (!val.isEmpty()) {
-                    if ("quark".equals(driveHint)) {
+                if ("quark".equals(driveHint)) {
+                    ExtractedQuarkRecord qRec = extractQuarkRecordCandidate(raw, dexDecrypt);
+                    if (!qRec.webCookie.isEmpty()) {
                         recordQuarkWebAndOptionalSameRecordTicket(
                                 out,
-                                val,
-                                extractQuarkTicketCandidate(raw, dexDecrypt),
-                                fileSource);
-                    } else {
-                        out.credentials.put(driveHint, val);
+                                qRec.webCookie,
+                                qRec.mobileTicket,
+                                fileSource + qRec.jsonScope);
+                        continue;
                     }
-                    continue;
+                } else {
+                    String val = extractCredentialCandidate(driveHint, raw, dexDecrypt);
+                    if (!val.isEmpty()) {
+                        out.credentials.put(driveHint, val);
+                        continue;
+                    }
                 }
             }
             // Content-based detection after DexNative decryption for opaque FTY filenames
@@ -430,15 +434,22 @@ final class TvFtyCredentialHarvester {
                 if (v == null || v.trim().isEmpty()) continue;
                 String inferred = inferDriveFromContent(name, v);
                 if (inferred != null && !out.credentials.containsKey(inferred)) {
-                    String norm = normalizeExtractedValue(inferred, v);
-                    if (!norm.isEmpty()) {
-                        if ("quark".equals(inferred)) {
+                    if ("quark".equals(inferred)) {
+                        ExtractedQuarkRecord qRec = extractQuarkRecordFromPlain(v);
+                        if (!qRec.webCookie.isEmpty()) {
                             recordQuarkWebAndOptionalSameRecordTicket(
-                                    out, norm, extractQuarkTicketFromPlain(v), fileSource);
-                        } else {
-                            out.credentials.put(inferred, norm);
+                                    out,
+                                    qRec.webCookie,
+                                    qRec.mobileTicket,
+                                    fileSource + qRec.jsonScope);
+                            break;
                         }
-                        break;
+                    } else {
+                        String norm = normalizeExtractedValue(inferred, v);
+                        if (!norm.isEmpty()) {
+                            out.credentials.put(inferred, norm);
+                            break;
+                        }
                     }
                 }
             }
@@ -481,27 +492,17 @@ final class TvFtyCredentialHarvester {
                     String entrySource = "pref:" + prefName + ":" + key;
                     if (isQuarkTicketKey(key)) {
                         if (!out.credentials.containsKey("quark")) {
-                            String directCk = extractCredentialCandidate("quark", raw, dexDecrypt);
-                            if (!directCk.isEmpty()) {
+                            ExtractedQuarkRecord qRec = extractQuarkRecordCandidate(raw, dexDecrypt);
+                            if (!qRec.webCookie.isEmpty()) {
                                 recordQuarkWebAndOptionalSameRecordTicket(
                                         out,
-                                        directCk,
-                                        extractQuarkTicketCandidate(raw, dexDecrypt),
-                                        entrySource);
-                            } else if (out.quarkMobileTicket.isEmpty()) {
-                                String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
-                                if (!tk.isEmpty()) {
-                                    out.quarkMobileTicket = tk;
-                                    out.quarkTicketSource = entrySource;
-                                }
-                            }
-                        } else if (out.quarkMobileTicket.isEmpty()
-                                && !out.quarkWebSource.isEmpty()
-                                && entrySource.equals(out.quarkWebSource)) {
-                            String tk = extractQuarkTicketCandidate(raw, dexDecrypt);
-                            if (!tk.isEmpty()) {
-                                out.quarkMobileTicket = tk;
-                                out.quarkTicketSource = entrySource;
+                                        qRec.webCookie,
+                                        qRec.mobileTicket,
+                                        entrySource + qRec.jsonScope);
+                            } else if (out.quarkMobileTicket.isEmpty()
+                                    && !qRec.mobileTicket.isEmpty()) {
+                                out.quarkMobileTicket = qRec.mobileTicket;
+                                out.quarkTicketSource = entrySource + qRec.jsonScope;
                             }
                         }
                         continue;
@@ -521,18 +522,22 @@ final class TvFtyCredentialHarvester {
                     String drive = detectPrefDrive(key);
                     if (drive == null) drive = detectPrefDrive(prefName);
                     if (drive != null && !out.credentials.containsKey(drive)) {
-                        String extracted = extractCredentialCandidate(drive, raw, dexDecrypt);
-                        if (!extracted.isEmpty()) {
-                            if ("quark".equals(drive)) {
+                        if ("quark".equals(drive)) {
+                            ExtractedQuarkRecord qRec = extractQuarkRecordCandidate(raw, dexDecrypt);
+                            if (!qRec.webCookie.isEmpty()) {
                                 recordQuarkWebAndOptionalSameRecordTicket(
                                         out,
-                                        extracted,
-                                        extractQuarkTicketCandidate(raw, dexDecrypt),
-                                        entrySource);
-                            } else {
-                                out.credentials.put(drive, extracted);
+                                        qRec.webCookie,
+                                        qRec.mobileTicket,
+                                        entrySource + qRec.jsonScope);
+                                continue;
                             }
-                            continue;
+                        } else {
+                            String extracted = extractCredentialCandidate(drive, raw, dexDecrypt);
+                            if (!extracted.isEmpty()) {
+                                out.credentials.put(drive, extracted);
+                                continue;
+                            }
                         }
                     }
                     // Fallback: decrypt and infer drive from content (handles ali/quark
@@ -543,15 +548,22 @@ final class TvFtyCredentialHarvester {
                     for (String v : variants) {
                         String inferred = inferDriveFromContent(combinedHint, v);
                         if (inferred != null && !out.credentials.containsKey(inferred)) {
-                            String norm = normalizeExtractedValue(inferred, v);
-                            if (!norm.isEmpty()) {
-                                if ("quark".equals(inferred)) {
+                            if ("quark".equals(inferred)) {
+                                ExtractedQuarkRecord qRec = extractQuarkRecordFromPlain(v);
+                                if (!qRec.webCookie.isEmpty()) {
                                     recordQuarkWebAndOptionalSameRecordTicket(
-                                            out, norm, extractQuarkTicketFromPlain(v), entrySource);
-                                } else {
-                                    out.credentials.put(inferred, norm);
+                                            out,
+                                            qRec.webCookie,
+                                            qRec.mobileTicket,
+                                            entrySource + qRec.jsonScope);
+                                    break;
                                 }
-                                break;
+                            } else {
+                                String norm = normalizeExtractedValue(inferred, v);
+                                if (!norm.isEmpty()) {
+                                    out.credentials.put(inferred, norm);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -608,28 +620,115 @@ final class TvFtyCredentialHarvester {
                 || k.equals("uc_ticket");
     }
 
+    static final class ExtractedQuarkRecord {
+        static final ExtractedQuarkRecord EMPTY = new ExtractedQuarkRecord("", "", "");
+        final String webCookie;
+        final String mobileTicket;
+        final String jsonScope;
+
+        ExtractedQuarkRecord(String webCookie, String mobileTicket, String jsonScope) {
+            this.webCookie = webCookie == null ? "" : webCookie;
+            this.mobileTicket = mobileTicket == null ? "" : mobileTicket;
+            this.jsonScope = jsonScope == null ? "" : jsonScope;
+        }
+    }
+
+    /**
+     * Atomically extracts a Quark web cookie and mobile service ticket from the EXACT SAME JSON
+     * account object ({@code user} sub-object or root object — never mixing inner {@code user}
+     * cookie with outer root ticket) or plain string.
+     */
+    static ExtractedQuarkRecord extractQuarkRecordCandidate(String raw, Method dexDecrypt) {
+        if (raw == null) return ExtractedQuarkRecord.EMPTY;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return ExtractedQuarkRecord.EMPTY;
+        ExtractedQuarkRecord plain = extractQuarkRecordFromPlain(trimmed);
+        if (!plain.webCookie.isEmpty()) return plain;
+        String dec = tryDexDecrypt(dexDecrypt, trimmed);
+        if (!dec.isEmpty() && !dec.equals(trimmed)) {
+            ExtractedQuarkRecord decrypted = extractQuarkRecordFromPlain(dec);
+            if (!decrypted.webCookie.isEmpty()) return decrypted;
+            if (!decrypted.mobileTicket.isEmpty() && plain.mobileTicket.isEmpty()) return decrypted;
+        }
+        return plain;
+    }
+
+    static ExtractedQuarkRecord extractQuarkRecordFromPlain(String text) {
+        if (text == null) return ExtractedQuarkRecord.EMPTY;
+        String s = text.trim();
+        if (s.length() < 8) return ExtractedQuarkRecord.EMPTY;
+        if (s.startsWith("{") && s.endsWith("}")) {
+            try {
+                JSONObject root = new JSONObject(s);
+                JSONObject inner = root.optJSONObject("user");
+                if (inner != null) {
+                    String innerWeb = extractWebCookieFromJsonObject("quark", inner);
+                    String innerTk = extractQuarkTicketFromJsonObject(inner);
+                    // Once the nested "user" object carries a Quark web cookie (or ticket), treat
+                    // it as the sole selected account object — NEVER mix with outer root fields.
+                    if (!innerWeb.isEmpty() || !innerTk.isEmpty()) {
+                        return new ExtractedQuarkRecord(innerWeb, innerTk, "#user");
+                    }
+                }
+                String rootWeb = extractWebCookieFromJsonObject("quark", root);
+                String rootTk = extractQuarkTicketFromJsonObject(root);
+                if (!rootWeb.isEmpty() || !rootTk.isEmpty()) {
+                    return new ExtractedQuarkRecord(rootWeb, rootTk, "#root");
+                }
+            } catch (Throwable ignored) {
+            }
+            return ExtractedQuarkRecord.EMPTY;
+        }
+        String cleanWeb = sanitizeCookieCandidate("quark", s);
+        if (!cleanWeb.isEmpty()) {
+            return new ExtractedQuarkRecord(cleanWeb, "", "");
+        }
+        if (TvFtyQuarkSession.validQuarkServiceTicket(s)) {
+            return new ExtractedQuarkRecord("", s, "");
+        }
+        return ExtractedQuarkRecord.EMPTY;
+    }
+
+    private static String extractWebCookieFromJsonObject(String drive, JSONObject obj) {
+        if (obj == null) return "";
+        String ck =
+                firstNonEmpty(
+                        obj,
+                        "cookie",
+                        "cookies",
+                        "ck",
+                        drive + "_cookie",
+                        "web",
+                        "webCookie");
+        String clean = sanitizeCookieCandidate(drive, ck);
+        if (!clean.isEmpty()) return clean;
+        String pus = firstNonEmpty(obj, "__pus", "pus");
+        String puus = firstNonEmpty(obj, "__puus", "puus");
+        if (!pus.isEmpty() || !puus.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            if (!pus.isEmpty()) sb.append("__pus=").append(pus);
+            if (!puus.isEmpty()) {
+                if (sb.length() > 0) sb.append("; ");
+                sb.append("__puus=").append(puus);
+            }
+            return sanitizeCookieCandidate(drive, sb.toString());
+        }
+        return "";
+    }
+
+    private static String extractQuarkTicketFromJsonObject(JSONObject obj) {
+        if (obj == null) return "";
+        String tk =
+                firstNonEmpty(obj, "serviceTicket", "service_ticket", "ticket", "mobile", "st");
+        return TvFtyQuarkSession.validQuarkServiceTicket(tk) ? tk.trim() : "";
+    }
+
     private static String extractQuarkTicketCandidate(String raw, Method dexDecrypt) {
-        String plain = extractQuarkTicketFromPlain(raw);
-        if (!plain.isEmpty()) return plain;
-        String dec = tryDexDecrypt(dexDecrypt, raw);
-        return dec.isEmpty() ? "" : extractQuarkTicketFromPlain(dec);
+        return extractQuarkRecordCandidate(raw, dexDecrypt).mobileTicket;
     }
 
     private static String extractQuarkTicketFromPlain(String text) {
-        if (text == null) return "";
-        String s = text.trim();
-        if (s.startsWith("{") && s.endsWith("}")) {
-            try {
-                JSONObject obj = new JSONObject(s);
-                String tk =
-                        firstNonEmpty(
-                                obj, "serviceTicket", "service_ticket", "ticket", "mobile", "st");
-                if (TvFtyQuarkSession.validQuarkServiceTicket(tk)) return tk;
-            } catch (Throwable ignored) {
-            }
-            return "";
-        }
-        return TvFtyQuarkSession.validQuarkServiceTicket(s) ? s : "";
+        return extractQuarkRecordFromPlain(text).mobileTicket;
     }
 
     private static String inferDriveFromContent(String keyOrNameHint, String content) {
@@ -764,40 +863,24 @@ final class TvFtyCredentialHarvester {
         if ("baidu".equals(drive)) {
             return parseBaiduJsonOrCookie(s);
         }
-        if ("quark".equals(drive) || "uc".equals(drive)) {
+        if ("quark".equals(drive)) {
+            return extractQuarkRecordFromPlain(s).webCookie;
+        }
+        if ("uc".equals(drive)) {
             if (s.startsWith("{") && s.endsWith("}")) {
                 try {
-                    JSONObject obj = new JSONObject(s);
-                    JSONObject inner = obj.optJSONObject("user");
-                    if (inner != null) obj = inner;
-                    String ck =
-                            firstNonEmpty(
-                                    obj,
-                                    "cookie",
-                                    "cookies",
-                                    "ck",
-                                    drive + "_cookie",
-                                    "web",
-                                    "webCookie");
-                    String clean = sanitizeCookieCandidate(drive, ck);
-                    if (!clean.isEmpty()) return clean;
-                    String pus = firstNonEmpty(obj, "__pus", "pus");
-                    String puus = firstNonEmpty(obj, "__puus", "puus");
-                    if (!pus.isEmpty() || !puus.isEmpty()) {
-                        StringBuilder sb = new StringBuilder();
-                        if (!pus.isEmpty()) sb.append("__pus=").append(pus);
-                        if (!puus.isEmpty()) {
-                            if (sb.length() > 0) sb.append("; ");
-                            sb.append("__puus=").append(puus);
-                        }
-                        return sanitizeCookieCandidate(drive, sb.toString());
+                    JSONObject root = new JSONObject(s);
+                    JSONObject inner = root.optJSONObject("user");
+                    if (inner != null) {
+                        String innerCk = extractWebCookieFromJsonObject("uc", inner);
+                        if (!innerCk.isEmpty()) return innerCk;
                     }
-                    return "";
+                    return extractWebCookieFromJsonObject("uc", root);
                 } catch (Throwable ignored) {
                     return "";
                 }
             }
-            return sanitizeCookieCandidate(drive, s);
+            return sanitizeCookieCandidate("uc", s);
         }
         if ("ali".equals(drive)) {
             JSONObject obj = tryParseJsonOrBase64Json(s);

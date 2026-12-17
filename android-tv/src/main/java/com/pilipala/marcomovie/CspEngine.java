@@ -1923,27 +1923,47 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
-    private static int beginManagedPlaybackResolveReflectively() {
+    private static int beginManagedPlaybackResolveReflectively(String siteKey, String driveKey) {
         try {
-            Object res =
-                    Class.forName("com.pilipala.marcomovie.PluginDialogStyler")
-                            .getDeclaredMethod("beginManagedPlaybackResolve")
-                            .invoke(null);
-            return res instanceof Integer ? ((Integer) res) : 0;
+            Class<?> cls = Class.forName("com.pilipala.marcomovie.PluginDialogStyler");
+            try {
+                Object res =
+                        cls.getDeclaredMethod(
+                                        "beginManagedPlaybackResolve", String.class, String.class)
+                                .invoke(
+                                        null,
+                                        siteKey == null ? "" : siteKey,
+                                        driveKey == null ? "" : driveKey);
+                return res instanceof Integer ? ((Integer) res) : 0;
+            } catch (NoSuchMethodException fallback) {
+                Object res = cls.getDeclaredMethod("beginManagedPlaybackResolve").invoke(null);
+                return res instanceof Integer ? ((Integer) res) : 0;
+            }
         } catch (Throwable ignored) {
             return 0;
         }
     }
 
-    private static boolean endManagedPlaybackResolveReflectively(int startSeq) {
+    private static boolean endManagedPlaybackResolveReflectively(int leaseId) {
+        if (leaseId <= 0) return false;
         try {
             Object res =
                     Class.forName("com.pilipala.marcomovie.PluginDialogStyler")
                             .getDeclaredMethod("endManagedPlaybackResolve", int.class)
-                            .invoke(null, startSeq);
+                            .invoke(null, leaseId);
             return Boolean.TRUE.equals(res);
         } catch (Throwable ignored) {
             return false;
+        }
+    }
+
+    private static void cancelManagedPlaybackResolveReflectively(int leaseId) {
+        if (leaseId <= 0) return;
+        try {
+            Class.forName("com.pilipala.marcomovie.PluginDialogStyler")
+                    .getDeclaredMethod("cancelManagedPlaybackResolve", int.class)
+                    .invoke(null, leaseId);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -2234,18 +2254,27 @@ public final class CspEngine implements SourceEngine {
 
                         boolean suppressUnsolicitedPluginQr =
                                 isQuarkLine && (approved.containsKey("quark") || vaultHasQuark);
-                        int qrSuppressSeq =
+                        int qrLeaseId =
                                 suppressUnsolicitedPluginQr
-                                        ? beginManagedPlaybackResolveReflectively()
+                                        ? beginManagedPlaybackResolveReflectively(
+                                                site != null ? site.key : "", "quark")
                                         : 0;
                         String resolved;
                         boolean pluginTriedQr = false;
+                        boolean resolveCancelled = false;
                         try {
                             resolved = resolveSpiderPlayer(spider, flag, id);
+                        } catch (InterruptedException | InterruptedIOException cancelledErr) {
+                            resolveCancelled = true;
+                            throw cancelledErr;
                         } finally {
-                            if (suppressUnsolicitedPluginQr) {
-                                pluginTriedQr =
-                                        endManagedPlaybackResolveReflectively(qrSuppressSeq);
+                            if (suppressUnsolicitedPluginQr && qrLeaseId > 0) {
+                                if (resolveCancelled || Thread.currentThread().isInterrupted()) {
+                                    cancelManagedPlaybackResolveReflectively(qrLeaseId);
+                                } else {
+                                    pluginTriedQr =
+                                            endManagedPlaybackResolveReflectively(qrLeaseId);
+                                }
                             }
                         }
                         if (isQuarkLine

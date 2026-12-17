@@ -307,6 +307,7 @@ final class NetdiskQrBubble {
             Cms.Site source,
             Runnable onLoginSuccess) {
         if (a == null || anchor == null || !anchor.isAttachedToWindow()) return;
+        PluginDialogStyler.clearManagedPlaybackGraceForExplicitLogin();
         dismissActive(false);
         java.util.Set<String> baseline = new java.util.HashSet<>();
         ActiveSession session =

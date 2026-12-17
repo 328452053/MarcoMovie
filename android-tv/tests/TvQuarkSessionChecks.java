@@ -88,7 +88,9 @@ public final class TvQuarkSessionChecks {
         baseFixtureRoot = System.getProperty("fixture.root", "fixture-root");
         installFixtureBinding();
         testRealHarvesterFiveMixCases();
+        testRealHarvesterEightNestedJsonCases();
         testRealHarvesterSamePrefAndOrphanEdgeCases();
+        testLiveAccountOriginIsolation();
         testCrossAccountIsolationAndStaleProtection();
         testConfirmedSyncTicketComplementAndUpdateWithRealHarvester();
         testLegacyMispairedSafeRecovery();
@@ -192,6 +194,193 @@ public final class TvQuarkSessionChecks {
                                                         == TvFtyQuarkSession.RestoreOutcome
                                                                 .WEB_ONLY_NO_TICKET);
                 check(ok, mode + ": restore #" + round + " matches expected pairing state");
+            }
+        }
+    }
+
+    /**
+     * Incorporates all 8 Codex Round 9 nested JSON cases using the REAL {@link
+     * TvFtyCredentialHarvester}: ensures web cookie and mobile ticket are always extracted from
+     * the exact same JSON account object ({@code user} or root), never splicing inner {@code user}
+     * cookie with outer root ticket, while keeping {@code direct_qr} protection intact.
+     */
+    private static void testRealHarvesterEightNestedJsonCases() throws Exception {
+        String webA = "__pus=fixture-web-A-0000; __puus=fixture-session-A-1111";
+        String webB = "__pus=fixture-web-B-9999; __puus=fixture-session-B-8888";
+        String ownA = "fixture-ticket-A-1111";
+        String otherB = "fixture-ticket-B-2222";
+        String[] modes = {
+            "filePaired",
+            "fileNestedOnly",
+            "fileNestedPairA",
+            "fileNestedOuterB",
+            "fileNestedPairAOuterB",
+            "prefNestedPairAOuterB",
+            "fileNestedPairAOuterBExisting",
+            "prefNestedPairAOuterBExisting"
+        };
+
+        for (String mode : modes) {
+            MainActivity a = newIsolatedActivity("nested-" + mode);
+            a.center = mkSite("center", "stable");
+            a.config.sites.add(a.center);
+            Cms.Site siteA = mkSite("A", "stable");
+            a.config.sites.add(siteA);
+
+            boolean existing = mode.endsWith("Existing");
+            boolean paired = "filePaired".equals(mode) || mode.contains("PairA");
+            if (existing) {
+                check(
+                        NetdiskCookieSync.saveDirectDriveCredential(a, "quark", webA, ownA)
+                                && ownA.equals(TvFtyQuarkSession.readQuarkServiceTicket(a, webA)),
+                        mode + ": direct_qr fixture A saved");
+            }
+
+            JSONObject inner = new JSONObject().put("cookie", webA);
+            if (paired) inner.put("serviceTicket", ownA);
+            JSONObject record;
+            if ("filePaired".equals(mode)) {
+                record = inner;
+            } else {
+                record = new JSONObject().put("user", inner);
+                if (mode.contains("OuterB")) {
+                    record.put("cookie", webB).put("serviceTicket", otherB);
+                }
+            }
+            if (mode.startsWith("file")) {
+                a.getFilesDir().mkdirs();
+                Files.write(
+                        new File(a.getFilesDir(), "quark_cookie.txt").toPath(),
+                        record.toString().getBytes(StandardCharsets.UTF_8));
+            } else {
+                a.getSharedPreferences("ff_sp", 0)
+                        .edit()
+                        .putString("quark_cookie", record.toString())
+                        .apply();
+            }
+
+            TvFtyCredentialHarvester.HarvestResult got =
+                    TvFtyCredentialHarvester.harvestDetailed(a, a.configEngine);
+            check(
+                    webA.equals(got.credentials.get("quark"))
+                            && !otherB.equals(got.quarkMobileTicket)
+                            && (paired
+                                    ? ownA.equals(got.quarkMobileTicket)
+                                            && got.quarkWebSource.equals(got.quarkTicketSource)
+                                    : got.quarkMobileTicket.isEmpty()
+                                            && got.quarkTicketSource.isEmpty()),
+                    mode + ": same-JSON-object extraction selects A cleanly and never pairs B");
+
+            confirmedSync(a);
+            String approved = NetdiskCookieSync.approvedCredentials(a, a.config, siteA).get("quark");
+            String stored = TvFtyQuarkSession.readQuarkServiceTicket(a, webA);
+            boolean expectPaired = existing || paired;
+            check(
+                    webA.equals(approved)
+                            && !otherB.equals(stored)
+                            && (expectPaired ? ownA.equals(stored) : stored.isEmpty()),
+                    mode + ": confirmed sync persists/preserves A only and rejects outer B");
+
+            FixtureAccount acc = FixtureAccount.get();
+            Pan plugin = new Pan();
+            for (int round = 1; round <= 2; round++) {
+                TvFtyQuarkSession.RestoreOutcome out =
+                        TvFtyQuarkSession.restore(a, approved, siteA, plugin, null, "");
+                boolean ok =
+                        webA.equals(acc.web)
+                                && !otherB.equals(acc.mobile)
+                                && (expectPaired
+                                        ? ownA.equals(acc.mobile)
+                                                && out
+                                                        == TvFtyQuarkSession.RestoreOutcome
+                                                                .RESTORED_FULL
+                                        : acc.mobile.isEmpty()
+                                                && out
+                                                        == TvFtyQuarkSession.RestoreOutcome
+                                                                .WEB_ONLY_NO_TICKET);
+                check(ok, mode + ": restore #" + round + " matches expected JSON object pairing");
+            }
+        }
+    }
+
+    /**
+     * Incorporates all 3 Codex Round 9 live-origin cases ({@code pluginOwn}, {@code appWeb},
+     * {@code appFull}) plus same-ClassLoader switch from authorized Site A to unauthorized Site B
+     * and genuine independent replacement on the plugin singleton.
+     */
+    private static void testLiveAccountOriginIsolation() {
+        String webA = "__pus=origin-web-A-0000; __puus=origin-session-A-1111";
+        String ownA = "origin-ticket-A-1111";
+        String webC = "__pus=origin-web-C-3333; __puus=origin-session-C-3333";
+        String ticketC = "origin-ticket-C-3333";
+
+        String[] modes = {"pluginOwn", "appWeb", "appFull"};
+        for (String mode : modes) {
+            MainActivity a = newIsolatedActivity("origin-" + mode);
+            a.center = mkSite("center", "stable");
+            a.config.sites.add(a.center);
+            Cms.Site siteA = mkSite("A", "stable");
+            a.config.sites.add(siteA);
+            Pan sharedPlugin = new Pan();
+            a.configEngine.spider = sharedPlugin;
+            FixtureAccount acc = FixtureAccount.get();
+
+            boolean nativeLogin = "pluginOwn".equals(mode);
+            boolean webOnly = "appWeb".equals(mode);
+            if (nativeLogin) {
+                acc.web = webA;
+                acc.mobile = ownA;
+            } else {
+                check(
+                        NetdiskCookieSync.saveDirectDriveCredential(
+                                a, "quark", webA, webOnly ? "" : ownA),
+                        mode + ": vault login saved");
+                confirmedSync(a);
+                String grantedA =
+                        NetdiskCookieSync.approvedCredentials(a, a.config, siteA).get("quark");
+                TvFtyQuarkSession.RestoreOutcome outcome =
+                        TvFtyQuarkSession.restore(a, grantedA, siteA, sharedPlugin, null, "");
+                check(
+                        webA.equals(grantedA)
+                                && outcome
+                                        == (webOnly
+                                                ? TvFtyQuarkSession.RestoreOutcome
+                                                        .WEB_ONLY_NO_TICKET
+                                                : TvFtyQuarkSession.RestoreOutcome.RESTORED_FULL),
+                        mode + ": authorized Site A restored onto shared plugin singleton");
+            }
+
+            // Switch to an unauthorized site sharing the EXACT SAME plugin instance / ClassLoader
+            Cms.Site unauthSite = mkSite("newAfterSync", "stable");
+            a.config.sites.add(unauthSite);
+            boolean noGrant = NetdiskCookieSync.approvedCredentials(a, a.config, unauthSite).isEmpty();
+            boolean independent =
+                    TvFtyQuarkSession.hasIndependentLiveAccount(
+                            a, sharedPlugin, null, java.util.Collections.<ClassLoader>emptySet());
+            int simulatedSpiderCalls = (!noGrant || independent) ? 1 : 0;
+            check(
+                    noGrant
+                            && independent == nativeLogin
+                            && simulatedSpiderCalls == (nativeLogin ? 1 : 0),
+                    mode
+                            + ": unauthorized site on same loader sees independent="
+                            + nativeLogin
+                            + " (spiderCalls="
+                            + simulatedSpiderCalls
+                            + ")");
+
+            // If app restored A and then the plugin genuinely logs into its own distinct account C,
+            // hasIndependentLiveAccount MUST recognize C as independent.
+            if (!nativeLogin) {
+                acc.web = webC;
+                acc.mobile = ticketC;
+                check(
+                        TvFtyQuarkSession.hasIndependentLiveAccount(
+                                a,
+                                sharedPlugin,
+                                null,
+                                java.util.Collections.<ClassLoader>emptySet()),
+                        mode + ": subsequent native plugin login C is recognized as independent");
             }
         }
     }
