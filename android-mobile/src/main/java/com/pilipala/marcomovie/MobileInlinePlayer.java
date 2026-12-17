@@ -133,6 +133,9 @@ final class MobileInlinePlayer {
     private Cms.Episode rawEpisode;
     private Cms.Episode resolvedEpisode;
     private WatchHistory.Entry matchedSavedBookmark;
+    private String activeTmdbKey = "";
+    private String activeDoubanId = "";
+    private String activeMediaYear = "";
     private int tmdbId;
     private boolean isTv = true;
     private int seasonNum = 1;
@@ -1289,10 +1292,31 @@ final class MobileInlinePlayer {
 
         a.activeLine = line;
         a.activeEpisode = ep;
-        WatchHistory.Entry saved = PlaybackController.lookupSavedBookmark(a, s, v, line, ep);
+        CrossSourceHistoryMerger.EpisodeResumeMatch savedMatch =
+                PlaybackController.lookupSavedBookmarkResult(a, s, v, line, ep);
+        WatchHistory.Entry saved = savedMatch != null ? savedMatch.bookmark : null;
         this.matchedSavedBookmark = saved != null ? WatchHistory.cloneEntry(saved) : null;
-        if (a.resumeAt == 0 && saved != null) {
-            a.resumeAt = saved.resume();
+        this.activeTmdbKey =
+                CrossSourceHistoryMerger.resolveTmdbKey(
+                        a, s, v, tmdbId, isTv);
+        if (this.activeTmdbKey.isEmpty()) {
+            this.activeTmdbKey = MobileDetailScreen.activeTmdbKeyForVideo(s, v);
+        }
+        this.activeDoubanId =
+                CrossSourceHistoryMerger.resolveDoubanId(
+                        a, s, v, MobileDetailScreen.activeDoubanIdForVideo(s, v));
+        this.activeMediaYear = MobileDetailScreen.activeMediaYearForVideo(s, v);
+        if (this.activeMediaYear.isEmpty() && v != null) {
+            this.activeMediaYear = WatchHistory.sanitizeMediaYear(v.year);
+        }
+        if (a.resumeAt == 0 && savedMatch != null && savedMatch.resumePositionMs > 0) {
+            a.resumeAt = savedMatch.resumePositionMs;
+            if (savedMatch.fromCrossSource && savedMatch.resumePositionMs >= 5000) {
+                a.toast(
+                        "已同步跨源进度 · 从 "
+                                + PlaybackController.formatTime(savedMatch.resumePositionMs)
+                                + " 继续");
+            }
         }
         a.inlinePlayer = this;
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1428,6 +1452,17 @@ final class MobileInlinePlayer {
         a.activeEpisode = ep;
         WatchHistory.Entry saved = PlaybackController.lookupSavedBookmark(a, s, v, line, ep);
         this.matchedSavedBookmark = saved != null ? WatchHistory.cloneEntry(saved) : null;
+        this.activeTmdbKey = CrossSourceHistoryMerger.resolveTmdbKey(a, s, v, tmdbId, isTv);
+        if (this.activeTmdbKey.isEmpty()) {
+            this.activeTmdbKey = MobileDetailScreen.activeTmdbKeyForVideo(s, v);
+        }
+        this.activeDoubanId =
+                CrossSourceHistoryMerger.resolveDoubanId(
+                        a, s, v, MobileDetailScreen.activeDoubanIdForVideo(s, v));
+        this.activeMediaYear = MobileDetailScreen.activeMediaYearForVideo(s, v);
+        if (this.activeMediaYear.isEmpty() && v != null) {
+            this.activeMediaYear = WatchHistory.sanitizeMediaYear(v.year);
+        }
         a.resumeAt = 0;
         a.inlinePlayer = this;
         a.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -2049,6 +2084,59 @@ final class MobileInlinePlayer {
                 pos, lastKnownPosMs, a != null ? a.resumeAt : 0);
     }
 
+    void updateCanonicalIdentity(String tmdbKey, String doubanId, String mediaYear) {
+        String ct = WatchHistory.sanitizeTmdbKey(tmdbKey);
+        if (!ct.isEmpty()) this.activeTmdbKey = ct;
+        String cd = WatchHistory.sanitizeDoubanId(doubanId);
+        if (!cd.isEmpty()) this.activeDoubanId = cd;
+        String cy = WatchHistory.sanitizeMediaYear(mediaYear);
+        if (!cy.isEmpty()) this.activeMediaYear = cy;
+    }
+
+    WatchHistory.Entry snapshotCurrentBookmark() {
+        if (site == null
+                || "live".equals(site.key)
+                || "download".equals(site.key)
+                || video == null
+                || activeLine == null
+                || rawEpisode == null) {
+            return null;
+        }
+        int pos = captureResumePosition();
+        int dur = lastKnownDurMs;
+        if (player != null && prepared) {
+            try {
+                int liveDur = Math.max(0, player.getDuration());
+                if (liveDur > 0) dur = liveDur;
+            } catch (Exception ignored) {
+            }
+        }
+        if (pos <= 0 && matchedSavedBookmark != null && matchedSavedBookmark.position > 0) {
+            pos = matchedSavedBookmark.position;
+        }
+        if (dur <= 0 && matchedSavedBookmark != null && matchedSavedBookmark.duration > 0) {
+            dur = matchedSavedBookmark.duration;
+        }
+        return WatchHistory.buildPlaybackEntry(
+                site.key,
+                video.id,
+                video.title,
+                video.poster,
+                activeLine.rawName(),
+                activeLine.lineId(),
+                NetdiskStore.detectLineDriveKey(activeLine),
+                rawEpisode.name,
+                rawEpisode.url != null ? rawEpisode.url : "",
+                activeLine.episodes.indexOf(rawEpisode),
+                pos,
+                dur,
+                System.currentTimeMillis(),
+                matchedSavedBookmark,
+                activeTmdbKey,
+                activeDoubanId,
+                activeMediaYear);
+    }
+
     void flushHistoryProgress() {
         if (player == null && lastKnownPosMs <= 0) return;
         try {
@@ -2229,7 +2317,10 @@ final class MobileInlinePlayer {
                         pos,
                         dur,
                         now,
-                        matchedSavedBookmark);
+                        matchedSavedBookmark,
+                        activeTmdbKey,
+                        activeDoubanId,
+                        activeMediaYear);
         WatchHistory.enqueueUpsert(a.historyPersistence(), entry);
         MobileDynamicPill.markPlaybackReturned();
         CloudSyncDialog.scheduleAutoPush(a, force);

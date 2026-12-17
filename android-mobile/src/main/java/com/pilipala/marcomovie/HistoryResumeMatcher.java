@@ -729,6 +729,72 @@ final class HistoryResumeMatcher {
         return 0;
     }
 
+    /**
+     * Resolves resume position for an explicitly selected or matched episode on a DIFFERENT source
+     * or line for the same canonical work (cross-source history merge). Applies the exact same
+     * season, episode-number, trailer, and split-part identity safeguards as {@link
+     * #resolveFailoverResumePositionMs} without rejecting merely because the line/drive changed.
+     */
+    static int resolveCrossSourceEpisodeResumeMs(
+            Cms.Video video, Cms.Line line, Cms.Episode ep, int epIdx, WatchHistory.Entry bookmark) {
+        if (line == null || ep == null || bookmark == null) return 0;
+        int videoSeason = video == null ? -1 : extractSeasonNumber(video.title);
+        EpisodeMatch probe = new EpisodeMatch(line, ep, 100, videoSeason);
+        return resolveFailoverResumePositionMs(probe, bookmark);
+    }
+
+    /**
+     * Matches {@code bookmark} strictly inside {@code targetLine} (e.g. when the user explicitly
+     * chooses a target netdisk or high-quality line while switching sources).
+     */
+    static EpisodeMatch matchEpisodeOnSpecificLine(
+            Cms.Video video,
+            Cms.Line targetLine,
+            WatchHistory.Entry bookmark,
+            boolean crossSourceFailover) {
+        if (targetLine == null
+                || targetLine.episodes == null
+                || targetLine.episodes.isEmpty()
+                || bookmark == null) {
+            return null;
+        }
+        Cms.Video scoped = new Cms.Video();
+        scoped.id = video != null ? video.id : "";
+        scoped.title = video != null ? video.title : "";
+        scoped.lines.add(targetLine);
+        return matchEpisode(scoped, bookmark, crossSourceFailover);
+    }
+
+    /**
+     * Finds the matching episode on {@code targetLine} when switching lines mid-playback, using
+     * episode-number / season / exact-name matching before falling back to index.
+     */
+    static Cms.Episode findMatchingEpisodeForLineSwitch(
+            Cms.Video video, Cms.Line fromLine, Cms.Episode currentEp, Cms.Line targetLine) {
+        if (targetLine == null || targetLine.episodes == null || targetLine.episodes.isEmpty()) {
+            return null;
+        }
+        int curIdx =
+                (fromLine != null && fromLine.episodes != null && currentEp != null)
+                        ? fromLine.episodes.indexOf(currentEp)
+                        : -1;
+        if (currentEp != null) {
+            WatchHistory.Entry synthetic = new WatchHistory.Entry();
+            synthetic.title = video != null ? video.title : "";
+            synthetic.line = fromLine != null ? fromLine.rawName() : "";
+            synthetic.episode = currentEp.name == null ? "" : currentEp.name;
+            synthetic.index = Math.max(0, curIdx);
+            EpisodeMatch matched = matchEpisodeOnSpecificLine(video, targetLine, synthetic, true);
+            if (matched != null && matched.episode != null) {
+                return matched.episode;
+            }
+        }
+        if (curIdx >= 0 && curIdx < targetLine.episodes.size()) {
+            return targetLine.episodes.get(curIdx);
+        }
+        return targetLine.episodes.get(0);
+    }
+
     static int findMatchedLineIndex(Cms.Video video, WatchHistory.Entry bookmark) {
         EpisodeMatch m = matchEpisode(video, bookmark);
         if (m == null || video == null || video.lines == null) return -1;

@@ -63,6 +63,14 @@ final class PlaybackControls {
     private FrameLayout mobileNextBtn;
     private LinearLayout mobileDanmuCapsule;
     private MobileIcons.IconView mobileDanmuIcon;
+    private static final Map<String, String> REMEMBERED_SUBTITLE_QUERIES =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<String, String>(16, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                            return size() > 24;
+                        }
+                    });
     private TextView mobileDanmuLabel;
     private TextView mobileSpeedLabel;
     private LinearLayout mobileSpeedPill;
@@ -2807,6 +2815,10 @@ final class PlaybackControls {
      * Unified 3-in-1 Mobile Subtitle Sheet: [内封/外挂轨 | 在线字幕搜索 | AI 双语字幕] + [样式调校] footer.
      */
     void showMobileSubtitleSheet() {
+        showMobileSubtitleSheet(0);
+    }
+
+    void showMobileSubtitleSheet(int initialTab) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         final Dialog[] dlgRef = new Dialog[1];
 
@@ -2819,7 +2831,8 @@ final class PlaybackControls {
                 aiUnlocked
                         ? new String[] {"内封/外挂轨", "在线字幕", "AI 双语"}
                         : new String[] {"内封/外挂轨", "在线字幕"};
-        final int[] activeTab = {0};
+        final int clampedInitial = Math.max(0, Math.min(tabLabels.length - 1, initialTab));
+        final int[] activeTab = {clampedInitial};
 
         final LinearLayout tabBody = a.vertical();
         tabBody.setMinimumHeight(a.dp(88));
@@ -2999,6 +3012,13 @@ final class PlaybackControls {
         container.addView(importRow, ilp);
     }
 
+    private String onlineSubtitleQueryMemoryKey() {
+        String sKey = site != null && site.key != null ? site.key : "";
+        String vId = video != null && video.id != null ? video.id : "";
+        String vTitle = video != null && video.title != null ? video.title : "";
+        return sKey + "|" + vId + "|" + vTitle;
+    }
+
     private void populateOnlineSubtitleTab(
             LinearLayout container, Dialog[] dlgRef, MobileTheme.Palette p, boolean aiBilingual) {
         String assrt = a.secretsPrefs().getString(Prefs.SECRET_ASSRT_TOKEN, "").trim();
@@ -3015,53 +3035,208 @@ final class PlaybackControls {
             container.addView(hint, new LinearLayout.LayoutParams(-1, -2));
             return;
         }
-        final LinearLayout resultsBox = a.vertical();
-        final TextView status =
-                a.text("正在检索「" + (video != null ? video.title : "") + "」在线字幕…", 12.5f, 0xFFB8C0CE);
-        status.setPadding(a.dp(6), a.dp(8), a.dp(6), a.dp(8));
-        resultsBox.addView(status, new LinearLayout.LayoutParams(-1, -2));
-        container.addView(resultsBox, new LinearLayout.LayoutParams(-1, -2));
 
-        OnlineSubtitleDanmakuService.searchOnlineSubtitlesAsync(
-                a,
-                video != null ? video.title : "",
-                list -> {
-                    if (a.isFinishing() || (dlgRef[0] != null && !dlgRef[0].isShowing())) return;
-                    resultsBox.removeAllViews();
-                    if (list == null || list.isEmpty()) {
-                        TextView empty =
-                                a.text("未检索到匹配在线字幕，可切换至「内封/外挂轨」导入本地文件。", 12.5f, 0xFF949BA8);
-                        empty.setPadding(a.dp(8), a.dp(12), a.dp(8), a.dp(12));
-                        resultsBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
-                        return;
-                    }
-                    int limit = Math.min(12, list.size());
-                    for (int i = 0; i < limit; i++) {
-                        final OnlineSubtitleDanmakuService.SubtitleCandidate cand = list.get(i);
-                        String label =
-                                "["
-                                        + cand.provider.toUpperCase(Locale.ROOT)
-                                        + " · "
-                                        + cand.language
-                                        + "] "
-                                        + cand.title;
-                        addDarkCheckRow(
-                                resultsBox,
-                                label,
-                                false,
-                                p.accent,
-                                () -> {
-                                    if (dlgRef[0] != null) dlgRef[0].dismiss();
-                                    if (!aiBilingual) {
-                                        AiSubtitleTranslator.cancelActiveTranslation();
-                                        clearLiveAiSubtitles();
-                                        if (a.player != null) a.player.cancelPendingSubtitleMount();
-                                    }
-                                    OnlineSubtitleDanmakuService.downloadAndAttachSubtitleAsync(
-                                            a, cand, aiBilingual);
-                                });
+        final String rawVideoTitle = video != null && video.title != null ? video.title : "";
+        final String memKey = onlineSubtitleQueryMemoryKey();
+        final String remembered = REMEMBERED_SUBTITLE_QUERIES.get(memKey);
+        final String defaultQuery =
+                (remembered != null && !remembered.isEmpty())
+                        ? remembered
+                        : OnlineSubtitleDanmakuService.defaultOnlineSubtitleQuery(rawVideoTitle);
+
+        // Editable show/movie title bar so users can remove noisy modifiers or try aliases
+        LinearLayout searchRow = a.row();
+        searchRow.setTag("mobile-online-sub-search-row");
+        searchRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(-1, -2);
+        srLp.bottomMargin = a.dp(8);
+
+        LinearLayout inputBox = a.row();
+        inputBox.setGravity(Gravity.CENTER_VERTICAL);
+        inputBox.setPadding(a.dp(10), 0, a.dp(6), 0);
+        inputBox.setBackground(a.bg(0x1CFFFFFF, 11));
+
+        MobileIcons.IconView searchIc = MobileIcons.create(a, MobileIcons.IC_SEARCH, 15f, 0xFF949BA8);
+        LinearLayout.LayoutParams icLp = new LinearLayout.LayoutParams(a.dp(15), a.dp(15));
+        icLp.rightMargin = a.dp(7);
+        inputBox.addView(searchIc, icLp);
+
+        final EditText queryInput = new EditText(a);
+        queryInput.setTag("mobile-online-sub-query-input");
+        queryInput.setSingleLine(true);
+        queryInput.setBackground(null);
+        queryInput.setTextColor(MainActivity.WHITE);
+        queryInput.setHintTextColor(0xFF8B93A3);
+        queryInput.setHint("输入剧名或片名关键词（可删去修饰词）");
+        queryInput.setTextSize(13.5f);
+        queryInput.setImeOptions(
+                android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                        | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        queryInput.setPadding(0, a.dp(8), 0, a.dp(8));
+        queryInput.setText(defaultQuery);
+        if (!defaultQuery.isEmpty()) {
+            queryInput.setSelection(defaultQuery.length());
+        }
+        inputBox.addView(queryInput, new LinearLayout.LayoutParams(0, -2, 1f));
+
+        final TextView clearBtn = a.text("✕", 12.5f, 0xFF949BA8);
+        clearBtn.setTag("mobile-online-sub-clear-btn");
+        clearBtn.setGravity(Gravity.CENTER);
+        clearBtn.setPadding(a.dp(6), a.dp(4), a.dp(6), a.dp(4));
+        clearBtn.setVisibility(defaultQuery.isEmpty() ? View.GONE : View.VISIBLE);
+        clearBtn.setOnClickListener(
+                v -> {
+                    queryInput.setText("");
+                    queryInput.requestFocus();
+                });
+        inputBox.addView(clearBtn, new LinearLayout.LayoutParams(-2, -2));
+
+        queryInput.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override
+                    public void beforeTextChanged(
+                            CharSequence s, int start, int count, int after) {}
+
+                    @Override
+                    public void onTextChanged(CharSequence s, int start, int before, int count) {}
+
+                    @Override
+                    public void afterTextChanged(android.text.Editable s) {
+                        clearBtn.setVisibility(
+                                s != null && s.length() > 0 ? View.VISIBLE : View.GONE);
                     }
                 });
+
+        searchRow.addView(inputBox, new LinearLayout.LayoutParams(0, a.dp(40), 1f));
+
+        TextView searchBtn = a.text("搜索", 13f, p.accentOnFill);
+        searchBtn.setTag("mobile-online-sub-search-btn");
+        searchBtn.setTypeface(null, android.graphics.Typeface.BOLD);
+        searchBtn.setGravity(Gravity.CENTER);
+        searchBtn.setPadding(a.dp(14), 0, a.dp(14), 0);
+        searchBtn.setBackground(MobileTheme.accentPillBg(a, 11));
+        MobileMotion.bindPress(searchBtn, 0.94f);
+        LinearLayout.LayoutParams sbLp = new LinearLayout.LayoutParams(-2, a.dp(40));
+        sbLp.leftMargin = a.dp(8);
+        searchRow.addView(searchBtn, sbLp);
+
+        container.addView(searchRow, srLp);
+
+        TextView editTip = a.text("若片名带画质、年份等修饰词导致无结果，可直接修改上方剧名重新搜索", 11f, 0xFF8B93A3);
+        editTip.setPadding(a.dp(4), 0, a.dp(4), a.dp(8));
+        container.addView(editTip, new LinearLayout.LayoutParams(-1, -2));
+
+        final LinearLayout resultsBox = a.vertical();
+        container.addView(resultsBox, new LinearLayout.LayoutParams(-1, -2));
+
+        final int[] searchSeq = {0};
+        final Runnable[] triggerSearch = new Runnable[1];
+        triggerSearch[0] =
+                () -> {
+                    final String typed =
+                            OnlineSubtitleDanmakuService.normalizeManualSubtitleQuery(
+                                    queryInput.getText() == null
+                                            ? ""
+                                            : queryInput.getText().toString());
+                    if (typed.isEmpty()) {
+                        MobileMotion.shakeInvalid(inputBox);
+                        a.toast("请输入剧名或片名关键词");
+                        return;
+                    }
+                    REMEMBERED_SUBTITLE_QUERIES.put(memKey, typed);
+                    try {
+                        android.view.inputmethod.InputMethodManager imm =
+                                (android.view.inputmethod.InputMethodManager)
+                                        a.getSystemService(
+                                                android.content.Context.INPUT_METHOD_SERVICE);
+                        if (imm != null) {
+                            imm.hideSoftInputFromWindow(queryInput.getWindowToken(), 0);
+                        }
+                    } catch (Exception ignored) {
+                    }
+                    final int seq = ++searchSeq[0];
+                    resultsBox.removeAllViews();
+                    TextView status = a.text("正在检索「" + typed + "」在线字幕…", 12.5f, 0xFFB8C0CE);
+                    status.setPadding(a.dp(6), a.dp(8), a.dp(6), a.dp(8));
+                    resultsBox.addView(status, new LinearLayout.LayoutParams(-1, -2));
+
+                    OnlineSubtitleDanmakuService.searchOnlineSubtitlesAsync(
+                            a,
+                            typed,
+                            true,
+                            list -> {
+                                if (seq != searchSeq[0]
+                                        || a.isFinishing()
+                                        || (dlgRef[0] != null && !dlgRef[0].isShowing())) {
+                                    return;
+                                }
+                                resultsBox.removeAllViews();
+                                if (list == null || list.isEmpty()) {
+                                    TextView empty =
+                                            a.text(
+                                                    "未检索到「"
+                                                            + typed
+                                                            + "」的在线字幕，可修改上方剧名去掉修饰词重试，或切换至「内封/外挂轨」导入本地文件。",
+                                                    12.5f,
+                                                    0xFF949BA8);
+                                    empty.setLineSpacing(a.dp(3), 1f);
+                                    empty.setPadding(a.dp(8), a.dp(12), a.dp(8), a.dp(12));
+                                    resultsBox.addView(empty, new LinearLayout.LayoutParams(-1, -2));
+                                    return;
+                                }
+                                int limit = Math.min(12, list.size());
+                                for (int i = 0; i < limit; i++) {
+                                    final OnlineSubtitleDanmakuService.SubtitleCandidate cand =
+                                            list.get(i);
+                                    String label =
+                                            "["
+                                                    + cand.provider.toUpperCase(Locale.ROOT)
+                                                    + " · "
+                                                    + cand.language
+                                                    + "] "
+                                                    + cand.title;
+                                    addDarkCheckRow(
+                                            resultsBox,
+                                            label,
+                                            false,
+                                            p.accent,
+                                            () -> {
+                                                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                                                if (!aiBilingual) {
+                                                    AiSubtitleTranslator.cancelActiveTranslation();
+                                                    clearLiveAiSubtitles();
+                                                    if (a.player != null) {
+                                                        a.player.cancelPendingSubtitleMount();
+                                                    }
+                                                }
+                                                OnlineSubtitleDanmakuService
+                                                        .downloadAndAttachSubtitleAsync(
+                                                                a, cand, aiBilingual);
+                                            });
+                                }
+                            });
+                };
+
+        searchBtn.setOnClickListener(v -> triggerSearch[0].run());
+        queryInput.setOnEditorActionListener(
+                (v, actionId, event) -> {
+                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+                            || (event != null
+                                    && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                                    && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                        triggerSearch[0].run();
+                        return true;
+                    }
+                    return false;
+                });
+
+        if (!defaultQuery.isEmpty()) {
+            triggerSearch[0].run();
+        } else {
+            TextView emptyPrompt = a.text("请输入剧名或影片名后点击搜索在线字幕", 12.5f, 0xFF949BA8);
+            emptyPrompt.setPadding(a.dp(8), a.dp(12), a.dp(8), a.dp(12));
+            resultsBox.addView(emptyPrompt, new LinearLayout.LayoutParams(-1, -2));
+        }
     }
 
     private void populateAiBilingualSubtitleTab(
@@ -3097,8 +3272,8 @@ final class PlaybackControls {
         if (!AiAssistantService.isConfigured(a)) {
             String hintMsg =
                     AiBetaGate.isUnlocked(a)
-                            ? "尚未配置 AI 模型凭据。请前往「设置 → AI 观影实验室」填写 API Key 或登录 OpenRouter 账号后，即可为整集在线字幕实时生成滑动窗口双语译文。"
-                            : "AI 全片双语字幕属于「AI 观影实验室」内测功能。请前往「设置 → 网盘、追剧与 AI 助手」输入内测口令开启。";
+                            ? "尚未配置 AI 模型凭据。请前往「设置 → 媒体库、刮削与 AI」填写 API Key 或登录 OpenRouter 账号后，即可为整集在线字幕实时生成滑动窗口双语译文。"
+                            : "AI 全片双语字幕属于「AI 观影实验室」内测功能。请前往「设置 → 媒体库、刮削与 AI」输入内测口令开启。";
             TextView hint = a.text(hintMsg, 12.5f, 0xFFB8C0CE);
             hint.setLineSpacing(a.dp(4), 1f);
             hint.setPadding(a.dp(12), a.dp(10), a.dp(12), a.dp(10));
@@ -5265,9 +5440,38 @@ final class PlaybackControls {
                     if (lineIdx >= 0 && lineIdx < video.lines.size()) {
                         Cms.Line line = video.lines.get(lineIdx);
                         if (!line.episodes.isEmpty()) {
-                            int n = Math.min(Math.max(0, episodeIndex()), line.episodes.size() - 1);
+                            int resumePos = 0;
+                            if (!isLiveMode) {
+                                if (a.prepared && a.player != null) {
+                                    try {
+                                        resumePos = Math.max(0, a.player.getCurrentPosition());
+                                    } catch (Exception ignored) {
+                                    }
+                                }
+                                if (resumePos <= 0 && a.playingBookmark != null) {
+                                    resumePos = Math.max(0, a.playingBookmark.position);
+                                }
+                            }
+                            Cms.Episode targetEp =
+                                    HistoryResumeMatcher.findMatchingEpisodeForLineSwitch(
+                                            video, a.activeLine, a.activeEpisode, line);
+                            if (targetEp == null) {
+                                int n =
+                                        Math.min(
+                                                Math.max(0, episodeIndex()),
+                                                line.episodes.size() - 1);
+                                targetEp = line.episodes.get(n);
+                            }
+                            if (!isLiveMode && resumePos >= 5000) {
+                                a.toast(
+                                        "已切换至「"
+                                                + line.name
+                                                + "」· 从 "
+                                                + PlaybackController.formatTime(resumePos)
+                                                + " 继续");
+                            }
                             markSleepTimerInPlaceSwitch();
-                            a.changeEpisode(site, video, line, line.episodes.get(n), 0);
+                            a.changeEpisode(site, video, line, targetEp, resumePos);
                         }
                     }
                 });
@@ -5805,44 +6009,8 @@ final class PlaybackControls {
     }
 
     void showOnlineSubtitles(final boolean aiBilingual) {
-        String assrt = a.secretsPrefs().getString(Prefs.SECRET_ASSRT_TOKEN, "").trim();
-        String osKey = a.secretsPrefs().getString(Prefs.SECRET_OPENSUBTITLES_KEY, "").trim();
-        if (assrt.isEmpty() && osKey.isEmpty()) {
-            message("请先在手机「设置 → 字幕与弹幕」中填入射手网(伪) Token 或 OpenSubtitles API Key。");
-            return;
-        }
-        if (aiBilingual && !AiAssistantService.isConfigured(a)) {
-            message("请先在手机「设置 → 刮削、账号与 AI 服务」中启用并配置 AI 大模型，再使用实时双语翻译。");
-            return;
-        }
-        a.toast("正在检索在线字幕：" + video.title);
-        OnlineSubtitleDanmakuService.searchOnlineSubtitlesAsync(
-                a,
-                video.title,
-                list -> {
-                    if (list == null || list.isEmpty()) {
-                        message("未检索到匹配的在线字幕，可尝试导入本地 .srt / .ass 字幕。");
-                        return;
-                    }
-                    String[] labels = new String[list.size()];
-                    for (int i = 0; i < list.size(); i++) {
-                        OnlineSubtitleDanmakuService.SubtitleCandidate c = list.get(i);
-                        labels[i] =
-                                "["
-                                        + c.provider.toUpperCase(Locale.ROOT)
-                                        + " · "
-                                        + c.language
-                                        + "] "
-                                        + c.title;
-                    }
-                    choose(
-                            aiBilingual ? "选择字幕并生成 AI 双语译文" : "在线字幕搜索结果",
-                            labels,
-                            -1,
-                            idx ->
-                                    OnlineSubtitleDanmakuService.downloadAndAttachSubtitleAsync(
-                                            a, list.get(idx), aiBilingual));
-                });
+        int tab = aiBilingual && AiBetaGate.isUnlocked(a) ? 2 : 1;
+        showMobileSubtitleSheet(tab);
     }
 
     void openInExternalPlayer() {

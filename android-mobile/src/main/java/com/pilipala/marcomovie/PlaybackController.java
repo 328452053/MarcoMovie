@@ -230,7 +230,7 @@ final class PlaybackController {
         return true;
     }
 
-    static WatchHistory.Entry lookupSavedBookmark(
+    static CrossSourceHistoryMerger.EpisodeResumeMatch lookupSavedBookmarkResult(
             MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
         if (a == null
                 || s == null
@@ -242,15 +242,37 @@ final class PlaybackController {
             return null;
         }
         int epIdx = line != null ? line.episodes.indexOf(ep) : -1;
-        for (WatchHistory.Entry entry : a.watchHistory()) {
-            if (s.key.equals(entry.site) && v.id.equals(entry.id)) {
-                if (HistoryResumeMatcher.matchesBookmarkSelection(line, ep, epIdx, entry)) {
-                    return entry;
+        boolean merge = CrossSourceHistoryMerger.isEnabled(a);
+        if (!merge) {
+            String key = s.key + "\n" + v.id;
+            for (WatchHistory.Entry e : a.watchHistory()) {
+                if (e == null || !key.equals(e.key())) continue;
+                int pos = HistoryResumeMatcher.resolveResumePositionMs(line, ep, epIdx, e);
+                if (pos > 0) {
+                    return new CrossSourceHistoryMerger.EpisodeResumeMatch(
+                            e, pos, false, CrossSourceHistoryMerger.MATCH_NONE);
                 }
-                break;
             }
+            return null;
         }
-        return null;
+        String tmdbKey = MobileDetailScreen.activeTmdbKeyForVideo(s, v);
+        if (tmdbKey.isEmpty()) {
+            tmdbKey = CrossSourceHistoryMerger.resolveTmdbKey(a, s, v, 0, true);
+        }
+        String doubanId =
+                CrossSourceHistoryMerger.resolveDoubanId(
+                        a, s, v, MobileDetailScreen.activeDoubanIdForVideo(s, v));
+        String year = MobileDetailScreen.activeMediaYearForVideo(s, v);
+        if (year.isEmpty()) year = WatchHistory.sanitizeMediaYear(v.year);
+        return CrossSourceHistoryMerger.findBestBookmarkForEpisode(
+                a.watchHistory(), s, v, line, ep, epIdx, tmdbKey, doubanId, year, true);
+    }
+
+    static WatchHistory.Entry lookupSavedBookmark(
+            MainActivity a, Cms.Site s, Cms.Video v, Cms.Line line, Cms.Episode ep) {
+        CrossSourceHistoryMerger.EpisodeResumeMatch match =
+                lookupSavedBookmarkResult(a, s, v, line, ep);
+        return match != null ? match.bookmark : null;
     }
 
     private static Cms.Site findPushSite(MainActivity a) {
@@ -432,9 +454,16 @@ final class PlaybackController {
         a.activeLine = line;
         a.activeEpisode = ep;
         if (a.resumeAt == 0) {
-            WatchHistory.Entry saved = lookupSavedBookmark(a, s, v, line, ep);
-            if (saved != null) {
-                a.resumeAt = saved.resume();
+            CrossSourceHistoryMerger.EpisodeResumeMatch savedMatch =
+                    lookupSavedBookmarkResult(a, s, v, line, ep);
+            if (savedMatch != null && savedMatch.resumePositionMs > 0) {
+                a.resumeAt = savedMatch.resumePositionMs;
+                if (savedMatch.fromCrossSource && savedMatch.resumePositionMs >= 5000) {
+                    a.toast(
+                            "已同步跨源进度 · 从 "
+                                    + formatTime(savedMatch.resumePositionMs)
+                                    + " 继续");
+                }
             }
         }
         if (s.supported()) {
@@ -2018,11 +2047,26 @@ final class PlaybackController {
                 && !bookmarkId.isEmpty()
                 && a.activeLine != null
                 && a.activeEpisode != null) {
-            WatchHistory.Entry saved = lookupSavedBookmark(a, s, v, a.activeLine, a.activeEpisode);
+            CrossSourceHistoryMerger.EpisodeResumeMatch savedMatch =
+                    lookupSavedBookmarkResult(a, s, v, a.activeLine, a.activeEpisode);
+            WatchHistory.Entry saved = savedMatch != null ? savedMatch.bookmark : null;
             int initialResume =
                     a.resumeAt > 0
                             ? a.resumeAt
-                            : (a.resumeAt < 0 ? 0 : (saved != null ? saved.resume() : 0));
+                            : (a.resumeAt < 0
+                                    ? 0
+                                    : (savedMatch != null ? savedMatch.resumePositionMs : 0));
+            String resolvedTmdbKey = MobileDetailScreen.activeTmdbKeyForVideo(s, v);
+            if (resolvedTmdbKey.isEmpty()) {
+                resolvedTmdbKey = CrossSourceHistoryMerger.resolveTmdbKey(a, s, v, 0, true);
+            }
+            String resolvedDoubanId =
+                    CrossSourceHistoryMerger.resolveDoubanId(
+                            a, s, v, MobileDetailScreen.activeDoubanIdForVideo(s, v));
+            String resolvedYear = MobileDetailScreen.activeMediaYearForVideo(s, v);
+            if (resolvedYear.isEmpty()) {
+                resolvedYear = WatchHistory.sanitizeMediaYear(v.year);
+            }
             long nowMs = System.currentTimeMillis();
             a.playingBookmark =
                     WatchHistory.buildPlaybackEntry(
@@ -2039,7 +2083,10 @@ final class PlaybackController {
                             initialResume,
                             saved != null ? saved.duration : 0,
                             nowMs,
-                            saved);
+                            saved,
+                            resolvedTmdbKey,
+                            resolvedDoubanId,
+                            resolvedYear);
             a.lastBookmarkSave = nowMs;
             final WatchHistory.Entry snapshot = cloneBookmark(a.playingBookmark);
             if (a.prefs != null && snapshot != null) {

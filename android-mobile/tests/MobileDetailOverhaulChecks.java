@@ -1,7 +1,16 @@
 package com.pilipala.marcomovie;
 
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.ArrayList;
@@ -13,8 +22,10 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -54,6 +65,7 @@ public final class MobileDetailOverhaulChecks {
         test4_IndependentHudSlotsToggleAndSearchResilience(srcRoot);
         test5_MpvSigabrtHardeningAndTombstoneTruncation(srcRoot);
         test6_BlurayIsoDetectionUdf250ProactiveMpvAndBdavExtractor(srcRoot);
+        test7_Quark412RecoveryPuusRefreshAndCloudProxyRedirect(srcRoot);
         System.out.println(
                 "MobileDetailOverhaulChecks summary: passed=" + passed + " failed=" + failed);
         if (failed > 0) System.exit(1);
@@ -1143,5 +1155,392 @@ public final class MobileDetailOverhaulChecks {
                     return take;
                 };
         return new androidx.media3.extractor.DefaultExtractorInput(reader, startPos, data.length);
+    }
+
+    private static void sendJson(HttpExchange ex, int status, String body) throws IOException {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        ex.getResponseHeaders().set("Content-Type", "application/json; charset=UTF-8");
+        ex.sendResponseHeaders(status, bytes.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(bytes);
+        }
+    }
+
+    private static byte[] readAll(InputStream in) throws IOException {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        byte[] buf = new byte[4096];
+        int r;
+        while ((r = in.read(buf)) >= 0) {
+            out.write(buf, 0, r);
+        }
+        return out.toByteArray();
+    }
+
+    private static void test7_Quark412RecoveryPuusRefreshAndCloudProxyRedirect(File srcRoot)
+            throws Exception {
+        // #7A: CloudMediaProxy same-vendor HTTPS CDN redirect cookie policy
+        URI qOrigin = URI.create("https://drive-pc.quark.cn/file/1");
+        URI qHop = URI.create("https://drive.quark.cn/file/2");
+        URI qHttp = URI.create("http://drive.quark.cn/file/2");
+        URI qBadPort = URI.create("https://drive.quark.cn:8443/file/2");
+        URI uOrigin = URI.create("https://drive.uc.cn/file/1");
+        URI uHop = URI.create("https://su.uc.cn/file/2");
+        URI evil = URI.create("https://evil.example.invalid/steal");
+        URI lookalike = new URI("https", "evil" + "quark.cn", "/x", null);
+        check(
+                CloudMediaProxy.isSameVendorCloudRedirect(qOrigin, qHop)
+                        && CloudMediaProxy.isSameVendorCloudRedirect(uOrigin, uHop)
+                        && !CloudMediaProxy.isSameVendorCloudRedirect(qOrigin, uHop)
+                        && !CloudMediaProxy.isSameVendorCloudRedirect(qOrigin, qHttp)
+                        && !CloudMediaProxy.isSameVendorCloudRedirect(qOrigin, qBadPort)
+                        && !CloudMediaProxy.isSameVendorCloudRedirect(qOrigin, evil)
+                        && !CloudMediaProxy.isSameVendorCloudRedirect(qOrigin, lookalike),
+                "#7A1: CloudMediaProxy allows same-vendor HTTPS *.quark.cn/*.uc.cn CDN redirects only");
+
+        String rawCookie = "__pus=pus_val; __puus=puus_val; __pugs=pugs_val; secret=leak_me";
+        String qScoped = CloudMediaProxy.filterVendorRedirectCookie(qHop, rawCookie);
+        String uScoped = CloudMediaProxy.filterVendorRedirectCookie(uHop, rawCookie);
+        String evilScoped = CloudMediaProxy.filterVendorRedirectCookie(evil, rawCookie);
+        check(
+                qScoped.contains("__pus=pus_val")
+                        && qScoped.contains("__puus=puus_val")
+                        && !qScoped.contains("__pugs=")
+                        && !qScoped.contains("secret=")
+                        && uScoped.contains("__pugs=pugs_val")
+                        && !uScoped.contains("secret=")
+                        && evilScoped.isEmpty(),
+                "#7A2: CloudMediaProxy vendor redirect cookie filter keeps only provider session keys");
+
+        // #7B: CspEngine local proxy / direct Quark URL classification & expanded share spec parser
+        check(
+                CspEngine.isFtyLocalProxyUrl("http://127.0.0.1:6677/proxy/play/quark")
+                        && !CspEngine.isFtyLocalProxyUrl("http://127.0.0.1:9978/proxy?do=quark")
+                        && CspEngine.isProbeableLocalQuarkProxyUrl(
+                                "http://127.0.0.1:6677/proxy/play/quark")
+                        && CspEngine.isProbeableLocalQuarkProxyUrl(
+                                "http://127.0.0.1:9978/proxy?do=quark")
+                        && !CspEngine.isProbeableLocalQuarkProxyUrl(
+                                "http://127.0.0.1:9978/cloud/lease/1")
+                        && !CspEngine.isProbeableLocalQuarkProxyUrl(
+                                "http://127.0.0.1:9978/bluray/stream/1")
+                        && CspEngine.isDirectQuarkDownloadUrl("https://drive.quark.cn/dl/ep1.iso")
+                        && !CspEngine.isDirectQuarkDownloadUrl(
+                                "https://pan.quark.cn/s/abc123456789")
+                        && !CspEngine.isDirectQuarkDownloadUrl(
+                                "https://drive-pc.quark.cn/1/clouddrive/file/download")
+                        && !CspEngine.isDirectQuarkDownloadUrl("https://cdn.example.invalid/a.mkv"),
+                "#7B1: CspEngine classifies FTY/LocalProxy Quark proxies and direct Quark CDN URLs accurately");
+
+        String sid = "ab12cd34ef56";
+        String fid = "0123456789abcdef0123456789abcdef";
+        String ftok = "tok_file_abc123456789";
+        PersonalNetdiskLibrary.QuarkShareSpec uriSpec =
+                PersonalNetdiskLibrary.parseQuarkShareSpec(
+                        "quark://share?pwd_id="
+                                + sid
+                                + "&fid="
+                                + fid
+                                + "&stoken=st_1&share_fid_token="
+                                + ftok);
+        PersonalNetdiskLibrary.QuarkShareSpec dollarSpec =
+                PersonalNetdiskLibrary.parseQuarkShareSpec(fid + "$" + ftok + "$" + sid + "$st_2");
+        PersonalNetdiskLibrary.QuarkShareSpec jsonAliasSpec =
+                PersonalNetdiskLibrary.parseQuarkShareSpec(
+                        new JSONObject()
+                                .put("pwd_id", sid)
+                                .put("fid", fid)
+                                .put("token", ftok)
+                                .toString());
+        check(
+                uriSpec != null
+                        && sid.equals(uriSpec.shareId)
+                        && fid.equals(uriSpec.fid)
+                        && dollarSpec != null
+                        && sid.equals(dollarSpec.shareId)
+                        && fid.equals(dollarSpec.fid)
+                        && jsonAliasSpec != null
+                        && ftok.equals(jsonAliasSpec.fileToken),
+                "#7B2: parseQuarkShareSpec parses quark:// URIs, $-delimited tuples, and JSON token alias");
+
+        // #7C: End-to-end mock Quark HTTP 412 recovery (__puus refresh + v3 UA retry + v2/play
+        // fallback)
+        final byte[] mkvDisguisedIso = new byte[4096];
+        mkvDisguisedIso[0] = 0x1A;
+        mkvDisguisedIso[1] = 0x45;
+        mkvDisguisedIso[2] = (byte) 0xDF;
+        mkvDisguisedIso[3] = (byte) 0xA3;
+        for (int i = 4; i < mkvDisguisedIso.length; i++) {
+            mkvDisguisedIso[i] = (byte) (i & 0xFF);
+        }
+        final byte[] transcodedPayload =
+                "TRANSCODED_FALLBACK_MEDIA_PAYLOAD".getBytes(StandardCharsets.UTF_8);
+
+        final AtomicInteger mode =
+                new AtomicInteger(0); // 0=412-then-ok, 1=cdn-412->v2play, 2=all-412
+        final AtomicBoolean memberStrippedStalePuus = new AtomicBoolean(false);
+        final AtomicReference<String> retryDownloadUa = new AtomicReference<>("");
+        final AtomicReference<String> retryDownloadOrigin = new AtomicReference<>("");
+        final AtomicReference<String> retryDownloadCookie = new AtomicReference<>("");
+        final AtomicReference<String> cdnObservedUa = new AtomicReference<>("");
+        final AtomicReference<String> cdnObservedCookie = new AtomicReference<>("");
+        final AtomicReference<String> v2PlaySupports = new AtomicReference<>("");
+
+        HttpServer mockQuark = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        final int port = mockQuark.getAddress().getPort();
+        mockQuark.createContext(
+                "/1/clouddrive/member",
+                ex -> {
+                    String cookie = String.valueOf(ex.getRequestHeaders().getFirst("Cookie"));
+                    if (cookie.contains("__pus=pus_412") && !cookie.contains("stale_puus_old")) {
+                        memberStrippedStalePuus.set(true);
+                    }
+                    ex.getResponseHeaders()
+                            .add("Set-Cookie", "__puus=fresh_puus_412; Path=/; HttpOnly");
+                    sendJson(
+                            ex,
+                            200,
+                            "{\"status\":200,\"code\":0,\"data\":{\"member_id\":\"u412\"}}");
+                });
+        mockQuark.createContext(
+                "/1/clouddrive/file/sort",
+                ex -> {
+                    String q = ex.getRequestURI().getRawQuery();
+                    if (q != null && q.contains("pdir_fid=temp_dir_412")) {
+                        sendJson(ex, 200, "{\"status\":200,\"code\":0,\"data\":{\"list\":[]}}");
+                    } else {
+                        sendJson(
+                                ex,
+                                200,
+                                "{\"status\":200,\"code\":0,\"data\":{\"list\":[{\"fid\":\"temp_dir_412\",\"file_name\":\"marco_temp\",\"dir\":true}]}}");
+                    }
+                });
+        mockQuark.createContext(
+                "/1/clouddrive/share/sharepage/save",
+                ex -> {
+                    readAll(ex.getRequestBody());
+                    sendJson(
+                            ex,
+                            200,
+                            "{\"status\":200,\"code\":0,\"data\":{\"finish\":true,\"save_as\":{\"save_as_top_fids\":[\"owned_iso_412\"]}}}");
+                });
+        mockQuark.createContext(
+                "/1/clouddrive/file/download",
+                ex -> {
+                    readAll(ex.getRequestBody());
+                    String cookie = String.valueOf(ex.getRequestHeaders().getFirst("Cookie"));
+                    String ua = String.valueOf(ex.getRequestHeaders().getFirst("User-Agent"));
+                    String origin = String.valueOf(ex.getRequestHeaders().getFirst("Origin"));
+                    int m = mode.get();
+                    if (m == 0) {
+                        if (!cookie.contains("__puus=fresh_puus_412")) {
+                            sendJson(
+                                    ex,
+                                    412,
+                                    "{\"status\":412,\"code\":41200,\"message\":\"precondition\"}");
+                            return;
+                        }
+                        retryDownloadUa.set(ua);
+                        retryDownloadOrigin.set(origin);
+                        retryDownloadCookie.set(cookie);
+                        sendJson(
+                                ex,
+                                200,
+                                "{\"status\":200,\"code\":0,\"data\":[{\"fid\":\"owned_iso_412\",\"file_name\":\"ep01.iso\",\"size\":"
+                                        + mkvDisguisedIso.length
+                                        + ",\"download_url\":\"http://127.0.0.1:"
+                                        + port
+                                        + "/cdn/ep01.iso\"}]}");
+                        return;
+                    }
+                    if (m == 1) {
+                        sendJson(
+                                ex,
+                                200,
+                                "{\"status\":200,\"code\":0,\"data\":[{\"fid\":\"owned_iso_412\",\"file_name\":\"ep01.iso\",\"size\":"
+                                        + mkvDisguisedIso.length
+                                        + ",\"download_url\":\"http://127.0.0.1:"
+                                        + port
+                                        + "/cdn/always-412.iso\"}]}");
+                        return;
+                    }
+                    sendJson(ex, 412, "{\"status\":412,\"code\":41200,\"message\":\"blocked\"}");
+                });
+        mockQuark.createContext(
+                "/1/clouddrive/file/v2/play",
+                ex -> {
+                    String body = new String(readAll(ex.getRequestBody()), StandardCharsets.UTF_8);
+                    v2PlaySupports.set(body);
+                    if (mode.get() == 2) {
+                        sendJson(
+                                ex,
+                                200,
+                                "{\"status\":200,\"code\":0,\"data\":{\"video_list\":[]}}");
+                        return;
+                    }
+                    sendJson(
+                            ex,
+                            200,
+                            "{\"status\":200,\"code\":0,\"data\":{\"video_list\":["
+                                    + "{\"resolution\":\"4k\",\"available\":false,\"video_info\":{\"url\":\"http://127.0.0.1:"
+                                    + port
+                                    + "/cdn/unavailable.m3u8\",\"available\":false}},"
+                                    + "{\"resolution\":\"super\",\"available\":true,\"video_info\":{\"url\":\"http://127.0.0.1:"
+                                    + port
+                                    + "/cdn/transcoded.m3u8\",\"available\":true}}"
+                                    + "]}}");
+                });
+        mockQuark.createContext(
+                "/cdn/ep01.iso",
+                ex -> {
+                    cdnObservedUa.set(
+                            String.valueOf(ex.getRequestHeaders().getFirst("User-Agent")));
+                    cdnObservedCookie.set(
+                            String.valueOf(ex.getRequestHeaders().getFirst("Cookie")));
+                    String range = ex.getRequestHeaders().getFirst("Range");
+                    int start = 0;
+                    int end = mkvDisguisedIso.length - 1;
+                    if (range != null && range.startsWith("bytes=")) {
+                        String[] parts = range.substring(6).split("-", -1);
+                        start = Integer.parseInt(parts[0]);
+                        if (parts.length > 1 && !parts[1].isEmpty()) {
+                            end = Math.min(end, Integer.parseInt(parts[1]));
+                        }
+                    }
+                    int len = Math.max(0, end - start + 1);
+                    ex.getResponseHeaders()
+                            .set(
+                                    "Content-Range",
+                                    "bytes " + start + "-" + end + "/" + mkvDisguisedIso.length);
+                    ex.sendResponseHeaders(206, len);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(mkvDisguisedIso, start, len);
+                    }
+                });
+        mockQuark.createContext(
+                "/cdn/always-412.iso", ex -> sendJson(ex, 412, "{\"error\":\"cdn_412\"}"));
+        mockQuark.createContext(
+                "/cdn/transcoded.m3u8",
+                ex -> {
+                    ex.getResponseHeaders()
+                            .set(
+                                    "Content-Range",
+                                    "bytes 0-"
+                                            + (transcodedPayload.length - 1)
+                                            + "/"
+                                            + transcodedPayload.length);
+                    ex.sendResponseHeaders(206, transcodedPayload.length);
+                    try (OutputStream os = ex.getResponseBody()) {
+                        os.write(transcodedPayload);
+                    }
+                });
+        mockQuark.setExecutor(Executors.newCachedThreadPool());
+        mockQuark.start();
+
+        try (CloudMediaProxy proxy = new CloudMediaProxy()) {
+            NetdiskStore.MemoryStore store = new NetdiskStore.MemoryStore();
+            String grant = "__pus=pus_412; __puus=stale_puus_old";
+            NetdiskStore.setCredential(store, NetdiskStore.DRIVE_QUARK, grant, "quark:uid:412");
+
+            PersonalNetdiskLibrary.Endpoints ep = new PersonalNetdiskLibrary.Endpoints();
+            ep.quarkDriveBase = "http://127.0.0.1:" + port;
+            PersonalNetdiskLibrary lib = new PersonalNetdiskLibrary(store, ep, proxy);
+            PersonalNetdiskLibrary.QuarkShareSpec spec =
+                    new PersonalNetdiskLibrary.QuarkShareSpec(
+                            sid, fid, "good_stoken", ftok, "0", "", mkvDisguisedIso.length, false);
+
+            // Scenario 1: /file/download 412 -> refresh __puus + v3 UA + Origin -> disguised .iso
+            // MKV succeeds
+            mode.set(0);
+            CloudMediaProxy.Lease lease412Recovered = lib.openQuarkShare(spec, grant, () -> true);
+            String quarkOriginHdr = lib.quarkHeaders("a=1").get("Origin");
+            check(
+                    lease412Recovered != null
+                            && !lease412Recovered.discImageHint
+                            && memberStrippedStalePuus.get()
+                            && PersonalNetdiskLibrary.QUARK_UA_V3.equals(retryDownloadUa.get())
+                            && "https://pan.quark.cn".equals(quarkOriginHdr)
+                            && retryDownloadCookie.get().contains("__puus=fresh_puus_412")
+                            && PersonalNetdiskLibrary.QUARK_UA_V3.equals(cdnObservedUa.get())
+                            && cdnObservedCookie.get().contains("__puus=fresh_puus_412"),
+                    "#7C1: openQuarkShare recovers HTTP 412 via __puus refresh + v3 UA + Origin and streams disguised .iso with matching CDN UA/Cookie");
+            if (lease412Recovered != null) {
+                HttpURLConnection c =
+                        (HttpURLConnection)
+                                new URL(proxy.leaseUrl(lease412Recovered)).openConnection();
+                c.setRequestProperty("Range", "bytes=0-15");
+                int st = c.getResponseCode();
+                byte[] got = readAll(c.getInputStream());
+                c.disconnect();
+                check(
+                        st == 206 && got.length == 16 && got[0] == 0x1A && got[1] == 0x45,
+                        "#7C1b: recovered 412 lease serves exact MKV header bytes");
+                proxy.releaseLease(lease412Recovered);
+            }
+
+            // Scenario 2: CDN returns 412 on .iso -> falls back cleanly to v2/play (fmp4,m3u8)
+            // skipping unavailable entry
+            mode.set(1);
+            CloudMediaProxy.Lease fallbackLease = lib.openQuarkShare(spec, grant, () -> true);
+            check(
+                    fallbackLease != null
+                            && !fallbackLease.discImageHint
+                            && v2PlaySupports.get().contains("m3u8"),
+                    "#7C2: openQuarkShare detects .iso CDN 412 and switches to available v2/play (fmp4,m3u8) fallback");
+            if (fallbackLease != null) {
+                HttpURLConnection c =
+                        (HttpURLConnection) new URL(proxy.leaseUrl(fallbackLease)).openConnection();
+                c.setRequestProperty("Range", "bytes=0-" + (transcodedPayload.length - 1));
+                int st = c.getResponseCode();
+                byte[] got = readAll(c.getInputStream());
+                c.disconnect();
+                check(
+                        st == 206 && Arrays.equals(transcodedPayload, got),
+                        "#7C2b: transcoded fallback lease serves exact stream bytes");
+                proxy.releaseLease(fallbackLease);
+            }
+
+            // Scenario 3: Persistent 412 with no transcode raises explicit quark_download_412 error
+            mode.set(2);
+            boolean raised412 = false;
+            try {
+                lib.openQuarkShare(spec, grant, () -> true);
+            } catch (PersonalNetdiskLibrary.PersonalCloudException ex) {
+                raised412 =
+                        "quark_download_412".equals(ex.code)
+                                && !ex.requiresReauth
+                                && ex.getMessage() != null
+                                && ex.getMessage().contains("412");
+            }
+            check(
+                    raised412,
+                    "#7C3: persistent 412 without transcode throws actionable quark_download_412 error");
+
+            // Scenario 4: refreshedQuarkCookie refreshes __puus without mutating NetdiskStore grant
+            String refreshedCookie = lib.refreshedQuarkCookie(grant);
+            check(
+                    refreshedCookie.contains("__puus=fresh_puus_412")
+                            && grant.equals(
+                                    NetdiskStore.getCredential(store, NetdiskStore.DRIVE_QUARK)),
+                    "#7C4: refreshedQuarkCookie returns fresh __puus while leaving NetdiskStore grant unchanged");
+
+            // #7D: CspEngine.probeUrlHttpStatus detects HTTP 412 directly + static wiring checks
+            int probedStatus =
+                    CspEngine.probeUrlHttpStatus(
+                            "http://127.0.0.1:" + port + "/cdn/always-412.iso",
+                            Collections.emptyMap());
+            String cspSrc = readUtf8(new File(srcRoot, "CspEngine.java"));
+            String ftySrc = readUtf8(new File(srcRoot, "FtyQuarkSession.java"));
+            String isoProxySrc = readUtf8(new File(srcRoot, "BlurayIsoProxy.java"));
+            check(
+                    probedStatus == 412
+                            && cspSrc.contains("prepareQuarkCookie()")
+                            && cspSrc.contains("isProbeableLocalQuarkProxyUrl(")
+                            && cspSrc.contains("isDirectQuarkDownloadUrl(")
+                            && ftySrc.contains("String refreshedWebCookie")
+                            && isoProxySrc.contains("status == 412"),
+                    "#7D: probeUrlHttpStatus detects 412 and CspEngine/FtyQuarkSession/BlurayIsoProxy wiring intact");
+        } finally {
+            mockQuark.stop(0);
+        }
     }
 }

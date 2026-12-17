@@ -61,6 +61,49 @@ final class MobileSettingsScreen {
 
     private MobileSettingsScreen() {}
 
+    /** Pure-JVM descriptor of the deduplicated 3-cluster / 7-entry root overview layout. */
+    static final class RootClusterSpec {
+        final String title;
+        final int[] subPages;
+        final boolean rightColumnOnWide;
+
+        RootClusterSpec(String title, int[] subPages, boolean rightColumnOnWide) {
+            this.title = title;
+            this.subPages = subPages;
+            this.rightColumnOnWide = rightColumnOnWide;
+        }
+    }
+
+    private static final List<RootClusterSpec> ROOT_CLUSTERS =
+            java.util.Collections.unmodifiableList(
+                    Arrays.asList(
+                            new RootClusterSpec(
+                                    "观影与片源",
+                                    new int[] {
+                                        MobileSettingsIndex.SUB_SOURCES,
+                                        MobileSettingsIndex.SUB_PLAYBACK,
+                                        MobileSettingsIndex.SUB_SUBTITLE
+                                    },
+                                    false),
+                            new RootClusterSpec(
+                                    "外观与扩展",
+                                    new int[] {
+                                        MobileSettingsIndex.SUB_APPEARANCE,
+                                        MobileSettingsIndex.SUB_SERVICES
+                                    },
+                                    true),
+                            new RootClusterSpec(
+                                    "互联与系统",
+                                    new int[] {
+                                        MobileSettingsIndex.SUB_SYNC,
+                                        MobileSettingsIndex.SUB_STORAGE
+                                    },
+                                    true)));
+
+    static List<RootClusterSpec> rootOverviewClusters() {
+        return ROOT_CLUSTERS;
+    }
+
     /** Pure-JVM directional push/pop resolver for settings root <-> sub-page navigation. */
     static int computeTransitionDirection(int prevSubPage, int nextSubPage) {
         if (prevSubPage == nextSubPage) return 0;
@@ -156,7 +199,7 @@ final class MobileSettingsScreen {
 
         // Sub-page top bar with vector back button & spring press feedback
         String[] subTitles = {
-            "", "片源与直播", "外观与导航", "播放与触控手势", "字幕与弹幕", "网盘、追剧与 AI 助手", "云同步与隐私互联", "存储、备份与关于"
+            "", "片源与直播", "外观与导航", "播放与触控手势", "字幕与弹幕", "媒体库、刮削与 AI", "云同步与隐私互联", "存储、备份与关于"
         };
         LinearLayout navRow = a.row();
         navRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -380,138 +423,134 @@ final class MobileSettingsScreen {
             groupsBox.addView(splitRow, new LinearLayout.LayoutParams(-1, -2));
         }
 
-        // Cluster 1 — 个性化
-        String themeLabel = MobileTheme.themeModeLabel(MobileTheme.themeMode(a));
-        addSection(
-                a,
-                rightCol,
-                "个性化",
-                null,
-                Arrays.<View>asList(
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_PALETTE,
-                                        p.accent,
-                                        "外观与导航",
-                                        themeLabel,
-                                        () ->
-                                                openSubPage(
-                                                        shell,
-                                                        MobileSettingsIndex.SUB_APPEARANCE,
-                                                        "")),
-                                "ms-grp-2")));
+        // Single-entry 3-cluster / 7-sub-page root overview (zero duplicated leaf shortcuts).
+        for (RootClusterSpec cluster : ROOT_CLUSTERS) {
+            List<View> clusterRows = new ArrayList<>(cluster.subPages.length);
+            for (int subId : cluster.subPages) {
+                clusterRows.add(buildRootSubPageEntryRow(shell, p, subId));
+            }
+            addSection(
+                    a,
+                    cluster.rightColumnOnWide ? rightCol : leftCol,
+                    cluster.title,
+                    null,
+                    clusterRows);
+        }
+    }
 
-        // Cluster 2 — 内容与观影
-        String siteVal = a.config == null ? "未导入" : (a.config.sites.size() + " 个片源");
-        String engineVal = shortEngineName(a.prefs.getInt(Prefs.PLAYER_ENGINE, 0));
-        boolean aiUnlocked = AiBetaGate.isUnlocked(a);
-        boolean bilingualOn = a.mobilePrefs().getBoolean(Prefs.SUBTITLE_BILINGUAL, true);
-        boolean danmuOn = a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true);
-        String subDanmuVal = buildSubtitleDanmuSummary(aiUnlocked, bilingualOn, danmuOn);
-        String serviceVal = buildServiceSummary(a);
-        addSection(
-                a,
-                leftCol,
-                "内容与观影",
-                null,
-                Arrays.<View>asList(
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_SWITCH_SOURCE,
-                                        TINT_GREEN,
-                                        "片源与直播",
-                                        siteVal,
-                                        () ->
-                                                openSubPage(
-                                                        shell,
-                                                        MobileSettingsIndex.SUB_SOURCES,
-                                                        "")),
-                                "ms-grp-1"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_PLAY,
-                                        TINT_BLUE,
-                                        "播放与触控手势",
-                                        engineVal,
-                                        () ->
-                                                openSubPage(
-                                                        shell,
-                                                        MobileSettingsIndex.SUB_PLAYBACK,
-                                                        "")),
-                                "ms-grp-3"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_SUBTITLE,
-                                        TINT_VIOLET,
-                                        "字幕与弹幕",
-                                        subDanmuVal,
-                                        () ->
-                                                openSubPage(
-                                                        shell,
-                                                        MobileSettingsIndex.SUB_SUBTITLE,
-                                                        "")),
-                                "ms-grp-4"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_SPARKLE,
-                                        TINT_AMBER,
-                                        "网盘、追剧与 AI 助手",
-                                        serviceVal,
-                                        () ->
-                                                openSubPage(
-                                                        shell,
-                                                        MobileSettingsIndex.SUB_SERVICES,
-                                                        "")),
-                                "ms-grp-5"),
-                        tmdbPersonalApiRow(shell, sv),
-                        detailRatingsRow(shell, sv),
-                        mediaBadgesRow(shell, sv)));
-
-        // Cluster 3 — 互联与系统
-        String syncVal = CloudSyncDialog.compactSettingsBadge(a);
-        String verVal = "v" + UpdateManager.installedVersion(a);
-        addSection(
-                a,
-                rightCol,
-                "互联与系统",
-                null,
-                Arrays.<View>asList(
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_CLOUD_SYNC,
-                                        TINT_TEAL,
-                                        "云同步与隐私互联",
-                                        syncVal,
-                                        () -> openSubPage(shell, MobileSettingsIndex.SUB_SYNC, "")),
-                                "ms-grp-6"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_STORAGE,
-                                        TINT_SLATE,
-                                        "存储、备份与关于",
-                                        verVal,
-                                        () ->
-                                                openSubPage(
-                                                        shell,
-                                                        MobileSettingsIndex.SUB_STORAGE,
-                                                        "")),
-                                "ms-grp-7"),
-                        tagged(
-                                MobileSectionGroup.navRow(
-                                        a,
-                                        MobileIcons.IC_SPARKLE,
-                                        TINT_BLUE,
-                                        "联系与反馈作者",
-                                        MobileAuthorNotice.AUTHOR_SOCIAL_NAME,
-                                        () -> MobileAuthorNotice.showContactSheet(a)),
-                                "ms-grp-contact")));
+    private static View buildRootSubPageEntryRow(
+            final MobileRootShell shell, MobileTheme.Palette p, final int subPage) {
+        final MainActivity a = shell.a;
+        switch (subPage) {
+            case MobileSettingsIndex.SUB_SOURCES:
+                {
+                    String siteVal =
+                            a.config == null ? "未导入" : (a.config.sites.size() + " 个片源");
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_SWITCH_SOURCE,
+                                    TINT_GREEN,
+                                    "片源与直播",
+                                    siteVal,
+                                    () ->
+                                            openSubPage(
+                                                    shell, MobileSettingsIndex.SUB_SOURCES, "")),
+                            "ms-grp-1");
+                }
+            case MobileSettingsIndex.SUB_APPEARANCE:
+                {
+                    String themeLabel = MobileTheme.themeModeLabel(MobileTheme.themeMode(a));
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_PALETTE,
+                                    p.accent,
+                                    "外观与导航",
+                                    themeLabel,
+                                    () ->
+                                            openSubPage(
+                                                    shell, MobileSettingsIndex.SUB_APPEARANCE, "")),
+                            "ms-grp-2");
+                }
+            case MobileSettingsIndex.SUB_PLAYBACK:
+                {
+                    String engineVal = shortEngineName(a.prefs.getInt(Prefs.PLAYER_ENGINE, 0));
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_PLAY,
+                                    TINT_BLUE,
+                                    "播放与触控手势",
+                                    engineVal,
+                                    () ->
+                                            openSubPage(
+                                                    shell, MobileSettingsIndex.SUB_PLAYBACK, "")),
+                            "ms-grp-3");
+                }
+            case MobileSettingsIndex.SUB_SUBTITLE:
+                {
+                    boolean aiUnlocked = AiBetaGate.isUnlocked(a);
+                    boolean bilingualOn =
+                            a.mobilePrefs().getBoolean(Prefs.SUBTITLE_BILINGUAL, true);
+                    boolean danmuOn = a.prefs.getBoolean(Prefs.DANMAKU_DEFAULT, true);
+                    String subDanmuVal =
+                            buildSubtitleDanmuSummary(aiUnlocked, bilingualOn, danmuOn);
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_SUBTITLE,
+                                    TINT_VIOLET,
+                                    "字幕与弹幕",
+                                    subDanmuVal,
+                                    () ->
+                                            openSubPage(
+                                                    shell, MobileSettingsIndex.SUB_SUBTITLE, "")),
+                            "ms-grp-4");
+                }
+            case MobileSettingsIndex.SUB_SERVICES:
+                {
+                    String serviceVal = buildServiceSummary(a);
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_SPARKLE,
+                                    TINT_AMBER,
+                                    "媒体库、刮削与 AI",
+                                    serviceVal,
+                                    () ->
+                                            openSubPage(
+                                                    shell, MobileSettingsIndex.SUB_SERVICES, "")),
+                            "ms-grp-5");
+                }
+            case MobileSettingsIndex.SUB_SYNC:
+                {
+                    String syncVal = CloudSyncDialog.compactSettingsBadge(a);
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_CLOUD_SYNC,
+                                    TINT_TEAL,
+                                    "云同步与隐私互联",
+                                    syncVal,
+                                    () -> openSubPage(shell, MobileSettingsIndex.SUB_SYNC, "")),
+                            "ms-grp-6");
+                }
+            case MobileSettingsIndex.SUB_STORAGE:
+            default:
+                {
+                    String verVal = "v" + UpdateManager.installedVersion(a);
+                    return tagged(
+                            MobileSectionGroup.navRow(
+                                    a,
+                                    MobileIcons.IC_STORAGE,
+                                    TINT_SLATE,
+                                    "存储、备份与关于",
+                                    verVal,
+                                    () -> openSubPage(shell, MobileSettingsIndex.SUB_STORAGE, "")),
+                            "ms-grp-7");
+                }
+        }
     }
 
     // =========================================================================
@@ -969,6 +1008,16 @@ final class MobileSettingsScreen {
         startRows.add(
                 mobileToggleRow(
                         a,
+                        "ms-history-cross-source",
+                        MobileIcons.IC_HISTORY,
+                        TINT_TEAL,
+                        "历史记录跨源合并",
+                        Prefs.HISTORY_CROSS_SOURCE_MERGE,
+                        true,
+                        () -> WatchHistory.bumpRevision()));
+        startRows.add(
+                mobileToggleRow(
+                        a,
                         "ms-skip-intro",
                         MobileIcons.IC_SKIP,
                         TINT_BLUE,
@@ -976,7 +1025,12 @@ final class MobileSettingsScreen {
                         Prefs.THEINTRODB_AUTO_SKIP,
                         true,
                         null));
-        addSection(a, body, "起播与连播", null, startRows);
+        addSection(
+                a,
+                body,
+                "起播与连播",
+                "开启「历史记录跨源合并」后，同一影片在不同片源或网盘线路下的进度会依据 TMDB / 豆瓣自动打通并续播。",
+                startRows);
 
         // Primary Section ②: 播放内核与解码
         // NOTE: Engine mapping MUST preserve exact `new int[] {0, 1, 2, 3}` (Media3=0, System=1,
@@ -1958,9 +2012,9 @@ final class MobileSettingsScreen {
                                 embyCount > 0 ? (embyCount + " 台") : "未连接",
                                 () -> EmbyEngine.openManager(a)),
                         "ms-emby"));
-        addSection(a, body, "云盘与媒体库", null, driveRows);
+        addSection(a, body, "云盘与私有媒体库", null, driveRows);
 
-        // Section ②: 追剧日历
+        // Section ②: 影片资料、评分与追剧 (single canonical home for metadata, ratings & badges)
         String bgmUser = a.secretsPrefs().getString(Prefs.SECRET_BANGUMI_USERNAME, "").trim();
         boolean traktBound =
                 !a.secretsPrefs().getString(Prefs.SECRET_TRAKT_TOKEN, "").trim().isEmpty()
@@ -1971,16 +2025,6 @@ final class MobileSettingsScreen {
         int boundTrackers = (bgmUser.isEmpty() ? 0 : 1) + (traktBound ? 1 : 0);
 
         List<View> trackerRows = new ArrayList<>();
-        trackerRows.add(
-                tagged(
-                        MobileSectionGroup.navRow(
-                                a,
-                                MobileIcons.IC_REPEAT,
-                                TINT_GREEN,
-                                "Bangumi / Trakt 追剧",
-                                boundTrackers > 0 ? ("已绑定 " + boundTrackers + " 项") : "未绑定",
-                                () -> showTrackingAccountsDialog(shell, sv)),
-                        "ms-bgm-trakt"));
         trackerRows.add(
                 mobileToggleRow(
                         a,
@@ -1995,7 +2039,17 @@ final class MobileSettingsScreen {
         trackerRows.add(detailRatingsRow(shell, sv));
         trackerRows.add(mdblistApiRow(shell, sv));
         trackerRows.add(mediaBadgesRow(shell, sv));
-        addSection(a, body, "追剧日历与影片资料", null, trackerRows);
+        trackerRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_REPEAT,
+                                TINT_GREEN,
+                                "Bangumi / Trakt 追剧",
+                                boundTrackers > 0 ? ("已绑定 " + boundTrackers + " 项") : "未绑定",
+                                () -> showTrackingAccountsDialog(shell, sv)),
+                        "ms-bgm-trakt"));
+        addSection(a, body, "影片资料、评分与追剧", null, trackerRows);
 
         // Section ③: AI 观影实验室
         final AiBetaGate.VerifyResult aiBetaStatus = AiBetaGate.currentStatus(a);
@@ -4207,7 +4261,7 @@ final class MobileSettingsScreen {
                         MobileRatingBadges.settingsSummary(a),
                         () ->
                                 MobileRatingBadges.showRatingSettingsSheet(
-                                        a, () -> reloadPreservingScroll(shell, sv))),
+                                        a, () -> reloadPreservingScroll(shell, sv), false)),
                 "ms-detail-ratings");
     }
 
@@ -4258,29 +4312,34 @@ final class MobileSettingsScreen {
     static void openTmdbPersonalApiFromDetail(MainActivity a, Runnable onChanged) {
         if (a == null || a.isFinishing()) return;
         boolean saved = !a.secretsPrefs().getString(Prefs.SECRET_TMDB_API_KEY, "").trim().isEmpty();
-        showTmdbPersonalApiSheet(a, saved, onChanged);
+        showTmdbPersonalApiSheet(a, saved, true, onChanged);
     }
 
     private static void showTmdbPersonalApi(MobileRootShell shell, ScrollView sv, boolean saved) {
-        showTmdbPersonalApiSheet(shell.a, saved, () -> reloadPreservingScroll(shell, sv));
+        showTmdbPersonalApiSheet(shell.a, saved, false, () -> reloadPreservingScroll(shell, sv));
     }
 
     private static void showTmdbPersonalApiSheet(
-            final MainActivity a, final boolean saved, final Runnable onChanged) {
+            final MainActivity a,
+            final boolean saved,
+            final boolean showEnableToggle,
+            final Runnable onChanged) {
         final MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout box = a.vertical();
         box.setPadding(a.dp(2), a.dp(4), a.dp(2), a.dp(4));
-        box.addView(
-                mobileToggleRow(
-                        a,
-                        "tmdb-api-use",
-                        MobileIcons.IC_STAR,
-                        TINT_GREEN,
-                        "使用 TMDB 影片资料",
-                        Prefs.TMDB_ENABLED,
-                        true,
-                        onChanged));
-        a.gap(box, 10);
+        if (showEnableToggle) {
+            box.addView(
+                    mobileToggleRow(
+                            a,
+                            "tmdb-api-use",
+                            MobileIcons.IC_STAR,
+                            TINT_GREEN,
+                            "使用 TMDB 影片资料",
+                            Prefs.TMDB_ENABLED,
+                            true,
+                            onChanged));
+            a.gap(box, 10);
+        }
         final EditText input =
                 formField(
                         a,

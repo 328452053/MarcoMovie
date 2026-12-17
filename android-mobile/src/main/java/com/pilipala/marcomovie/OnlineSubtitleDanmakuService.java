@@ -234,13 +234,67 @@ final class OnlineSubtitleDanmakuService {
                 base + "/api/v2/comment/" + epId + "?withRelated=true&chConvert=1", headers);
     }
 
+    private static final Pattern EXTRA_SUBTITLE_MODIFIER_BRACKETS =
+            Pattern.compile(
+                    "(?i)\\s*[\\[【(（][^\\]】)）]*(?:4k|8k|2160p|1080p|720p|hdr|dv|杜比|臻彩|原盘|蓝光|高码|修复|未删减|加长|导剪|导演剪辑|国粤|双语|国语|粤语|中字|台配|日配|沪语|高清|超清|抢先|完整版|全集|合集|更新|完结|夸克|阿里|百度|迅雷|115|uc|web-?dl|remux|hevc|x265|x264)[^\\]】)）]*[\\]】)）]");
+    private static final Pattern TRAILING_SUBTITLE_MODIFIERS =
+            Pattern.compile(
+                    "(?i)(?:[\\s·•\\-_/:：]+(?:未删减版?|加长版|导演剪辑版|导剪版|修复版|蓝光原盘|原盘|蓝光|杜比视界|臻彩|高码率?|国粤双语|双语版?|国语版?|粤语版?|台配版?|日配版?|沪语版?|完整版|抢先版|纯享版|高清版?|超清版?|全\\d+集|更新至\\d+集?|4k|8k|2160p|1080p|720p|hdr10?\\+?|dv|hd|bd|tc|ts))+\\s*$");
+
+    /**
+     * Computes a clean default show/movie title for pre-filling the online subtitle search box,
+     * stripping common quality, edition, language, and promotional modifiers while keeping the
+     * core title intact.
+     */
+    static String defaultOnlineSubtitleQuery(String rawTitle) {
+        if (rawTitle == null) return "";
+        String cleaned = EpisodeNameCleaner.cleanSearchTitle(rawTitle);
+        String stripped = EXTRA_SUBTITLE_MODIFIER_BRACKETS.matcher(cleaned).replaceAll(" ");
+        stripped = TRAILING_SUBTITLE_MODIFIERS.matcher(stripped).replaceAll("");
+        stripped = stripped.replaceAll("\\s+", " ").trim();
+        if (!stripped.isEmpty()) return stripped;
+        return cleaned;
+    }
+
+    /**
+     * Gently normalizes a manually edited online subtitle query without stripping intentional
+     * user-typed tokens such as years, English names, or {@code S01E01} season/episode markers.
+     */
+    static String normalizeManualSubtitleQuery(String rawInput) {
+        if (rawInput == null) return "";
+        String norm = rawInput.replaceAll("[\\r\\n\\t]+", " ").replaceAll("\\s+", " ").trim();
+        if (norm.length() > 120) {
+            norm = norm.substring(0, 120).trim();
+        }
+        return norm;
+    }
+
+    static String resolveOnlineSubtitleQuery(String queryTitle, boolean manualQuery) {
+        return manualQuery
+                ? normalizeManualSubtitleQuery(queryTitle)
+                : defaultOnlineSubtitleQuery(queryTitle);
+    }
+
     /** Searches Assrt & OpenSubtitles REST APIs using user-supplied tokens. */
     static void searchOnlineSubtitlesAsync(
             final MainActivity a,
             final String queryTitle,
             final Callback<List<SubtitleCandidate>> callback) {
+        searchOnlineSubtitlesAsync(a, queryTitle, false, callback);
+    }
+
+    /**
+     * Searches Assrt & OpenSubtitles REST APIs using user-supplied tokens. When {@code manualQuery}
+     * is {@code true}, preserves the user's edited show title verbatim after gentle whitespace
+     * normalization.
+     */
+    static void searchOnlineSubtitlesAsync(
+            final MainActivity a,
+            final String queryTitle,
+            final boolean manualQuery,
+            final Callback<List<SubtitleCandidate>> callback) {
         if (a == null || callback == null) return;
-        final String q = EpisodeNameCleaner.cleanSearchTitle(queryTitle);
+        final String q = resolveOnlineSubtitleQuery(queryTitle, manualQuery);
         final String assrtToken = a.secretsPrefs().getString(Prefs.SECRET_ASSRT_TOKEN, "").trim();
         final String osApiKey =
                 a.secretsPrefs().getString(Prefs.SECRET_OPENSUBTITLES_KEY, "").trim();

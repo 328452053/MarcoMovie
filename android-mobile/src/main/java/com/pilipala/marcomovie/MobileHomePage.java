@@ -2300,8 +2300,12 @@ final class MobileHomePage {
         }
         List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
         List<WatchHistory.Entry> rawItems = a.watchHistory();
+        boolean mergeAcrossSources = CrossSourceHistoryMerger.isEnabled(a);
         List<WatchHistory.Entry> items =
-                WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
+                mergeAcrossSources
+                        ? CrossSourceHistoryMerger.collapseForDisplay(
+                                rawItems, availableSites, true)
+                        : WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
         if (items.isEmpty()) {
             parent.setVisibility(View.GONE);
             return;
@@ -2369,8 +2373,11 @@ final class MobileHomePage {
                                 () ->
                                         CloudSyncDialog.removeHistoriesWithTombstone(
                                                 a,
-                                                WatchHistory.matchingDuplicateKeys(
-                                                        rawItems, e, availableSites),
+                                                CrossSourceHistoryMerger.matchingKeysForRemoval(
+                                                        rawItems,
+                                                        e,
+                                                        availableSites,
+                                                        mergeAcrossSources),
                                                 () -> renderContinueWatchingStrip(a, parent)));
                         return true;
                     });

@@ -2110,13 +2110,13 @@ public final class MobileUiRedesignChecks {
                         && mainSrc.contains("MobileAuthorNotice.maybeShowFirstLaunch(")
                         && mainSrc.contains("MobileAuthorNotice.dismissActive()")
                         && crashSrc.contains("MobileAuthorNotice.isShowing()")
-                        && settingsSrc.contains("\"ms-grp-contact\"")
+                        && !settingsSrc.contains("\"ms-grp-contact\"")
                         && settingsSrc.contains("\"ms-author-social\"")
                         && settingsSrc.contains("\"ms-official-channel\"")
                         && settingsSrc.contains("\"ms-official-donate\"")
                         && settingsSrc.contains("\"ms-official-site\"")
                         && settingsSrc.contains("MobileAuthorNotice.showContactSheet("),
-                "Pillar 9 wiring: MainActivity first-launch/destroy, CrashReportDialog guard, and MobileSettingsScreen contact/channel/donate entries are all connected");
+                "Pillar 9 wiring: MainActivity first-launch/destroy, CrashReportDialog guard, and single-entry MobileSettingsScreen contact/channel/donate entries are all connected");
     }
 
     private static void test10_TabletAndFoldableDockPositions(Path root) throws Exception {

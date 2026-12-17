@@ -386,7 +386,7 @@ final class BlurayIsoProxy implements Closeable {
                             readTimeoutMs);
             if (usedCachedRedirect) {
                 int status = conn.getResponseCode();
-                if (status == 401 || status == 403 || status == 410) {
+                if (status == 401 || status == 403 || status == 410 || status == 412) {
                     conn.disconnect();
                     resolvedUri = null;
                     return openRangeConnectionFrom(

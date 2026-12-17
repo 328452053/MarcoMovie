@@ -51,9 +51,10 @@ final class ImmersivePoster extends FrameLayout {
         final String countries;
         final String genres;
         final String category;
+        final String doubanId;
 
         Ratings(double douban, int rtPercent, long fetchedAtMs) {
-            this(douban, rtPercent, fetchedAtMs, "", "", "", "");
+            this(douban, rtPercent, fetchedAtMs, "", "", "", "", "");
         }
 
         Ratings(
@@ -64,6 +65,18 @@ final class ImmersivePoster extends FrameLayout {
                 String countries,
                 String genres,
                 String category) {
+            this(douban, rtPercent, fetchedAtMs, year, countries, genres, category, "");
+        }
+
+        Ratings(
+                double douban,
+                int rtPercent,
+                long fetchedAtMs,
+                String year,
+                String countries,
+                String genres,
+                String category,
+                String doubanId) {
             this.douban = douban;
             this.rtPercent = rtPercent;
             this.fetchedAtMs = fetchedAtMs;
@@ -71,13 +84,15 @@ final class ImmersivePoster extends FrameLayout {
             this.countries = countries == null ? "" : countries.trim();
             this.genres = genres == null ? "" : genres.trim();
             this.category = category == null ? "" : category.trim();
+            this.doubanId = WatchHistory.sanitizeDoubanId(doubanId);
         }
 
         boolean hasMetadata() {
             return !year.isEmpty()
                     || !countries.isEmpty()
                     || !genres.isEmpty()
-                    || !category.isEmpty();
+                    || !category.isEmpty()
+                    || !doubanId.isEmpty();
         }
     }
 
@@ -317,6 +332,7 @@ final class ImmersivePoster extends FrameLayout {
     }
 
     private static final LruCache<String, Double> DOUBAN_RATING_CACHE = new LruCache<>(96);
+    private static final LruCache<String, String> DOUBAN_SUBJECT_ID_CACHE = new LruCache<>(128);
     private static final LruCache<String, Integer> RT_RATING_CACHE = new LruCache<>(96);
     private static final LruCache<String, DoubanMeta> DOUBAN_META_CACHE = new LruCache<>(96);
     private static final LruCache<String, Ratings> MEDIA_RATINGS_CACHE = new LruCache<>(128);
@@ -1938,6 +1954,20 @@ final class ImmersivePoster extends FrameLayout {
                 || "n/a".equalsIgnoreCase(s);
     }
 
+    /** Synchronous 0ms lookup of a cached or video-declared Douban subject ID. */
+    static String peekCachedDoubanId(Cms.Video v) {
+        if (v == null) return "";
+        String direct = WatchHistory.sanitizeDoubanId(v.doubanId);
+        if (!direct.isEmpty()) return direct;
+        String cleanTitle = normalizeTitleForBackdrop(v.title);
+        String normTarget = normalizeForStrictCompare(cleanTitle);
+        if (normTarget.isEmpty()) return "";
+        String cleanYear = extractFourDigitYear(v.year);
+        String hit = DOUBAN_SUBJECT_ID_CACHE.get(normTarget + "#" + cleanYear);
+        if (hit == null || hit.isEmpty()) hit = DOUBAN_SUBJECT_ID_CACHE.get(normTarget + "#");
+        return WatchHistory.sanitizeDoubanId(hit);
+    }
+
     static Ratings extractImmediateRatings(Cms.Video v) {
         if (v == null) return new Ratings(0.0, -1, 0L);
         double db = Cms.parseValidDoubanScore(v.doubanScore);
@@ -1953,6 +1983,7 @@ final class ImmersivePoster extends FrameLayout {
         String normTarget = normalizeForStrictCompare(cleanTitle);
         String cleanYear = extractFourDigitYear(v.year);
         DoubanMeta cachedMeta = null;
+        String cachedDoubanId = WatchHistory.sanitizeDoubanId(v.doubanId);
         if (!normTarget.isEmpty()) {
             if (db < 2.0) {
                 Double cDb = DOUBAN_RATING_CACHE.get(normTarget + "#" + cleanYear);
@@ -1964,6 +1995,11 @@ final class ImmersivePoster extends FrameLayout {
                 if (cRt == null) cRt = RT_RATING_CACHE.get(normTarget + "#");
                 if (cRt != null && cRt > 0) rt = cRt;
             }
+            if (cachedDoubanId.isEmpty()) {
+                String cId = DOUBAN_SUBJECT_ID_CACHE.get(normTarget + "#" + cleanYear);
+                if (cId == null || cId.isEmpty()) cId = DOUBAN_SUBJECT_ID_CACHE.get(normTarget + "#");
+                cachedDoubanId = WatchHistory.sanitizeDoubanId(cId);
+            }
             cachedMeta = DOUBAN_META_CACHE.get(normTarget + "#" + cleanYear);
             if (cachedMeta == null) cachedMeta = DOUBAN_META_CACHE.get(normTarget + "#");
         }
@@ -1974,7 +2010,8 @@ final class ImmersivePoster extends FrameLayout {
                 cachedMeta == null ? "" : cachedMeta.year,
                 cachedMeta == null ? "" : cachedMeta.countries,
                 cachedMeta == null ? "" : cachedMeta.genres,
-                cachedMeta == null ? "" : cachedMeta.category);
+                cachedMeta == null ? "" : cachedMeta.category,
+                cachedDoubanId);
     }
 
     static void resolveMediaRatings(
@@ -2020,6 +2057,7 @@ final class ImmersivePoster extends FrameLayout {
                     !cached.countries.isEmpty() ? cached.countries : immediate.countries;
             String mGenres = !cached.genres.isEmpty() ? cached.genres : immediate.genres;
             String mCat = !cached.category.isEmpty() ? cached.category : immediate.category;
+            String mDoubanId = !cached.doubanId.isEmpty() ? cached.doubanId : immediate.doubanId;
             Ratings merged =
                     new Ratings(
                             mergedDb,
@@ -2028,7 +2066,8 @@ final class ImmersivePoster extends FrameLayout {
                             mYear,
                             mCountries,
                             mGenres,
-                            mCat);
+                            mCat,
+                            mDoubanId);
             if (mergedDb >= 2.0 || mergedRt > 0 || merged.hasMetadata()) {
                 try {
                     onResolved.accept(merged);
@@ -2070,11 +2109,20 @@ final class ImmersivePoster extends FrameLayout {
                     String metaCountries = immediate.countries;
                     String metaGenres = immediate.genres;
                     String metaCategory = immediate.category;
+                    String resolvedDoubanId = immediate.doubanId;
                     String englishTitle = "";
                     try {
                         java.util.List<DoubanCandidate> cands =
                                 findVerifiedDoubanSubjects(cleanTitle, cleanYear);
                         for (DoubanCandidate c : cands) {
+                            if (resolvedDoubanId.isEmpty()) {
+                                String cid = WatchHistory.sanitizeDoubanId(c.id);
+                                if (!cid.isEmpty()) {
+                                    resolvedDoubanId = cid;
+                                    DOUBAN_SUBJECT_ID_CACHE.put(cacheKey, cid);
+                                    DOUBAN_SUBJECT_ID_CACHE.put(normTarget + "#", cid);
+                                }
+                            }
                             if (englishTitle.isEmpty() && !c.subTitle.isEmpty()) {
                                 englishTitle = c.subTitle;
                             }
@@ -2172,7 +2220,10 @@ final class ImmersivePoster extends FrameLayout {
                             }
                         }
                         // Deliver Douban score & metadata immediately while RT continues if needed
-                        if ((db >= 2.0 || !metaCountries.isEmpty() || !metaGenres.isEmpty())
+                        if ((db >= 2.0
+                                        || !metaCountries.isEmpty()
+                                        || !metaGenres.isEmpty()
+                                        || !resolvedDoubanId.isEmpty())
                                 && rt <= 0) {
                             Ratings partial =
                                     new Ratings(
@@ -2182,7 +2233,8 @@ final class ImmersivePoster extends FrameLayout {
                                             metaYear,
                                             metaCountries,
                                             metaGenres,
-                                            metaCategory);
+                                            metaCategory,
+                                            resolvedDoubanId);
                             java.util.List<MainActivity.Done<Ratings>> cur =
                                     INFLIGHT_RATINGS.get(cacheKey);
                             if (cur != null) {
@@ -2207,7 +2259,8 @@ final class ImmersivePoster extends FrameLayout {
                                         metaYear,
                                         metaCountries,
                                         metaGenres,
-                                        metaCategory);
+                                        metaCategory,
+                                        resolvedDoubanId);
                         MEDIA_RATINGS_CACHE.put(cacheKey, done);
                         java.util.List<MainActivity.Done<Ratings>> waiters =
                                 INFLIGHT_RATINGS.remove(cacheKey);

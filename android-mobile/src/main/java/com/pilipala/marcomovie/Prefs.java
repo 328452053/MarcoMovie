@@ -202,6 +202,8 @@ final class Prefs {
     static final String MOBILE_HOME_SECTION_HIDDEN = "mobile_home_section_hidden";
     static final String MOBILE_HOME_SECTION_ORDER = "mobile_home_section_order";
     static final String MOBILE_SEARCH_EXACT_MODE = "mobile_search_exact_mode";
+    static final String MOBILE_SEARCH_PINNED_SITES = "mobile_search_pinned_sites";
+    static final String HISTORY_CROSS_SOURCE_MERGE = "history_cross_source_merge";
     static final String FOLDABLE_TABLETOP_SPLIT_HUD = "foldable_tabletop_split_hud";
     static final String LIBRARY_HISTORY_LAYOUT = "library_history_layout";
     static final String DETAIL_RATING_DOUBAN = "detail_rating_douban";
@@ -348,6 +350,8 @@ final class Prefs {
         MOBILE_HOME_SECTION_HIDDEN,
         MOBILE_HOME_SECTION_ORDER,
         MOBILE_SEARCH_EXACT_MODE,
+        MOBILE_SEARCH_PINNED_SITES,
+        HISTORY_CROSS_SOURCE_MERGE,
         FOLDABLE_TABLETOP_SPLIT_HUD,
         LIBRARY_HISTORY_LAYOUT,
         DETAIL_RATING_DOUBAN,
@@ -404,6 +408,7 @@ final class Prefs {
                                     AI_PY_SECURITY_CHECK,
                                     SUBTITLE_BILINGUAL,
                                     MOBILE_SEARCH_EXACT_MODE,
+                                    HISTORY_CROSS_SOURCE_MERGE,
                                     FOLDABLE_TABLETOP_SPLIT_HUD,
                                     DETAIL_RATING_DOUBAN,
                                     DETAIL_RATING_TMDB,
@@ -728,6 +733,13 @@ final class Prefs {
             }
             if (MOBILE_HOME_SECTION_ORDER.equals(key)) {
                 return text.length() <= 2048 ? text : null;
+            }
+            if (MOBILE_SEARCH_PINNED_SITES.equals(key)) {
+                if (text.isEmpty()) return "";
+                boolean validJsonContainer =
+                        (text.startsWith("{") && text.endsWith("}"))
+                                || (text.startsWith("[") && text.endsWith("]"));
+                return validJsonContainer && text.length() <= 16384 ? text : null;
             }
         }
         return null;

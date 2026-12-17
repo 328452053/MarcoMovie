@@ -40,15 +40,31 @@ final class FtyQuarkSession {
 
     static void restore(
             Context context, String scope, Cms.Site site, Object spider, File jar, String sha) {
+        restore(context, scope, site, spider, jar, sha, null);
+    }
+
+    static void restore(
+            Context context,
+            String scope,
+            Cms.Site site,
+            Object spider,
+            File jar,
+            String sha,
+            String refreshedWebCookie) {
         if (!site.api.toLowerCase(java.util.Locale.ROOT).endsWith("guard")) return;
         // The credential grant is per imported source. Never infer consent from the adapter name.
         MainActivity activity = MainActivity.activeActivity;
         if (activity == null || activity.privateMode) return;
-        String cookie = NetdiskCookieSync.authorizedSiteAccounts(context, scope).get("quark");
-        if (cookie == null || cookie.isEmpty()) {
+        String authorizedCookie =
+                NetdiskCookieSync.authorizedSiteAccounts(context, scope).get("quark");
+        if (authorizedCookie == null || authorizedCookie.isEmpty()) {
             AppLog.i("CloudPlayback", "FTY Quark source has no shared session");
             return;
         }
+        String webCookie =
+                refreshedWebCookie != null && !refreshedWebCookie.trim().isEmpty()
+                        ? refreshedWebCookie.trim()
+                        : authorizedCookie;
         try {
             Class<?> pan = findPanClass(spider);
             if (pan == null) {
@@ -63,7 +79,7 @@ final class FtyQuarkSession {
                 cloud = field.getType();
             }
             if (cloud == null) return;
-            String ticket = NetdiskStore.quarkServiceTicket(context, cookie);
+            String ticket = NetdiskStore.quarkServiceTicket(context, authorizedCookie);
             ClassLoader loader = cloud.getClassLoader();
             Binding binding;
             synchronized (BINDINGS) {
@@ -104,7 +120,8 @@ final class FtyQuarkSession {
                     || !accountField(web)
                     || !accountField(mobile)) return;
             Object account = factory.invoke(null);
-            if (!applyAccount(context, account, web, mobile, cookie, ticket)) return;
+            if (!applyAccount(context, account, web, mobile, authorizedCookie, webCookie, ticket))
+                return;
             AppLog.i(
                     "CloudPlayback",
                     ticket.isEmpty()
@@ -213,22 +230,28 @@ final class FtyQuarkSession {
     }
 
     private static synchronized boolean applyAccount(
-            Context context, Object account, Field web, Field mobile, String cookie, String ticket)
+            Context context,
+            Object account,
+            Field web,
+            Field mobile,
+            String authorizedCookie,
+            String webCookie,
+            String ticket)
             throws IllegalAccessException {
         if (account == null) return false;
         String safeTicket = ticket == null ? "" : ticket;
         if (!safeTicket.isEmpty()
-                && !safeTicket.equals(NetdiskStore.quarkServiceTicket(context, cookie))) {
+                && !safeTicket.equals(NetdiskStore.quarkServiceTicket(context, authorizedCookie))) {
             return false;
         }
         RestoredAccount restored =
                 new RestoredAccount(
                         web.getName(),
                         mobile.getName(),
-                        NetdiskStore.sha256Hex(cookie),
+                        NetdiskStore.sha256Hex(webCookie),
                         safeTicket.isEmpty() ? "" : NetdiskStore.sha256Hex(safeTicket));
         RESTORED.put(account, restored);
-        web.set(account, cookie);
+        web.set(account, webCookie);
         if (!safeTicket.isEmpty()) {
             try {
                 mobile.set(account, safeTicket);

@@ -301,8 +301,11 @@ final class MobileLibraryPage {
                         () ->
                                 CloudSyncDialog.removeHistoriesWithTombstone(
                                         a,
-                                        WatchHistory.matchingDuplicateKeys(
-                                                rawItems, e, availableSites),
+                                        CrossSourceHistoryMerger.matchingKeysForRemoval(
+                                                rawItems,
+                                                e,
+                                                availableSites,
+                                                CrossSourceHistoryMerger.isEnabled(a)),
                                         reload));
     }
 
@@ -334,7 +337,8 @@ final class MobileLibraryPage {
         final List<Cms.Site> availableSites = a.config != null ? a.config.sites : null;
         final List<WatchHistory.Entry> rawItems = a.watchHistory();
         final List<WatchHistory.Entry> items =
-                WatchHistory.collapseCrossDeviceDuplicates(rawItems, availableSites);
+                CrossSourceHistoryMerger.collapseForDisplay(
+                        rawItems, availableSites, CrossSourceHistoryMerger.isEnabled(a));
         if (items.isEmpty()) {
             renderEmptyState(
                     a,

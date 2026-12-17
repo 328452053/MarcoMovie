@@ -83,6 +83,74 @@ final class MobileDetailScreen {
     private static String activeDoubanCountries = "";
     private static String activeDoubanGenres = "";
     private static String activeDoubanCategory = "";
+    private static String activeDoubanId = "";
+    private static String activeDoubanVideoKey = "";
+
+    static String activeTmdbKeyForVideo(Cms.Site site, Cms.Video video) {
+        if (site == null || video == null || activeTmdbId <= 0) return "";
+        if (!tmdbVideoKey(site, video).equals(activeTmdbVideoKey)) return "";
+        return WatchHistory.formatTmdbKey(activeTmdbId, activeTmdbIsTv);
+    }
+
+    static String activeDoubanIdForVideo(Cms.Site site, Cms.Video video) {
+        if (video == null) return "";
+        if (site != null
+                && !activeDoubanId.isEmpty()
+                && tmdbVideoKey(site, video).equals(activeDoubanVideoKey)) {
+            return activeDoubanId;
+        }
+        return WatchHistory.sanitizeDoubanId(video.doubanId);
+    }
+
+    static String activeMediaYearForVideo(Cms.Site site, Cms.Video video) {
+        if (video == null) return "";
+        if (site != null) {
+            String key = tmdbVideoKey(site, video);
+            if (key.equals(activeTmdbVideoKey)) {
+                String ty = WatchHistory.sanitizeMediaYear(activeTmdbYear);
+                if (!ty.isEmpty()) return ty;
+            }
+            if (key.equals(activeDoubanVideoKey)) {
+                String dy = WatchHistory.sanitizeMediaYear(activeDoubanYear);
+                if (!dy.isEmpty()) return dy;
+            }
+        }
+        return WatchHistory.sanitizeMediaYear(video.year);
+    }
+
+    private static void backfillCanonicalIdentity(
+            MainActivity a,
+            Cms.Site site,
+            Cms.Video video,
+            String tmdbKey,
+            String doubanId,
+            String mediaYear) {
+        if (a == null || a.privateMode || site == null || video == null) return;
+        if (site.key == null
+                || site.key.isEmpty()
+                || MobileCuratedDiscovery.isCuratedSite(site)
+                || video.id == null
+                || video.id.isEmpty()) {
+            return;
+        }
+        String ct = WatchHistory.sanitizeTmdbKey(tmdbKey);
+        String cd = WatchHistory.sanitizeDoubanId(doubanId);
+        String cy = WatchHistory.sanitizeMediaYear(mediaYear);
+        if (ct.isEmpty() && cd.isEmpty() && cy.isEmpty()) return;
+        WatchHistory.enqueueEnrichIdentity(a.historyPersistence(), site.key, video.id, ct, cd, cy);
+        if (a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer)) {
+            a.inlinePlayer.updateCanonicalIdentity(ct, cd, cy);
+        }
+        if (a.playingBookmark != null
+                && Objects.equals(a.playingBookmark.site, site.key)
+                && Objects.equals(a.playingBookmark.id, video.id)) {
+            if (!ct.isEmpty()) a.playingBookmark.tmdbKey = ct;
+            if (!cd.isEmpty()) a.playingBookmark.doubanId = cd;
+            if (!cy.isEmpty() && WatchHistory.sanitizeMediaYear(a.playingBookmark.mediaYear).isEmpty()) {
+                a.playingBookmark.mediaYear = cy;
+            }
+        }
+    }
     private static MobileDetailRoutePicker.DetailRouteSession activeRouteSession;
     private static final Map<Integer, TmdbService.EpisodeStill> activeTmdbEpisodes =
             new HashMap<>();
@@ -2060,6 +2128,16 @@ final class MobileDetailScreen {
             Cms.Video video,
             Button playBtn,
             PrimaryPlayAction action) {
+        bindPrimaryPlayButton(a, site, video, playBtn, action, false);
+    }
+
+    private static void bindPrimaryPlayButton(
+            MainActivity a,
+            Cms.Site site,
+            Cms.Video video,
+            Button playBtn,
+            PrimaryPlayAction action,
+            boolean fromCrossSource) {
         MobileTheme.Palette p = MobileTheme.of(a);
         if (action == null
                 || action.requiresReselection
@@ -2078,6 +2156,12 @@ final class MobileDetailScreen {
         playBtn.setOnClickListener(
                 view -> {
                     a.resumeAt = action.resumePositionMs;
+                    if (fromCrossSource && action.resumePositionMs >= 5000) {
+                        a.toast(
+                                "已同步跨源进度 · 从 "
+                                        + PlaybackController.formatTime(action.resumePositionMs)
+                                        + " 继续");
+                    }
                     handleDetailEpisodeTap(
                             a,
                             site,
@@ -3188,6 +3272,8 @@ final class MobileDetailScreen {
         activeDoubanCountries = "";
         activeDoubanGenres = "";
         activeDoubanCategory = "";
+        activeDoubanId = WatchHistory.sanitizeDoubanId(listing.doubanId);
+        activeDoubanVideoKey = activeDoubanId.isEmpty() ? "" : tmdbVideoKey(s, listing);
         if (activeRouteSession != null) {
             activeRouteSession.cancelAll();
             activeRouteSession = null;
@@ -3767,6 +3853,7 @@ final class MobileDetailScreen {
                 };
         triggerMdblistRef[0] = triggerMdblistLookup;
 
+        final Runnable[] onCanonicalIdentityResolvedRef = {null};
         final Runnable enrichVerified =
                 () -> {
                     final Cms.Video target = activeVideoRef[0];
@@ -3839,6 +3926,18 @@ final class MobileDetailScreen {
                                                         refreshSynopsisFromTmdb[0].run();
                                                     }
                                                     refreshHeroMeta.run();
+                                                    backfillCanonicalIdentity(
+                                                            a,
+                                                            activeSiteRef[0],
+                                                            target,
+                                                            WatchHistory.formatTmdbKey(
+                                                                    activeTmdbId, activeTmdbIsTv),
+                                                            activeDoubanIdForVideo(
+                                                                    activeSiteRef[0], target),
+                                                            activeTmdbYear);
+                                                    if (onCanonicalIdentityResolvedRef[0] != null) {
+                                                        onCanonicalIdentityResolvedRef[0].run();
+                                                    }
                                                 };
                                         if (activeBindingSnapshot != null) {
                                             TmdbService.enrichDetailByBindingAsync(
@@ -3885,6 +3984,13 @@ final class MobileDetailScreen {
                                             ratingState.rtPercent = ratings.rtPercent;
                                         }
                                         if (ratings.hasMetadata()) {
+                                            if (!ratings.doubanId.isEmpty()) {
+                                                activeDoubanId = ratings.doubanId;
+                                                activeDoubanVideoKey =
+                                                        tmdbVideoKey(
+                                                                activeSiteRef[0],
+                                                                activeVideoRef[0]);
+                                            }
                                             if (!ratings.year.isEmpty()) {
                                                 activeDoubanYear = ratings.year;
                                             }
@@ -3898,6 +4004,20 @@ final class MobileDetailScreen {
                                                 activeDoubanCategory = ratings.category;
                                             }
                                             refreshHeroMeta.run();
+                                            if (!ratings.doubanId.isEmpty()) {
+                                                backfillCanonicalIdentity(
+                                                        a,
+                                                        activeSiteRef[0],
+                                                        activeVideoRef[0],
+                                                        activeTmdbKeyForVideo(
+                                                                activeSiteRef[0],
+                                                                activeVideoRef[0]),
+                                                        ratings.doubanId,
+                                                        ratings.year);
+                                                if (onCanonicalIdentityResolvedRef[0] != null) {
+                                                    onCanonicalIdentityResolvedRef[0].run();
+                                                }
+                                            }
                                         }
                                         ratingState.doubanSettled = true;
                                         rerenderRatingsRef[0].run();
@@ -4196,6 +4316,7 @@ final class MobileDetailScreen {
         final WatchHistory.Entry openingBookmark = WatchHistory.cloneEntry(initBm);
         final Runnable[] trySameSiteRecoverRef = new Runnable[1];
         final int[] requestedSwitchLineIdx = {-1};
+        final PrimaryPlayAction[] latestResolvedActionRef = {null};
         final MobileDetailRoutePicker.DetailRouteSession[] routeSessionRef = {null};
         final boolean[] bgMultiSourceStarted = {false};
 
@@ -4285,6 +4406,34 @@ final class MobileDetailScreen {
                                 rerenderRatingsRef[0].run();
                                 activeTmdbId = 0;
                                 activeTmdbVideoKey = tmdbVideoKey(curSite, v);
+                                activeDoubanId = WatchHistory.sanitizeDoubanId(v.doubanId);
+                                activeDoubanVideoKey =
+                                        activeDoubanId.isEmpty() ? "" : tmdbVideoKey(curSite, v);
+                                if (binding[0] != null) {
+                                    String bp = binding[0].optString("provider", "");
+                                    String bid = binding[0].optString("id", "").trim();
+                                    String bkind = binding[0].optString("kind", "").trim();
+                                    if ("tmdb".equalsIgnoreCase(bp) && bid.matches("[1-9][0-9]*")) {
+                                        try {
+                                            activeTmdbId = Integer.parseInt(bid);
+                                            activeTmdbIsTv = !"movie".equalsIgnoreCase(bkind);
+                                        } catch (NumberFormatException ignored) {
+                                        }
+                                    } else if ("douban".equalsIgnoreCase(bp)) {
+                                        String sd = WatchHistory.sanitizeDoubanId(bid);
+                                        if (!sd.isEmpty()) {
+                                            activeDoubanId = sd;
+                                            activeDoubanVideoKey = tmdbVideoKey(curSite, v);
+                                        }
+                                    }
+                                    backfillCanonicalIdentity(
+                                            a,
+                                            curSite,
+                                            v,
+                                            activeTmdbKeyForVideo(curSite, v),
+                                            activeDoubanIdForVideo(curSite, v),
+                                            binding[0].optString("year", v.year));
+                                }
                                 activeTmdbEpisodes.clear();
                                 activeTmdbOriginalTitle = "";
                                 activeTmdbOriginalLang = "";
@@ -4472,6 +4621,10 @@ final class MobileDetailScreen {
                                         ratingState.rtPercent = ratings.rtPercent;
                                     }
                                     if (ratings.hasMetadata()) {
+                                        if (!ratings.doubanId.isEmpty()) {
+                                            activeDoubanId = ratings.doubanId;
+                                            activeDoubanVideoKey = tmdbVideoKey(curSite, v);
+                                        }
                                         if (!ratings.year.isEmpty()) {
                                             activeDoubanYear = ratings.year;
                                         }
@@ -4485,6 +4638,18 @@ final class MobileDetailScreen {
                                             activeDoubanCategory = ratings.category;
                                         }
                                         refreshHeroMeta.run();
+                                        if (!ratings.doubanId.isEmpty()) {
+                                            backfillCanonicalIdentity(
+                                                    a,
+                                                    curSite,
+                                                    v,
+                                                    activeTmdbKeyForVideo(curSite, v),
+                                                    ratings.doubanId,
+                                                    ratings.year);
+                                            if (onCanonicalIdentityResolvedRef[0] != null) {
+                                                onCanonicalIdentityResolvedRef[0].run();
+                                            }
+                                        }
                                     }
                                     ratingState.doubanSettled = true;
                                     rerenderRatingsRef[0].run();
@@ -4654,29 +4819,58 @@ final class MobileDetailScreen {
                         return;
                     }
 
-                    WatchHistory.Entry bookmark = null;
-                    for (WatchHistory.Entry entry : a.watchHistory()) {
-                        if (entry != null
-                                && Objects.equals(entry.site, curSite.key)
-                                && Objects.equals(entry.id, v.id)) {
-                            bookmark = entry;
-                            break;
-                        }
-                    }
+                    final boolean crossSourceMergeEnabled = CrossSourceHistoryMerger.isEnabled(a);
+                    String resolvedTmdbKeyForLookup =
+                            CrossSourceHistoryMerger.resolveTmdbKey(
+                                    a, curSite, v, activeTmdbId, activeTmdbIsTv);
+                    String resolvedDoubanIdForLookup =
+                            CrossSourceHistoryMerger.resolveDoubanId(
+                                    a, curSite, v, activeDoubanIdForVideo(curSite, v));
+                    String resolvedYearForLookup = activeMediaYearForVideo(curSite, v);
+                    CrossSourceHistoryMerger.BookmarkMatchResult mergedBmResult =
+                            CrossSourceHistoryMerger.findBestBookmarkForVideo(
+                                    a.watchHistory(),
+                                    curSite,
+                                    v,
+                                    resolvedTmdbKeyForLookup,
+                                    resolvedDoubanIdForLookup,
+                                    resolvedYearForLookup,
+                                    crossSourceMergeEnabled);
+                    WatchHistory.Entry bookmark =
+                            mergedBmResult != null ? mergedBmResult.bookmark : null;
                     bookmark =
                             CatalogScreen.preferNewerTvBookmark(
                                     a.config == null ? null : a.config.sites,
                                     curSite,
                                     bookmark,
                                     a.historyFallbackBookmark);
-                    if (bookmark == null
-                            && a.historyFallbackBookmark != null
-                            && ((Objects.equals(a.historyFallbackBookmark.site, curSite.key)
-                                            && (Objects.equals(a.historyFallbackBookmark.id, v.id)
-                                                    || sameSiteHistoryRetried[0]))
-                                    || sameHistoryTitle(
-                                            a.historyFallbackBookmark.title, v.title))) {
-                        bookmark = a.historyFallbackBookmark;
+                    if (a.historyFallbackBookmark != null) {
+                        boolean fbMatches =
+                                (Objects.equals(a.historyFallbackBookmark.site, curSite.key)
+                                                && (Objects.equals(
+                                                                a.historyFallbackBookmark.id, v.id)
+                                                        || sameSiteHistoryRetried[0]))
+                                        || sameHistoryTitle(
+                                                a.historyFallbackBookmark.title, v.title)
+                                        || (crossSourceMergeEnabled
+                                                && CrossSourceHistoryMerger.matchKind(
+                                                                CrossSourceHistoryMerger
+                                                                        .extractIdentity(
+                                                                                curSite,
+                                                                                v,
+                                                                                resolvedTmdbKeyForLookup,
+                                                                                resolvedDoubanIdForLookup,
+                                                                                resolvedYearForLookup),
+                                                                CrossSourceHistoryMerger
+                                                                        .extractIdentity(
+                                                                                a
+                                                                                        .historyFallbackBookmark))
+                                                        > CrossSourceHistoryMerger.MATCH_NONE);
+                        if (fbMatches
+                                && (bookmark == null
+                                        || a.historyFallbackBookmark.updated > bookmark.updated)) {
+                            bookmark = WatchHistory.cloneEntry(a.historyFallbackBookmark);
+                        }
                     }
                     if (bookmark == null
                             && openingBookmark != null
@@ -4685,6 +4879,8 @@ final class MobileDetailScreen {
                         bookmark = openingBookmark;
                     }
                     final WatchHistory.Entry remembered = bookmark;
+                    final boolean rememberedFromCrossSource =
+                            remembered != null && !Objects.equals(remembered.site, curSite.key);
 
                     // Reset per-presentation user-selection state so a vanished original drive
                     // prompts re-selection until the user explicitly chooses another line/episode.
@@ -4707,11 +4903,21 @@ final class MobileDetailScreen {
                                     -1,
                                     presentAiUnlocked,
                                     presentStoredCleanMode);
-                    if (remembered != null
-                            && resolvedAction.requiresReselection
-                            && !Objects.equals(remembered.site, curSite.key)) {
-                        HistoryResumeMatcher.EpisodeMatch failoverMatch =
-                                HistoryResumeMatcher.matchEpisodeForFailover(v, remembered);
+                    if (remembered != null && rememberedFromCrossSource) {
+                        HistoryResumeMatcher.EpisodeMatch failoverMatch = null;
+                        if (requestedSwitchLineIdx[0] >= 0
+                                && requestedSwitchLineIdx[0] < v.lines.size()) {
+                            failoverMatch =
+                                    HistoryResumeMatcher.matchEpisodeOnSpecificLine(
+                                            v,
+                                            v.lines.get(requestedSwitchLineIdx[0]),
+                                            remembered,
+                                            true);
+                        }
+                        if (failoverMatch == null && resolvedAction.requiresReselection) {
+                            failoverMatch =
+                                    HistoryResumeMatcher.matchEpisodeForFailover(v, remembered);
+                        }
                         if (failoverMatch != null
                                 && failoverMatch.line != null
                                 && failoverMatch.episode != null) {
@@ -4742,6 +4948,7 @@ final class MobileDetailScreen {
                         }
                     }
                     final PrimaryPlayAction initialPlayAction = resolvedAction;
+                    latestResolvedActionRef[0] = initialPlayAction;
                     final boolean hasRememberedMatch =
                             remembered != null && !initialPlayAction.requiresReselection;
                     int remEpNum =
@@ -4755,7 +4962,7 @@ final class MobileDetailScreen {
                         }
                     }
 
-                    Button playBtn = new Button(a);
+                    final Button playBtn = new Button(a);
                     playBtn.setTag("detail-play");
                     playBtn.setAllCaps(false);
                     playBtn.setMaxLines(1);
@@ -4770,11 +4977,18 @@ final class MobileDetailScreen {
                     playBtn.setPadding(a.dp(18), 0, a.dp(18), 0);
                     UiCompat.setElevation(playBtn, a.dp(p.isDark ? 4f : 3f));
                     MobileMotion.bindPress(playBtn, 0.96f);
-                    bindPrimaryPlayButton(a, curSite, v, playBtn, initialPlayAction);
+                    bindPrimaryPlayButton(
+                            a,
+                            curSite,
+                            v,
+                            playBtn,
+                            initialPlayAction,
+                            rememberedFromCrossSource);
                     int playBtnH = resolveLiveMinTouchPx(a);
                     playBtn.setMinimumHeight(playBtnH);
                     playBtnWrap.addView(playBtn, new LinearLayout.LayoutParams(-1, playBtnH));
 
+                    final TextView[] bmInfoRef = {null};
                     if (remembered != null) {
                         String bmEpTitle =
                                 formatPlayEpisodeLabel(
@@ -4784,17 +4998,45 @@ final class MobileDetailScreen {
                                         remEpNum,
                                         presentAiUnlocked,
                                         presentStoredCleanMode);
-                        String bmSummary =
-                                remembered.position > 0
-                                        ? "已观看 ["
-                                                + bmEpTitle
-                                                + "] 至 "
-                                                + PlaybackController.formatTime(remembered.position)
-                                                + " · 线路："
-                                                + remDisplayLine
-                                        : "已观看 [" + bmEpTitle + "] · 线路：" + remDisplayLine;
-                        if (!hasRememberedMatch) {
-                            bmSummary = bmSummary + "（原线路或集数已变更，请在下方重选）";
+                        String bmSummary;
+                        if (rememberedFromCrossSource && hasRememberedMatch) {
+                            String originName =
+                                    CrossSourceHistoryMerger.resolveSiteDisplayName(
+                                            a.config != null ? a.config.sites : null,
+                                            remembered.site);
+                            int showPos =
+                                    initialPlayAction.resumePositionMs > 0
+                                            ? initialPlayAction.resumePositionMs
+                                            : remembered.position;
+                            bmSummary =
+                                    showPos > 0
+                                            ? "已同步跨源进度 ["
+                                                    + bmEpTitle
+                                                    + "] 至 "
+                                                    + PlaybackController.formatTime(showPos)
+                                                    + (originName.isEmpty()
+                                                            ? ""
+                                                            : (" · 来源：" + originName))
+                                            : "已同步跨源进度 ["
+                                                    + bmEpTitle
+                                                    + "]"
+                                                    + (originName.isEmpty()
+                                                            ? ""
+                                                            : (" · 来源：" + originName));
+                        } else {
+                            bmSummary =
+                                    remembered.position > 0
+                                            ? "已观看 ["
+                                                    + bmEpTitle
+                                                    + "] 至 "
+                                                    + PlaybackController.formatTime(
+                                                            remembered.position)
+                                                    + " · 线路："
+                                                    + remDisplayLine
+                                            : "已观看 [" + bmEpTitle + "] · 线路：" + remDisplayLine;
+                            if (!hasRememberedMatch) {
+                                bmSummary = bmSummary + "（原线路或集数已变更，请在下方重选）";
+                            }
                         }
                         TextView bmInfo = a.text(bmSummary, 12, p.textSecondary);
                         bmInfo.setTag("detail-history-summary");
@@ -4803,7 +5045,121 @@ final class MobileDetailScreen {
                         bmInfo.setGravity(Gravity.CENTER);
                         bmInfo.setPadding(a.dp(8), a.dp(8), a.dp(8), 0);
                         playBtnWrap.addView(bmInfo, new LinearLayout.LayoutParams(-1, -2));
+                        bmInfoRef[0] = bmInfo;
                     }
+
+                    // Late-resolved TMDB/Douban alias match: if the initial render didn't have a
+                    // cross-source bookmark yet (e.g. English vs Chinese title across sources),
+                    // dynamically surface the newly matched cross-source progress once TMDB/Douban
+                    // finishes resolving.
+                    final long initialBookmarkUpdated = remembered != null ? remembered.updated : 0L;
+                    onCanonicalIdentityResolvedRef[0] =
+                            () -> {
+                                if (!CrossSourceHistoryMerger.isEnabled(a)
+                                        || a.isFinishing()
+                                        || ticket != a.generation
+                                        || a.current != screen
+                                        || v != activeVideoRef[0]
+                                        || userSelectedDetailTarget
+                                        || (a.inlinePlayer != null
+                                                && !isInlinePlayerClosed(a.inlinePlayer))) {
+                                    return;
+                                }
+                                String lateTmdb =
+                                        CrossSourceHistoryMerger.resolveTmdbKey(
+                                                a, curSite, v, activeTmdbId, activeTmdbIsTv);
+                                String lateDouban =
+                                        CrossSourceHistoryMerger.resolveDoubanId(
+                                                a, curSite, v, activeDoubanIdForVideo(curSite, v));
+                                String lateYear = activeMediaYearForVideo(curSite, v);
+                                CrossSourceHistoryMerger.BookmarkMatchResult lateRes =
+                                        CrossSourceHistoryMerger.findBestBookmarkForVideo(
+                                                a.watchHistory(),
+                                                curSite,
+                                                v,
+                                                lateTmdb,
+                                                lateDouban,
+                                                lateYear,
+                                                true);
+                                if (lateRes == null
+                                        || !lateRes.fromCrossSource
+                                        || lateRes.bookmark == null
+                                        || lateRes.bookmark.updated <= initialBookmarkUpdated) {
+                                    return;
+                                }
+                                HistoryResumeMatcher.EpisodeMatch lateMatch =
+                                        HistoryResumeMatcher.matchEpisodeForFailover(
+                                                v, lateRes.bookmark);
+                                if (lateMatch == null
+                                        || lateMatch.line == null
+                                        || lateMatch.episode == null) {
+                                    return;
+                                }
+                                int epIdx =
+                                        lateMatch.line.episodes != null
+                                                ? Math.max(
+                                                        0,
+                                                        lateMatch.line.episodes.indexOf(
+                                                                lateMatch.episode))
+                                                : 0;
+                                int resumePos =
+                                        HistoryResumeMatcher.resolveFailoverResumePositionMs(
+                                                lateMatch, lateRes.bookmark);
+                                String epLbl =
+                                        formatPlayEpisodeLabel(
+                                                lateMatch.episode.name,
+                                                epIdx + 1,
+                                                presentAiUnlocked,
+                                                presentStoredCleanMode);
+                                PrimaryPlayAction lateAction =
+                                        new PrimaryPlayAction(
+                                                false,
+                                                epLbl,
+                                                lateMatch.line,
+                                                lateMatch.episode,
+                                                epIdx,
+                                                resumePos);
+                                latestResolvedActionRef[0] = lateAction;
+                                bindPrimaryPlayButton(a, curSite, v, playBtn, lateAction, true);
+                                String originName =
+                                        CrossSourceHistoryMerger.resolveSiteDisplayName(
+                                                a.config != null ? a.config.sites : null,
+                                                lateRes.bookmark.site);
+                                String viaTag =
+                                        CrossSourceHistoryMerger.matchBadgeLabel(lateRes.matchKind);
+                                String lateSummary =
+                                        resumePos > 0
+                                                ? "已通过 "
+                                                        + viaTag
+                                                        + " 同步跨源进度 ["
+                                                        + epLbl
+                                                        + "] 至 "
+                                                        + PlaybackController.formatTime(resumePos)
+                                                        + (originName.isEmpty()
+                                                                ? ""
+                                                                : (" · 来源：" + originName))
+                                                : "已通过 "
+                                                        + viaTag
+                                                        + " 同步跨源进度 ["
+                                                        + epLbl
+                                                        + "]"
+                                                        + (originName.isEmpty()
+                                                                ? ""
+                                                                : (" · 来源：" + originName));
+                                if (bmInfoRef[0] == null) {
+                                    TextView bmInfo = a.text(lateSummary, 12, p.textSecondary);
+                                    bmInfo.setTag("detail-history-summary");
+                                    bmInfo.setSingleLine(true);
+                                    bmInfo.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                                    bmInfo.setGravity(Gravity.CENTER);
+                                    bmInfo.setPadding(a.dp(8), a.dp(8), a.dp(8), 0);
+                                    playBtnWrap.addView(
+                                            bmInfo, new LinearLayout.LayoutParams(-1, -2));
+                                    bmInfoRef[0] = bmInfo;
+                                } else {
+                                    bmInfoRef[0].setText(lateSummary);
+                                }
+                            };
 
                     int initLine = defaultLineIdx, initPage = 0;
                     if (requestedSwitchLineIdx[0] >= 0
@@ -4927,6 +5283,16 @@ final class MobileDetailScreen {
                                     || pickedVideo == null) {
                                 return;
                             }
+                            boolean wasInlinePlaying =
+                                    a.inlinePlayer != null && !isInlinePlayerClosed(a.inlinePlayer);
+                            if (wasInlinePlaying && CrossSourceHistoryMerger.isEnabled(a)) {
+                                WatchHistory.Entry liveSnap =
+                                        a.inlinePlayer.snapshotCurrentBookmark();
+                                a.inlinePlayer.flushHistoryProgress();
+                                if (liveSnap != null) {
+                                    a.historyFallbackBookmark = liveSnap;
+                                }
+                            }
                             activeSiteRef[0] = pickedSite;
                             siteBadge.setText(
                                     MobileDetailRoutePicker.cleanSiteDisplayName(pickedSite.name));
@@ -4951,6 +5317,38 @@ final class MobileDetailScreen {
                             }
                             syncSourceTopPillLabel.run();
                             if (userInitiated) {
+                                PrimaryPlayAction switchedAction = latestResolvedActionRef[0];
+                                String cleanSiteName =
+                                        MobileDetailRoutePicker.cleanSiteDisplayName(
+                                                pickedSite.name);
+                                if (wasInlinePlaying
+                                        && CrossSourceHistoryMerger.isEnabled(a)
+                                        && switchedAction != null
+                                        && !switchedAction.requiresReselection
+                                        && switchedAction.line != null
+                                        && switchedAction.episode != null) {
+                                    int carryMs = Math.max(0, switchedAction.resumePositionMs);
+                                    a.resumeAt = carryMs;
+                                    handleDetailEpisodeTap(
+                                            a,
+                                            pickedSite,
+                                            pickedVideo,
+                                            switchedAction.line,
+                                            switchedAction.episode,
+                                            switchedAction.episodeIndex + 1,
+                                            true);
+                                    if (carryMs >= 5000) {
+                                        a.toast(
+                                                "已换源至「"
+                                                        + cleanSiteName
+                                                        + "」· 从 "
+                                                        + PlaybackController.formatTime(carryMs)
+                                                        + " 继续");
+                                    } else {
+                                        a.toast("已换源至「" + cleanSiteName + "」");
+                                    }
+                                    return;
+                                }
                                 String lineSuffix =
                                         pickedLineIdx >= 0
                                                         && pickedVideo.lines != null
@@ -4962,12 +5360,15 @@ final class MobileDetailScreen {
                                                                 ? 0
                                                                 : pickedVideo.lines.size())
                                                         + "条线路");
-                                a.toast(
-                                        "已切换至「"
-                                                + MobileDetailRoutePicker.cleanSiteDisplayName(
-                                                        pickedSite.name)
-                                                + "」"
-                                                + lineSuffix);
+                                String resumeSuffix =
+                                        switchedAction != null
+                                                        && switchedAction.resumePositionMs >= 5000
+                                                ? (" · 可从 "
+                                                        + PlaybackController.formatTime(
+                                                                switchedAction.resumePositionMs)
+                                                        + " 继续")
+                                                : "";
+                                a.toast("已切换至「" + cleanSiteName + "」" + lineSuffix + resumeSuffix);
                             }
                         },
                         new MobileDetailRoutePicker.StatusObserver() {
@@ -6758,6 +7159,24 @@ final class MobileDetailScreen {
                                                 posIdx,
                                                 renderAiUnlocked,
                                                 renderStoredCleanMode);
+                                if (pickedAction.resumePositionMs == 0
+                                        && remembered != null
+                                        && CrossSourceHistoryMerger.isEnabled(a)
+                                        && !Objects.equals(remembered.site, site.key)) {
+                                    int crossPos =
+                                            HistoryResumeMatcher.resolveCrossSourceEpisodeResumeMs(
+                                                    video, line, ep, posIdx, remembered);
+                                    if (crossPos > 0) {
+                                        pickedAction =
+                                                new PrimaryPlayAction(
+                                                        false,
+                                                        pickedAction.buttonLabel,
+                                                        pickedAction.line,
+                                                        pickedAction.episode,
+                                                        pickedAction.episodeIndex,
+                                                        crossPos);
+                                    }
+                                }
                                 bindPrimaryPlayButton(
                                         a, site, video, (Button) playBtnView, pickedAction);
                             }
@@ -6836,6 +7255,24 @@ final class MobileDetailScreen {
                                         posIdx,
                                         renderAiUnlocked,
                                         renderStoredCleanMode);
+                        if (cardAction.resumePositionMs == 0
+                                && remembered != null
+                                && CrossSourceHistoryMerger.isEnabled(a)
+                                && !Objects.equals(remembered.site, site.key)) {
+                            int crossPos =
+                                    HistoryResumeMatcher.resolveCrossSourceEpisodeResumeMs(
+                                            video, line, ep, posIdx, remembered);
+                            if (crossPos > 0) {
+                                cardAction =
+                                        new PrimaryPlayAction(
+                                                false,
+                                                cardAction.buttonLabel,
+                                                cardAction.line,
+                                                cardAction.episode,
+                                                cardAction.episodeIndex,
+                                                crossPos);
+                            }
+                        }
                         View playBtnView =
                                 a.root == null ? null : a.root.findViewWithTag("detail-play");
                         if (playBtnView instanceof Button) {
@@ -6843,6 +7280,15 @@ final class MobileDetailScreen {
                         }
                         bindTopDownloadButton(a, site, video, line, ep, posIdx, true);
                         a.resumeAt = cardAction.resumePositionMs;
+                        if (remembered != null
+                                && !Objects.equals(remembered.site, site.key)
+                                && cardAction.resumePositionMs >= 5000) {
+                            a.toast(
+                                    "已同步跨源进度 · 从 "
+                                            + PlaybackController.formatTime(
+                                                    cardAction.resumePositionMs)
+                                            + " 继续");
+                        }
                         handleDetailEpisodeTap(a, site, video, line, ep, posIdx + 1, false);
                     };
             cardWrap.setOnClickListener(v -> playEpisodeCard.run());

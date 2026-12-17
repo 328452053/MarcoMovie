@@ -374,10 +374,7 @@ final class CloudMediaProxy implements Closeable {
             }
         } catch (Throwable err) {
             if (!closed && !(err instanceof java.net.SocketException)) {
-                AppLog.w(
-                        "CloudMediaProxy",
-                        "serve error: " + err.getClass().getSimpleName(),
-                        null);
+                AppLog.w("CloudMediaProxy", "serve error: " + err.getClass().getSimpleName(), null);
             }
         }
     }
@@ -706,6 +703,54 @@ final class CloudMediaProxy implements Closeable {
                 && effectivePort(a) == effectivePort(b);
     }
 
+    private static boolean isHttpsStandardPortSubdomain(java.net.URI uri, String dottedSuffix) {
+        if (uri == null || dottedSuffix == null) return false;
+        if (!"https".equalsIgnoreCase(uri.getScheme())) return false;
+        if (uri.getUserInfo() != null) return false;
+        int port = uri.getPort();
+        if (port != -1 && port != 443) return false;
+        String host = uri.getHost();
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.length() > dottedSuffix.length() && lower.endsWith(dottedSuffix);
+    }
+
+    /**
+     * Allows provider-scoped session cookies to survive same-vendor HTTPS CDN redirects (e.g.
+     * {@code dl-pc-*.quark.cn} -> {@code pds-dl.quark.cn}) without leaking cookies or auth headers
+     * to third-party origins.
+     */
+    static boolean isSameVendorCloudRedirect(java.net.URI originUri, java.net.URI hopUri) {
+        return (isHttpsStandardPortSubdomain(originUri, ".quark.cn")
+                        && isHttpsStandardPortSubdomain(hopUri, ".quark.cn"))
+                || (isHttpsStandardPortSubdomain(originUri, ".uc.cn")
+                        && isHttpsStandardPortSubdomain(hopUri, ".uc.cn"));
+    }
+
+    static String filterVendorRedirectCookie(java.net.URI hopUri, String rawCookie) {
+        if (hopUri == null || rawCookie == null || rawCookie.trim().isEmpty()) return "";
+        boolean isQuark = isHttpsStandardPortSubdomain(hopUri, ".quark.cn");
+        boolean isUc = !isQuark && isHttpsStandardPortSubdomain(hopUri, ".uc.cn");
+        if (!isQuark && !isUc) return "";
+        StringBuilder out = new StringBuilder();
+        for (String pair : rawCookie.split(";")) {
+            String trimmed = pair.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) continue;
+            String name = trimmed.substring(0, eq).trim();
+            String value = trimmed.substring(eq + 1).trim();
+            if (value.isEmpty()) continue;
+            boolean allowed =
+                    "__pus".equalsIgnoreCase(name)
+                            || "__puus".equalsIgnoreCase(name)
+                            || (isUc && "__pugs".equalsIgnoreCase(name));
+            if (!allowed) continue;
+            if (out.length() > 0) out.append("; ");
+            out.append(name).append('=').append(value);
+        }
+        return out.toString();
+    }
+
     static boolean isSensitiveHeader(String name) {
         if (name == null) return false;
         String lower = name.trim().toLowerCase(Locale.ROOT);
@@ -729,6 +774,7 @@ final class CloudMediaProxy implements Closeable {
             return new ChunkFetchResult(502, start, end, -1L, "", new byte[0]);
         }
         boolean crossedOrigin = false;
+        boolean leftVendorCloud = false;
         for (int redirect = 0; redirect < 6; redirect++) {
             if (!lease.isWindowCurrent(window)) return null;
             URL hopUrl = new URL(currentUrl);
@@ -745,7 +791,14 @@ final class CloudMediaProxy implements Closeable {
             if (!isSameOrigin(originUri, hopUri)) {
                 crossedOrigin = true;
             }
+            if (!isSameVendorCloudRedirect(originUri, hopUri)) {
+                leftVendorCloud = true;
+            }
             boolean allowSensitive = !crossedOrigin && isSameOrigin(originUri, hopUri);
+            boolean allowVendorCookie =
+                    !allowSensitive
+                            && !leftVendorCloud
+                            && isSameVendorCloudRedirect(originUri, hopUri);
             HttpURLConnection conn = ProxyAddress.openHttpConnection(hopUrl);
             window.activeConnections.put(conn, Boolean.TRUE);
             try {
@@ -755,7 +808,15 @@ final class CloudMediaProxy implements Closeable {
                 conn.setReadTimeout(20_000);
                 for (Map.Entry<String, String> h : lease.upstreamHeaders.entrySet()) {
                     if ("Range".equalsIgnoreCase(h.getKey())) continue;
-                    if (!allowSensitive && isSensitiveHeader(h.getKey())) continue;
+                    if (!allowSensitive && isSensitiveHeader(h.getKey())) {
+                        if (allowVendorCookie && "cookie".equalsIgnoreCase(h.getKey())) {
+                            String scoped = filterVendorRedirectCookie(hopUri, h.getValue());
+                            if (!scoped.isEmpty()) {
+                                conn.setRequestProperty(h.getKey(), scoped);
+                            }
+                        }
+                        continue;
+                    }
                     conn.setRequestProperty(h.getKey(), h.getValue());
                 }
                 conn.setRequestProperty("Range", "bytes=" + start + "-" + end);

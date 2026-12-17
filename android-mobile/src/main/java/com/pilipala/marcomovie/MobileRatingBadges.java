@@ -603,6 +603,11 @@ final class MobileRatingBadges {
     // =========================================================================
 
     static void showRatingSettingsSheet(final MainActivity a, final Runnable onChanged) {
+        showRatingSettingsSheet(a, onChanged, true);
+    }
+
+    static void showRatingSettingsSheet(
+            final MainActivity a, final Runnable onChanged, final boolean showApiShortcuts) {
         if (a == null || a.isFinishing()) return;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final MobileBottomSheet.SheetHandle[] hRef = new MobileBottomSheet.SheetHandle[1];
@@ -729,43 +734,45 @@ final class MobileRatingBadges {
                         Prefs.DETAIL_RATING_RT,
                         notifyAll));
 
-        a.gap(box, 14);
-        TextView apiHdr = a.text("API 密钥快速配置", 12.5f, p.textSecondary);
-        apiHdr.setTypeface(null, Typeface.BOLD);
-        box.addView(apiHdr);
-        a.gap(box, 8);
+        if (showApiShortcuts) {
+            a.gap(box, 14);
+            TextView apiHdr = a.text("API 密钥快速配置", 12.5f, p.textSecondary);
+            apiHdr.setTypeface(null, Typeface.BOLD);
+            box.addView(apiHdr);
+            a.gap(box, 8);
 
-        box.addView(
-                buildApiShortcutRow(
-                        a,
-                        p,
-                        KIND_TMDB,
-                        "TMDB 个人 API 与反代",
-                        TmdbService.statusSummary(a),
-                        () -> {
-                            if (hRef[0] != null) hRef[0].dismiss();
-                            MobileSettingsScreen.openTmdbPersonalApiFromDetail(
-                                    a,
-                                    () -> {
-                                        if (onChanged != null) onChanged.run();
-                                    });
-                        }));
-        a.gap(box, 8);
-        box.addView(
-                buildApiShortcutRow(
-                        a,
-                        p,
-                        KIND_MDBLIST,
-                        "MDBList 评分 API",
-                        TrackingRatingService.mdblistStatusSummary(a),
-                        () -> {
-                            if (hRef[0] != null) hRef[0].dismiss();
-                            showMdblistApiSheet(
-                                    a,
-                                    () -> {
-                                        if (onChanged != null) onChanged.run();
-                                    });
-                        }));
+            box.addView(
+                    buildApiShortcutRow(
+                            a,
+                            p,
+                            KIND_TMDB,
+                            "TMDB 个人 API 与反代",
+                            TmdbService.statusSummary(a),
+                            () -> {
+                                if (hRef[0] != null) hRef[0].dismiss();
+                                MobileSettingsScreen.openTmdbPersonalApiFromDetail(
+                                        a,
+                                        () -> {
+                                            if (onChanged != null) onChanged.run();
+                                        });
+                            }));
+            a.gap(box, 8);
+            box.addView(
+                    buildApiShortcutRow(
+                            a,
+                            p,
+                            KIND_MDBLIST,
+                            "MDBList 评分 API",
+                            TrackingRatingService.mdblistStatusSummary(a),
+                            () -> {
+                                if (hRef[0] != null) hRef[0].dismiss();
+                                showMdblistApiSheet(
+                                        a,
+                                        () -> {
+                                            if (onChanged != null) onChanged.run();
+                                        });
+                            }));
+        }
 
         hRef[0] =
                 MobileBottomSheet.showHandle(

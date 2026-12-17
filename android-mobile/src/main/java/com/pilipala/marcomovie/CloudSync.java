@@ -1213,6 +1213,15 @@ final class CloudSync {
             } else {
                 e.shareUrl = "";
             }
+            e.tmdbKey =
+                    WatchHistory.sanitizeTmdbKey(
+                            WatchHistory.optFirstSafeString(o, "tmdbKey", "tmdb_key"));
+            e.doubanId =
+                    WatchHistory.sanitizeDoubanId(
+                            WatchHistory.optFirstSafeString(o, "doubanId", "douban_id"));
+            e.mediaYear =
+                    WatchHistory.sanitizeMediaYear(
+                            WatchHistory.optFirstSafeString(o, "mediaYear", "media_year"));
             long idx = WatchHistory.optNonNegativeLong(o, "index", "episodeIndex");
             long pos = WatchHistory.optNonNegativeLong(o, "position", "positionMs", "position_ms");
             long dur = WatchHistory.optNonNegativeLong(o, "duration", "durationMs", "duration_ms");
@@ -1266,7 +1275,10 @@ final class CloudSync {
                     || !safeTrim(x.lineId).equals(safeTrim(y.lineId))
                     || !safeTrim(x.driveKey).equals(safeTrim(y.driveKey))
                     || !safeTrim(x.episodeKey).equals(safeTrim(y.episodeKey))
-                    || !safeTrim(x.episodeMediaId).equals(safeTrim(y.episodeMediaId))) {
+                    || !safeTrim(x.episodeMediaId).equals(safeTrim(y.episodeMediaId))
+                    || !safeTrim(x.tmdbKey).equals(safeTrim(y.tmdbKey))
+                    || !safeTrim(x.doubanId).equals(safeTrim(y.doubanId))
+                    || !safeTrim(x.mediaYear).equals(safeTrim(y.mediaYear))) {
                 return false;
             }
         }

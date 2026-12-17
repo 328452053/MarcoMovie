@@ -450,6 +450,9 @@ public final class CspEngine implements SourceEngine {
     private final File pluginArtifact;
     private String warmedUcGrant = "";
     private long warmedUcAt;
+    private String warmedQuarkGrant = "";
+    private long warmedQuarkAt;
+    private String warmedQuarkCookie = "";
     public final String pluginSha256;
     private volatile boolean homeWarmed = false;
 
@@ -2080,6 +2083,40 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private String prepareQuarkCookie() {
+        MainActivity activity = MainActivity.activeActivity;
+        if (activity == null || activity.privateMode || site == null || site.api == null) return "";
+        Application context = unwrapApplication(app);
+        String granted =
+                NetdiskCookieSync.authorizedSiteAccounts(context, accountScope).get("quark");
+        if (granted == null || granted.isEmpty()) return "";
+        String digest = NetdiskStore.sha256Hex(granted);
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (digest.equals(warmedQuarkGrant)
+                && now - warmedQuarkAt < 300_000L
+                && !warmedQuarkCookie.isEmpty()) {
+            return warmedQuarkCookie;
+        }
+        try {
+            String refreshed = new PersonalNetdiskLibrary(context).refreshedQuarkCookie(granted);
+            if (refreshed.isEmpty()
+                    || activity.privateMode
+                    || !granted.equals(
+                            NetdiskCookieSync.authorizedSiteAccounts(context, accountScope)
+                                    .get("quark"))) {
+                return "";
+            }
+            warmedQuarkGrant = digest;
+            warmedQuarkAt = now;
+            warmedQuarkCookie = refreshed;
+            AppLog.i("CloudPlayback", "Quark source received refreshed session");
+            return refreshed;
+        } catch (Exception | LinkageError unavailable) {
+            AppLog.i("CloudPlayback", "Quark source session refresh unavailable");
+            return "";
+        }
+    }
+
     private CloudMediaProxy.Lease ucShareLease;
     private CloudMediaProxy.Lease quarkShareLease;
 
@@ -2100,6 +2137,128 @@ public final class CspEngine implements SourceEngine {
         } catch (IllegalArgumentException invalid) {
             return false;
         }
+    }
+
+    static boolean isProbeableLocalQuarkProxyUrl(String address) {
+        if (isFtyLocalProxyUrl(address)) return true;
+        if (address == null || address.trim().isEmpty()) return false;
+        try {
+            String normalized = ProxyAddress.normalizeMediaHttpUrl(address.trim());
+            URI uri = URI.create(normalized);
+            if (!"http".equalsIgnoreCase(uri.getScheme())
+                    || !"127.0.0.1".equals(uri.getHost())
+                    || uri.getUserInfo() != null
+                    || uri.getPort() <= 0) {
+                return false;
+            }
+            String path = uri.getPath() == null ? "" : uri.getPath().toLowerCase(Locale.ROOT);
+            if (path.startsWith("/cloud/")
+                    || path.startsWith("/bluray/")
+                    || path.startsWith("/kcache/")
+                    || path.startsWith("/hls/")) {
+                return false;
+            }
+            return "/proxy".equals(path) || path.startsWith("/proxy/");
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    static boolean isDirectQuarkDownloadUrl(String address) {
+        if (address == null || address.trim().isEmpty()) return false;
+        try {
+            URI uri = URI.create(address.trim());
+            String scheme = uri.getScheme();
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                return false;
+            }
+            if (uri.getUserInfo() != null) return false;
+            String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+            if (!host.endsWith(".quark.cn") || host.length() <= ".quark.cn".length()) {
+                return false;
+            }
+            return !"pan.quark.cn".equals(host) && !"drive-pc.quark.cn".equals(host);
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
+    }
+
+    static int probeUrlHttpStatus(String url, Map<String, String> headers) {
+        if (url == null || url.trim().isEmpty()) return -1;
+        String current = url.trim();
+        URI originUri;
+        try {
+            originUri = new URL(current).toURI();
+        } catch (Exception invalid) {
+            return -1;
+        }
+        boolean crossedOrigin = false;
+        boolean leftVendorCloud = false;
+        for (int hop = 0; hop < 4; hop++) {
+            HttpURLConnection connection = null;
+            try {
+                URL target = new URL(current);
+                URI hopUri = target.toURI();
+                if (!CloudMediaProxy.isSameOrigin(originUri, hopUri)) {
+                    crossedOrigin = true;
+                }
+                if (!CloudMediaProxy.isSameVendorCloudRedirect(originUri, hopUri)) {
+                    leftVendorCloud = true;
+                }
+                boolean allowSensitive =
+                        !crossedOrigin && CloudMediaProxy.isSameOrigin(originUri, hopUri);
+                boolean allowVendorCookie =
+                        !allowSensitive
+                                && !leftVendorCloud
+                                && CloudMediaProxy.isSameVendorCloudRedirect(originUri, hopUri);
+                connection = ProxyAddress.openHttpConnection(target);
+                connection.setInstanceFollowRedirects(false);
+                connection.setConnectTimeout(1600);
+                connection.setReadTimeout(3000);
+                if (headers != null) {
+                    for (Map.Entry<String, String> entry : headers.entrySet()) {
+                        String k = entry.getKey();
+                        String v = entry.getValue();
+                        if (k == null || v == null || k.isEmpty() || v.isEmpty()) continue;
+                        if ("range".equalsIgnoreCase(k)
+                                || "host".equalsIgnoreCase(k)
+                                || "connection".equalsIgnoreCase(k)
+                                || "content-length".equalsIgnoreCase(k)) {
+                            continue;
+                        }
+                        if (!allowSensitive && CloudMediaProxy.isSensitiveHeader(k)) {
+                            if (allowVendorCookie && "cookie".equalsIgnoreCase(k)) {
+                                String scoped =
+                                        CloudMediaProxy.filterVendorRedirectCookie(hopUri, v);
+                                if (!scoped.isEmpty()) {
+                                    connection.setRequestProperty(k, scoped);
+                                }
+                            }
+                            continue;
+                        }
+                        connection.setRequestProperty(k, v);
+                    }
+                }
+                connection.setRequestProperty("Range", "bytes=0-15");
+                int status = connection.getResponseCode();
+                if (status == 301
+                        || status == 302
+                        || status == 303
+                        || status == 307
+                        || status == 308) {
+                    String loc = connection.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) return status;
+                    current = new URL(target, loc.trim()).toString();
+                    continue;
+                }
+                return status;
+            } catch (Exception unavailable) {
+                return -1;
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        }
+        return -1;
     }
 
     static boolean deliversLocalProxyBytes(String url, Map<String, String> headers) {
@@ -2205,7 +2364,7 @@ public final class CspEngine implements SourceEngine {
             Map<String, String> candHeaders = new LinkedHashMap<>(baseHeaders);
             String cleanUrl = MediaOptions.stripInlineHeaders(rawUrl, candHeaders);
             if (!MediaOptions.looksLikePlayableUrl(cleanUrl)) continue;
-            if (isFtyLocalProxyUrl(cleanUrl)) {
+            if (isProbeableLocalQuarkProxyUrl(cleanUrl)) {
                 if (probe == null
                         || !probe.delivers(
                                 ProxyAddress.normalizeMediaHttpUrl(cleanUrl), candHeaders)) {
@@ -2229,7 +2388,8 @@ public final class CspEngine implements SourceEngine {
                 }
                 promoted.put("url", altArray);
             }
-            if (!isFtyLocalProxyUrl(firstCleanUrl) && promoted.optInt("playerType", 0) == 2) {
+            if (!isProbeableLocalQuarkProxyUrl(firstCleanUrl)
+                    && promoted.optInt("playerType", 0) == 2) {
                 promoted.remove("playerType");
             }
             return promoted;
@@ -2251,32 +2411,48 @@ public final class CspEngine implements SourceEngine {
             Map<String, String> probeHeaders = extractResultHeaders(result);
             String selected = MediaOptions.stripInlineHeaders(selectedRaw, probeHeaders);
             boolean deadLocalProxy =
-                    isFtyLocalProxyUrl(selected)
+                    isProbeableLocalQuarkProxyUrl(selected)
                             && !deliversLocalProxyBytes(
                                     ProxyAddress.normalizeMediaHttpUrl(selected), probeHeaders);
+            int directQuarkStatus =
+                    !deadLocalProxy && isDirectQuarkDownloadUrl(selected)
+                            ? probeUrlHttpStatus(
+                                    ProxyAddress.normalizeMediaHttpUrl(selected), probeHeaders)
+                            : -1;
+            boolean deadDirectQuark =
+                    directQuarkStatus == 412
+                            || directQuarkStatus == 403
+                            || directQuarkStatus == 401;
             boolean isGuardSite =
                     site != null
                             && site.api != null
                             && site.api.toLowerCase(Locale.ROOT).endsWith("guard");
-            boolean emptyGuardResult =
-                    isGuardSite
-                            && selected.isEmpty()
+            PersonalNetdiskLibrary.QuarkShareSpec parsedSpec =
+                    PersonalNetdiskLibrary.parseQuarkShareSpec(id);
+            boolean emptyQuarkResult =
+                    selected.isEmpty()
                             && result.optString("playUrl").isEmpty()
-                            && !PlaybackController.netdiskLoginRequired(result);
-            if (!deadLocalProxy && !emptyGuardResult) {
+                            && !PlaybackController.netdiskLoginRequired(result)
+                            && (isGuardSite || parsedSpec != null);
+            if (!deadLocalProxy && !deadDirectQuark && !emptyQuarkResult) {
                 return raw;
+            }
+            if (deadDirectQuark) {
+                AppLog.i(
+                        "CloudPlayback",
+                        "Quark direct URL returned HTTP "
+                                + directQuarkStatus
+                                + "; attempting recovery");
             }
             if (!activity.privateMode) {
                 String grant =
                         NetdiskCookieSync.authorizedSiteAccounts(context, accountScope)
                                 .get("quark");
                 if (grant != null && !grant.isEmpty()) {
-                    PersonalNetdiskLibrary.QuarkShareSpec spec =
-                            PersonalNetdiskLibrary.parseQuarkShareSpec(id);
-                    if (spec == null) {
+                    if (parsedSpec == null) {
                         AppLog.i(
                                 "CloudPlayback",
-                                "FTY Quark proxy dead; share id shape="
+                                "Quark proxy/download failed; share id shape="
                                         + PersonalNetdiskLibrary.describeShareIdShape(id));
                     } else {
                         CloudMediaProxy.AccessGuard guard =
@@ -2291,7 +2467,7 @@ public final class CspEngine implements SourceEngine {
                         try {
                             CloudMediaProxy.Lease next =
                                     new PersonalNetdiskLibrary(context)
-                                            .openQuarkShare(spec, grant, guard);
+                                            .openQuarkShare(parsedSpec, grant, guard);
                             if (next != null) {
                                 CloudMediaProxy proxy = CloudMediaProxy.shared();
                                 proxy.releaseLease(quarkShareLease);
@@ -2320,15 +2496,17 @@ public final class CspEngine implements SourceEngine {
                                     "CloudPlayback",
                                     "Quark share recovery rejected: " + error.code);
                         }
-                        if (!rejectedMsg.isEmpty() && deadLocalProxy) {
-                            JSONObject promoted =
-                                    promoteWorkingQualityFromResult(
-                                            result, CspEngine::deliversLocalProxyBytes);
-                            if (promoted != null) {
-                                AppLog.i(
-                                        "CloudPlayback",
-                                        "FTY Quark dead proxy bypassed via alternate quality");
-                                return promoted.toString();
+                        if (!rejectedMsg.isEmpty()) {
+                            if (deadLocalProxy || deadDirectQuark) {
+                                JSONObject promoted =
+                                        promoteWorkingQualityFromResult(
+                                                result, CspEngine::deliversLocalProxyBytes);
+                                if (promoted != null) {
+                                    AppLog.i(
+                                            "CloudPlayback",
+                                            "Quark dead proxy bypassed via alternate quality");
+                                    return promoted.toString();
+                                }
                             }
                             return new JSONObject()
                                     .put("url", "")
@@ -2338,21 +2516,29 @@ public final class CspEngine implements SourceEngine {
                     }
                 }
             }
-            if (deadLocalProxy) {
+            if (deadLocalProxy || deadDirectQuark) {
                 JSONObject promoted =
                         promoteWorkingQualityFromResult(result, CspEngine::deliversLocalProxyBytes);
                 if (promoted != null) {
-                    AppLog.i(
-                            "CloudPlayback", "FTY Quark dead proxy bypassed via alternate quality");
+                    AppLog.i("CloudPlayback", "Quark dead proxy bypassed via alternate quality");
                     return promoted.toString();
                 }
                 AppLog.i(
                         "CloudPlayback",
-                        "FTY Quark dead proxy unrecoverable; aborting dead loopback URL");
-                return new JSONObject()
-                        .put("url", "")
-                        .put("msg", "夸克网盘代理不可用，请重试或切换其他线路")
-                        .toString();
+                        "Quark playback unrecoverable (deadLocalProxy="
+                                + deadLocalProxy
+                                + ", directStatus="
+                                + directQuarkStatus
+                                + "); aborting failed URL");
+                String abortMsg;
+                if (deadDirectQuark && directQuarkStatus == 412) {
+                    abortMsg = "夸克网盘原画下载被拒(412)，请在「我的云盘」重新扫码登录夸克并同步，或切换其他线路";
+                } else if (!NetdiskStore.isLoggedIn(context, NetdiskStore.DRIVE_QUARK)) {
+                    abortMsg = "夸克原画代理不可用，请先在「我的云盘」登录夸克并同步，或切换其他线路";
+                } else {
+                    abortMsg = "夸克网盘代理不可用，请检查夸克账号同步状态后重试，或切换其他线路";
+                }
+                return new JSONObject().put("url", "").put("msg", abortMsg).toString();
             }
             return raw;
         } catch (Exception unavailable) {
@@ -2425,13 +2611,15 @@ public final class CspEngine implements SourceEngine {
                                     || "quark"
                                             .equals(NetdiskStore.detectDriveKeyFromEpisodeUrl(id));
                     if (isQuarkLine) {
+                        String refreshedQuark = prepareQuarkCookie();
                         FtyQuarkSession.restore(
                                 unwrapApplication(app),
                                 accountScope,
                                 site,
                                 spider,
                                 pluginArtifact,
-                                pluginSha256);
+                                pluginSha256,
+                                refreshedQuark);
                     }
                     Throwable lastError = null;
                     String raw = null;
