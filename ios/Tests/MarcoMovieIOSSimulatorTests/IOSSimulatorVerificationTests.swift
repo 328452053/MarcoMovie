@@ -7486,25 +7486,6 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(pill.isUserInteractionEnabled, "Dynamic Pill must accept user interaction")
         XCTAssertTrue(classicDock.isHidden || classicDock.alpha < 0.05, "Classic Dock must stay hidden when Dynamic Pill is active")
 
-        // Verify direct glass container siblings & zero dark drop shadows
-        let directSiblings = pill.glassContainerDirectSubviewsForTesting
-        XCTAssertTrue(
-            directSiblings.contains(where: { $0 === pill.deckBaseVisualEffectViewForTesting }),
-            "deckGlassView must be a direct sibling inside glassContainer.contentView"
-        )
-        XCTAssertTrue(
-            directSiblings.contains(where: { $0 === pill.actionVisualEffectViewForTesting }),
-            "actionGlassView must be a direct sibling inside glassContainer.contentView"
-        )
-        for view in [pill.deckBaseVisualEffectViewForTesting, pill.actionVisualEffectViewForTesting] {
-            XCTAssertEqual(view.layer.shadowOpacity, 0, accuracy: 0.001, "Liquid Glass sibling must have zero dark drop shadow")
-            #if compiler(>=6.2)
-            if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
-                XCTAssertTrue(view.effect is UIGlassEffect, "iOS 26/27 Dynamic Pill capsules must render native UIGlassEffect")
-            }
-            #endif
-        }
-
         // Verify >= 44pt HIG hit targets & accurate hitTest routing
         for button in [
             pill.deckActionButtonForTesting,
@@ -7517,11 +7498,31 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertTrue(pill.hitTest(centerInPill, with: nil) === button, "Dynamic Pill hitTest must route directly to \(button.accessibilityIdentifier ?? "button")")
         }
 
-        // Capture Dark Mode Home with Brand Liquid Glass Dynamic Pill
+        // Capture Dark Mode Home with Brand Tactile Dynamic Pill
         window.overrideUserInterfaceStyle = .dark
         window.setNeedsLayout()
         window.layoutIfNeeded()
         _ = try await captureWindow(window, filename: "\(env.prefix)_25_dynamic_pill_dark.png", settleSeconds: 0.35)
+
+        // Verify macOS Dock-style curved semi-arc fan showcase opens cleanly with all 6 cards and dismisses cleanly
+        pill.presentArcFanForTesting(animated: false)
+        XCTAssertTrue(pill.isArcFanPresentedForTesting, "Long-press semi-arc fan overlay must present")
+        XCTAssertEqual(pill.arcFanItemCountForTesting, DynamicPillCardKind.allCases.count)
+        _ = try await captureWindow(window, filename: "\(env.prefix)_25b_dynamic_pill_arc_fan.png", settleSeconds: 0.25)
+        pill.dismissArcFanForTesting(animated: false)
+        XCTAssertFalse(pill.isArcFanPresentedForTesting, "Semi-arc fan overlay must dismiss cleanly")
+
+        // Verify scroll-down morph into slim Logo+Text card and scroll-stop auto-expand back to full Dynamic Pill
+        let fullWidth = pill.outerCapsuleViewForTesting.bounds.width
+        pill.setScrollMinimized(true, animated: false)
+        window.layoutIfNeeded()
+        XCTAssertTrue(pill.isScrollMinimized)
+        XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled slim card must shrink width")
+        XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Slim Logo+Text card must be visible while scrolled down")
+        pill.setScrollMinimized(false, animated: false)
+        window.layoutIfNeeded()
+        XCTAssertFalse(pill.isScrollMinimized)
+        XCTAssertEqual(pill.outerCapsuleViewForTesting.bounds.width, fullWidth, accuracy: 2.0)
 
         // Verify full 6-card cyclic advance + playback-return Resume activation + Light Mode capture
         XCTAssertEqual(pill.frontCard, .brand)

@@ -246,6 +246,8 @@ public final class RootNavigationCoordinator: UIViewController,
     private var lastDynamicPillDataSignature: String = ""
     private var wasShowingPlaybackOrDetail: Bool = false
     private var lastObservedHistoryUpdatedMs: Int64 = 0
+    private var dynamicPillPreviousScrollOffsetY: CGFloat = 0
+    private var dynamicPillScrollIdleWorkItem: DispatchWorkItem?
 
     // Dual-edge vertical Liquid Glass dock (`.duoOuterCompact`, `.duoOuterLandscape`, `.duoInnerLandscape`, Book)
     // Center axis pinned at 48pt from physical edge (`trailing = -20pt` / `leading = +20pt` standard 56pt; `-22pt`/`+22pt` compact 52pt)
@@ -301,7 +303,9 @@ public final class RootNavigationCoordinator: UIViewController,
             return override
         }
         #if DEBUG || targetEnvironment(simulator)
-        if SimulatorVerificationHook.isVerifyModeEnabled {
+        if SimulatorVerificationHook.isVerifyModeEnabled
+            || ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+        {
             return .classicDock
         }
         #endif
@@ -365,6 +369,7 @@ public final class RootNavigationCoordinator: UIViewController,
     // MARK: - Lifecycle
 
     deinit {
+        dynamicPillScrollIdleWorkItem?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
@@ -685,15 +690,54 @@ public final class RootNavigationCoordinator: UIViewController,
 
     /// 120Hz zero-allocation scroll update: NEVER spawns spring animations during dragging or inertia!
     public func updateHomeScrollOffset(_ offsetY: CGFloat, isDragging: Bool) {
+        let deltaY = offsetY - dynamicPillPreviousScrollOffsetY
+        dynamicPillPreviousScrollOffsetY = offsetY
         lastHomeScrollOffsetY = offsetY
         guard resolveCurrentPostureSnapshot().usesBottomFloatingDock, dockOwner == .home else { return }
         let useDynamicPill = (effectiveBottomDockStyle == .dynamicPill)
+
+        if useDynamicPill {
+            dynamicPillScrollIdleWorkItem?.cancel()
+            dynamicPillScrollIdleWorkItem = nil
+
+            if !isDragging && CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
+                homeDockCollapseProgress = 0
+                lastAppliedDockCollapseTarget = 0
+                dynamicPillDockView?.setScrollMinimized(false, animated: false)
+                return
+            }
+
+            let currentlyMinimized = dynamicPillDockView?.isScrollMinimized ?? false
+            let wantMinimized = DynamicPillDeckMath.resolveScrollMinimizedState(
+                offsetY: Double(offsetY),
+                deltaY: Double(deltaY),
+                currentlyMinimized: currentlyMinimized
+            )
+            homeDockCollapseProgress = wantMinimized ? 1.0 : 0.0
+            lastAppliedDockCollapseTarget = homeDockCollapseProgress
+            dynamicPillDockView?.setScrollMinimized(wantMinimized, animated: true)
+
+            if wantMinimized {
+                let idleWork = DispatchWorkItem { [weak self] in
+                    guard let self = self,
+                          self.effectiveBottomDockStyle == .dynamicPill,
+                          self.dockOwner == .home
+                    else { return }
+                    self.homeDockCollapseProgress = 0
+                    self.lastAppliedDockCollapseTarget = 0
+                    self.dynamicPillDockView?.setScrollMinimized(false, animated: true)
+                }
+                dynamicPillScrollIdleWorkItem = idleWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.42, execute: idleWork)
+            }
+            return
+        }
+
         if !isDragging && CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
             if homeDockCollapseProgress > 0.002 || (floatingDockView?.collapseProgress ?? 0) > 0.002 {
                 homeDockCollapseProgress = 0
                 lastAppliedDockCollapseTarget = 0
                 floatingDockView?.updateScrollCollapseProgress(0)
-                dynamicPillDockView?.updateScrollCondenseProgress(0)
             }
             return
         }
@@ -708,11 +752,7 @@ public final class RootNavigationCoordinator: UIViewController,
         }
         homeDockCollapseProgress = targetProgress
         lastAppliedDockCollapseTarget = targetProgress
-        if useDynamicPill {
-            dynamicPillDockView?.updateScrollCondenseProgress(targetProgress)
-        } else {
-            floatingDockView?.updateScrollCollapseProgress(targetProgress)
-        }
+        floatingDockView?.updateScrollCollapseProgress(targetProgress)
     }
 
     /// Re-syncs contextual top buttons on `MarcoVerticalSideDockView` from the active top view controller.
@@ -726,21 +766,25 @@ public final class RootNavigationCoordinator: UIViewController,
     public func settleHomeDockAfterDrag() {
         guard resolveCurrentPostureSnapshot().usesBottomFloatingDock, dockOwner == .home else { return }
         let useDynamicPill = (effectiveBottomDockStyle == .dynamicPill)
+        if useDynamicPill {
+            // As soon as scrolling stops, smoothly expand the slim Logo+Text card back into the full Dynamic Pill.
+            dynamicPillScrollIdleWorkItem?.cancel()
+            dynamicPillScrollIdleWorkItem = nil
+            homeDockCollapseProgress = 0
+            lastAppliedDockCollapseTarget = 0
+            dynamicPillDockView?.setScrollMinimized(false, animated: true)
+            return
+        }
         if CACurrentMediaTime() < suppressNonDraggingScrollCollapseUntil {
             homeDockCollapseProgress = 0
             lastAppliedDockCollapseTarget = 0
             floatingDockView?.settleCollapseProgress(0, animated: false)
-            dynamicPillDockView?.settleScrollCondenseProgress(0, animated: false)
             return
         }
         let snapped: CGFloat = (homeDockCollapseProgress >= 0.45 && lastHomeScrollOffsetY > 64) ? 1.0 : 0.0
         homeDockCollapseProgress = snapped
         lastAppliedDockCollapseTarget = snapped
-        if useDynamicPill {
-            dynamicPillDockView?.settleScrollCondenseProgress(snapped, animated: true)
-        } else {
-            floatingDockView?.settleCollapseProgress(snapped, animated: true)
-        }
+        floatingDockView?.settleCollapseProgress(snapped, animated: true)
     }
 
     /// Pushes `CuratedPosterWallViewController` onto Home's navigation stack (never a separate tab).
@@ -1109,6 +1153,9 @@ public final class RootNavigationCoordinator: UIViewController,
         }
         dynamicPill.onRequestSwitchToClassicDock = { [weak self] in
             self?.switchBottomDockStyle(.classicDock)
+        }
+        dynamicPill.onTapSlimBrandCard = { [weak self] in
+            self?.handleLogoMenuScrollToTop()
         }
         tabController.view.addSubview(dynamicPill)
 
@@ -1830,6 +1877,9 @@ public final class RootNavigationCoordinator: UIViewController,
                 pill.settleScrollCondenseProgress(targetCondense, animated: animated && !styleChanged)
             }
 
+            if isHiddenNow {
+                pill.dismissArcFanIfNeeded(animated: false)
+            }
             let expectedAlpha: CGFloat = isHiddenNow ? 0.0 : 1.0
             let visibilityAlreadyMatches = !styleChanged
                 && (lastAppliedDockHidden == isHiddenNow)
@@ -1862,6 +1912,7 @@ public final class RootNavigationCoordinator: UIViewController,
 
         // Classic 4-tab floating Dock active: keep Dynamic Pill hidden
         if let pill = dynamicPillDockView, !pill.isHidden || pill.alpha > 0.005 || pill.isUserInteractionEnabled {
+            pill.dismissArcFanIfNeeded(animated: false)
             pill.isHidden = true
             pill.alpha = 0
             pill.isUserInteractionEnabled = false

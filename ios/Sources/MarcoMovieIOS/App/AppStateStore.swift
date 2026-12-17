@@ -258,12 +258,15 @@ public final class AppStateStore {
         // 4. Hydrate cached AI Lab passcode status from Keychain.
         reloadAiLabClaims()
 
-        // 5. Wire download progress broadcast to NotificationCenter.
+        // 5. Wire download progress broadcast & live stream resolution (spider / netdisk / Emby / WebDAV / parse).
         Task {
             await downloadManager.setProgressHandler { event in
                 Task { @MainActor in
                     AppStateStore.shared.handleDownloadProgress(event)
                 }
+            }
+            await downloadManager.setStreamResolver { task in
+                try await AppStateStore.shared.resolveDownloadStream(for: task)
             }
         }
 
@@ -2377,10 +2380,127 @@ public final class AppStateStore {
         MarcoModalPresenter.topPresenter(from: presenter).present(player, animated: true)
     }
 
-    // MARK: - Download Progress Bridge
+    // MARK: - Download Progress & Stream Resolution Bridge
+
+    /// Resolves any spider play ID, netdisk URI, Emby/WebDAV/AList URL, or web-wrapped play page
+    /// into a direct HTTP(S) downloadable stream URL + headers for `DownloadManager`.
+    nonisolated public func resolveDownloadStream(for task: DownloadTask) async throws -> DownloadResolvedStream {
+        let (effectiveSite, parses, client, storeStorage) = await MainActor.run { () -> (CmsSite, [CmsParse], CmsClient, IOSStorageManager) in
+            let resolvedSite: CmsSite
+            if let embedded = task.sourceSite {
+                resolvedSite = embedded
+            } else if let matched = self.config.sites.first(where: { $0.key == task.siteKey }) {
+                resolvedSite = matched
+            } else {
+                resolvedSite = CmsSite(
+                    key: task.siteKey.isEmpty ? "download_site" : task.siteKey,
+                    name: task.siteName.isEmpty ? "片源" : task.siteName,
+                    api: task.siteApi,
+                    type: task.siteType,
+                    subscriptionId: task.subscriptionId,
+                    isPrivate: task.isPrivate
+                )
+            }
+            return (resolvedSite, self.config.parses, self.cmsClient, self.storage)
+        }
+
+        let ep = CmsEpisode(
+            name: task.episodeName.isEmpty ? "正片" : task.episodeName,
+            url: task.sourceUrl,
+            headers: task.headers
+        )
+
+        var resolvedUrl = ""
+        var resolvedHeaders = task.headers
+
+        do {
+            // Pass `headerProxy: nil, rangeProxy: nil` so offline downloads receive the true
+            // upstream HTTP(S) direct/HLS URL and headers rather than an ephemeral loopback proxy URL.
+            let playback = try await client.resolvePlayableStream(
+                site: effectiveSite,
+                lineName: task.lineName,
+                episode: ep,
+                parses: parses,
+                storage: storeStorage,
+                headerProxy: nil,
+                rangeProxy: nil
+            )
+            let candidatePlayable = playback.playableUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidateOriginal = playback.originalUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let u = DownloadManager.parseDownloadURL(candidatePlayable),
+               u.host?.lowercased() != "127.0.0.1",
+               u.host?.lowercased() != "localhost"
+            {
+                resolvedUrl = u.absoluteString
+            } else if let u = DownloadManager.parseDownloadURL(candidateOriginal),
+                      u.host?.lowercased() != "127.0.0.1",
+                      u.host?.lowercased() != "localhost"
+            {
+                resolvedUrl = u.absoluteString
+            } else if let u = DownloadManager.parseDownloadURL(candidatePlayable) {
+                resolvedUrl = u.absoluteString
+            }
+            for (k, v) in playback.headers {
+                resolvedHeaders[k] = v
+            }
+        } catch {
+            if let fallbackUrl = DownloadManager.parseDownloadURL(task.sourceUrl) {
+                let lowerPath = fallbackUrl.path.lowercased()
+                let looksWebPage = lowerPath.hasSuffix(".html") || lowerPath.hasSuffix(".htm") || lowerPath.hasSuffix(".php")
+                if looksWebPage {
+                    if let sniffed = await HeadlessMediaWebSniffer.sniff(
+                        urlString: fallbackUrl.absoluteString,
+                        headers: task.headers,
+                        timeoutMs: 12_000,
+                        rules: [],
+                        ads: []
+                    ), let u = DownloadManager.parseDownloadURL(sniffed.url) {
+                        resolvedUrl = u.absoluteString
+                        for (k, v) in sniffed.headers {
+                            resolvedHeaders[k] = v
+                        }
+                    } else {
+                        throw error
+                    }
+                } else {
+                    resolvedUrl = fallbackUrl.absoluteString
+                }
+            } else {
+                throw error
+            }
+        }
+
+        // If resolver returned a web wrapper URL, run headless WebView sniffer to extract the media stream.
+        if let parsed = DownloadManager.parseDownloadURL(resolvedUrl) {
+            let lp = parsed.path.lowercased()
+            if lp.hasSuffix(".html") || lp.hasSuffix(".htm") || lp.hasSuffix(".shtml") || lp.hasSuffix(".php") {
+                if let sniffed = await HeadlessMediaWebSniffer.sniff(
+                    urlString: parsed.absoluteString,
+                    headers: resolvedHeaders,
+                    timeoutMs: 12_000,
+                    rules: [],
+                    ads: []
+                ), let direct = DownloadManager.parseDownloadURL(sniffed.url) {
+                    resolvedUrl = direct.absoluteString
+                    for (k, v) in sniffed.headers {
+                        resolvedHeaders[k] = v
+                    }
+                }
+            }
+        }
+
+        guard !resolvedUrl.isEmpty else {
+            throw MarcoError.invalidFormat("未能解析出可下载的视频流地址")
+        }
+        return DownloadResolvedStream(url: resolvedUrl, headers: resolvedHeaders)
+    }
 
     private func handleDownloadProgress(_ event: DownloadProgressEvent) {
-        latestDownloadProgress[event.taskId] = event
+        if event.error == DownloadManager.deletedEventMarker {
+            latestDownloadProgress.removeValue(forKey: event.taskId)
+        } else {
+            latestDownloadProgress[event.taskId] = event
+        }
         NotificationCenter.default.post(name: .marcoDownloadsDidChange, object: event)
     }
 }

@@ -23,6 +23,8 @@ public final class PlaybackRouteControlCardView: UIView {
     // MARK: - Interactive Segment Control
 
     private final class SegmentTriggerControl: UIControl, UIPointerInteractionDelegate {
+        private let captionRow = UIStackView()
+        private let captionIconView = UIImageView()
         private let captionLabel = UILabel()
         private let valueRow = UIStackView()
         private let dotLabel = UILabel()
@@ -52,9 +54,16 @@ public final class PlaybackRouteControlCardView: UIView {
 
             highlightBgView.translatesAutoresizingMaskIntoConstraints = false
             highlightBgView.isUserInteractionEnabled = false
-            highlightBgView.applyContinuousCorners(11)
+            highlightBgView.applyContinuousCorners(12)
             highlightBgView.alpha = 0
             addSubview(highlightBgView)
+
+            captionIconView.translatesAutoresizingMaskIntoConstraints = false
+            captionIconView.contentMode = .scaleAspectFit
+            captionIconView.isUserInteractionEnabled = false
+            captionIconView.isHidden = true
+            captionIconView.setContentHuggingPriority(.required, for: .horizontal)
+            captionIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             captionLabel.translatesAutoresizingMaskIntoConstraints = false
             captionLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .medium)
@@ -63,15 +72,23 @@ public final class PlaybackRouteControlCardView: UIView {
             captionLabel.lineBreakMode = .byTruncatingTail
             captionLabel.isUserInteractionEnabled = false
 
+            captionRow.translatesAutoresizingMaskIntoConstraints = false
+            captionRow.axis = .horizontal
+            captionRow.alignment = .center
+            captionRow.spacing = 3.0
+            captionRow.isUserInteractionEnabled = false
+            captionRow.addArrangedSubview(captionIconView)
+            captionRow.addArrangedSubview(captionLabel)
+
             dotLabel.translatesAutoresizingMaskIntoConstraints = false
-            dotLabel.font = UIFont.systemFont(ofSize: 9.5, weight: .bold)
+            dotLabel.font = UIFont.systemFont(ofSize: 9.0, weight: .bold)
             dotLabel.isHidden = true
             dotLabel.isUserInteractionEnabled = false
             dotLabel.setContentHuggingPriority(.required, for: .horizontal)
             dotLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
 
             valueLabel.translatesAutoresizingMaskIntoConstraints = false
-            valueLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+            valueLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
             valueLabel.textAlignment = .center
             valueLabel.numberOfLines = 1
             valueLabel.lineBreakMode = .byTruncatingTail
@@ -79,7 +96,7 @@ public final class PlaybackRouteControlCardView: UIView {
             valueLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
             chevronView.translatesAutoresizingMaskIntoConstraints = false
-            chevronView.image = MarcoSymbols.image("chevron.down", pointSize: 9.0, weight: .bold)?
+            chevronView.image = MarcoSymbols.image("chevron.down", pointSize: 8.5, weight: .bold)?
                 .withRenderingMode(.alwaysTemplate)
             chevronView.contentMode = .scaleAspectFit
             chevronView.isUserInteractionEnabled = false
@@ -95,7 +112,7 @@ public final class PlaybackRouteControlCardView: UIView {
             valueRow.addArrangedSubview(valueLabel)
             valueRow.addArrangedSubview(chevronView)
 
-            let stack = UIStackView(arrangedSubviews: [captionLabel, valueRow])
+            let stack = UIStackView(arrangedSubviews: [captionRow, valueRow])
             stack.translatesAutoresizingMaskIntoConstraints = false
             stack.axis = .vertical
             stack.alignment = .center
@@ -113,12 +130,21 @@ public final class PlaybackRouteControlCardView: UIView {
                 stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
                 stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
 
+                captionIconView.widthAnchor.constraint(equalToConstant: 10.5),
+                captionIconView.heightAnchor.constraint(equalToConstant: 10.5),
+                captionRow.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
                 valueRow.widthAnchor.constraint(lessThanOrEqualTo: stack.widthAnchor),
-                chevronView.widthAnchor.constraint(equalToConstant: 10),
-                chevronView.heightAnchor.constraint(equalToConstant: 10),
+                chevronView.widthAnchor.constraint(equalToConstant: 9.5),
+                chevronView.heightAnchor.constraint(equalToConstant: 9.5),
             ])
 
             applyPalette()
+        }
+
+        func setCaptionSymbol(_ symbolName: String) {
+            captionIconView.image = MarcoSymbols.image(symbolName, pointSize: 9.5, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate)
+            captionIconView.isHidden = (captionIconView.image == nil)
         }
 
         func configure(
@@ -168,7 +194,22 @@ public final class PlaybackRouteControlCardView: UIView {
 
         override var isHighlighted: Bool {
             didSet {
-                alpha = isHighlighted ? 0.68 : 1.0
+                guard oldValue != isHighlighted else { return }
+                let pressed = isHighlighted
+                if UIAccessibility.isReduceMotionEnabled {
+                    alpha = pressed ? 0.72 : 1.0
+                    return
+                }
+                UIView.animate(
+                    withDuration: pressed ? 0.11 : 0.24,
+                    delay: 0,
+                    usingSpringWithDamping: 0.84,
+                    initialSpringVelocity: 0.2,
+                    options: [.allowUserInteraction, .beginFromCurrentState]
+                ) {
+                    self.transform = pressed ? CGAffineTransform(scaleX: 0.96, y: 0.96) : .identity
+                    self.alpha = pressed ? 0.84 : 1.0
+                }
             }
         }
 
@@ -181,19 +222,22 @@ public final class PlaybackRouteControlCardView: UIView {
 
         private func applyPalette() {
             if isOverDarkBackdrop {
-                highlightBgView.backgroundColor = UIColor.white.withAlphaComponent(0.18)
-                captionLabel.textColor = isExpandedSegment
-                    ? .white
-                    : UIColor.white.withAlphaComponent(0.76)
+                highlightBgView.backgroundColor = UIColor.white.withAlphaComponent(0.15)
+                highlightBgView.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.22))
+                let captionInk = isExpandedSegment ? .white : UIColor.white.withAlphaComponent(0.68)
+                captionLabel.textColor = captionInk
+                captionIconView.tintColor = captionInk
                 valueLabel.textColor = .white
                 chevronView.tintColor = isExpandedSegment
                     ? .white
-                    : UIColor.white.withAlphaComponent(0.82)
+                    : UIColor.white.withAlphaComponent(0.76)
             } else {
-                highlightBgView.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-                captionLabel.textColor = isExpandedSegment
-                    ? MarcoColors.accentTint
-                    : MarcoColors.secondaryText
+                let dark = (traitCollection.userInterfaceStyle == .dark)
+                highlightBgView.backgroundColor = MarcoColors.accentTint.withAlphaComponent(dark ? 0.18 : 0.11)
+                highlightBgView.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(dark ? 0.34 : 0.22))
+                let captionInk = isExpandedSegment ? MarcoColors.accentTint : MarcoColors.secondaryText
+                captionLabel.textColor = captionInk
+                captionIconView.tintColor = captionInk
                 valueLabel.textColor = isExpandedSegment
                     ? MarcoColors.accentTint
                     : MarcoColors.primaryText
@@ -470,12 +514,15 @@ public final class PlaybackRouteControlCardView: UIView {
         cardSurface.addSubview(headerBar)
 
         depotSegmentControl.accessibilityIdentifier = "marco.route_card.depot_segment"
+        depotSegmentControl.setCaptionSymbol("shippingbox")
         depotSegmentControl.addTarget(self, action: #selector(handleDepotSegmentTapped), for: .touchUpInside)
 
         sourceSegmentControl.accessibilityIdentifier = "marco.route_card.source_segment"
+        sourceSegmentControl.setCaptionSymbol("square.stack.3d.up")
         sourceSegmentControl.addTarget(self, action: #selector(handleSourceSegmentTapped), for: .touchUpInside)
 
         lineSegmentControl.accessibilityIdentifier = "marco.route_card.line_segment"
+        lineSegmentControl.setCaptionSymbol("antenna.radiowaves.left.and.right")
         lineSegmentControl.addTarget(self, action: #selector(handleLineSegmentTapped), for: .touchUpInside)
 
         configureVerticalDivider(holder: dividerHolderOne, line: dividerHairlineOne)
@@ -1150,23 +1197,27 @@ public final class PlaybackRouteControlCardView: UIView {
         accentColor: UIColor,
         action: @escaping () -> Void
     ) -> UIButton {
-        let chip = UIButton(type: .system)
+        let chip = DetailCapsulePillButton(type: .custom)
         chip.setTitle(title, for: .normal)
-        chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
+        chip.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .medium)
+        chip.clipsToBounds = true
+        let dark = (traitCollection.userInterfaceStyle == .dark)
         if isSelected {
             chip.backgroundColor = accentColor
             chip.setTitleColor(.white, for: .normal)
+            chip.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.28))
         } else if isOverDarkBackdrop {
-            chip.backgroundColor = UIColor.white.withAlphaComponent(0.12)
-            chip.setTitleColor(.white, for: .normal)
-            chip.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.20))
+            chip.backgroundColor = UIColor.white.withAlphaComponent(0.11)
+            chip.setTitleColor(UIColor.white.withAlphaComponent(0.94), for: .normal)
+            chip.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.18))
         } else {
-            chip.backgroundColor = MarcoColors.elevatedSurface
+            chip.backgroundColor = dark
+                ? UIColor.white.withAlphaComponent(0.08)
+                : UIColor.secondarySystemGroupedBackground
             chip.setTitleColor(MarcoColors.primaryText, for: .normal)
-            chip.applyHairlineBorder()
+            chip.applyHairlineBorder(color: (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.14 : 0.08))
         }
-        chip.applyContinuousCorners(15)
-        chip.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        chip.contentEdgeInsets = UIEdgeInsets(top: 6, left: 13, bottom: 6, right: 13)
         chip.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return chip
     }
@@ -1176,19 +1227,25 @@ public final class PlaybackRouteControlCardView: UIView {
         symbolName: String,
         action: @escaping () -> Void
     ) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = DetailCapsulePillButton(type: .custom)
         btn.setTitle(title, for: .normal)
-        let tint: UIColor = isOverDarkBackdrop ? .white : MarcoColors.accentTint
-        btn.setImage(MarcoSymbols.image(symbolName, pointSize: 11.0, weight: .semibold), for: .normal)
+        let tint: UIColor = isOverDarkBackdrop ? UIColor.white.withAlphaComponent(0.94) : MarcoColors.accentTint
+        btn.setImage(MarcoSymbols.image(symbolName, pointSize: 11.0, weight: .semibold)?.withRenderingMode(.alwaysTemplate), for: .normal)
         btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
         btn.tintColor = tint
         btn.setTitleColor(tint, for: .normal)
+        btn.clipsToBounds = true
         btn.backgroundColor = isOverDarkBackdrop
-            ? UIColor.white.withAlphaComponent(0.16)
+            ? UIColor.white.withAlphaComponent(0.14)
             : MarcoColors.accentTint.withAlphaComponent(0.12)
-        btn.applyContinuousCorners(15)
-        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 11)
+        btn.applyHairlineBorder(
+            color: isOverDarkBackdrop
+                ? UIColor.white.withAlphaComponent(0.22)
+                : MarcoColors.accentTint.withAlphaComponent(0.24)
+        )
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
         btn.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        btn.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return btn
     }

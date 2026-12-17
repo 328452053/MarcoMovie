@@ -28,9 +28,44 @@ public enum DynamicPillCardKind: Int, CaseIterable, Hashable, Sendable {
         case .favorites: return "追剧收藏"
         }
     }
+
+    /// Compact 2-character title used inside the macOS Dock-style semi-arc fan-out showcase.
+    public var shortTitle: String {
+        switch self {
+        case .brand: return "主页"
+        case .resume: return "续播"
+        case .source: return "换源"
+        case .live: return "直播"
+        case .cloud: return "网盘"
+        case .favorites: return "收藏"
+        }
+    }
 }
 
-/// Real-time 360-degree drag kinematics sample for the floating glass card & rising next card.
+/// Geometry descriptor for one card in the macOS Dock-style curved semi-arc fan-out menu.
+public struct DynamicPillArcFanItemLayout: Equatable, Sendable {
+    public let index: Int
+    public let centerX: Double
+    public let centerY: Double
+    public let rotationRadians: Double
+    public let staggerDelay: Double
+
+    public init(
+        index: Int,
+        centerX: Double,
+        centerY: Double,
+        rotationRadians: Double,
+        staggerDelay: Double
+    ) {
+        self.index = index
+        self.centerX = centerX
+        self.centerY = centerY
+        self.rotationRadians = rotationRadians
+        self.staggerDelay = staggerDelay
+    }
+}
+
+/// Real-time 360-degree drag kinematics sample for the floating card & rising next card.
 public struct DynamicPillDragSample: Equatable, Sendable {
     public let offsetX: Double
     public let offsetY: Double
@@ -45,7 +80,7 @@ public struct DynamicPillDragSample: Equatable, Sendable {
     }
 }
 
-/// Pure Foundation geometry & physics helpers for the iOS Liquid Glass Dynamic Pill.
+/// Pure Foundation geometry & physics helpers for the iOS Tactile Dynamic Pill.
 public enum DynamicPillDeckMath {
     /// 360-degree omni-directional swipe commit check along the user's exact drag vector.
     ///
@@ -123,6 +158,92 @@ public enum DynamicPillDeckMath {
         return (x: apexX, y: apexY, tiltRadians: tilt)
     }
 
+    /// Computes symmetric upward semi-arc positions & gentle tangent fan rotations (inspired by
+    /// macOS Dock's curved Downloads Fan) while clamping safely inside horizontal container margins.
+    public static func arcFanItemLayouts(
+        count: Int,
+        preferredRadius: Double = 152.0,
+        startAngleDeg: Double = -65.0,
+        endAngleDeg: Double = 65.0,
+        anchorX: Double,
+        anchorY: Double,
+        containerWidth: Double,
+        itemHalfWidth: Double = 29.0,
+        horizontalInset: Double = 14.0
+    ) -> [DynamicPillArcFanItemLayout] {
+        guard count > 0 else { return [] }
+        let halfSweepRad = max(abs(startAngleDeg), abs(endAngleDeg)) * .pi / 180.0
+        let sinSweep = max(0.25, sin(halfSweepRad))
+        let usableHalfW = max(itemHalfWidth + 16.0, containerWidth * 0.5 - horizontalInset - itemHalfWidth)
+        let effectiveRadius = min(max(86.0, preferredRadius), usableHalfW / sinSweep)
+        let maxAnchorDelta = max(0.0, usableHalfW - effectiveRadius * sinSweep)
+        let centerRefX = containerWidth * 0.5
+        let clampedOriginX = min(centerRefX + maxAnchorDelta, max(centerRefX - maxAnchorDelta, anchorX))
+
+        let stepDeg: Double = count > 1 ? (endAngleDeg - startAngleDeg) / Double(count - 1) : 0.0
+        var results: [DynamicPillArcFanItemLayout] = []
+        results.reserveCapacity(count)
+        for i in 0..<count {
+            let angleDeg = count > 1 ? (startAngleDeg + stepDeg * Double(i)) : 0.0
+            let rad = angleDeg * .pi / 180.0
+            let cx = clampedOriginX + sin(rad) * effectiveRadius
+            let cy = anchorY - cos(rad) * effectiveRadius
+            // Subtle tangent tilt (30% of radial angle, ~±19.5° at extremes) for authentic macOS fan feel
+            let tilt = rad * 0.30
+            let stagger = Double(i) * 0.022
+            results.append(
+                DynamicPillArcFanItemLayout(
+                    index: i,
+                    centerX: cx,
+                    centerY: cy,
+                    rotationRadians: tilt,
+                    staggerDelay: stagger
+                )
+            )
+        }
+        return results
+    }
+
+    /// Finds the nearest semi-arc card within `maxHitDistance` of the user's dragging finger.
+    public static func nearestArcFanIndex(
+        pointX: Double,
+        pointY: Double,
+        layouts: [DynamicPillArcFanItemLayout],
+        maxHitDistance: Double = 54.0
+    ) -> Int? {
+        var bestIndex: Int?
+        var bestDistance = maxHitDistance
+        for item in layouts {
+            let d = hypot(pointX - item.centerX, pointY - item.centerY)
+            if d <= bestDistance {
+                bestDistance = d
+                bestIndex = item.index
+            }
+        }
+        return bestIndex
+    }
+
+    /// Determines whether downward Home feed scrolling should morph the Dynamic Pill into its
+    /// compact slim Logo+Text capsule. Returns `true` when scrolling downward past `24pt`,
+    /// `false` near top (`<= 14pt`) or on intentional upward scroll (`deltaY <= -6pt`),
+    /// otherwise preserves `currentlyMinimized` for hysteresis stability.
+    public static func resolveScrollMinimizedState(
+        offsetY: Double,
+        deltaY: Double,
+        currentlyMinimized: Bool
+    ) -> Bool {
+        if offsetY <= 14.0 {
+            return false
+        }
+        if deltaY >= 2.0 && offsetY > 24.0 {
+            return true
+        }
+        if deltaY <= -6.0 {
+            return false
+        }
+        return currentlyMinimized
+    }
+
     /// Smooth opacity envelope for the Brand card's subtle gesture micro-caption:
     /// fades in (`0...0.28s`), holds calmly (`0.28...3.10s`), and dissolves cleanly (`3.10...4.25s`).
     public static func brandHintAlpha(elapsedSeconds: Double) -> Double {
@@ -149,7 +270,7 @@ public enum DynamicPillDeckMath {
         hasWatchHistory ? .resume : current
     }
 
-    /// Clamped progress ratio for the Resume card glass track (`0.06...1.0`), or `nil` when duration is unknown.
+    /// Clamped progress ratio for the Resume card progress track (`0.06...1.0`), or `nil` when duration is unknown.
     public static func resumeProgressFraction(positionSec: Int, durationSec: Int) -> Double? {
         guard durationSec > 0 else {
             return positionSec > 0 ? 0.22 : nil

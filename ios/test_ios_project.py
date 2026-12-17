@@ -5356,31 +5356,39 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         self.assertIn("testPlaybackPreferencesSubtitleAppearanceClampingAndCodableDefaults", new_test_src)
 
     def test_dynamic_pill_liquid_glass_guardrails(self) -> None:
-        """Native iOS 26/27 Liquid Glass Dynamic Pill structural, optical cohesion, and preference guardrails."""
+        """Native iOS tactile Dynamic Pill structural, semi-arc fan, scroll slim capsule, and preference guardrails."""
         math_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "DynamicPillDeckMath.swift"
         dock_path = IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoDynamicPillDockView.swift"
         unit_test_path = IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "DynamicPillDeckMathTests.swift"
         for required in (math_path, dock_path, unit_test_path):
             self.assertTrue(required.is_file(), f"Missing Dynamic Pill source/test file: {required.relative_to(IOS_DIR)}")
 
+        math_src = math_path.read_text(encoding="utf-8")
+        for token in (
+            "public struct DynamicPillArcFanItemLayout",
+            "public static func arcFanItemLayouts(",
+            "public static func nearestArcFanIndex(",
+            "public static func resolveScrollMinimizedState(",
+        ):
+            self.assertIn(token, math_src, f"DynamicPillDeckMath.swift missing {token}")
+
         dock_src = dock_path.read_text(encoding="utf-8")
         for token in (
             "public final class MarcoDynamicPillDockView",
-            "MarcoGlassContainerView(spacing: MarcoDynamicPillDockView.pillSpacing)",
-            "UIGlassEffect(style: .regular)",
-            "cornerConfiguration = .capsule()",
+            "MarcoTactileSurfaceLayerView",
+            "MarcoDynamicPillArcFanOverlay",
+            "UILongPressGestureRecognizer",
             "BrandHorizontalDark",
             "BrandHorizontalLight",
+            "BrandLogoMark",
+            "setScrollMinimized(",
             "DynamicPillDeckMath.shouldCommitOmniSwipe(",
             "DynamicPillDeckMath.dragFollowSample(",
             "DynamicPillDeckMath.peelApexOffset(",
+            "DynamicPillDeckMath.arcFanItemLayouts(",
             "markPlaybackReturned(",
         ):
             self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
-
-        # Must NEVER mount opaque solid Android-style card backgrounds that block Liquid Glass refraction
-        self.assertNotIn("UIColor(white: 0.08, alpha: 1)", dock_src)
-        self.assertNotIn("shadowOpacity = 0.42", dock_src)
 
         models_src = (IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift").read_text(encoding="utf-8")
         for token in ("public enum IosBottomDockStyle", "public var iosBottomDockStyle: IosBottomDockStyle"):
@@ -5392,6 +5400,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             "dynamicPillDockViewForTesting",
             "syncDynamicPillLiveData(",
             "handleDynamicPillCardTapped(",
+            "XCTestConfigurationFilePath",
+            "DynamicPillDeckMath.resolveScrollMinimizedState(",
         ):
             self.assertIn(token, root_src, f"RootNavigationCoordinator.swift missing {token}")
 

@@ -155,4 +155,57 @@ final class DynamicPillDeckMathTests: XCTestCase {
         XCTAssertEqual(legacyDecoded.iosBottomDockStyle, .dynamicPill)
         XCTAssertEqual(legacyDecoded.playSpeed, 1.25, accuracy: 0.001)
     }
+
+    func testArcFanItemLayoutsSymmetryBoundsAndHitDetection() {
+        let layouts = DynamicPillDeckMath.arcFanItemLayouts(
+            count: DynamicPillCardKind.allCases.count,
+            preferredRadius: 152.0,
+            startAngleDeg: -65.0,
+            endAngleDeg: 65.0,
+            anchorX: 160.0,
+            anchorY: 740.0,
+            containerWidth: 390.0,
+            itemHalfWidth: 29.0,
+            horizontalInset: 14.0
+        )
+        XCTAssertEqual(layouts.count, 6)
+
+        // All 6 items must stay inside horizontal safe margins and arch above anchorY
+        for item in layouts {
+            XCTAssertGreaterThanOrEqual(item.centerX - 29.0, 13.5)
+            XCTAssertLessThanOrEqual(item.centerX + 29.0, 390.0 - 13.5)
+            XCTAssertLessThan(item.centerY, 740.0)
+        }
+        // Center items sit higher than outer extremes (forming a true upward semi-arc)
+        XCTAssertLessThan(layouts[2].centerY, layouts[0].centerY)
+        XCTAssertLessThan(layouts[3].centerY, layouts[5].centerY)
+        // Leftmost tilts counter-clockwise, rightmost tilts clockwise
+        XCTAssertLessThan(layouts[0].rotationRadians, 0)
+        XCTAssertGreaterThan(layouts[5].rotationRadians, 0)
+        // Strictly ordered left-to-right
+        for i in 1..<layouts.count {
+            XCTAssertGreaterThan(layouts[i].centerX, layouts[i - 1].centerX)
+        }
+
+        // Nearest hit detection matches exact card center and returns nil far away
+        let hit = DynamicPillDeckMath.nearestArcFanIndex(
+            pointX: layouts[3].centerX + 4,
+            pointY: layouts[3].centerY - 3,
+            layouts: layouts
+        )
+        XCTAssertEqual(hit, 3)
+        let miss = DynamicPillDeckMath.nearestArcFanIndex(
+            pointX: 195.0,
+            pointY: 200.0,
+            layouts: layouts
+        )
+        XCTAssertNil(miss)
+    }
+
+    func testScrollMinimizedStateMachine() {
+        XCTAssertFalse(DynamicPillDeckMath.resolveScrollMinimizedState(offsetY: 8, deltaY: 12, currentlyMinimized: true))
+        XCTAssertTrue(DynamicPillDeckMath.resolveScrollMinimizedState(offsetY: 48, deltaY: 5, currentlyMinimized: false))
+        XCTAssertTrue(DynamicPillDeckMath.resolveScrollMinimizedState(offsetY: 90, deltaY: 0, currentlyMinimized: true))
+        XCTAssertFalse(DynamicPillDeckMath.resolveScrollMinimizedState(offsetY: 90, deltaY: -10, currentlyMinimized: true))
+    }
 }

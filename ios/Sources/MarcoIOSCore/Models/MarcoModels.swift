@@ -4752,7 +4752,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
-        self.playSpeed = min(max(playSpeed, 0.5), 3.0)
+        self.playSpeed = min(max(playSpeed, 0.5), 5.0)
         self.autoNext = autoNext
         self.episodesDescending = episodesDescending
         self.repeatMode = ["off", "one", "all"].contains(repeatMode) ? repeatMode : "off"

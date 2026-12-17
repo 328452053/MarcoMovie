@@ -3096,6 +3096,7 @@ private final class MineAssetRowCell: UITableViewCell {
         countLabel.text = countText
         let numericCount = Int(countText.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
         let hasItems = numericCount > 0
+        countPillView.isHidden = !hasItems
         countPillView.backgroundColor = hasItems ? MarcoColors.subtleFill : .clear
         countLabel.textColor = hasItems ? MarcoColors.primaryText : MarcoColors.tertiaryText
         let img = MarcoSymbols.image(symbol, pointSize: 17, weight: .semibold, hierarchicalColor: .white)
@@ -3406,6 +3407,8 @@ public final class LibraryViewController: UIViewController,
             hasLoadedInitialData = true
             needsDataRefresh = false
             reloadAllData()
+        } else {
+            refreshDownloadsCountSilently()
         }
         reloadVisibleRecentArtworkIfNeeded()
     }
@@ -3683,8 +3686,31 @@ public final class LibraryViewController: UIViewController,
         }
 
         favoritesCount = store.storage.favorites().filter { !store.config.isPrivateSiteKey($0.site) }.count
+        downloadsCount = store.storage.downloadTasks().filter { !DownloadManager.isTaskPrivate($0) }.count
         tableView.reloadData()
 
+        refreshDownloadsCountSilently()
+    }
+
+    private func refreshDownloadsCountSilently() {
+        #if DEBUG || targetEnvironment(simulator)
+        if store.isSimulatorDemoMode {
+            downloadsCount = SimulatorDemoFixtures.downloads.count
+            return
+        }
+        #endif
+        if store.isPrivacySpaceUnlocked {
+            if downloadsCount != 0 {
+                downloadsCount = 0
+                reloadDownloadsRowIfVisible()
+            }
+            return
+        }
+        let syncCount = store.storage.downloadTasks().filter { !DownloadManager.isTaskPrivate($0) }.count
+        if syncCount != downloadsCount {
+            downloadsCount = syncCount
+            reloadDownloadsRowIfVisible()
+        }
         Task { [weak self] in
             guard let self = self else { return }
             let tasks = await self.store.downloadManager.allTasks(includePrivate: false)
@@ -3695,14 +3721,19 @@ public final class LibraryViewController: UIViewController,
                 self.needsDataRefresh = true
                 return
             }
-            let downloadsRow = self.showsRecentWatchRow ? 3 : 2
-            if self.tableView.numberOfSections > 1,
-               downloadsRow < self.tableView.numberOfRows(inSection: 1)
-            {
-                self.tableView.reloadRows(at: [IndexPath(row: downloadsRow, section: 1)], with: .none)
-            } else {
-                self.tableView.reloadData()
-            }
+            self.reloadDownloadsRowIfVisible()
+        }
+    }
+
+    private func reloadDownloadsRowIfVisible() {
+        guard isViewLoaded else { return }
+        let downloadsRow = showsRecentWatchRow ? 3 : 2
+        if tableView.numberOfSections > 1,
+           downloadsRow < tableView.numberOfRows(inSection: 1)
+        {
+            tableView.reloadRows(at: [IndexPath(row: downloadsRow, section: 1)], with: .none)
+        } else {
+            tableView.reloadData()
         }
     }
 

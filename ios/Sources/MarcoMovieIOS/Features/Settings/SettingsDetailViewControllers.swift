@@ -1181,7 +1181,16 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
                     self?.updatePlaybackPreference { $0.autoNext = on }
                 }
             case 1:
-                return makeValueCell(title: "默认播放倍速", detail: String(format: "%.2gx", prefs.playSpeed), accessory: .disclosureIndicator)
+                return makeSliderCell(
+                    title: "默认播放倍速",
+                    value: Float(PlayerSpeedGestureMath.clampAndQuantizeSpeed(prefs.playSpeed)),
+                    min: Float(PlayerSpeedGestureMath.minSpeed),
+                    max: Float(PlayerSpeedGestureMath.maxSpeed),
+                    format: { PlayerSpeedGestureMath.formatSpeed(Double($0)) }
+                ) { [weak self] raw in
+                    let quantized = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(raw))
+                    self?.updatePlaybackPreference { $0.playSpeed = quantized }
+                }
             case 2:
                 return makeValueCell(title: "默认画面缩放", detail: MarcoVideoAspectMode.fromPreference(prefs.defaultAspectMode).displayTitle, accessory: .disclosureIndicator)
             case 3:
@@ -1382,17 +1391,7 @@ public final class PlaybackSettingsViewController: MarcoBaseSettingsTableControl
             present(sheet, animated: true)
 
         case (3, 1):
-            let speeds: [Double] = [0.75, 1.0, 1.25, 1.5, 2.0]
-            let sheet = UIAlertController(title: "默认播放倍速", message: nil, preferredStyle: .actionSheet)
-            anchorActionSheet(sheet, to: tappedCell)
-            for sp in speeds {
-                sheet.addAction(UIAlertAction(title: String(format: "%.2gx", sp), style: .default) { [weak self] _ in
-                    self?.updatePlaybackPreference { $0.playSpeed = sp }
-                    self?.tableView.reloadData()
-                })
-            }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-            present(sheet, animated: true)
+            break
 
         case (3, 2):
             let sheet = UIAlertController(title: "默认画面缩放", message: nil, preferredStyle: .actionSheet)
@@ -2951,8 +2950,335 @@ private final class AiRemoteModelPickerViewController: UITableViewController, UI
     }
 }
 
+// MARK: - AI Subscription Account Quota Card Cell (Native iOS Inset-Grouped)
+
+private final class AiSubscriptionQuotaCardCell: UITableViewCell {
+    static let reuseIdentifier = "AiSubscriptionQuotaCardCell"
+
+    private let iconBadge = UIView()
+    private let iconView = UIImageView()
+    private let nameLabel = UILabel()
+    private let planBadgeLabel = UILabel()
+    private let accountLabel = UILabel()
+    private let refreshButton = UIButton(type: .system)
+    private let refreshSpinner = UIActivityIndicatorView(style: .medium)
+    private let metricsStack = UIStackView()
+    private let noteLabel = UILabel()
+    private var onRefreshTapped: (() -> Void)?
+
+    override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
+        super.init(style: style, reuseIdentifier: reuseIdentifier)
+        setupHierarchy()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupHierarchy() {
+        selectionStyle = .none
+        backgroundColor = MarcoColors.cardSurface
+        accessibilityIdentifier = "marco.settings.ai.quota_card"
+
+        iconBadge.translatesAutoresizingMaskIntoConstraints = false
+        iconBadge.layer.cornerCurve = .continuous
+        iconBadge.layer.cornerRadius = 10
+        iconBadge.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+        iconBadge.addSubview(iconView)
+
+        nameLabel.font = UIFont.systemFont(ofSize: 15.5, weight: .semibold)
+        nameLabel.textColor = MarcoColors.primaryText
+        nameLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        planBadgeLabel.font = UIFont.systemFont(ofSize: 11.0, weight: .bold)
+        planBadgeLabel.textColor = MarcoColors.accentTint
+        planBadgeLabel.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        planBadgeLabel.layer.cornerCurve = .continuous
+        planBadgeLabel.layer.cornerRadius = 9
+        planBadgeLabel.clipsToBounds = true
+        planBadgeLabel.textAlignment = .center
+        planBadgeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        planBadgeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        let titleRow = UIStackView(arrangedSubviews: [nameLabel, planBadgeLabel, UIView()])
+        titleRow.axis = .horizontal
+        titleRow.alignment = .center
+        titleRow.spacing = 6
+
+        accountLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .regular)
+        accountLabel.textColor = MarcoColors.secondaryText
+        accountLabel.lineBreakMode = .byTruncatingMiddle
+
+        let titleCol = UIStackView(arrangedSubviews: [titleRow, accountLabel])
+        titleCol.axis = .vertical
+        titleCol.spacing = 2
+
+        refreshButton.translatesAutoresizingMaskIntoConstraints = false
+        refreshButton.setTitle("刷新", for: .normal)
+        refreshButton.setImage(
+            MarcoSymbols.image("arrow.clockwise", pointSize: 11.0, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        refreshButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        refreshButton.tintColor = MarcoColors.accentTint
+        refreshButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        refreshButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        refreshButton.layer.cornerCurve = .continuous
+        refreshButton.layer.cornerRadius = 13
+        refreshButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 10)
+        refreshButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        refreshButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+        refreshButton.setContentHuggingPriority(.required, for: .horizontal)
+        refreshButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+        refreshButton.addTarget(self, action: #selector(handleRefreshTap), for: .touchUpInside)
+
+        refreshSpinner.translatesAutoresizingMaskIntoConstraints = false
+        refreshSpinner.hidesWhenStopped = true
+        refreshSpinner.transform = CGAffineTransform(scaleX: 0.78, y: 0.78)
+        refreshSpinner.color = MarcoColors.accentTint
+
+        let headerRow = UIStackView(arrangedSubviews: [iconBadge, titleCol, refreshButton, refreshSpinner])
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        headerRow.axis = .horizontal
+        headerRow.alignment = .center
+        headerRow.spacing = 10
+
+        metricsStack.translatesAutoresizingMaskIntoConstraints = false
+        metricsStack.axis = .vertical
+        metricsStack.spacing = 9
+
+        noteLabel.translatesAutoresizingMaskIntoConstraints = false
+        noteLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .regular)
+        noteLabel.textColor = MarcoColors.tertiaryText
+        noteLabel.numberOfLines = 0
+
+        let rootStack = UIStackView(arrangedSubviews: [headerRow, metricsStack, noteLabel])
+        rootStack.translatesAutoresizingMaskIntoConstraints = false
+        rootStack.axis = .vertical
+        rootStack.spacing = 11
+        contentView.addSubview(rootStack)
+
+        NSLayoutConstraint.activate([
+            iconBadge.widthAnchor.constraint(equalToConstant: 36),
+            iconBadge.heightAnchor.constraint(equalToConstant: 36),
+            iconView.centerXAnchor.constraint(equalTo: iconBadge.centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: iconBadge.centerYAnchor),
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+
+            rootStack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 13),
+            rootStack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
+            rootStack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
+            rootStack.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -13),
+        ])
+    }
+
+    func configure(
+        instance: AiProviderInstance,
+        credentialSummary: String,
+        snapshot: AiSubscriptionQuotaSnapshot?,
+        isUnlocked: Bool,
+        isLoading: Bool,
+        errorNote: String?,
+        onRefresh: @escaping () -> Void
+    ) {
+        onRefreshTapped = onRefresh
+
+        let symbolName: String
+        switch instance.authMode {
+        case .localNoAuth: symbolName = "desktopcomputer"
+        case .codexOAuth, .claudeOAuth, .geminiOAuth, .kimiDeviceFlow: symbolName = "sparkles"
+        case .githubCopilotDeviceFlow: symbolName = "chevron.left.forwardslash.chevron.right"
+        case .openRouterOAuth: symbolName = "network"
+        case .apiKey: symbolName = "key.fill"
+        }
+        iconView.image = MarcoSymbols.image(symbolName, pointSize: 16.5, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+
+        let displayName = instance.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? "未命名 AI 实例"
+            : instance.name
+        nameLabel.text = isUnlocked ? displayName : "订阅额度已锁定"
+
+        let planText = isUnlocked
+            ? ((snapshot?.planLabel.isEmpty == false) ? (snapshot?.planLabel ?? "") : instance.authMode.displayLabelZh)
+            : "需解锁"
+        planBadgeLabel.text = "  \(planText)  "
+        planBadgeLabel.isHidden = planText.isEmpty
+
+        if !isUnlocked {
+            accountLabel.text = "输入 Ed25519 口令解锁后自动同步订阅账号与剩余额度"
+        } else if let acct = snapshot?.accountLabel, !acct.isEmpty {
+            accountLabel.text = "\(acct) · \(credentialSummary)"
+        } else {
+            let modelPart = instance.model.isEmpty ? "未设模型" : instance.model
+            accountLabel.text = "\(modelPart) · \(credentialSummary)"
+        }
+
+        refreshButton.isHidden = !isUnlocked || isLoading
+        if isUnlocked && isLoading {
+            refreshSpinner.startAnimating()
+        } else {
+            refreshSpinner.stopAnimating()
+        }
+
+        for sub in metricsStack.arrangedSubviews {
+            metricsStack.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        if isUnlocked, let snap = snapshot {
+            if let primary = snap.primaryWindow {
+                metricsStack.addArrangedSubview(makeWindowProgressView(primary))
+            }
+            if let secondary = snap.secondaryWindow {
+                metricsStack.addArrangedSubview(makeWindowProgressView(secondary))
+            }
+            if let credits = snap.creditsSummary, !credits.isEmpty {
+                metricsStack.addArrangedSubview(makeInfoPillRow(symbol: "creditcard.fill", text: credits))
+            }
+            if let rate = snap.rateLimitSummary, !rate.isEmpty, snap.primaryWindow == nil {
+                metricsStack.addArrangedSubview(makeInfoPillRow(symbol: "gauge", text: rate))
+            }
+        }
+        metricsStack.isHidden = metricsStack.arrangedSubviews.isEmpty
+
+        if !isUnlocked {
+            noteLabel.text = "支持 ChatGPT (Codex) / GitHub Copilot / OpenRouter / DeepSeek 实时订阅额度与余额展示"
+            noteLabel.textColor = MarcoColors.tertiaryText
+        } else if let err = errorNote, !err.isEmpty {
+            noteLabel.text = err
+            noteLabel.textColor = UIColor.systemOrange
+        } else if isLoading {
+            noteLabel.text = "正在同步订阅账号实时额度…"
+            noteLabel.textColor = MarcoColors.secondaryText
+        } else if let snap = snapshot {
+            let df = DateFormatter()
+            df.locale = Locale(identifier: "en_US_POSIX")
+            df.dateFormat = "HH:mm"
+            let timeStr = df.string(from: Date(timeIntervalSince1970: TimeInterval(snap.fetchedAtUnix)))
+            noteLabel.text = "\(snap.statusNote) · \(timeStr) 更新"
+            noteLabel.textColor = MarcoColors.tertiaryText
+        } else {
+            noteLabel.text = "轻点右上角「刷新」查询当前订阅账号剩余额度与周期重置时间"
+            noteLabel.textColor = MarcoColors.tertiaryText
+        }
+    }
+
+    private func makeWindowProgressView(_ window: AiSubscriptionQuotaWindow) -> UIView {
+        let box = UIView()
+        let titleLbl = UILabel()
+        titleLbl.font = UIFont.systemFont(ofSize: 12.5, weight: .medium)
+        titleLbl.textColor = MarcoColors.primaryText
+        titleLbl.text = window.label
+
+        let detailLbl = UILabel()
+        detailLbl.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .semibold)
+        detailLbl.textAlignment = .right
+        detailLbl.text = window.detailText.isEmpty ? "剩余 \(Int(window.remainingPercent.rounded()))%" : window.detailText
+
+        let remainingRatio = CGFloat(min(1.0, max(0.0, window.remainingPercent / 100.0)))
+        let barColor: UIColor
+        if window.remainingPercent <= 15.0 {
+            barColor = UIColor.systemRed
+        } else if window.remainingPercent <= 35.0 {
+            barColor = UIColor.systemOrange
+        } else {
+            barColor = MarcoColors.success
+        }
+        detailLbl.textColor = barColor
+
+        let header = UIStackView(arrangedSubviews: [titleLbl, detailLbl])
+        header.translatesAutoresizingMaskIntoConstraints = false
+        header.axis = .horizontal
+        header.alignment = .center
+        header.spacing = 8
+
+        let track = UIView()
+        track.translatesAutoresizingMaskIntoConstraints = false
+        track.backgroundColor = UIColor.tertiarySystemFill
+        track.layer.cornerCurve = .continuous
+        track.layer.cornerRadius = 3.5
+        track.clipsToBounds = true
+
+        let fill = UIView()
+        fill.translatesAutoresizingMaskIntoConstraints = false
+        fill.backgroundColor = barColor
+        fill.layer.cornerCurve = .continuous
+        fill.layer.cornerRadius = 3.5
+        track.addSubview(fill)
+
+        box.addSubview(header)
+        box.addSubview(track)
+
+        NSLayoutConstraint.activate([
+            header.topAnchor.constraint(equalTo: box.topAnchor),
+            header.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            header.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+
+            track.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 5),
+            track.leadingAnchor.constraint(equalTo: box.leadingAnchor),
+            track.trailingAnchor.constraint(equalTo: box.trailingAnchor),
+            track.heightAnchor.constraint(equalToConstant: 7),
+            track.bottomAnchor.constraint(equalTo: box.bottomAnchor),
+
+            fill.topAnchor.constraint(equalTo: track.topAnchor),
+            fill.leadingAnchor.constraint(equalTo: track.leadingAnchor),
+            fill.bottomAnchor.constraint(equalTo: track.bottomAnchor),
+            fill.widthAnchor.constraint(equalTo: track.widthAnchor, multiplier: max(0.02, remainingRatio)),
+        ])
+        return box
+    }
+
+    private func makeInfoPillRow(symbol: String, text: String) -> UIView {
+        let pill = UIView()
+        pill.backgroundColor = MarcoColors.subtleFill
+        pill.layer.cornerCurve = .continuous
+        pill.layer.cornerRadius = 10
+
+        let iv = UIImageView()
+        iv.translatesAutoresizingMaskIntoConstraints = false
+        iv.contentMode = .scaleAspectFit
+        iv.image = MarcoSymbols.image(symbol, pointSize: 13.0, weight: .semibold, hierarchicalColor: MarcoColors.accentTint)
+
+        let lbl = UILabel()
+        lbl.translatesAutoresizingMaskIntoConstraints = false
+        lbl.font = UIFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+        lbl.textColor = MarcoColors.primaryText
+        lbl.numberOfLines = 0
+        lbl.text = text
+
+        pill.addSubview(iv)
+        pill.addSubview(lbl)
+
+        NSLayoutConstraint.activate([
+            iv.leadingAnchor.constraint(equalTo: pill.leadingAnchor, constant: 10),
+            iv.centerYAnchor.constraint(equalTo: pill.centerYAnchor),
+            iv.widthAnchor.constraint(equalToConstant: 16),
+            iv.heightAnchor.constraint(equalToConstant: 16),
+
+            lbl.topAnchor.constraint(equalTo: pill.topAnchor, constant: 8),
+            lbl.bottomAnchor.constraint(equalTo: pill.bottomAnchor, constant: -8),
+            lbl.leadingAnchor.constraint(equalTo: iv.trailingAnchor, constant: 8),
+            lbl.trailingAnchor.constraint(equalTo: pill.trailingAnchor, constant: -10),
+        ])
+        return pill
+    }
+
+    @objc private func handleRefreshTap() {
+        MarcoHaptics.selection()
+        onRefreshTapped?()
+    }
+}
+
 public final class AiLabSettingsViewController: MarcoBaseSettingsTableController {
     private let onDismissed: (() -> Void)?
+    private var isFetchingQuota = false
+    private var quotaErrorNote: String?
+    private var quotaTask: Task<Void, Never>?
 
     public init(
         store: AppStateStore = .shared,
@@ -2963,11 +3289,13 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 
     deinit {
+        quotaTask?.cancel()
         NotificationCenter.default.removeObserver(self)
     }
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        tableView.register(AiSubscriptionQuotaCardCell.self, forCellReuseIdentifier: AiSubscriptionQuotaCardCell.reuseIdentifier)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleStateOrPrivacyDidChange),
@@ -2990,6 +3318,11 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
         }
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshQuotaIfStale(force: false)
+    }
+
     @objc private func handleModalDoneTapped() {
         let cb = onDismissed
         dismiss(animated: true) {
@@ -3000,6 +3333,7 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     @objc private func handleStateOrPrivacyDidChange() {
         guard isViewLoaded else { return }
         tableView.reloadData()
+        refreshQuotaIfStale(force: false)
     }
 
     override func showMessage(title: String, message: String) {
@@ -3015,6 +3349,51 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             return matched
         }
         return saved.first ?? store.aiService.activeProviderInstance()
+    }
+
+    private func refreshQuotaIfStale(force: Bool) {
+        guard store.isAiLabUnlocked, !store.isPrivacySpaceUnlocked, !isFetchingQuota else { return }
+        let active = resolvedActiveInstance()
+        guard active.authMode == .localNoAuth || store.aiService.hasUsableCredentials(for: active) else {
+            return
+        }
+        if !force, let cached = store.aiService.cachedQuotaSnapshot(forInstanceId: active.id) {
+            let age = Int64(Date().timeIntervalSince1970) - cached.fetchedAtUnix
+            if age >= 0 && age < 60 {
+                return
+            }
+        }
+        quotaTask?.cancel()
+        isFetchingQuota = true
+        quotaErrorNote = nil
+        if isViewLoaded {
+            tableView.reloadData()
+        }
+        quotaTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                _ = try await self.store.aiService.fetchSubscriptionQuota(
+                    for: active,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                await MainActor.run {
+                    self.isFetchingQuota = false
+                    self.quotaErrorNote = nil
+                    if self.isViewLoaded {
+                        self.tableView.reloadData()
+                    }
+                }
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                await MainActor.run {
+                    self.isFetchingQuota = false
+                    self.quotaErrorNote = "额度同步失败：\(msg)"
+                    if self.isViewLoaded {
+                        self.tableView.reloadData()
+                    }
+                }
+            }
+        }
     }
 
     private func enabledFeatureSummary(for cfg: AiConfig) -> String {
@@ -3040,10 +3419,10 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "实验室通行证（Ed25519 严格验签）"
-        case 1: return "AI 观影实验室核心模块"
-        case 2: return "AI 实战工坊快捷入口"
-        case 3: return "本月用量统计"
+        case 0: return "通行证与总控"
+        case 1: return "当前账号与订阅额度"
+        case 2: return "观影智能能力与工坊"
+        case 3: return "本地用量统计"
         default: return nil
         }
     }
@@ -3057,11 +3436,12 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
     }
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+        let unlocked = store.isAiLabUnlocked
         switch section {
-        case 0: return 1
+        case 0: return unlocked ? 2 : 1
         case 1: return 2
-        case 2: return 1
-        case 3: return 1
+        case 2: return 2
+        case 3: return (unlocked && store.storage.aiUsage().totalTokens > 0) ? 2 : 1
         default: return 0
         }
     }
@@ -3072,46 +3452,77 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
         switch indexPath.section {
         case 0:
-            let sub: String
-            if unlocked {
-                let subject = store.cachedAiLabClaims?.subject ?? "AI Lab"
-                let expiryPart: String = {
-                    if let exp = store.cachedAiLabClaims?.expiresAtUnix, exp > 0 {
-                        let df = DateFormatter()
-                        df.locale = Locale(identifier: "en_US_POSIX")
-                        df.dateFormat = "yyyy-MM-dd"
-                        return " · 有效至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
-                    }
-                    return " · 永久有效"
-                }()
-                sub = "已通过 Ed25519 验签（\(subject)\(expiryPart)）· 点击更换或清除口令"
-            } else {
-                sub = "请先粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签解锁"
-            }
-            return makeSubtitleCell(
-                title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
-                subtitle: sub,
-                accessory: .disclosureIndicator
-            )
-
-        case 1:
             if indexPath.row == 0 {
-                let active = resolvedActiveInstance()
-                let instName = active.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    ? "默认实例"
-                    : active.name
-                let cred = aiCredentialSummary(for: active)
-                let cell = makeSubtitleCell(
-                    title: "AI 模型与账号配置",
-                    subtitle: unlocked
-                        ? "\(instName) · \(active.authMode.displayLabelZh) · \(cred)"
-                        : "输入 Ed25519 口令解锁后管理多实例、\(AiService.presets.count) 组预设与 OAuth 订阅",
+                let sub: String
+                if unlocked {
+                    let subject = store.cachedAiLabClaims?.subject ?? "AI Lab"
+                    let expiryPart: String = {
+                        if let exp = store.cachedAiLabClaims?.expiresAtUnix, exp > 0 {
+                            let df = DateFormatter()
+                            df.locale = Locale(identifier: "en_US_POSIX")
+                            df.dateFormat = "yyyy-MM-dd"
+                            return " · 有效至 \(df.string(from: Date(timeIntervalSince1970: TimeInterval(exp))))"
+                        }
+                        return " · 永久有效"
+                    }()
+                    sub = "已通过 Ed25519 验签（\(subject)\(expiryPart)）· 点击更换或清除口令"
+                } else {
+                    sub = "请先粘贴官方签发的 MMAILAB1.<payload>.<signature> 口令进行离线验签解锁"
+                }
+                return makeSubtitleCell(
+                    title: unlocked ? "AI 实验室已解锁" : "输入 Ed25519 口令解锁",
+                    subtitle: sub,
                     accessory: .disclosureIndicator
                 )
-                cell.accessibilityIdentifier = "marco.settings.ai.portal.configuration"
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+            }
+            return makeToggleCell(
+                title: "启用 AI 观影能力",
+                subtitle: cfg.enabled ? "总开关已开启，搜索、字幕与弹幕增强即时生效" : "关闭后将暂停所有 AI 自动辅助调用",
+                isOn: cfg.enabled
+            ) { [weak self] on in
+                guard let self = self else { return }
+                var next = self.store.storage.aiConfig()
+                next.enabled = on
+                self.store.storage.saveAiConfig(next)
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            }
+
+        case 1:
+            let active = resolvedActiveInstance()
+            if indexPath.row == 0 {
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: AiSubscriptionQuotaCardCell.reuseIdentifier,
+                    for: indexPath
+                ) as! AiSubscriptionQuotaCardCell
+                let snap = store.aiService.cachedQuotaSnapshot(forInstanceId: active.id)
+                cell.configure(
+                    instance: active,
+                    credentialSummary: aiCredentialSummary(for: active),
+                    snapshot: snap,
+                    isUnlocked: unlocked,
+                    isLoading: isFetchingQuota,
+                    errorNote: quotaErrorNote
+                ) { [weak self] in
+                    self?.refreshQuotaIfStale(force: true)
+                }
                 return cell
-            } else {
+            }
+            let totalInst = max(1, store.storage.aiProviderInstances().count)
+            let instName = active.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "默认实例" : active.name
+            let cell = makeSubtitleCell(
+                title: "AI 模型与账号配置",
+                subtitle: unlocked
+                    ? "当前：\(instName)（共 \(totalInst) 个实例 · \(AiService.presets.count) 组预设与 OAuth 订阅）"
+                    : "输入 Ed25519 口令解锁后管理多实例、\(AiService.presets.count) 组预设与 OAuth 订阅",
+                accessory: .disclosureIndicator
+            )
+            cell.accessibilityIdentifier = "marco.settings.ai.portal.configuration"
+            if !unlocked { applyAiLockedRowAppearance(to: cell) }
+            return cell
+
+        case 2:
+            if indexPath.row == 0 {
                 let cell = makeSubtitleCell(
                     title: "AI 智能功能中心",
                     subtitle: unlocked
@@ -3123,8 +3534,6 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
                 if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
             }
-
-        case 2:
             let cell = makeSubtitleCell(
                 title: "AI 多格式智能造源工坊",
                 subtitle: unlocked
@@ -3137,13 +3546,18 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
             return cell
 
         default:
-            let usage = store.storage.aiUsage()
-            let c = makeValueCell(
-                title: "累计消耗 Tokens",
-                detail: "\(usage.totalTokens)（\(usage.requestCount) 次请求）"
-            )
-            c.selectionStyle = .none
-            return c
+            if indexPath.row == 0 {
+                let usage = store.storage.aiUsage()
+                let c = makeValueCell(
+                    title: "本月累计消耗 Tokens",
+                    detail: "\(usage.totalTokens)（\(usage.requestCount) 次请求）"
+                )
+                c.selectionStyle = .none
+                return c
+            }
+            let resetCell = makeValueCell(title: "重置本月本地用量计数", detail: "", accessory: .none)
+            resetCell.textLabel?.textColor = MarcoColors.destructive
+            return resetCell
         }
     }
 
@@ -3164,14 +3578,31 @@ public final class AiLabSettingsViewController: MarcoBaseSettingsTableController
 
         switch (indexPath.section, indexPath.row) {
         case (1, 0):
+            refreshQuotaIfStale(force: true)
+        case (1, 1):
             let vc = AiConfigurationSubpageViewController(store: store)
             navigationController?.pushViewController(vc, animated: true)
-        case (1, 1):
+        case (2, 0):
             let vc = AiFeaturesSubpageViewController(store: store)
             navigationController?.pushViewController(vc, animated: true)
-        case (2, 0):
+        case (2, 1):
             let vc = AiSourceWorkshopViewController(store: store)
             navigationController?.pushViewController(vc, animated: true)
+        case (3, 1):
+            let alert = UIAlertController(
+                title: "重置本月本地用量计数？",
+                message: "仅清空本机累计 Token 与请求次数统计，不影响远端订阅账户额度。",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "重置", style: .destructive) { [weak self] _ in
+                guard let self = self else { return }
+                let old = self.store.storage.aiUsage()
+                self.store.storage.saveAiUsage(AiUsageSummary(monthKey: old.monthKey))
+                NotificationCenter.default.post(name: .marcoStateDidChange, object: self.store)
+                self.tableView.reloadData()
+            })
+            presentAlertSafely(alert)
         default:
             break
         }
@@ -3190,6 +3621,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     private var isFetchingModels = false
     private var modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
     private var oauthStatusNote = "支持官方 PKCE / 设备码，及第三方订阅账号登录"
+    private var isFetchingQuota = false
+    private var quotaErrorNote: String?
+    private var quotaTask: Task<Void, Never>?
     private var activeAuthSession: ASWebAuthenticationSession?
     private var codexLoopbackServer: AiOAuthLoopbackCallbackServer?
     private var pendingPkceFlow: PendingPkceContext?
@@ -3206,6 +3640,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     }
 
     deinit {
+        quotaTask?.cancel()
         deviceCodePollTask?.cancel()
         activeAuthSession?.cancel()
         codexLoopbackServer?.stop()
@@ -3214,6 +3649,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
 
     public override func viewDidLoad() {
         super.viewDidLoad()
+        tableView.register(AiSubscriptionQuotaCardCell.self, forCellReuseIdentifier: AiSubscriptionQuotaCardCell.reuseIdentifier)
         NotificationCenter.default.addObserver(
             self,
             selector: #selector(handleStateOrPrivacyDidChange),
@@ -3242,6 +3678,11 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
     }
 
+    public override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        refreshQuota(force: false)
+    }
+
     @objc private func handleModalDoneTapped() {
         let cb = onDismissed
         dismiss(animated: true) {
@@ -3252,6 +3693,51 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
     @objc private func handleStateOrPrivacyDidChange() {
         guard isViewLoaded else { return }
         tableView.reloadData()
+    }
+
+    private func refreshQuota(force: Bool) {
+        guard store.isAiLabUnlocked, !store.isPrivacySpaceUnlocked, !isFetchingQuota else { return }
+        let active = resolvedActiveInstance()
+        guard active.authMode == .localNoAuth || store.aiService.hasUsableCredentials(for: active) else {
+            return
+        }
+        if !force, let cached = store.aiService.cachedQuotaSnapshot(forInstanceId: active.id) {
+            let age = Int64(Date().timeIntervalSince1970) - cached.fetchedAtUnix
+            if age >= 0 && age < 60 {
+                return
+            }
+        }
+        quotaTask?.cancel()
+        isFetchingQuota = true
+        quotaErrorNote = nil
+        if isViewLoaded {
+            tableView.reloadData()
+        }
+        quotaTask = Task { [weak self] in
+            guard let self = self else { return }
+            do {
+                _ = try await self.store.aiService.fetchSubscriptionQuota(
+                    for: active,
+                    isPrivateSpace: self.store.isPrivacySpaceUnlocked
+                )
+                await MainActor.run {
+                    self.isFetchingQuota = false
+                    self.quotaErrorNote = nil
+                    if self.isViewLoaded {
+                        self.tableView.reloadData()
+                    }
+                }
+            } catch {
+                let msg = AiService.redactSecret(error.localizedDescription)
+                await MainActor.run {
+                    self.isFetchingQuota = false
+                    self.quotaErrorNote = "额度同步失败：\(msg)"
+                    if self.isViewLoaded {
+                        self.tableView.reloadData()
+                    }
+                }
+            }
+        }
     }
 
     public func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
@@ -3322,6 +3808,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         tableView.reloadData()
+        if makeActive {
+            refreshQuota(force: true)
+        }
     }
 
     private func switchActiveInstance(to instance: AiProviderInstance) {
@@ -3339,9 +3828,11 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         store.storage.saveAiConfig(cfg)
         aiTestNote = "点击向当前实例发送真实连通性探测请求"
         modelsStatusNote = "从当前实例调用 GET /models 拉取可用模型"
+        quotaErrorNote = nil
         MarcoHaptics.selection()
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
         tableView.reloadData()
+        refreshQuota(force: false)
     }
 
     private func deleteInstance(_ instance: AiProviderInstance) {
@@ -3351,6 +3842,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
         store.storage.clearAiCredentials(forInstanceId: instance.id)
         store.aiService.oauthCoordinator.clearSessionCache(forInstanceId: instance.id)
+        store.aiService.clearQuotaCache(forInstanceId: instance.id)
         let list = store.storage.aiProviderInstances().filter { $0.id != instance.id }
         store.storage.saveAiProviderInstances(list)
 
@@ -3392,13 +3884,15 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
 
     // MARK: - UITableViewDataSource
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 3 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 5 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "AI 服务实例（多实例管理）"
-        case 1: return "当前实例配置与 BYOK 工具（\(AiService.presets.count) 组预设）"
-        case 2: return "OAuth 与订阅账号登录"
+        case 0: return "服务实例列表"
+        case 1: return "当前订阅额度与凭据"
+        case 2: return "接口与模型参数（\(AiService.presets.count) 组预设）"
+        case 3: return "一键订阅与 OAuth 登录"
+        case 4: return "连通性检测与维护"
         default: return nil
         }
     }
@@ -3408,7 +3902,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             guard store.isPrivacySpaceUnlocked else { return nil }
             return "隐私空间安全硬熔断生效中：当前处于隐私空间，所有外部 AI 联网请求与订阅授权已被强制拦截。"
         }
-        if section == 2 && store.isAiLabUnlocked {
+        if section == 3 && store.isAiLabUnlocked {
             return "OpenRouter 与 GitHub Copilot 采用官方公开授权；第三方订阅登录需先确认服务商条款与账号风险，所有密钥与令牌仅保存在本机系统 Keychain。"
         }
         return nil
@@ -3418,8 +3912,10 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         let unlocked = store.isAiLabUnlocked
         switch section {
         case 0: return unlocked ? (loadAllInstances().count + 1) : 1
-        case 1: return 8
-        case 2: return 3
+        case 1: return 2
+        case 2: return 5
+        case 3: return 3
+        case 4: return 2
         default: return 0
         }
     }
@@ -3460,6 +3956,34 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             return addCell
 
         case 1:
+            if indexPath.row == 0 {
+                let cell = tableView.dequeueReusableCell(
+                    withIdentifier: AiSubscriptionQuotaCardCell.reuseIdentifier,
+                    for: indexPath
+                ) as! AiSubscriptionQuotaCardCell
+                let snap = store.aiService.cachedQuotaSnapshot(forInstanceId: active.id)
+                cell.configure(
+                    instance: active,
+                    credentialSummary: credentialSummary(for: active),
+                    snapshot: snap,
+                    isUnlocked: unlocked,
+                    isLoading: isFetchingQuota,
+                    errorNote: quotaErrorNote
+                ) { [weak self] in
+                    self?.refreshQuota(force: true)
+                }
+                return cell
+            }
+            let credTitle = active.authMode.isOAuthMode ? "OAuth 令牌状态（Keychain）" : "API Key（按实例隔离 Keychain）"
+            let cell = makeValueCell(
+                title: credTitle,
+                detail: unlocked ? credentialSummary(for: active) : "需先解锁",
+                accessory: .disclosureIndicator
+            )
+            if !unlocked { applyAiLockedRowAppearance(to: cell) }
+            return cell
+
+        case 2:
             switch indexPath.row {
             case 0:
                 let matchedPreset = AiService.presets.first(where: { $0.id == active.presetId })?.name
@@ -3474,16 +3998,6 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 return cell
 
             case 1:
-                let credTitle = active.authMode.isOAuthMode ? "OAuth 令牌状态（Keychain）" : "API Key（按实例隔离 Keychain）"
-                let cell = makeValueCell(
-                    title: credTitle,
-                    detail: unlocked ? credentialSummary(for: active) : "需先解锁",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            case 2:
                 let resolvedUrl = active.resolvedBaseUrlString()
                 let urlPreview = resolvedUrl.isEmpty ? "未填接口地址" : resolvedUrl
                 let modelPreview = active.model.isEmpty ? "未设主模型" : active.model
@@ -3491,6 +4005,15 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 let cell = makeSubtitleCell(
                     title: "接口地址与模型（\(active.name)）",
                     subtitle: unlocked ? "\(urlPreview)\n主模型：\(modelPreview) · \(fastPreview)" : "输入 Ed25519 口令解锁后配置",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+
+            case 2:
+                let cell = makeSubtitleCell(
+                    title: isFetchingModels ? "正在拉取模型列表（GET /models）…" : "拉取模型列表（GET /models）",
+                    subtitle: unlocked ? modelsStatusNote : "输入 Ed25519 口令解锁后可用",
                     accessory: .disclosureIndicator
                 )
                 if !unlocked { applyAiLockedRowAppearance(to: cell) }
@@ -3517,7 +4040,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
                 return cell
 
-            case 4:
+            default:
                 let uaText = active.customUserAgent.trimmingCharacters(in: .whitespacesAndNewlines)
                 let cell = makeValueCell(
                     title: "自定义 User-Agent",
@@ -3526,40 +4049,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 )
                 if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
-
-            case 5:
-                let cell = makeSubtitleCell(
-                    title: isFetchingModels ? "正在拉取模型列表（GET /models）…" : "拉取模型列表（GET /models）",
-                    subtitle: unlocked ? modelsStatusNote : "输入 Ed25519 口令解锁后可用",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            case 6:
-                let cell = makeSubtitleCell(
-                    title: isTestingAi ? "正在测试 AI 接口连通性…" : "测试 AI 接口连通性",
-                    subtitle: unlocked ? aiTestNote : "输入 Ed25519 口令解锁后可用",
-                    accessory: .disclosureIndicator
-                )
-                if !unlocked { applyAiLockedRowAppearance(to: cell) }
-                return cell
-
-            default:
-                let cell = makeValueCell(
-                    title: "清除当前实例凭据 / 删除实例",
-                    detail: unlocked ? active.name : "需先解锁",
-                    accessory: .disclosureIndicator
-                )
-                if unlocked {
-                    cell.textLabel?.textColor = MarcoColors.destructive
-                } else {
-                    applyAiLockedRowAppearance(to: cell)
-                }
-                return cell
             }
 
-        default:
+        case 3:
             switch indexPath.row {
             case 0:
                 let cell = makeSubtitleCell(
@@ -3598,6 +4090,28 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
             }
+
+        default:
+            if indexPath.row == 0 {
+                let cell = makeSubtitleCell(
+                    title: isTestingAi ? "正在测试 AI 接口连通性…" : "测试 AI 接口连通性",
+                    subtitle: unlocked ? aiTestNote : "输入 Ed25519 口令解锁后可用",
+                    accessory: .disclosureIndicator
+                )
+                if !unlocked { applyAiLockedRowAppearance(to: cell) }
+                return cell
+            }
+            let cell = makeValueCell(
+                title: "清除当前实例凭据 / 删除实例",
+                detail: unlocked ? active.name : "需先解锁",
+                accessory: .disclosureIndicator
+            )
+            if unlocked {
+                cell.textLabel?.textColor = MarcoColors.destructive
+            } else {
+                applyAiLockedRowAppearance(to: cell)
+            }
+            return cell
         }
     }
 
@@ -3639,10 +4153,9 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
             }
 
         case 1:
-            switch indexPath.row {
-            case 0:
-                presentPresetPicker(for: active, creatingNewInstance: false, sourceView: tappedCell)
-            case 1:
+            if indexPath.row == 0 {
+                refreshQuota(force: true)
+            } else {
                 if active.authMode == .localNoAuth {
                     showMessage(title: "本地免密钥实例", message: "本地回环模型（如 Ollama / LM Studio）无需 API Key，可直接填写模型名或拉取模型列表。")
                 } else if active.authMode.isOAuthMode {
@@ -3650,21 +4163,23 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 } else {
                     promptApiKey(for: active)
                 }
-            case 2:
+            }
+
+        case 2:
+            switch indexPath.row {
+            case 0:
+                presentPresetPicker(for: active, creatingNewInstance: false, sourceView: tappedCell)
+            case 1:
                 promptModelEndpoints(for: active)
+            case 2:
+                fetchRemoteModels(for: active)
             case 4:
                 promptCustomUserAgent(for: active)
-            case 5:
-                fetchRemoteModels(for: active)
-            case 6:
-                testAiConnectivity(for: active)
-            case 7:
-                presentClearOrDeleteInstanceSheet(for: active, sourceView: tappedCell)
             default:
                 break
             }
 
-        default:
+        case 3:
             switch indexPath.row {
             case 0:
                 startOpenRouterPkceFlow()
@@ -3680,6 +4195,13 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 } else {
                     presentThirdPartySubscriptionPicker(sourceView: tappedCell)
                 }
+            }
+
+        default:
+            if indexPath.row == 0 {
+                testAiConnectivity(for: active)
+            } else {
+                presentClearOrDeleteInstanceSheet(for: active, sourceView: tappedCell)
             }
         }
     }
@@ -3893,14 +4415,14 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         }
         isFetchingModels = true
         modelsStatusNote = "正在向 \(instance.name) 拉取模型列表（GET /models）…"
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        tableView.reloadData()
 
         Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.isFetchingModels = false
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+                    self.tableView.reloadData()
                 }
             }
             do {
@@ -3957,14 +4479,14 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
 
         isTestingAi = true
         aiTestNote = "正在向 \(instance.name) 发送连通性探测请求…"
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        tableView.reloadData()
 
         Task { [weak self] in
             guard let self = self else { return }
             defer {
                 self.isTestingAi = false
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integersIn: 1...2), with: .none)
+                    self.tableView.reloadData()
                 }
             }
             do {
@@ -4464,7 +4986,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         termsConfirmed: Bool
     ) {
         oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
-        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        tableView.reloadData()
         Task { [weak self] in
             guard let self = self else { return }
             do {
@@ -4485,7 +5007,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 let msg = AiService.redactSecret(error.localizedDescription)
                 self.oauthStatusNote = "授权失败：\(msg)"
                 MarcoHaptics.error()
-                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.tableView.reloadData()
                 self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
             }
         }
@@ -4516,7 +5038,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         termsConfirmed: Bool
     ) {
         oauthStatusNote = "正在与 \(request.provider.displayNameZh) 交换本地授权令牌…"
-        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        tableView.reloadData()
         Task { [weak self] in
             guard let self = self else { return }
             do {
@@ -4537,7 +5059,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 let msg = AiService.redactSecret(error.localizedDescription)
                 self.oauthStatusNote = "授权失败：\(msg)"
                 MarcoHaptics.error()
-                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.tableView.reloadData()
                 self.showMessage(title: "\(request.provider.displayNameZh) 授权失败", message: msg)
             }
         }
@@ -4560,7 +5082,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         )
         activeDeviceFlowProvider = provider
         oauthStatusNote = "正在向 \(provider.displayNameZh) 申请一次性设备授权码…"
-        tableView.reloadSections(IndexSet(integer: 2), with: .none)
+        tableView.reloadData()
 
         deviceCodePollTask = Task { [weak self] in
             guard let self = self else { return }
@@ -4573,7 +5095,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 )
                 guard !Task.isCancelled else { return }
                 self.oauthStatusNote = "等待 \(provider.displayNameZh) 授权中 · 授权码：\(deviceSession.userCode)"
-                self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                self.tableView.reloadData()
                 self.presentDeviceCodeAlert(deviceSession: deviceSession, provider: provider)
 
                 let bundle = try await self.store.aiService.oauthCoordinator.pollDeviceCodeToken(
@@ -4596,7 +5118,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 self.deviceCodePollTask = nil
                 self.oauthStatusNote = "已取消设备码授权"
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                    self.tableView.reloadData()
                 }
             } catch {
                 self.activeDeviceFlowProvider = nil
@@ -4605,7 +5127,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
                 self.oauthStatusNote = "设备码登录失败：\(msg)"
                 MarcoHaptics.error()
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                    self.tableView.reloadData()
                     self.showMessage(title: "\(provider.displayNameZh) 设备码登录失败", message: msg)
                 }
             }
@@ -4647,7 +5169,7 @@ public final class AiConfigurationSubpageViewController: MarcoBaseSettingsTableC
         if hadActive {
             oauthStatusNote = "已取消设备码授权"
             if isViewLoaded {
-                tableView.reloadSections(IndexSet(integer: 2), with: .none)
+                tableView.reloadData()
             }
             if showNotice {
                 showMessage(title: "已取消授权", message: "设备码后台轮询已停止。")
@@ -4766,7 +5288,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
 
     private func updateAiToggle(_ on: Bool, mutation: (inout AiConfig) -> Void) {
         guard store.isAiLabUnlocked else {
-            tableView.reloadSections(IndexSet(integer: 0), with: .none)
+            tableView.reloadData()
             promptAiLabPasscodeUnlock()
             return
         }
@@ -4778,12 +5300,14 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
 
     // MARK: - UITableViewDataSource
 
-    public override func numberOfSections(in tableView: UITableView) -> Int { 2 }
+    public override func numberOfSections(in tableView: UITableView) -> Int { 4 }
 
     public override func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
         switch section {
-        case 0: return "AI 观影能力开关"
-        case 1: return "AI 实战智能工具"
+        case 0: return "总控与智能发现"
+        case 1: return "字幕与弹幕增强"
+        case 2: return "播放智能诊断"
+        case 3: return "AI 实战智能工具"
         default: return nil
         }
     }
@@ -4798,8 +5322,10 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
 
     public override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch section {
-        case 0: return 9
-        case 1: return 3
+        case 0: return 4
+        case 1: return 4
+        case 2: return 1
+        case 3: return 3
         default: return 0
         }
     }
@@ -4828,12 +5354,28 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
                 if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
                 return cell
             case 2:
+                let cell = makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.moodCurationEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            default:
+                let cell = makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
+                    self?.updateAiToggle(on) { $0.spoilerFreeRecapEnabled = on }
+                }
+                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+                return cell
+            }
+
+        case 1:
+            switch indexPath.row {
+            case 0:
                 let cell = makeToggleCell(title: "智能弹幕剧集匹配", isOn: unlocked && cfg.danmuMatchEnabled) { [weak self] on in
                     self?.updateAiToggle(on) { $0.danmuMatchEnabled = on }
                 }
                 if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
                 return cell
-            case 3:
+            case 1:
                 let cell = makeToggleCell(
                     title: "AI 字幕精译（替换 / 残缺覆盖）",
                     subtitle: "已有匹配字幕可替换为 AI 精译版，残缺字幕直接覆盖",
@@ -4843,7 +5385,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
                 }
                 if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
                 return cell
-            case 4:
+            case 2:
                 let cell = makeValueCell(
                     title: "AI 字幕精译策略",
                     detail: unlocked ? cfg.subtitleRefinementMode.title : "需先解锁",
@@ -4851,7 +5393,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
                 )
                 if !unlocked { applyAiLockedRowAppearance(to: cell) }
                 return cell
-            case 5:
+            default:
                 let cell = makeToggleCell(
                     title: "残缺字幕自动直接覆盖",
                     isOn: unlocked && cfg.autoOverwriteIncompleteSubtitles
@@ -4860,25 +5402,14 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
                 }
                 if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
                 return cell
-            case 6:
-                let cell = makeToggleCell(title: "无剧透观影导览", isOn: unlocked && cfg.spoilerFreeRecapEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.spoilerFreeRecapEnabled = on }
-                }
-                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            case 7:
-                let cell = makeToggleCell(title: "AI 情绪片单策展", isOn: unlocked && cfg.moodCurationEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.moodCurationEnabled = on }
-                }
-                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
-            default:
-                let cell = makeToggleCell(title: "AI 播放异常智能诊断", isOn: unlocked && cfg.smartDiagnosticsEnabled) { [weak self] on in
-                    self?.updateAiToggle(on) { $0.smartDiagnosticsEnabled = on }
-                }
-                if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
-                return cell
             }
+
+        case 2:
+            let cell = makeToggleCell(title: "AI 播放异常智能诊断", isOn: unlocked && cfg.smartDiagnosticsEnabled) { [weak self] on in
+                self?.updateAiToggle(on) { $0.smartDiagnosticsEnabled = on }
+            }
+            if !unlocked { applyAiLockedRowAppearance(to: cell, isToggleRow: true) }
+            return cell
 
         default:
             switch indexPath.row {
@@ -4929,7 +5460,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
 
         let tappedCell = tableView.cellForRow(at: indexPath)
         switch (indexPath.section, indexPath.row) {
-        case (0, 4):
+        case (1, 2):
             let current = store.storage.aiConfig().subtitleRefinementMode
             let sheet = UIAlertController(
                 title: "AI 字幕精译策略",
@@ -4940,20 +5471,20 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
                 let mark = mode == current ? " ✓" : ""
                 sheet.addAction(UIAlertAction(title: "\(mode.title)\(mark)", style: .default) { [weak self] _ in
                     self?.updateAiToggle(true) { $0.subtitleRefinementMode = mode }
-                    self?.tableView.reloadSections(IndexSet(integer: 0), with: .none)
+                    self?.tableView.reloadData()
                 })
             }
             sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
             anchorActionSheet(sheet, to: tappedCell)
             present(sheet, animated: true)
 
-        case (1, 0):
+        case (3, 0):
             promptSmartDanmuHunter()
 
-        case (1, 1):
+        case (3, 1):
             promptSmartSubtitleHunter()
 
-        case (1, 2):
+        case (3, 2):
             let vc = AiSourceWorkshopViewController(store: store)
             navigationController?.pushViewController(vc, animated: true)
 
@@ -5007,7 +5538,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
         danmuHuntTask?.cancel()
         isHuntingDanmu = true
         danmuHunterNote = "正在为《\(title)》第 \(episodeIndex) 集并发搜弹幕…"
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        tableView.reloadData()
 
         let hunter = AiSmartDanmuHunterService(
             aiService: store.aiService,
@@ -5020,7 +5551,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
             defer {
                 self.isHuntingDanmu = false
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+                    self.tableView.reloadData()
                 }
             }
             do {
@@ -5096,7 +5627,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
         isHuntingSubtitle = true
         let epText = episodeIndex.map { "第 \($0) 集" } ?? "正片"
         subtitleHunterNote = "正在为《\(title)》（\(epText)）检索并精译字幕…"
-        tableView.reloadSections(IndexSet(integer: 1), with: .none)
+        tableView.reloadData()
 
         let refiner = AiSubtitleRefinementService(aiService: store.aiService)
         let hunter = AiSmartSubtitleHunterService(
@@ -5110,7 +5641,7 @@ public final class AiFeaturesSubpageViewController: MarcoBaseSettingsTableContro
             defer {
                 self.isHuntingSubtitle = false
                 if self.isViewLoaded {
-                    self.tableView.reloadSections(IndexSet(integer: 1), with: .none)
+                    self.tableView.reloadData()
                 }
             }
             do {
