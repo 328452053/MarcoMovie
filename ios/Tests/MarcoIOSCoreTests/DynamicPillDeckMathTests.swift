@@ -214,9 +214,8 @@ final class DynamicPillDeckMathTests: XCTestCase {
             progress: 0.0,
             startOffsetX: 28,
             startOffsetY: -6,
-            startTiltRadians: 0.06,
-            swipeDX: 42,
-            swipeDY: -8,
+            dirX: 42,
+            dirY: -8,
             cardWidth: 236,
             cardHeight: 54
         )
@@ -224,32 +223,30 @@ final class DynamicPillDeckMathTests: XCTestCase {
         XCTAssertEqual(start.alpha, 1.0, accuracy: 0.01)
 
         let mid = DynamicPillDeckMath.cardTuckSample360(
-            progress: 0.44,
+            progress: 0.46,
             startOffsetX: 28,
             startOffsetY: -6,
-            startTiltRadians: 0.06,
-            swipeDX: 42,
-            swipeDY: -8,
+            dirX: 42,
+            dirY: -8,
             cardWidth: 236,
             cardHeight: 54
         )
-        XCTAssertTrue(mid.behindDeck, "Card must cross behind deck at tuck handoff")
-        XCTAssertGreaterThan(abs(mid.offsetX), 40.0, "Card must clear deck edge before tucking underneath")
+        XCTAssertTrue(mid.behindDeck, "Card must cross behind deck immediately past tuck handoff")
+        XCTAssertGreaterThan(abs(mid.translationX), 40.0, "Card must clear deck edge before tucking underneath")
         XCTAssertGreaterThanOrEqual(mid.alpha, 0.72, "Card must stay visible while turning around behind stack")
 
         let end = DynamicPillDeckMath.cardTuckSample360(
             progress: 1.0,
             startOffsetX: 28,
             startOffsetY: -6,
-            startTiltRadians: 0.06,
-            swipeDX: 42,
-            swipeDY: -8,
+            dirX: 42,
+            dirY: -8,
             cardWidth: 236,
             cardHeight: 54
         )
         XCTAssertTrue(end.behindDeck, "Tucked card must finish behind stack")
-        XCTAssertEqual(end.offsetX, 0.0, accuracy: 0.01)
-        XCTAssertEqual(end.offsetY, 10.2, accuracy: 0.05, "Tucked card must settle cleanly at bottom-of-stack slot")
+        XCTAssertEqual(end.translationX, 0.0, accuracy: 0.01)
+        XCTAssertEqual(end.translationY, 10.2, accuracy: 0.05, "Tucked card must settle cleanly at bottom-of-stack slot")
         XCTAssertEqual(end.scale, 0.85, accuracy: 0.01)
         XCTAssertGreaterThanOrEqual(end.alpha, 0.70, "Tucked card must remain solidly visible at bottom of stack instead of vanishing")
     }
@@ -260,7 +257,8 @@ final class DynamicPillDeckMathTests: XCTestCase {
             anchorX: 165.0,
             anchorY: 770.0,
             containerWidth: 390.0,
-            topSafeLimit: 72.0,
+            containerHeight: 844.0,
+            topSafeInset: 72.0,
             cardWidth: 236.0,
             cardHeight: 50.0
         )
@@ -285,8 +283,8 @@ final class DynamicPillDeckMathTests: XCTestCase {
             pointX: layouts[4].centerX - 60.0,
             pointY: layouts[4].centerY + 4.0,
             layouts: layouts,
-            cardWidth: 236.0,
-            cardHeight: 50.0
+            cardHalfWidth: 118.0,
+            cardHalfHeight: 25.0
         )
         XCTAssertEqual(hit, 4)
 
@@ -294,25 +292,29 @@ final class DynamicPillDeckMathTests: XCTestCase {
             pointX: 195.0,
             pointY: 20.0,
             layouts: layouts,
-            cardWidth: 236.0,
-            cardHeight: 50.0
+            cardHalfWidth: 118.0,
+            cardHalfHeight: 25.0
         )
         XCTAssertNil(farMiss)
     }
 
     func testScrollMorphSampleTwoPhaseNonOverlappingCrossFade() {
         let expanded = DynamicPillDeckMath.scrollMorphSample(progress: 0.0)
-        XCTAssertEqual(expanded.expandedContentAlpha, 1.0, accuracy: 0.001)
-        XCTAssertEqual(expanded.slimContentAlpha, 0.0, accuracy: 0.001)
+        XCTAssertEqual(expanded.fullContentAlpha, 1.0, accuracy: 0.001)
+        XCTAssertEqual(expanded.slimBrandAlpha, 0.0, accuracy: 0.001)
 
-        // Midpoint handoff zone must have zero cross-fade collision
-        let mid = DynamicPillDeckMath.scrollMorphSample(progress: 0.48)
-        XCTAssertEqual(mid.expandedContentAlpha, 0.0, accuracy: 0.001)
-        XCTAssertEqual(mid.slimContentAlpha, 0.0, accuracy: 0.001)
+        // Phase 1 exit completes cleanly before Phase 2 slim brand rises (zero cross-fade collision)
+        let exiting = DynamicPillDeckMath.scrollMorphSample(progress: 0.22)
+        XCTAssertGreaterThan(exiting.fullContentAlpha, 0.0)
+        XCTAssertEqual(exiting.slimBrandAlpha, 0.0, accuracy: 0.001)
+
+        let handoff = DynamicPillDeckMath.scrollMorphSample(progress: 0.44)
+        XCTAssertEqual(handoff.fullContentAlpha, 0.0, accuracy: 0.001)
+        XCTAssertEqual(handoff.slimBrandAlpha, 0.0, accuracy: 0.001)
 
         let slim = DynamicPillDeckMath.scrollMorphSample(progress: 1.0)
-        XCTAssertEqual(slim.expandedContentAlpha, 0.0, accuracy: 0.001)
-        XCTAssertEqual(slim.slimContentAlpha, 1.0, accuracy: 0.001)
-        XCTAssertEqual(slim.slimContentScale, 1.0, accuracy: 0.001)
+        XCTAssertEqual(slim.fullContentAlpha, 0.0, accuracy: 0.001)
+        XCTAssertEqual(slim.slimBrandAlpha, 1.0, accuracy: 0.001)
+        XCTAssertEqual(slim.slimBrandScale, 1.0, accuracy: 0.001)
     }
 }

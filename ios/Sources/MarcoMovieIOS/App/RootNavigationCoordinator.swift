@@ -2275,7 +2275,7 @@ public final class RootNavigationCoordinator: UIViewController,
                             self?.openSettingsCategory(.cloudSync)
                         },
                     ])
-                case .settings:
+                case .settings, .search:
                     break
                 }
             } else if visualSection == .home {
