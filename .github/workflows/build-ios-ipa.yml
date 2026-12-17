@@ -8,21 +8,9 @@ permissions:
 
 jobs:
   build:
-    name: Build iOS & iPadOS IPA (Xcode ${{ matrix.xcode }})
-    runs-on: ${{ matrix.runner }}
+    name: Build iOS & iPadOS IPA (Xcode 27)
+    runs-on: xcode-27
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - xcode: "27"
-            runner: xcode-27
-            package: ios
-            artifact: MarcoMovie-iOS-iPadOS-IPA
-          - xcode: "26"
-            runner: macos-26
-            package: ios26
-            artifact: MarcoMovie-iOS26-IPA
     env:
       MARCOMOVIE_IOS_MIN_TARGET: "15.0"
     steps:
@@ -32,7 +20,7 @@ jobs:
           python-version: "3.12"
       - name: Select installed Xcode toolchain
         env:
-          XCODE_MAJOR: ${{ matrix.xcode }}
+          XCODE_MAJOR: "27"
         run: |
           SELECTED=""
           while IFS= read -r candidate; do
@@ -54,8 +42,7 @@ jobs:
           xcodebuild -version
           SDK_VERSION=$(xcrun --sdk iphoneos --show-sdk-version)
           echo "iPhoneOS SDK: $SDK_VERSION"
-          if [[ "$XCODE_MAJOR" == "27" ]]; then
-            python3 - "$SDK_VERSION" <<'PYTHON'
+          python3 - "$SDK_VERSION" <<'PYTHON'
           import sys
           from ios.patch_ios_ipa import DUO_MIN_SDK, parse_min_ios
 
@@ -63,7 +50,6 @@ jobs:
           if parse_min_ios(sdk_version)[0] < parse_min_ios(DUO_MIN_SDK)[0]:
               raise SystemExit(f"iPhoneOS SDK {sdk_version} is below required {DUO_MIN_SDK}")
           PYTHON
-          fi
       - name: Fetch verified iOS native runtime inputs (CPython + CatPaw + libmpv v0.6.0)
         env:
           GH_TOKEN: ${{ github.token }}
@@ -113,74 +99,34 @@ jobs:
       - name: Stage CatPaw NodeMobile
         run: python3 scripts/prepare_catpaw_runtime.py --platform ios --destination ios/Stage/catpaw-frameworks
       - name: Build and verify the iOS IPA
-        env:
-          PACKAGE_NAME: ${{ matrix.package }}
         run: |
           set -euo pipefail
           VERSION=$(python3 -c "import json; print(json.load(open('ios/edition-versions.json'))['ios']['versionName'])")
-          IPA_NAME="MarcoMovie-$VERSION-$PACKAGE_NAME-unsigned.ipa"
-          if [[ "$PACKAGE_NAME" == "ios" ]]; then
-            if ! python3 ios/build_duo_ipa.py --ipa "ios/dist/$IPA_NAME" > ios/build-ios.log 2>&1; then
-              tail -n 200 ios/build-ios.log >&2
-              exit 1
-            fi
-          else
-            BUILD_NUM=$(python3 -c "import json; print(json.load(open('ios/edition-versions.json'))['ios']['buildNumber'])")
-            runtime_args=(
-              --sdk iphoneos
-              --python-stage-dir ios/Stage/python-runtime
-              --catpaw-frameworks-dir ios/Stage/catpaw-frameworks
-              --mpv-xcframeworks-dir ios/Stage/mpv-xcframeworks
-            )
-            python3 ios/prepare_ios.py --min-ios 15.0 "${runtime_args[@]}"
-            if ! xcodebuild \
-              -project ios/RunnerProject/MarcoMovieIOS.xcodeproj \
-              -scheme MarcoMovieIOS \
-              -sdk iphoneos \
-              -configuration Release \
-              -derivedDataPath ios/DerivedData \
-              MARKETING_VERSION="$VERSION" \
-              CURRENT_PROJECT_VERSION="$BUILD_NUM" \
-              CODE_SIGN_IDENTITY="" \
-              CODE_SIGNING_REQUIRED=NO \
-              CODE_SIGNING_ALLOWED=NO \
-              build > ios/build-ios.log 2>&1; then
-              tail -n 200 ios/build-ios.log >&2
-              exit 1
-            fi
-            APP_PATH="ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app"
-            python3 ios/prepare_ios.py --embed-runtimes --app "$APP_PATH" "${runtime_args[@]}"
-            python3 ios/patch_ios_ipa.py "$APP_PATH" \
-              --min-ios 15.0 \
-              --expected-version "$VERSION" \
-              --expected-build "$BUILD_NUM" \
-              --ipa "ios/dist/$IPA_NAME"
+          IPA_NAME="MarcoMovie-$VERSION-ios-unsigned.ipa"
+          if ! python3 ios/build_duo_ipa.py --ipa "ios/dist/$IPA_NAME" > ios/build-ios.log 2>&1; then
+            tail -n 200 ios/build-ios.log >&2
+            exit 1
           fi
           (cd ios/dist && shasum -a 256 "$IPA_NAME" > "$IPA_NAME.sha256")
           cat "ios/dist/$IPA_NAME.sha256"
-      # The Xcode 27 runner lacks Vision OCR. Run the full suite on the Xcode 26 and simulator runners.
+      # The Xcode 27 runner lacks Vision OCR. Run the full suite on the simulator runner.
       - name: Run Duo posture and rotation tests
-        if: matrix.xcode == '27'
         working-directory: ios
         run: >-
           swift test --verbose --filter
           'DuoPostureLayoutMathTests|DuoPostureAndVerticalDockTests|V22IphoneDuoSixPosturesTests|V23DuoOfficialAlignmentAndRotationTests'
-      - name: Run MarcoIOSCore Swift unit & conformance tests
-        if: matrix.xcode == '26'
-        working-directory: ios
-        run: swift test --verbose
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.artifact }}
+          name: MarcoMovie-iOS-iPadOS-IPA
           if-no-files-found: error
           path: |
-            ios/dist/MarcoMovie-*-${{ matrix.package }}-unsigned.ipa
-            ios/dist/MarcoMovie-*-${{ matrix.package }}-unsigned.ipa.sha256
+            ios/dist/MarcoMovie-*-ios-unsigned.ipa
+            ios/dist/MarcoMovie-*-ios-unsigned.ipa.sha256
       - name: Retain iOS build diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: iOS-Xcode-${{ matrix.xcode }}-build-diagnostics
+          name: iOS-Xcode-27-build-diagnostics
           retention-days: 7
           if-no-files-found: ignore
           path: |
