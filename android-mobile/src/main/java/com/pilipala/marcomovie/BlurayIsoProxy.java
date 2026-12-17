@@ -1948,6 +1948,10 @@ final class BlurayIsoProxy implements Closeable {
             if (a.fullscreenInlineReturn != null) {
                 collectLeaseId(keep, a.fullscreenInlineReturn.resolved);
             }
+            String miniLease = MobileFloatingMiniPlayer.activeBlurayLeaseId(a);
+            if (miniLease != null && !miniLease.trim().isEmpty()) {
+                keep.add(miniLease.trim());
+            }
         }
         inst.releaseExcept(keep);
     }

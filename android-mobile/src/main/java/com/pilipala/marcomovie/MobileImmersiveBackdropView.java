@@ -124,6 +124,14 @@ final class MobileImmersiveBackdropView extends View {
         }
     }
 
+    void setCanvasColor(int nextCanvasColor) {
+        if (this.canvasColor != nextCanvasColor) {
+            this.canvasColor = nextCanvasColor;
+            shadersDirty = true;
+            invalidate();
+        }
+    }
+
     static int minCrispLandscapeWidth(int slotWidthPx) {
         if (slotWidthPx >= 1400) return 960;
         if (slotWidthPx >= 840) return 780;
@@ -326,10 +334,21 @@ final class MobileImmersiveBackdropView extends View {
         int secBase = secondaryColor | 0xFF000000;
         int canvasOpaque = canvasColor | 0xFF000000;
 
-        // Ambient multi-stop extension gradient.
-        int ambLeft = MobileTheme.blend(canvasOpaque, domBase, darkTheme ? 0.52f : 0.34f);
-        int ambMid = MobileTheme.blend(domBase, secBase, 0.35f);
-        int ambRight = MobileTheme.blend(secBase, canvasOpaque, darkTheme ? 0.30f : 0.22f);
+        // Ambient multi-stop extension gradient (high-key canvas-harmonized in Light Mode so
+        // portrait ambient extension and Frame-0 pre-decode states never paint dark muddy blocks).
+        int ambLeft;
+        int ambMid;
+        int ambRight;
+        if (darkTheme) {
+            ambLeft = MobileTheme.blend(canvasOpaque, domBase, 0.52f);
+            ambMid = MobileTheme.blend(domBase, secBase, 0.35f);
+            ambRight = MobileTheme.blend(secBase, canvasOpaque, 0.30f);
+        } else {
+            int rawMid = MobileTheme.blend(domBase, secBase, 0.35f);
+            ambLeft = MobileTheme.blend(canvasOpaque, domBase, 0.14f);
+            ambMid = MobileTheme.blend(canvasOpaque, rawMid, 0.18f);
+            ambRight = MobileTheme.blend(canvasOpaque, secBase, 0.12f);
+        }
         ambientFillPaint.setShader(
                 new LinearGradient(
                         0f,
@@ -350,8 +369,8 @@ final class MobileImmersiveBackdropView extends View {
                         auraCy,
                         auraRadius,
                         new int[] {
-                            MobileTheme.withAlpha(domBase, 0x88),
-                            MobileTheme.withAlpha(secBase, 0x38),
+                            MobileTheme.withAlpha(domBase, darkTheme ? 0x88 : 0x24),
+                            MobileTheme.withAlpha(secBase, darkTheme ? 0x38 : 0x12),
                             MobileTheme.withAlpha(canvasOpaque, 0x00)
                         },
                         new float[] {0f, 0.55f, 1f},

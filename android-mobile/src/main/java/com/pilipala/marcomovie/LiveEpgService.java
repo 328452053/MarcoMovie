@@ -39,10 +39,12 @@ public final class LiveEpgService {
     private static final int MAX_XML_BYTES = 20 * 1024 * 1024;
     private static final int MAX_PROGRAMS = 60000;
     private static final long CACHE_TTL_MS = 30L * 60L * 1000L;
+    private static final long FAILURE_COOLDOWN_MS = 10L * 60L * 1000L;
     private static final long PAST_WINDOW_MS = 7L * 24L * 3600L * 1000L;
     private static final long FUTURE_WINDOW_MS = 36L * 3600L * 1000L;
 
     private static final Map<String, CachedGuide> CACHE = new LinkedHashMap<>();
+    private static final Map<String, Long> FAILED_AT_MS = new HashMap<>();
 
     private static final Pattern XMLTV_TIME =
             Pattern.compile(
@@ -182,16 +184,16 @@ public final class LiveEpgService {
             if (programs == null) {
                 programs = new ArrayList<>();
                 byChannelId.put(idKey, programs);
+                String canonId =
+                        LiveQualityPolicy.canonicalChannelName(channelId).toLowerCase(Locale.ROOT);
+                Set<String> canonIds = idByCanonicalName.get(canonId);
+                if (canonIds == null) {
+                    canonIds = new HashSet<>();
+                    idByCanonicalName.put(canonId, canonIds);
+                }
+                canonIds.add(idKey);
             }
             programs.add(program);
-            String canonId =
-                    LiveQualityPolicy.canonicalChannelName(channelId).toLowerCase(Locale.ROOT);
-            Set<String> canonIds = idByCanonicalName.get(canonId);
-            if (canonIds == null) {
-                canonIds = new HashSet<>();
-                idByCanonicalName.put(canonId, canonIds);
-            }
-            canonIds.add(idKey);
         }
 
         void finalizeSort() {
@@ -228,6 +230,66 @@ public final class LiveEpgService {
         return "";
     }
 
+    public static void clearCache() {
+        synchronized (CACHE) {
+            CACHE.clear();
+            FAILED_AT_MS.clear();
+        }
+    }
+
+    public static Guide peekCached(String epgUrl, long nowMs) {
+        if (epgUrl == null || !Cms.isHttp(epgUrl.trim())) return null;
+        String normUrl;
+        try {
+            normUrl = Cms.normalizeHttp(epgUrl.trim());
+        } catch (Exception ignored) {
+            return null;
+        }
+        synchronized (CACHE) {
+            CachedGuide hit = CACHE.get(normUrl);
+            if (hit != null && nowMs - hit.fetchedAt < CACHE_TTL_MS) {
+                return hit.guide;
+            }
+        }
+        return null;
+    }
+
+    public static boolean isRecentlyFailed(String epgUrl, long nowMs) {
+        if (epgUrl == null || !Cms.isHttp(epgUrl.trim())) return false;
+        String normUrl;
+        try {
+            normUrl = Cms.normalizeHttp(epgUrl.trim());
+        } catch (Exception ignored) {
+            return false;
+        }
+        synchronized (CACHE) {
+            Long failedAt = FAILED_AT_MS.get(normUrl);
+            return failedAt != null && (nowMs - failedAt) < FAILURE_COOLDOWN_MS;
+        }
+    }
+
+    /**
+     * Loads an XMLTV guide for background enrichment, honoring a 10-minute negative cache when an
+     * EPG endpoint previously timed out or returned an HTTP error.
+     */
+    public static Guide loadWithCooldown(String epgUrl, long nowMs) throws Exception {
+        if (epgUrl == null || !Cms.isHttp(epgUrl.trim())) {
+            throw new IOException("EPG 节目单地址无效");
+        }
+        String normUrl = Cms.normalizeHttp(epgUrl.trim());
+        synchronized (CACHE) {
+            CachedGuide hit = CACHE.get(normUrl);
+            if (hit != null && nowMs - hit.fetchedAt < CACHE_TTL_MS) {
+                return hit.guide;
+            }
+            Long failedAt = FAILED_AT_MS.get(normUrl);
+            if (failedAt != null && (nowMs - failedAt) < FAILURE_COOLDOWN_MS) {
+                throw new IOException("EPG 近期请求失败，跳过重复重试");
+            }
+        }
+        return load(normUrl, nowMs);
+    }
+
     public static Guide load(String epgUrl) throws Exception {
         return load(epgUrl, System.currentTimeMillis());
     }
@@ -243,9 +305,25 @@ public final class LiveEpgService {
                 return hit.guide;
             }
         }
-        byte[] rawBytes = downloadBytes(normUrl);
-        Guide guide = parseXmltv(rawBytes, nowMs);
+        byte[] rawBytes;
+        Guide guide;
+        try {
+            rawBytes = downloadBytes(normUrl);
+            guide = parseXmltv(rawBytes, nowMs);
+        } catch (Exception ex) {
+            RequestScope cur = RequestScope.current();
+            boolean cancelled =
+                    Thread.currentThread().isInterrupted() || (cur != null && cur.cancelled);
+            if (!cancelled) {
+                synchronized (CACHE) {
+                    if (FAILED_AT_MS.size() >= 24) FAILED_AT_MS.clear();
+                    FAILED_AT_MS.put(normUrl, nowMs);
+                }
+            }
+            throw ex;
+        }
         synchronized (CACHE) {
+            FAILED_AT_MS.remove(normUrl);
             if (CACHE.size() >= 6) CACHE.clear();
             CACHE.put(normUrl, new CachedGuide(guide, nowMs));
         }
@@ -256,8 +334,8 @@ public final class LiveEpgService {
         URL next = new URL(urlStr);
         for (int hop = 0; hop < 5; hop++) {
             HttpURLConnection conn = (HttpURLConnection) next.openConnection();
-            conn.setConnectTimeout(10000);
-            conn.setReadTimeout(15000);
+            conn.setConnectTimeout(4500);
+            conn.setReadTimeout(7000);
             conn.setInstanceFollowRedirects(false);
             conn.setRequestProperty("User-Agent", Cms.USER_AGENT);
             conn.setRequestProperty("Accept-Encoding", "gzip");
@@ -392,12 +470,19 @@ public final class LiveEpgService {
         for (LiveCatalog.Group g : catalog.groups) {
             for (LiveCatalog.Channel ch : g.channels) {
                 String existingEpg = ch.options.get("epg");
-                if (existingEpg != null && !existingEpg.trim().isEmpty()) continue;
+                boolean fromXmltv = "1".equals(ch.options.get("_epg_xmltv"));
+                if (existingEpg != null && !existingEpg.trim().isEmpty() && !fromXmltv) {
+                    continue;
+                }
                 String tvgName = ch.options.get("tvg-name");
                 Program cur = guide.currentProgram(ch.id, tvgName, ch.name, nowMs);
                 if (cur != null && !cur.title.isEmpty()) {
                     ch.options.put("epg", cur.title + " (" + cur.timeRangeLabel() + ")");
+                    ch.options.put("_epg_xmltv", "1");
                     matched++;
+                } else if (fromXmltv) {
+                    ch.options.remove("epg");
+                    ch.options.remove("_epg_xmltv");
                 }
             }
         }

@@ -125,7 +125,9 @@ final class MobileScrapeDialog {
                             try {
                                 int n = Integer.parseInt(input.getText().toString().trim());
                                 if (n < -999 || n > 999) throw new IllegalArgumentException();
-                                commit(previous.put("offset", n), true);
+                                JSONObject copy = new JSONObject(previous.toString());
+                                copy.put("offset", n);
+                                commit(copy, true);
                             } catch (Exception e) {
                                 a.toast("请输入 -999 至 999 的整数");
                             }

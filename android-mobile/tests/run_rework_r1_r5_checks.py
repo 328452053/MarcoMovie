@@ -717,6 +717,9 @@ public class Handler {
         "com/pilipala/marcomovie/PluginDialogStyler.java": """package com.pilipala.marcomovie;
 final class PluginDialogStyler {
     static void watch(MainActivity a) {}
+    static void allowInteractivePluginUi() {}
+    static void allowInteractivePluginUi(long ms) {}
+    static void clearInteractivePluginUiLeaseIfNoVisibleDialog(MainActivity a) {}
 }
 """,
         "com/pilipala/marcomovie/PlaybackLoading.java": """package com.pilipala.marcomovie;

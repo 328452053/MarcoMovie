@@ -844,7 +844,7 @@ final class PlaybackControls {
                         if (wasDragging && a.prepared && a.player != null) {
                             int target = b.getProgress();
                             recordUserSeek(target);
-                            a.player.seekTo(target);
+                            a.player.seekToFast(target);
                             if (a.playClock != null && a.player.getDuration() > 0) {
                                 a.playClock.setText(
                                         PlaybackController.formatTime(target)
@@ -1911,14 +1911,32 @@ final class PlaybackControls {
                         }
                     });
         } else if ("pip-tool".equals(key)) {
-            return buildMobileDeckPill(
-                    key,
-                    "小窗",
-                    MobileIcons.IC_PIP,
-                    null,
-                    () -> {
-                        if (!a.enterAppPip()) a.toast("当前设备或安卓版本不支持画中画小窗");
+            LinearLayout pipPill =
+                    buildMobileDeckPill(
+                            key,
+                            "小窗",
+                            MobileIcons.IC_PIP,
+                            null,
+                            () -> {
+                                if (PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                                    return;
+                                }
+                                if (!a.prepared) {
+                                    a.toast("视频正在加载，画面就绪后即可切换悬浮小窗");
+                                    return;
+                                }
+                                if (!a.enterAppPip()) {
+                                    a.toast("当前设备或播放模式暂不支持切换小窗");
+                                }
+                            });
+            pipPill.setOnLongClickListener(
+                    v -> {
+                        if (!a.enterAppPip()) {
+                            a.toast("当前设备或安卓版本不支持系统桌面画中画");
+                        }
+                        return true;
                     });
+            return pipPill;
         } else if ("cast-tool".equals(key)) {
             return buildMobileDeckPill(
                     key, "投屏", MobileIcons.IC_CAST, null, this::chooseCastDevice);

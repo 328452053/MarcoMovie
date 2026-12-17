@@ -789,18 +789,7 @@ final class SourcePicker {
                                         saved.put("overrides", overrides);
                                         a.prefs.edit().putString(key, saved.toString()).apply();
                                         applySiteOverride(site, ov);
-                                        synchronized (a) {
-                                            SourceEngine old = a.engines.remove(site.key);
-                                            if (old != null) {
-                                                a.worker.execute(
-                                                        () -> {
-                                                            try {
-                                                                old.close();
-                                                            } catch (Exception ignored) {
-                                                            }
-                                                        });
-                                            }
-                                        }
+                                        SourceController.evictSiteEngine(a, site.key);
                                         a.toast("已保存线路修改");
                                         reloadAndReopen(
                                                 a,
@@ -2054,18 +2043,7 @@ final class SourcePicker {
             }
             editor.apply();
             if (target < 0) {
-                synchronized (a) {
-                    SourceEngine old = a.engines.remove(site.key);
-                    if (old != null) {
-                        a.worker.execute(
-                                () -> {
-                                    try {
-                                        old.close();
-                                    } catch (Exception ignored) {
-                                    }
-                                });
-                    }
-                }
+                SourceController.evictSiteEngine(a, site.key);
             }
             GlobalSearchScreen.invalidateContext(a);
             MobileSearchPage.invalidateSession();
@@ -2233,18 +2211,7 @@ final class SourcePicker {
             } catch (Exception ignored) {
             }
         }
-        synchronized (a) {
-            SourceEngine old = a.engines.remove(site.key);
-            if (old != null) {
-                a.worker.execute(
-                        () -> {
-                            try {
-                                old.close();
-                            } catch (Exception ignored) {
-                            }
-                        });
-            }
-        }
+        SourceController.evictSiteEngine(a, site.key);
         a.toast("已恢复原始线路配置");
         if (onParentMutated != null) onParentMutated.run();
     }
@@ -2719,18 +2686,7 @@ final class SourcePicker {
                         saved.put("overrides", overrides);
                         a.prefs.edit().putString(key, saved.toString()).apply();
                         applySiteOverride(site, ov);
-                        synchronized (a) {
-                            SourceEngine old = a.engines.remove(site.key);
-                            if (old != null) {
-                                a.worker.execute(
-                                        () -> {
-                                            try {
-                                                old.close();
-                                            } catch (Exception ignored) {
-                                            }
-                                        });
-                            }
-                        }
+                        SourceController.evictSiteEngine(a, site.key);
                         if (handleRef[0] != null) handleRef[0].dismiss();
                         a.toast("已保存线路修改");
                         if (onParentMutated != null) onParentMutated.run();

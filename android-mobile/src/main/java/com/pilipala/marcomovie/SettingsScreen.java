@@ -775,6 +775,8 @@ final class SettingsScreen {
     void openDirectDriveConfigAction(
             Cms.Site targetSite, String driveKey, boolean toggleEnableOnly) {
         final int ticket = a.generation;
+        PluginDialogStyler.allowInteractivePluginUi();
+        PluginDialogStyler.watch(a);
         a.worker.execute(
                 () -> {
                     try {
@@ -895,6 +897,8 @@ final class SettingsScreen {
                 labels,
                 idx -> {
                     if (idx < 0 || idx > videos.size()) return;
+                    PluginDialogStyler.allowInteractivePluginUi();
+                    PluginDialogStyler.watch(a);
                     if (idx == videos.size()) {
                         openConfigSiteHome(targetSite);
                     } else {
@@ -905,6 +909,8 @@ final class SettingsScreen {
 
     void openDynamicConfigCategory(Cms.Site targetSite, Cms.Category cat) {
         final int ticket = a.generation;
+        PluginDialogStyler.allowInteractivePluginUi();
+        PluginDialogStyler.watch(a);
         a.worker.execute(
                 () -> {
                     try {
@@ -929,6 +935,8 @@ final class SettingsScreen {
     void openDynamicConfigSiteAction(Cms.Site targetSite, String action) {
         final int ticket = a.generation;
         final boolean wantSort = "panSortShow".equals(action) || "panSourceSortShow".equals(action);
+        PluginDialogStyler.allowInteractivePluginUi();
+        PluginDialogStyler.watch(a);
         a.worker.execute(
                 () -> {
                     try {
@@ -1072,6 +1080,8 @@ final class SettingsScreen {
                     a.notice("请先在“搜索与数据”中启用来源扩展。");
                     return;
                 }
+                PluginDialogStyler.allowInteractivePluginUi();
+                PluginDialogStyler.watch(a);
                 final Cms.Site targetSite = fallback;
                 String api =
                         targetSite.api == null
@@ -1425,7 +1435,7 @@ final class SettingsScreen {
                             () -> {
                                 if (targetMode == Prefs.BG_MODE_WALLPAPER
                                         && !new File(a.getFilesDir(), "wallpaper.jpg").exists()) {
-                                    new WallpaperUploadDialog(a, a::refresh).show();
+                                    pick(44, "image/*", false);
                                     return;
                                 }
                                 applyTvBackgroundMode(targetMode);
@@ -1803,7 +1813,7 @@ final class SettingsScreen {
                     "手机扫码上传替换壁纸",
                     "同一 Wi-Fi 下手机扫码，直接从相册选图传到电视",
                     "wallpaper-qr-upload",
-                    () -> new WallpaperUploadDialog(a, a::refresh).show());
+                    () -> pick(44, "image/*", false));
         }
         link("选择本地图片", "JPG、PNG、WebP", "wallpaper-file", () -> pick(44, "image/*", false));
         link("从图片地址导入", "输入你自己的 HTTP / HTTPS 图片地址", "wallpaper-url", this::wallpaperUrl);

@@ -104,6 +104,7 @@ final class EditionImpl {
 
     static void onActivityDestroy(MainActivity a) {
         LanCastMediaRelay.revokeActive();
+        MobileFloatingMiniPlayer.closeIfActive(a, false);
         if (a.inlinePlayer != null) {
             a.inlinePlayer.detach();
             a.inlinePlayer = null;
@@ -116,6 +117,7 @@ final class EditionImpl {
 
     static void onPrivacySwitch(MainActivity a) {
         LanCastMediaRelay.revokeActive();
+        MobileFloatingMiniPlayer.closeIfActive(a, false);
         MobileRootShell.resetStaticState();
     }
 

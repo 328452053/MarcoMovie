@@ -1394,15 +1394,36 @@ final class MobileMediaBadgePacks {
             float primarySp = hasSub ? heightDp * 0.42f : heightDp * 0.45f;
             float secondarySp = heightDp * 0.22f;
 
-            primaryPaint.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+            primaryPaint.setTypeface(condensedBoldTypeface());
             primaryPaint.setTextSize(primarySp * density);
-            secondaryPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            secondaryPaint.setTypeface(mediumBoldTypeface());
             secondaryPaint.setTextSize(secondarySp * density);
             strokePaint.setStyle(Paint.Style.STROKE);
             if (isBundledMono && !onDarkSurface) {
                 bitmapPaint.setColorFilter(
                         new PorterDuffColorFilter(0xFF161B26, PorterDuff.Mode.SRC_IN));
             }
+        }
+
+        private static volatile Typeface cachedCondensedBold;
+        private static volatile Typeface cachedMediumBold;
+
+        private static Typeface condensedBoldTypeface() {
+            Typeface tf = cachedCondensedBold;
+            if (tf == null) {
+                tf = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+                cachedCondensedBold = tf;
+            }
+            return tf;
+        }
+
+        private static Typeface mediumBoldTypeface() {
+            Typeface tf = cachedMediumBold;
+            if (tf == null) {
+                tf = Typeface.create("sans-serif-medium", Typeface.BOLD);
+                cachedMediumBold = tf;
+            }
+            return tf;
         }
 
         private float dp(float v) {

@@ -264,25 +264,29 @@ final class MobileMotion {
         cancelPopBounce(v);
         v.animate().cancel();
         final MotionTokens.SpringState state = new MotionTokens.SpringState(1f, 9.8f);
+        final java.lang.ref.WeakReference<View> viewRef = new java.lang.ref.WeakReference<>(v);
         final MotionLoop.Step[] ref = new MotionLoop.Step[1];
         ref[0] =
                 dt -> {
-                    if (!UiCompat.isAttached(v)) {
-                        v.setScaleX(1f);
-                        v.setScaleY(1f);
-                        POP_STEPS.remove(v);
+                    View target = viewRef.get();
+                    if (target == null || !UiCompat.isAttached(target)) {
+                        if (target != null) {
+                            target.setScaleX(1f);
+                            target.setScaleY(1f);
+                            POP_STEPS.remove(target);
+                        }
                         return false;
                     }
                     boolean moving =
                             MotionTokens.stepUnderdampedSpring(
                                     state, 1f, MotionTokens.SPRING_HUD_POPUP, dt, 0.002f);
                     float s = Math.max(0.85f, Math.min(1.24f, state.value));
-                    v.setScaleX(s);
-                    v.setScaleY(s);
+                    target.setScaleX(s);
+                    target.setScaleY(s);
                     if (!moving) {
-                        v.setScaleX(1f);
-                        v.setScaleY(1f);
-                        POP_STEPS.remove(v);
+                        target.setScaleX(1f);
+                        target.setScaleY(1f);
+                        POP_STEPS.remove(target);
                     }
                     return moving;
                 };
@@ -318,24 +322,28 @@ final class MobileMotion {
         }
         final float maxAmp = dpPx(v, 6f);
         final float[] elapsed = {0f};
+        final java.lang.ref.WeakReference<View> viewRef = new java.lang.ref.WeakReference<>(v);
         final MotionLoop.Step[] ref = new MotionLoop.Step[1];
         ref[0] =
                 dt -> {
-                    if (!UiCompat.isAttached(v)) {
-                        v.setTranslationX(0f);
-                        SHAKE_STEPS.remove(v);
+                    View target = viewRef.get();
+                    if (target == null || !UiCompat.isAttached(target)) {
+                        if (target != null) {
+                            target.setTranslationX(0f);
+                            SHAKE_STEPS.remove(target);
+                        }
                         return false;
                     }
                     elapsed[0] += dt;
                     float t = elapsed[0];
                     if (t >= 0.34f) {
-                        v.setTranslationX(0f);
-                        SHAKE_STEPS.remove(v);
+                        target.setTranslationX(0f);
+                        SHAKE_STEPS.remove(target);
                         return false;
                     }
                     float decay = (float) Math.exp(-9.5 * t);
                     float offset = (float) (maxAmp * decay * Math.sin(44.0 * t));
-                    v.setTranslationX(offset);
+                    target.setTranslationX(offset);
                     return true;
                 };
         SHAKE_STEPS.put(v, ref[0]);
@@ -727,7 +735,7 @@ final class MobileMotion {
 
     private static final class PressController
             implements View.OnTouchListener, View.OnAttachStateChangeListener {
-        private final View view;
+        private final java.lang.ref.WeakReference<View> viewRef;
         private final float pressedScale;
         private final boolean useColorBg;
         private final int normalBgColor;
@@ -748,7 +756,7 @@ final class MobileMotion {
                 int pressedBgColor,
                 Drawable normalBgDrawable,
                 Drawable pressedBgDrawable) {
-            this.view = view;
+            this.viewRef = new java.lang.ref.WeakReference<>(view);
             this.pressedScale = Math.max(0.80f, Math.min(1.0f, pressedScale));
             this.useColorBg = useColorBg;
             this.normalBgColor = normalBgColor;
@@ -757,24 +765,30 @@ final class MobileMotion {
             this.pressedBgDrawable = pressedBgDrawable;
             this.step =
                     dt -> {
-                        if (!UiCompat.isAttached(view)) {
+                        View v = viewRef.get();
+                        if (v == null || !UiCompat.isAttached(v)) {
                             resetVisualsImmediate();
                             return false;
                         }
                         boolean moving = spring.step(dt);
-                        applySpringVisuals(spring.value);
+                        applySpringVisuals(v, spring.value);
                         return moving;
                     };
         }
 
         void attach() {
-            view.setOnTouchListener(this);
-            view.addOnAttachStateChangeListener(this);
+            View v = viewRef.get();
+            if (v == null) return;
+            v.setOnTouchListener(this);
+            v.addOnAttachStateChangeListener(this);
         }
 
         void detach() {
             MotionLoop.remove(step);
-            view.removeOnAttachStateChangeListener(this);
+            View v = viewRef.get();
+            if (v != null) {
+                v.removeOnAttachStateChangeListener(this);
+            }
             resetVisualsImmediate();
         }
 
@@ -795,6 +809,8 @@ final class MobileMotion {
         }
 
         private void setPressedState(boolean down) {
+            View view = viewRef.get();
+            if (view == null) return;
             if (down) {
                 cancelPopBounce(view);
             }
@@ -824,7 +840,7 @@ final class MobileMotion {
             MotionLoop.add(step);
         }
 
-        private void applySpringVisuals(float scale) {
+        private void applySpringVisuals(View view, float scale) {
             view.setScaleX(scale);
             view.setScaleY(scale);
             float denom = Math.max(0.001f, 1f - pressedScale);
@@ -840,6 +856,8 @@ final class MobileMotion {
         private void resetVisualsImmediate() {
             pressed = false;
             spring.snap(1f);
+            View view = viewRef.get();
+            if (view == null) return;
             view.setScaleX(1f);
             view.setScaleY(1f);
             if (useColorBg) {

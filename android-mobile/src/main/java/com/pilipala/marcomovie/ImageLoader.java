@@ -60,9 +60,9 @@ final class ImageLoader {
             TITLE_POSTER_WAITERS = new java.util.HashMap<>();
 
     private static final class TitlePosterWaiter {
-        final MainActivity activity;
+        final java.lang.ref.WeakReference<MainActivity> activityRef;
         final Cms.Video video;
-        final ImageView image;
+        final java.lang.ref.WeakReference<ImageView> imageRef;
         final String pendingTag;
         final boolean compact;
         final int maxWidthPx;
@@ -76,9 +76,9 @@ final class ImageLoader {
                 boolean compact,
                 int maxWidthPx,
                 int maxHeightPx) {
-            this.activity = activity;
+            this.activityRef = new java.lang.ref.WeakReference<>(activity);
             this.video = video;
-            this.image = image;
+            this.imageRef = new java.lang.ref.WeakReference<>(image);
             this.pendingTag = pendingTag;
             this.compact = compact;
             this.maxWidthPx = maxWidthPx;
@@ -117,7 +117,8 @@ final class ImageLoader {
             final boolean isPrivateSite,
             final boolean allowSyncDiskHit,
             final BitmapCallback onBitmapReady) {
-        if (a == null || video == null || image == null) return;
+        if (a == null || video == null || image == null || a.isTerminating() || a.artwork.isShutdown())
+            return;
         final String rawAddress = normalizeArtworkAddress(video.poster);
         final String heroTag =
                 "hero-hd|" + rawAddress + "|" + (video.title == null ? "" : video.title);
@@ -608,6 +609,24 @@ final class ImageLoader {
         synchronized (IN_FLIGHT) {
             IN_FLIGHT.clear();
         }
+        final boolean activityTerminating = a == null || a.isTerminating();
+        synchronized (TITLE_POSTER_WAITERS) {
+            for (java.util.List<TitlePosterWaiter> list : TITLE_POSTER_WAITERS.values()) {
+                if (list == null) continue;
+                for (int i = list.size() - 1; i >= 0; i--) {
+                    TitlePosterWaiter w = list.get(i);
+                    MainActivity act = w.activityRef.get();
+                    boolean deadAct =
+                            act == null
+                                    || act.isTerminating()
+                                    || (activityTerminating && act == a);
+                    if (deadAct || w.imageRef.get() == null) {
+                        list.remove(i);
+                    }
+                }
+            }
+        }
+        if (a == null) return;
         for (Future<?> request : a.artworkRequests) request.cancel(true);
         a.artworkRequests.clear();
         ((ThreadPoolExecutor) a.artwork).purge();
@@ -683,7 +702,8 @@ final class ImageLoader {
             final boolean compact,
             final int maxWidthPx,
             final int maxHeightPx) {
-        if (a == null || video == null || image == null) return;
+        if (a == null || video == null || image == null || a.isTerminating() || a.artwork.isShutdown())
+            return;
         String current = video.poster == null ? "" : video.poster.trim();
         if (Cms.isHttp(current) || current.startsWith("catpaw://")) {
             if (compact) {
@@ -734,70 +754,88 @@ final class ImageLoader {
             }
         }
         if (!leader) return;
-        TITLE_POSTER_POOL.execute(
-                () -> {
-                    String resolved = HERO_HD_URL_CACHE.get(cacheKey);
-                    try {
-                        if (resolved == null || resolved.isEmpty()) {
-                            // Prefer TMDB first when configured (fast & unthrottled via Global DoH)
-                            if (TmdbService.isAllowedForArtwork(a)) {
-                                resolved = queryTmdbHdPosterUrl(a, cleanTitle);
+        final String rawTitleSnap = video.title;
+        try {
+            TITLE_POSTER_POOL.execute(
+                    () -> {
+                        String resolved = HERO_HD_URL_CACHE.get(cacheKey);
+                        try {
+                            if (resolved == null || resolved.isEmpty()) {
+                                MainActivity leadAct = waiter.activityRef.get();
+                                // Prefer TMDB first when configured (fast & unthrottled via Global DoH)
+                                if (leadAct != null && TmdbService.isAllowedForArtwork(leadAct)) {
+                                    resolved = queryTmdbHdPosterUrl(leadAct, cleanTitle);
+                                    if ((resolved == null || resolved.isEmpty())
+                                            && rawTitleSnap != null
+                                            && !cleanTitle.equals(rawTitleSnap.trim())) {
+                                        resolved =
+                                                queryTmdbHdPosterUrl(leadAct, rawTitleSnap.trim());
+                                    }
+                                }
+                                if (resolved == null || resolved.isEmpty()) {
+                                    resolved = queryDoubanRexxarPosterUrl(cleanTitle, year);
+                                }
                                 if ((resolved == null || resolved.isEmpty())
-                                        && video.title != null
-                                        && !cleanTitle.equals(video.title.trim())) {
-                                    resolved = queryTmdbHdPosterUrl(a, video.title.trim());
+                                        && rawTitleSnap != null
+                                        && !cleanTitle.equals(rawTitleSnap.trim())) {
+                                    resolved =
+                                            queryDoubanRexxarPosterUrl(rawTitleSnap.trim(), year);
+                                }
+                                if (resolved == null || resolved.isEmpty()) {
+                                    resolved = queryDoubanHdPosterUrl(cleanTitle, year);
+                                }
+                                if (resolved == null || resolved.isEmpty()) {
+                                    resolved = queryBangumiHdPosterUrl(cleanTitle);
+                                }
+                                if (resolved != null && Cms.isHttp(resolved)) {
+                                    HERO_HD_URL_CACHE.put(cacheKey, resolved);
                                 }
                             }
-                            if (resolved == null || resolved.isEmpty()) {
-                                resolved = queryDoubanRexxarPosterUrl(cleanTitle, year);
+                        } finally {
+                            final java.util.List<TitlePosterWaiter> waiters;
+                            synchronized (TITLE_POSTER_WAITERS) {
+                                waiters = TITLE_POSTER_WAITERS.remove(cacheKey);
                             }
-                            if ((resolved == null || resolved.isEmpty())
-                                    && video.title != null
-                                    && !cleanTitle.equals(video.title.trim())) {
-                                resolved = queryDoubanRexxarPosterUrl(video.title.trim(), year);
-                            }
-                            if (resolved == null || resolved.isEmpty()) {
-                                resolved = queryDoubanHdPosterUrl(cleanTitle, year);
-                            }
-                            if (resolved == null || resolved.isEmpty()) {
-                                resolved = queryBangumiHdPosterUrl(cleanTitle);
-                            }
-                            if (resolved != null && Cms.isHttp(resolved)) {
-                                HERO_HD_URL_CACHE.put(cacheKey, resolved);
-                            }
-                        }
-                    } finally {
-                        final java.util.List<TitlePosterWaiter> waiters;
-                        synchronized (TITLE_POSTER_WAITERS) {
-                            waiters = TITLE_POSTER_WAITERS.remove(cacheKey);
-                        }
-                        final String finalUrl = resolved == null ? "" : resolved.trim();
-                        if (Cms.isHttp(finalUrl) && waiters != null) {
-                            for (final TitlePosterWaiter w : waiters) {
-                                w.video.poster = finalUrl;
-                                MobileCuratedDiscovery.onPosterResolved(
-                                        w.activity, w.video.id, finalUrl);
-                                w.activity.ui.post(
-                                        () -> {
-                                            if (w.activity.isFinishing()
-                                                    || !w.pendingTag.equals(w.image.getTag())) {
-                                                return;
-                                            }
-                                            if (w.compact) {
-                                                posterCompact(
-                                                        w.activity,
-                                                        finalUrl,
-                                                        w.image,
-                                                        w.maxWidthPx,
-                                                        w.maxHeightPx);
-                                            } else {
-                                                poster(w.activity, finalUrl, w.image, false);
-                                            }
-                                        });
+                            final String finalUrl = resolved == null ? "" : resolved.trim();
+                            if (Cms.isHttp(finalUrl) && waiters != null) {
+                                for (final TitlePosterWaiter w : waiters) {
+                                    w.video.poster = finalUrl;
+                                    MainActivity act = w.activityRef.get();
+                                    if (act == null || act.isTerminating()) continue;
+                                    MobileCuratedDiscovery.onPosterResolved(
+                                            act, w.video.id, finalUrl);
+                                    act.ui.post(
+                                            () -> {
+                                                MainActivity uiAct = w.activityRef.get();
+                                                ImageView uiImg = w.imageRef.get();
+                                                if (uiAct == null
+                                                        || uiAct.isTerminating()
+                                                        || uiAct.artwork.isShutdown()
+                                                        || uiImg == null
+                                                        || !w.pendingTag.equals(uiImg.getTag())) {
+                                                    return;
+                                                }
+                                                if (w.compact) {
+                                                    posterCompact(
+                                                            uiAct,
+                                                            finalUrl,
+                                                            uiImg,
+                                                            w.maxWidthPx,
+                                                            w.maxHeightPx);
+                                                } else {
+                                                    poster(uiAct, finalUrl, uiImg, false);
+                                                }
+                                            });
+                                }
                             }
                         }
-                    }
-                });
+                    });
+        } catch (Throwable submitErr) {
+            synchronized (TITLE_POSTER_WAITERS) {
+                TITLE_POSTER_WAITERS.remove(cacheKey);
+            }
+            throw submitErr;
+        }
     }
 
     /**
@@ -894,7 +932,10 @@ final class ImageLoader {
 
     private static void startPosterLoad(
             MainActivity a, String address, ImageView image, boolean detail, final int ticket) {
-        if (ticket != a.generation || !address.equals(image.getTag())) return;
+        if (a.isTerminating()
+                || a.artwork.isShutdown()
+                || ticket != a.generation
+                || !address.equals(image.getTag())) return;
         final int width = ImageDecodePolicy.targetWidth(image.getWidth(), detail);
         final int height = ImageDecodePolicy.targetHeight(image.getHeight(), detail);
         startPosterLoadWithBounds(a, address, image, detail, ticket, width, height);
@@ -908,7 +949,10 @@ final class ImageLoader {
             final int ticket,
             final int width,
             final int height) {
-        if (ticket != a.generation || !address.equals(image.getTag())) return;
+        if (a.isTerminating()
+                || a.artwork.isShutdown()
+                || ticket != a.generation
+                || !address.equals(image.getTag())) return;
         final boolean crop = image.getScaleType() == ImageView.ScaleType.CENTER_CROP;
         final String key = ImageDecodePolicy.cacheKey(address, width, height, crop, detail);
         final String flightKey = ticket + "|" + key;

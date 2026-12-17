@@ -602,6 +602,7 @@ final class MobileCuratedWallScreen {
                     });
         }
         if (hasUserSources && !a.privateMode && !items.isEmpty()) {
+            PluginDialogStyler.clearInteractivePluginUiLeaseIfNoVisibleDialog(a);
             MobileDetailScreen.prefetchCuratedItems(a, items, 4);
         }
         if (moduleId != null && !moduleId.isEmpty() && !a.privateMode) {

@@ -14,6 +14,7 @@ final class SourcePreferences {
     }
 
     static boolean isPreferred(MainActivity a, Cms.Site site) {
+        if (a == null || a.prefs == null || site == null) return false;
         String pref = a.prefs.getString(Prefs.PREFERRED_SITE, "");
         if (pref.isEmpty()) return false;
         return pref.equals(identity(site)) || pref.equals(site.key + "\n" + site.api);
@@ -90,7 +91,44 @@ final class SourcePreferences {
                 (a != null && site != null) ? PlaybackLineRules.loadRuleForSite(a, site) : null;
         String globalPref =
                 (a != null && a.prefs != null) ? a.prefs.getString(Prefs.PREFERRED_LINE, "") : "";
-        return resolveDefaultLineIndex(video.lines, siteRule, globalPref);
+        int resolved = resolveDefaultLineIndex(video.lines, siteRule, globalPref);
+        if (a == null || PlaybackLineRules.preferredLineIndex(video.lines, siteRule) >= 0) {
+            return resolved;
+        }
+        if (resolved >= 0 && resolved < video.lines.size()) {
+            Cms.Line chosen = video.lines.get(resolved);
+            if (!isUnconfiguredNetdiskLine(a, chosen)) {
+                return resolved;
+            }
+        }
+        for (int i = 0; i < video.lines.size(); i++) {
+            Cms.Line cand = video.lines.get(i);
+            if (cand != null && !cand.episodes.isEmpty() && !isUnconfiguredNetdiskLine(a, cand)) {
+                return i;
+            }
+        }
+        return resolved;
+    }
+
+    private static boolean isUnconfiguredNetdiskLine(MainActivity a, Cms.Line line) {
+        if (a == null || line == null || line.episodes.isEmpty()) return false;
+        if (NetdiskStore.hasExplicitDirectMediaUrl(line)) return false;
+        String drive = NetdiskStore.detectLineDriveKey(line);
+        if (drive.isEmpty() && !line.episodes.isEmpty() && line.episodes.get(0) != null) {
+            drive = NetdiskStore.detectDriveKeyFromEpisodeUrl(line.episodes.get(0).url);
+        }
+        if (drive.isEmpty() && NetdiskStore.isExtendedNetdiskLine(line)) {
+            drive = NetdiskStore.detectExtendedLineDriveKey(line);
+            if (drive.isEmpty()) return true;
+        }
+        if (!drive.isEmpty()) {
+            try {
+                return !AccountPanel.isDriveLoggedIn(a, drive);
+            } catch (Throwable ignored) {
+                return !NetdiskStore.isLoggedIn(a, drive);
+            }
+        }
+        return false;
     }
 
     /**

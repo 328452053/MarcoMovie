@@ -1300,7 +1300,14 @@ final class MobileLibraryPage {
                         a.mobilePrefs().edit().putString("follow_weekly", saved.toString()).apply();
                         refresh.run();
                     });
-        android.app.AlertDialog dialog = editor.show();
+        android.app.AlertDialog dialog = editor.create();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().getDecorView().setTag("app-dialog");
+        }
+        dialog.show();
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().getDecorView().setTag("app-dialog");
+        }
         dialog.getButton(-1)
                 .setOnClickListener(
                         v -> {

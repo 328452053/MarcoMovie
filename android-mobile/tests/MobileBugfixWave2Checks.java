@@ -165,7 +165,7 @@ public final class MobileBugfixWave2Checks {
                         && MpvPlayer.isLocalMediaUri("/data/user/0/cache/video.ts")
                         && MpvPlayer.shouldDisableMpvCachePause("file:///cache/ep1.mp4")
                         && !MpvPlayer.shouldDisableMpvCachePause("https://cdn.example/ep1.mp4")
-                        && MpvPlayer.resolveLocalDemuxerBufferBytes(true) == 16 * 1024 * 1024
+                        && MpvPlayer.resolveLocalDemuxerBufferBytes(true) == 64 * 1024 * 1024
                         && MpvPlayer.resolveLocalDemuxerBufferBytes(false) == 8 * 1024 * 1024,
                 "Bug1: local cached media keeps bounded async demuxer cache with cache-pause=no");
         check(

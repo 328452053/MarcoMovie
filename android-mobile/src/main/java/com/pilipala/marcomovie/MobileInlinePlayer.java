@@ -317,6 +317,24 @@ final class MobileInlinePlayer {
         titleLabel.setPadding(activity.dp(8), 0, activity.dp(8), 0);
         topBar.addView(titleLabel, new LinearLayout.LayoutParams(0, -2, 1f));
 
+        FrameLayout miniWinBtn =
+                buildInlineIconButton(
+                        activity,
+                        MobileIcons.IC_PIP,
+                        15.5f,
+                        "悬浮小窗",
+                        0x33000000,
+                        () -> {
+                            if (!shrinkToFloatingMiniPlayer()) {
+                                a.toast("视频画面就绪后即可切换悬浮小窗");
+                            }
+                        });
+        miniWinBtn.setTag("inline-mini-window");
+        LinearLayout.LayoutParams miniLp =
+                new LinearLayout.LayoutParams(activity.dp(32), activity.dp(32));
+        miniLp.rightMargin = activity.dp(6);
+        topBar.addView(miniWinBtn, miniLp);
+
         FrameLayout extBtn =
                 buildInlineIconButton(
                         activity,
@@ -505,7 +523,7 @@ final class MobileInlinePlayer {
                     public void onStopTrackingTouch(SeekBar b) {
                         userSeeking = false;
                         if (player != null && prepared) {
-                            player.seekTo(b.getProgress());
+                            player.seekToFast(b.getProgress());
                         }
                     }
                 });
@@ -1264,6 +1282,7 @@ final class MobileInlinePlayer {
         a.clearPlaybackLoading();
         a.stopWeb();
         // Ensure strict single active playback session before mounting inline player.
+        MobileFloatingMiniPlayer.closeIfActive(a, true);
         if (a.player != null) {
             a.inlinePlayer = null;
             a.releasePlayer();
@@ -1603,6 +1622,12 @@ final class MobileInlinePlayer {
     }
 
     void playResolved(Cms.Site s, Cms.Video v, Cms.Episode resolved) {
+        if (a != null && a.activeLine != null) {
+            this.activeLine = a.activeLine;
+        }
+        if (a != null && a.activeEpisode != null) {
+            this.rawEpisode = a.activeEpisode;
+        }
         this.resolvedEpisode = resolved;
         if (this.resolvedEpisode != null) {
             if (this.resolvedEpisode.media == null) {
@@ -1995,12 +2020,24 @@ final class MobileInlinePlayer {
                                         ? rawEpisode.media.optInt("_lineHopCount", 0)
                                         : 0;
                         if (curLineIdx >= 0 && hopCount < Math.min(3, video.lines.size() - 1)) {
-                            Cms.Line nextLine =
-                                    video.lines.get((curLineIdx + 1) % video.lines.size());
-                            Cms.Episode nextEp =
-                                    PlaybackController.findMatchingEpisode(
-                                            nextLine, activeLine, rawEpisode);
-                            if (nextEp != null && nextLine != activeLine) {
+                            Cms.Line nextLine = null;
+                            Cms.Episode nextEp = null;
+                            for (int off = 1; off < video.lines.size(); off++) {
+                                Cms.Line candLine =
+                                        video.lines.get((curLineIdx + off) % video.lines.size());
+                                if (candLine == null || candLine == activeLine) continue;
+                                Cms.Episode candEp =
+                                        PlaybackController.findMatchingEpisode(
+                                                candLine, activeLine, rawEpisode);
+                                if (candEp != null
+                                        && PlaybackController.canAutoHopToLine(
+                                                a, site, candLine, candEp)) {
+                                    nextLine = candLine;
+                                    nextEp = candEp;
+                                    break;
+                                }
+                            }
+                            if (nextEp != null && nextLine != null && nextLine != activeLine) {
                                 if (nextEp.media == null) {
                                     nextEp.media = new JSONObject();
                                 }
@@ -2219,6 +2256,37 @@ final class MobileInlinePlayer {
                 compatibleOutput,
                 leaseId,
                 retained);
+    }
+
+    boolean shrinkToFloatingMiniPlayer() {
+        if (closed || !PlaybackController.canHandoffLivePlayer(player, prepared)) {
+            return false;
+        }
+        Cms.Site s = site;
+        Cms.Video v = video;
+        Cms.Line l = activeLine;
+        Cms.Episode raw = rawEpisode;
+        Cms.Episode res = resolvedEpisode;
+        if (res != null) {
+            if (res.media == null) res.media = new JSONObject();
+            try {
+                if (tmdbId > 0) {
+                    res.media.put("_tmdbId", tmdbId);
+                    res.media.put("_isTv", isTv);
+                    res.media.put("_seasonNum", seasonNum);
+                    res.media.put("_epNum", epNum);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        PlaybackController.LivePlayerHandoff handoff =
+                detachForFullscreenHandoff(s, v, l, raw, res);
+        if (handoff == null) return false;
+        boolean mounted = MobileFloatingMiniPlayer.show(a, handoff) != null;
+        if (onClosed != null) {
+            onClosed.run();
+        }
+        return mounted;
     }
 
     private void expandToFullscreenInternal(boolean shortDrama) {
@@ -2522,7 +2590,7 @@ final class MobileInlinePlayer {
         if (!preserveLeasesForHandoff) {
             BlurayIsoProxy.releaseInactiveLeases(a);
         }
-        if (a.player == null) {
+        if (a.player == null && !MobileFloatingMiniPlayer.isPlaying(a)) {
             a.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         if (container != null && container.getParent() instanceof ViewGroup) {

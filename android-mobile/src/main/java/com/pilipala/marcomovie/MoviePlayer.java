@@ -1189,17 +1189,21 @@ public class MoviePlayer {
                             .setSubtitleParserFactory(subtitleParsers)
                             .setConstantBitrateSeekingEnabled(true)
                             .setTsExtractorTimestampSearchBytes(
-                                    ((ijkMode || localTsFile) ? 3600 : 1500) * 188);
+                                    (localTsFile ? 112800 : (ijkMode ? 3600 : 1500)) * 188);
             if (ijkMode || localTsFile) {
-                extractors.setTsExtractorFlags(
+                int tsFlags =
                         androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-                                        .FLAG_ALLOW_NON_IDR_KEYFRAMES
-                                | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                         .FLAG_DETECT_ACCESS_UNITS
                                 | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
                                         .FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS
                                 | androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
-                                        .FLAG_IGNORE_SPLICE_INFO_STREAM);
+                                        .FLAG_IGNORE_SPLICE_INFO_STREAM;
+                if (ijkMode && !localTsFile) {
+                    tsFlags |=
+                            androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+                                    .FLAG_ALLOW_NON_IDR_KEYFRAMES;
+                }
+                extractors.setTsExtractorFlags(tsFlags);
             }
             mediaSourceFactory =
                     new DefaultMediaSourceFactory(
@@ -1438,6 +1442,21 @@ public class MoviePlayer {
         onMain(
                 () -> {
                     check();
+                    exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.DEFAULT);
+                    exo.seekTo(Math.max(0, ms));
+                    return null;
+                });
+    }
+
+    public void seekToFast(int ms) {
+        if (exo == null) {
+            seekTo(ms);
+            return;
+        }
+        onMain(
+                () -> {
+                    check();
+                    exo.setSeekParameters(androidx.media3.exoplayer.SeekParameters.CLOSEST_SYNC);
                     exo.seekTo(Math.max(0, ms));
                     return null;
                 });

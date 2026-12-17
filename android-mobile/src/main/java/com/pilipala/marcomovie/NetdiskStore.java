@@ -124,8 +124,12 @@ final class NetdiskStore {
         if (listener != null) LISTENERS.remove(listener);
     }
 
+    private static final java.util.concurrent.ConcurrentHashMap<String, Boolean> ENC_LOGIN_CACHE =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
     private static void notifyChanged() {
         REVISION.incrementAndGet();
+        ENC_LOGIN_CACHE.clear();
         for (Runnable r : LISTENERS) {
             try {
                 r.run();
@@ -193,6 +197,16 @@ final class NetdiskStore {
         if (DRIVE_UC.equals(k)) return "UC网盘";
         if (DRIVE_BAIDU.equals(k)) return "百度网盘";
         if (DRIVE_ALI.equals(k)) return "阿里云盘";
+        if (driveKey != null) {
+            String ext = driveKey.trim().toLowerCase(Locale.ROOT);
+            if ("115".equals(ext)) return "115网盘";
+            if ("189".equals(ext)) return "天翼云盘";
+            if ("139".equals(ext)) return "移动云盘";
+            if ("123".equals(ext)) return "123云盘";
+            if ("thunder".equals(ext)) return "迅雷云盘";
+            if ("pikpak".equals(ext)) return "PikPak";
+            if ("guangya".equals(ext)) return "光鸭盘";
+        }
         return driveKey == null ? "" : driveKey;
     }
 
@@ -398,11 +412,17 @@ final class NetdiskStore {
     }
 
     private static String decryptBestEffort(String cipherText) {
+        String dec = decryptOrNull(cipherText);
+        return dec == null ? "" : dec;
+    }
+
+    private static String decryptOrNull(String cipherText) {
         if (cipherText == null || cipherText.isEmpty()) return "";
         try {
-            return SecureStorage.decrypt(cipherText);
+            String dec = SecureStorage.decrypt(cipherText);
+            return dec == null ? "" : dec;
         } catch (Throwable ignored) {
-            return "";
+            return null;
         }
     }
 
@@ -432,7 +452,28 @@ final class NetdiskStore {
     }
 
     static boolean isLoggedIn(KeyValueStore store, String driveKey) {
-        return !getCredential(store, driveKey).isEmpty();
+        String key = normalizeDriveKey(driveKey);
+        if (store == null || key.isEmpty()) return false;
+        String enc = store.getString(KEY_CRED_ENC_PREFIX + key, "");
+        if (enc != null && !enc.isEmpty()) {
+            String cacheKey = SecureStorage.keyEpoch() + "\0" + key + "\0" + enc;
+            Boolean cached = ENC_LOGIN_CACHE.get(cacheKey);
+            if (cached != null) {
+                if (cached) return true;
+            } else {
+                String dec = decryptOrNull(enc);
+                if (dec != null) {
+                    boolean ok = !dec.isEmpty() && isCredentialUsable(key, dec);
+                    if (ENC_LOGIN_CACHE.size() > 64) {
+                        ENC_LOGIN_CACHE.clear();
+                    }
+                    ENC_LOGIN_CACHE.put(cacheKey, ok);
+                    if (ok) return true;
+                }
+            }
+        }
+        String plain = store.getString(KEY_CRED_PREFIX + key, "");
+        return plain != null && !plain.isEmpty() && isCredentialUsable(key, plain);
     }
 
     static int loggedInCount(Context context) {
@@ -1065,22 +1106,41 @@ final class NetdiskStore {
                 || WatchHistory.hostEqualsOrSubdomain(host, "mypikpak.com");
     }
 
-    static boolean isExtendedNetdiskShareHost(String rawUrl) {
+    static String detectExtendedDriveKeyFromUrl(String rawUrl) {
         String host = WatchHistory.extractLowerHost(rawUrl);
-        if (host.isEmpty()) return false;
-        return WatchHistory.hostEqualsOrSubdomain(host, "115.com")
+        if (host.isEmpty()) return "";
+        if (WatchHistory.hostEqualsOrSubdomain(host, "115.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "115cdn.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "anxia.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "cloud.189.cn")
-                || WatchHistory.hostEqualsOrSubdomain(host, "yun.139.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "caiyun.139.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "123pan.com")
+                || WatchHistory.hostEqualsOrSubdomain(host, "anxia.com")) {
+            return "115";
+        }
+        if (WatchHistory.hostEqualsOrSubdomain(host, "cloud.189.cn")) {
+            return "189";
+        }
+        if (WatchHistory.hostEqualsOrSubdomain(host, "yun.139.com")
+                || WatchHistory.hostEqualsOrSubdomain(host, "caiyun.139.com")) {
+            return "139";
+        }
+        if (WatchHistory.hostEqualsOrSubdomain(host, "123pan.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "123684.com")
                 || WatchHistory.hostEqualsOrSubdomain(host, "123865.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "123912.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "pan.xunlei.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "guangyapan.com")
-                || WatchHistory.hostEqualsOrSubdomain(host, "mypikpak.com");
+                || WatchHistory.hostEqualsOrSubdomain(host, "123912.com")) {
+            return "123";
+        }
+        if (WatchHistory.hostEqualsOrSubdomain(host, "pan.xunlei.com")) {
+            return "thunder";
+        }
+        if (WatchHistory.hostEqualsOrSubdomain(host, "guangyapan.com")) {
+            return "guangya";
+        }
+        if (WatchHistory.hostEqualsOrSubdomain(host, "mypikpak.com")) {
+            return "pikpak";
+        }
+        return "";
+    }
+
+    static boolean isExtendedNetdiskShareHost(String rawUrl) {
+        return !detectExtendedDriveKeyFromUrl(rawUrl).isEmpty();
     }
 
     private static boolean isBare115Name(String label) {
@@ -1206,6 +1266,54 @@ final class NetdiskStore {
         String byRaw = detectDriveKeyFromLineName(line.rawName());
         if (!byRaw.isEmpty()) return byRaw;
         return detectDriveKeyFromLineName(line.name);
+    }
+
+    static String detectExtendedLineDriveKey(Cms.Line line) {
+        if (line == null || hasExplicitDirectMediaUrl(line)) return "";
+        if (line.episodes != null) {
+            int checked = 0;
+            for (int i = 0; i < line.episodes.size() && checked < 8; i++) {
+                Cms.Episode ep = line.episodes.get(i);
+                if (ep == null || ep.url == null || ep.url.trim().isEmpty()) continue;
+                checked++;
+                if (!detectDriveKeyFromEpisodeUrl(ep.url).isEmpty()) {
+                    return "";
+                }
+                String byHost = detectExtendedDriveKeyFromUrl(ep.url);
+                if (!byHost.isEmpty()) {
+                    return byHost;
+                }
+            }
+        }
+        String rawName = line.rawName() == null ? "" : line.rawName();
+        String dispName = line.name == null ? "" : line.name;
+        if (isBare115Name(rawName) || isBare115Name(dispName)) return "115";
+        String combined = (rawName + " " + dispName).toLowerCase(Locale.ROOT);
+        if (combined.contains("115网盘")
+                || combined.contains("115云")
+                || combined.contains("115盘")
+                || combined.contains("115原画")
+                || combined.contains("115超清")
+                || combined.contains("pan115")) return "115";
+        if (combined.contains("天翼")
+                || combined.contains("189云")
+                || combined.contains("189网盘")
+                || combined.contains("189盘")
+                || combined.contains("pan189")) return "189";
+        if (combined.contains("移动云")
+                || combined.contains("移动网盘")
+                || combined.contains("移动原画")
+                || combined.contains("139云")
+                || combined.contains("139网盘")
+                || combined.contains("pan139")) return "139";
+        if (combined.contains("123云")
+                || combined.contains("123盘")
+                || combined.contains("123网盘")
+                || combined.contains("pan123")) return "123";
+        if (combined.contains("迅雷") || combined.contains("thunder")) return "thunder";
+        if (combined.contains("pikpak")) return "pikpak";
+        if (combined.contains("guangya") || combined.contains("光鸭")) return "guangya";
+        return "";
     }
 
     static boolean isExtendedNetdiskLine(Cms.Line line) {

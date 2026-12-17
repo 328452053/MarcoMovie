@@ -857,6 +857,19 @@ final class MobileSettingsScreen {
 
         // Section ③: 聚合搜索
         List<View> searchRows = new ArrayList<>();
+        int searchGroupCount = MobileSearchPage.activeSearchGroupCount(a);
+        searchRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_FOLDER,
+                                TINT_AMBER,
+                                "搜索片源分组",
+                                searchGroupCount > 0 ? (searchGroupCount + " 个分组") : "自定义",
+                                () ->
+                                        MobileSearchPage.showSearchGroupManagerSheet(
+                                                a, () -> reloadPreservingScroll(shell, sv))),
+                        "ms-search-groups"));
         searchRows.add(
                 mobileToggleRow(
                         a,
@@ -2332,6 +2345,7 @@ final class MobileSettingsScreen {
                                                         true,
                                                         () -> {
                                                             a.mobilePrefs().edit().clear().apply();
+                                                            MobileSearchPage.resetScopeMemory();
                                                             a.recreate();
                                                         })),
                                 "ms-reset-mobile")));

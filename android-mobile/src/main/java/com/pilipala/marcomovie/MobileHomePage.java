@@ -897,11 +897,13 @@ final class MobileHomePage {
         float targetS;
         float targetL;
         if (isDark) {
-            targetS = hasChroma ? Math.max(0.16f, Math.min(0.50f, s * 1.12f)) : 0.06f;
-            targetL = Math.max(0.11f, Math.min(0.20f, l * 0.62f));
+            targetS = hasChroma ? Math.max(0.10f, Math.min(0.28f, s * 0.65f)) : 0.04f;
+            targetL = Math.max(0.08f, Math.min(0.13f, l * 0.42f));
         } else {
-            targetS = hasChroma ? Math.max(0.12f, Math.min(0.46f, s * 1.02f)) : 0.06f;
-            targetL = Math.max(0.24f, Math.min(0.62f, l));
+            // Daylight Alabaster (#F3F5F9): harmonize to an airy, high-key tinted wash instead of
+            // a dark opaque color slab so posters never leave a muddy brown/dark block on Home.
+            targetS = hasChroma ? Math.max(0.06f, Math.min(0.18f, s * 0.34f)) : 0.03f;
+            targetL = Math.max(0.90f, Math.min(0.95f, 0.90f + l * 0.05f));
         }
         return hslToOpaqueArgb(h, targetS, targetL);
     }
@@ -1301,8 +1303,8 @@ final class MobileHomePage {
                 boolean hasShelfBelowHero =
                         historyWrap.getVisibility() == View.VISIBLE
                                 || curatedWrap.getVisibility() == View.VISIBLE;
-                int solidPast = hasShelfBelowHero ? a.dp(26) : a.dp(8);
-                int dissolveLen = hasShelfBelowHero ? a.dp(148) : a.dp(116);
+                int solidPast = 0;
+                int dissolveLen = hasShelfBelowHero ? a.dp(136) : a.dp(92);
                 heroAtmosphereView.setDissolveRange(curHeroH + solidPast, dissolveLen);
                 ViewGroup.LayoutParams atmoLp = heroAtmosphereView.getLayoutParams();
                 int desiredAtmoH = curHeroH + solidPast + dissolveLen;
@@ -1905,6 +1907,7 @@ final class MobileHomePage {
                     }
 
                     final int ticket = a.generation;
+                    final String snapScope = HomeScreen.currentSnapshotScope(a);
                     final String effectiveRequestCatId =
                             catId.isEmpty() ? homePagingCatId[0] : catId;
                     final String targetCatForDefs =
@@ -1976,7 +1979,8 @@ final class MobileHomePage {
                                                 && !displayList.isEmpty()
                                                 && (site.api == null
                                                         || !site.api.contains("fixture.test"))) {
-                                            HomeScreen.writeDiskSnapshot(a, site.key, preparedSnap);
+                                            HomeScreen.writeDiskSnapshot(
+                                                    a, site.key, preparedSnap, ticket, snapScope);
                                         }
                                     }
                                     final HomeScreen.Snapshot freshSnap = preparedSnap;
@@ -2344,6 +2348,10 @@ final class MobileHomePage {
         LinearLayout row = a.row();
         hsv.addView(row);
 
+        final int storedCleanMode = a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 1);
+        final int effectiveCleanMode =
+                MobileDetailScreen.effectiveEpisodeCleanMode(
+                        storedCleanMode, AiBetaGate.isUnlocked(a));
         int limit = Math.min(24, items.size());
         for (int i = 0; i < limit; i++) {
             final WatchHistory.Entry e = items.get(i);
@@ -2398,7 +2406,13 @@ final class MobileHomePage {
             t.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(t);
 
-            TextView sub = a.text(formatCleanHistorySubtitle(a, e), 11.5f, p.textSecondary);
+            String rawSub = a.historyLabel(e);
+            TextView sub =
+                    a.text(
+                            formatCleanHistoryLabel(
+                                    rawSub, e.episode, e.title, e.index, effectiveCleanMode),
+                            11.5f,
+                            p.textSecondary);
             sub.setSingleLine(true);
             sub.setEllipsize(TextUtils.TruncateAt.END);
             sub.setPadding(0, a.dp(3), 0, a.dp(6));
@@ -2435,6 +2449,14 @@ final class MobileHomePage {
         return formatCleanHistoryLabel(raw, e.episode, e.title, e.index, cleanMode);
     }
 
+    private static final java.util.regex.Pattern HISTORY_FILE_EXT_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?i).*\\.(?:mkv|mp4|ts|flv|avi|mov|m3u8|webm|iso|rmvb)$");
+    private static final java.util.regex.Pattern HISTORY_SXXEXX_PATTERN =
+            java.util.regex.Pattern.compile("(?i)^S\\d{2}E\\d{2}.*");
+    private static final java.util.regex.Pattern HISTORY_ASCII_TOKEN_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9._\\-\\s]+$");
+
     /**
      * Pure-JVM helper cleaning raw netdisk/CMS filenames (e.g. {@code [3.63GB] M- 4K.mkv}) inside
      * watch-history subtitles while preserving playback progress ({@code 00:42 / 1:30:48}).
@@ -2453,13 +2475,11 @@ final class MobileHomePage {
                         ? cleaned.shortLabel.trim()
                         : epTrim;
         boolean lookedLikeFile =
-                epTrim.startsWith("[")
-                        || epTrim.matches(
-                                "(?i).*\\.(?:mkv|mp4|ts|flv|avi|mov|m3u8|webm|iso|rmvb)$");
+                epTrim.startsWith("[") || HISTORY_FILE_EXT_PATTERN.matcher(epTrim).matches();
         if (lookedLikeFile
                 && !epLabel.startsWith("第 ")
-                && !epLabel.matches("(?i)^S\\d{2}E\\d{2}.*")) {
-            if (epLabel.length() <= 2 || epLabel.matches("^[A-Za-z0-9._\\-\\s]+$")) {
+                && !HISTORY_SXXEXX_PATTERN.matcher(epLabel).matches()) {
+            if (epLabel.length() <= 2 || HISTORY_ASCII_TOKEN_PATTERN.matcher(epLabel).matches()) {
                 epLabel = index <= 0 ? "正片" : ("第 " + (index + 1) + " 集");
             }
         }
@@ -2562,7 +2582,7 @@ final class MobileHomePage {
                 shaderHeight = h;
                 shaderColor = atmoColor;
                 float total = Math.max(1f, solidBottomPx + dissolvePx);
-                float solidStop = Math.max(0.45f, Math.min(0.88f, solidBottomPx / total));
+                float solidStop = Math.max(0.25f, Math.min(0.92f, solidBottomPx / total));
                 float tail = 1f - solidStop;
                 int[] colors = {
                     atmoColor,
@@ -2892,6 +2912,78 @@ final class MobileHomePage {
         }
     }
 
+    /**
+     * Live-synchronized horizontal atmospheric feather used in two-column split postures (right
+     * edge of {@code artPane} melting to {@code 100% liveAtmo} at {@code x = leftW - 1} with zero
+     * vertical cutoff seam) and Light-Mode left-narrative tablet postures (soft left-to-right
+     * high-key wash keeping dark editorial copy legible over dark 16:9 artwork).
+     */
+    static final class HeroHorizontalDissolveView extends View {
+        private static final float[] RIGHT_EDGE_STOPS = {
+            0.00f, 0.16f, 0.34f, 0.54f, 0.72f, 0.88f, 1.00f
+        };
+        private static final float[] LEFT_WASH_STOPS = {
+            0.00f, 0.34f, 0.62f, 0.84f, 1.00f
+        };
+        private final boolean dissolveToRightEdge;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int atmoColor = 0xFF1C2331;
+        private int shaderColor = 0;
+        private int shaderWidth = -1;
+
+        HeroHorizontalDissolveView(MainActivity a, boolean dissolveToRightEdge) {
+            super(a);
+            this.dissolveToRightEdge = dissolveToRightEdge;
+            setClickable(false);
+            setFocusable(false);
+        }
+
+        void setAtmosphereColor(int color) {
+            if (this.atmoColor != color) {
+                this.atmoColor = color;
+                this.shaderColor = 0;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (shaderWidth != w || shaderColor != atmoColor) {
+                shaderWidth = w;
+                shaderColor = atmoColor;
+                if (dissolveToRightEdge) {
+                    int[] colors = {
+                        MobileTheme.withAlpha(atmoColor, 0x00),
+                        MobileTheme.withAlpha(atmoColor, 0x18),
+                        MobileTheme.withAlpha(atmoColor, 0x4D),
+                        MobileTheme.withAlpha(atmoColor, 0x96),
+                        MobileTheme.withAlpha(atmoColor, 0xD6),
+                        MobileTheme.withAlpha(atmoColor, 0xF5),
+                        atmoColor
+                    };
+                    paint.setShader(
+                            new LinearGradient(
+                                    0f, 0f, w, 0f, colors, RIGHT_EDGE_STOPS, Shader.TileMode.CLAMP));
+                } else {
+                    int[] colors = {
+                        MobileTheme.withAlpha(atmoColor, 0xEB),
+                        MobileTheme.withAlpha(atmoColor, 0xC8),
+                        MobileTheme.withAlpha(atmoColor, 0x7A),
+                        MobileTheme.withAlpha(atmoColor, 0x24),
+                        MobileTheme.withAlpha(atmoColor, 0x00)
+                    };
+                    paint.setShader(
+                            new LinearGradient(
+                                    0f, 0f, w, 0f, colors, LEFT_WASH_STOPS, Shader.TileMode.CLAMP));
+                }
+            }
+            canvas.drawRect(0f, 0f, w, h, paint);
+        }
+    }
+
     /** Extracts the natural lower-band tone (y in [60%, 94%]) matching iOS Rex Hero sampling. */
     static int extractHeroLowerBandColor(android.graphics.Bitmap bmp, int fallback) {
         if (bmp == null || bmp.isRecycled() || bmp.getWidth() < 4 || bmp.getHeight() < 4) {
@@ -3065,6 +3157,8 @@ final class MobileHomePage {
 
         final int[] slideAtmos = new int[count];
         final HeroBottomDissolveView[] slideDissolves = new HeroBottomDissolveView[count];
+        final HeroHorizontalDissolveView[] slideSideDissolves =
+                new HeroHorizontalDissolveView[count];
         final Runnable[] slideInkUpdaters = new Runnable[count];
         final MobileArtisticTitleView[] slideTitles = new MobileArtisticTitleView[count];
         final MobileImmersiveBackdropView[] slideBackdrops = new MobileImmersiveBackdropView[count];
@@ -3114,11 +3208,17 @@ final class MobileHomePage {
                     if (heroAtmosphereView != null) {
                         heroAtmosphereView.setAtmosphereColor(liveAtmo);
                     }
-                    // Update EVERY slide's bottom dissolve to identical liveAtmo -> zero seam
-                    // mid-swipe!
+                    // Update EVERY slide's backdrop canvas & bottom dissolve to identical liveAtmo
+                    // -> zero seam mid-swipe!
                     for (int i = 0; i < count; i++) {
+                        if (slideBackdrops[i] != null) {
+                            slideBackdrops[i].setCanvasColor(liveAtmo);
+                        }
                         if (slideDissolves[i] != null) {
                             slideDissolves[i].setAtmosphereColor(liveAtmo);
+                        }
+                        if (slideSideDissolves[i] != null) {
+                            slideSideDissolves[i].setAtmosphereColor(liveAtmo);
                         }
                         if (slideInkUpdaters[i] != null) {
                             slideInkUpdaters[i].run();
@@ -3414,7 +3514,10 @@ final class MobileHomePage {
                                                     faved
                                                             ? MobileIcons.IC_HEART_FILLED
                                                             : MobileIcons.IC_HEART);
-                                            favIc.setTint(faved ? 0xFFFF453A : Color.WHITE);
+                                            favIc.setTint(
+                                                    faved
+                                                            ? 0xFFFF453A
+                                                            : favLbl.getCurrentTextColor());
                                             favLbl.setText(faved ? "已收藏" : "收藏");
                                             MobileMotion.popBounce(favIc);
                                         }));
@@ -3545,10 +3648,6 @@ final class MobileHomePage {
                                 activeTitleMaxW[0],
                                 Math.max(a.dp(120), rightW - baseLeftPad - baseRightPad));
 
-                slide.addView(
-                        bottomScrim,
-                        new FrameLayout.LayoutParams(-1, bottomDissolveH, Gravity.BOTTOM));
-
                 LinearLayout splitRow = a.row();
                 FrameLayout artPane = new FrameLayout(a);
                 artPane.addView(backdropView, new FrameLayout.LayoutParams(-1, -1));
@@ -3556,9 +3655,23 @@ final class MobileHomePage {
                 topScrim.setBackground(
                         new GradientDrawable(
                                 GradientDrawable.Orientation.TOP_BOTTOM,
-                                new int[] {0x75000000, 0x29000000, Color.TRANSPARENT}));
+                                new int[] {
+                                    p.isDark ? 0x75000000 : 0x42000000,
+                                    p.isDark ? 0x29000000 : 0x16000000,
+                                    Color.TRANSPARENT
+                                }));
                 artPane.addView(
                         topScrim, new FrameLayout.LayoutParams(-1, topVignetteH, Gravity.TOP));
+                artPane.addView(
+                        bottomScrim,
+                        new FrameLayout.LayoutParams(-1, bottomDissolveH, Gravity.BOTTOM));
+                HeroHorizontalDissolveView rightFeather = new HeroHorizontalDissolveView(a, true);
+                rightFeather.setAtmosphereColor(liveAtmoRef[0]);
+                slideSideDissolves[idx] = rightFeather;
+                int rightFeatherW = Math.max(a.dp(44), Math.round(leftW * 0.32f));
+                artPane.addView(
+                        rightFeather,
+                        new FrameLayout.LayoutParams(rightFeatherW, -1, Gravity.RIGHT));
                 splitRow.addView(artPane, new LinearLayout.LayoutParams(leftW, -1));
 
                 View hingeSpacer = new View(a);
@@ -3577,21 +3690,20 @@ final class MobileHomePage {
                 splitRow.addView(rightDeckHost, new LinearLayout.LayoutParams(rightW, -1));
                 slide.addView(splitRow, new FrameLayout.LayoutParams(-1, -1));
             } else {
-                final boolean extendPortraitPosterStage = titleCentered && !preferLandscapeArt;
-                final int posterStageH =
-                        extendPortraitPosterStage
-                                ? Math.round(effectiveHeroH * 0.78f)
-                                : effectiveHeroH;
                 artSlotW = effectiveHeroW;
-                artSlotH = posterStageH;
+                artSlotH = effectiveHeroH;
                 initDisplayMode =
                         preferLandscapeArt
                                 ? MobileImmersiveBackdropView.MODE_WIDE_LANDSCAPE_16_9
                                 : MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT;
+                // In Light Mode, avoid dark SCRIM_BOTTOM_CENTER and dark SCRIM_LEFT_NARRATIVE
+                // overlays (which either create dark blocks or force white-on-white copy over the
+                // Daylight Alabaster bottom dissolve). Dark Mode keeps SCRIM_LEFT_NARRATIVE for
+                // left-aligned wide tablet copy, while Light Mode uses a high-key left wash.
                 initScrimMode =
-                        titleCentered
-                                ? MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER
-                                : MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE;
+                        (!titleCentered && p.isDark)
+                                ? MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE
+                                : MobileImmersiveBackdropView.SCRIM_NONE;
                 baseLeftPad = horizMarginPx + safeInsetL;
                 baseRightPad = horizMarginPx + safeInsetR;
                 activeTitleMaxW[0] =
@@ -3601,10 +3713,18 @@ final class MobileHomePage {
 
                 slide.addView(
                         backdropView,
-                        new FrameLayout.LayoutParams(
-                                -1,
-                                extendPortraitPosterStage ? posterStageH : -1,
-                                Gravity.TOP));
+                        new FrameLayout.LayoutParams(-1, -1, Gravity.TOP));
+
+                if (!titleCentered && !p.isDark) {
+                    HeroHorizontalDissolveView leftLightWash =
+                            new HeroHorizontalDissolveView(a, false);
+                    leftLightWash.setAtmosphereColor(liveAtmoRef[0]);
+                    slideSideDissolves[idx] = leftLightWash;
+                    int washW = Math.max(a.dp(220), Math.round(effectiveHeroW * 0.68f));
+                    slide.addView(
+                            leftLightWash,
+                            new FrameLayout.LayoutParams(washW, -1, Gravity.LEFT));
+                }
 
                 // Top cinema vignette keeping status bar & floating Marco Movie header crisp even
                 // over bright posters
@@ -3616,9 +3736,13 @@ final class MobileHomePage {
                 slide.addView(
                         topScrim, new FrameLayout.LayoutParams(-1, topVignetteH, Gravity.TOP));
 
+                int effectiveBottomDissolveH =
+                        (!titleCentered && !p.isDark)
+                                ? Math.round(effectiveHeroH * 0.66f)
+                                : bottomDissolveH;
                 slide.addView(
                         bottomScrim,
-                        new FrameLayout.LayoutParams(-1, bottomDissolveH, Gravity.BOTTOM));
+                        new FrameLayout.LayoutParams(-1, effectiveBottomDissolveH, Gravity.BOTTOM));
 
                 copy.setPadding(baseLeftPad, 0, baseRightPad, 0);
                 FrameLayout.LayoutParams copyLp =
@@ -3634,7 +3758,7 @@ final class MobileHomePage {
             }
 
             backdropView.configureAppearance(
-                    initDisplayMode, initScrimMode, p.isDark, p.bgCanvas, reducedMotion);
+                    initDisplayMode, initScrimMode, p.isDark, liveAtmoRef[0], reducedMotion);
 
             final int[] currentTitleMaxW = {activeTitleMaxW[0]};
             final Runnable syncAmbientRightClearance =
@@ -3692,9 +3816,9 @@ final class MobileHomePage {
                         lastSlideLight[0] = useLight;
                         int primaryInk = useLight ? Color.WHITE : 0xFF141821;
                         int secondaryInk = useLight ? 0xE6FFFFFF : 0xCC141821;
-                        GradientDrawable eyeBg = a.bg(useLight ? 0x2BFFFFFF : 0x18000000, 999);
+                        GradientDrawable eyeBg = a.bg(useLight ? 0x2BFFFFFF : 0xD8FFFFFF, 999);
                         eyeBg.setStroke(
-                                MobileTheme.hairlinePx(a), useLight ? 0x42FFFFFF : 0x26000000);
+                                MobileTheme.hairlinePx(a), useLight ? 0x42FFFFFF : 0x22000000);
                         eyebrow.setBackground(eyeBg);
                         sp.setTint(useLight ? 0xFF5AC8FA : p.accent);
                         eyeText.setTextColor(primaryInk);
@@ -3715,9 +3839,9 @@ final class MobileHomePage {
                                     useLight ? 0x80000000 : 0x38FFFFFF);
                         }
                         if (favCta != null && favLbl != null && favIc != null) {
-                            GradientDrawable favBg = a.bg(useLight ? 0x380E121C : 0x1C000000, 999);
+                            GradientDrawable favBg = a.bg(useLight ? 0x380E121C : 0xD8FFFFFF, 999);
                             favBg.setStroke(
-                                    MobileTheme.hairlinePx(a), useLight ? 0x4DFFFFFF : 0x2E000000);
+                                    MobileTheme.hairlinePx(a), useLight ? 0x4DFFFFFF : 0x22000000);
                             favCta.setBackground(favBg);
                             favLbl.setTextColor(primaryInk);
                             boolean faved =
@@ -3789,7 +3913,7 @@ final class MobileHomePage {
                                                 nextMode,
                                                 initScrimMode,
                                                 p.isDark,
-                                                p.bgCanvas,
+                                                liveAtmoRef[0],
                                                 reducedMotion);
                                         backdropView.setArtwork(
                                                 artGen, bmp, isLand, extracted, extracted,
@@ -3828,7 +3952,7 @@ final class MobileHomePage {
                                     nextMode,
                                     initScrimMode,
                                     p.isDark,
-                                    p.bgCanvas,
+                                    liveAtmoRef[0],
                                     reducedMotion);
                             backdropView.setArtwork(
                                     artGen,

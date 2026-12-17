@@ -203,6 +203,7 @@ final class Prefs {
     static final String MOBILE_HOME_SECTION_ORDER = "mobile_home_section_order";
     static final String MOBILE_SEARCH_EXACT_MODE = "mobile_search_exact_mode";
     static final String MOBILE_SEARCH_PINNED_SITES = "mobile_search_pinned_sites";
+    static final String MOBILE_SEARCH_GROUPS_JSON = "mobile_search_groups_json";
     static final String HISTORY_CROSS_SOURCE_MERGE = "history_cross_source_merge";
     static final String FOLDABLE_TABLETOP_SPLIT_HUD = "foldable_tabletop_split_hud";
     static final String LIBRARY_HISTORY_LAYOUT = "library_history_layout";
@@ -351,6 +352,7 @@ final class Prefs {
         MOBILE_HOME_SECTION_ORDER,
         MOBILE_SEARCH_EXACT_MODE,
         MOBILE_SEARCH_PINNED_SITES,
+        MOBILE_SEARCH_GROUPS_JSON,
         HISTORY_CROSS_SOURCE_MERGE,
         FOLDABLE_TABLETOP_SPLIT_HUD,
         LIBRARY_HISTORY_LAYOUT,
@@ -740,6 +742,12 @@ final class Prefs {
                         (text.startsWith("{") && text.endsWith("}"))
                                 || (text.startsWith("[") && text.endsWith("]"));
                 return validJsonContainer && text.length() <= 16384 ? text : null;
+            }
+            if (MOBILE_SEARCH_GROUPS_JSON.equals(key)) {
+                if (text.isEmpty()) return "";
+                return (text.startsWith("{") && text.endsWith("}") && text.length() <= 65536)
+                        ? text
+                        : null;
             }
         }
         return null;

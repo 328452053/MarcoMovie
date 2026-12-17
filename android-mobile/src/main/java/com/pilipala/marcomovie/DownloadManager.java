@@ -64,6 +64,13 @@ final class DownloadManager {
     static final int PAUSED = 2;
     static final int DONE = 3;
     static final int FAILED = 4;
+    static final int MAX_AUTO_RETRIES = 3;
+
+    interface EventListener {
+        void onDownloadCompleted(Task task);
+
+        void onDownloadFailed(Task task, String error, int retriesAttempted);
+    }
 
     static final int PARALLEL = 2;
     static final int SEGMENT_THREADS = 3;
@@ -100,6 +107,8 @@ final class DownloadManager {
         volatile String path = "";
         volatile int state = WAITING;
         volatile String error = "";
+        volatile int retryCount;
+        volatile boolean retrying;
         volatile long bytes;
         volatile long total = -1;
         volatile int segments;
@@ -130,6 +139,25 @@ final class DownloadManager {
                 case WAITING:
                     return "等待中";
                 case RUNNING:
+                    if (retrying) {
+                        return "连接中断，正在重连 ("
+                                + retryCount
+                                + "/"
+                                + MAX_AUTO_RETRIES
+                                + ")…"
+                                + (percent >= 0 ? " · " + percent + "%" : "");
+                    }
+                    if (retryCount > 0) {
+                        return "下载中（重连 "
+                                + retryCount
+                                + "/"
+                                + MAX_AUTO_RETRIES
+                                + "） "
+                                + progressText(percent)
+                                + " · "
+                                + size(currentSpeed())
+                                + "/s";
+                    }
                     return "下载中 " + progressText(percent) + " · " + size(currentSpeed()) + "/s";
                 case PAUSED:
                     return percent >= 0 ? "已暂停 · " + percent + "%" : "已暂停";
@@ -344,15 +372,49 @@ final class DownloadManager {
 
         @Override
         boolean retry() {
-            return status >= 500 || status == 408 || status == 429;
+            return status >= 500 || status == 408 || status == 429 || status == 412;
+        }
+    }
+
+    static final class IncompleteTransferException extends DownloadException {
+        IncompleteTransferException(String message) {
+            super(message);
+        }
+
+        @Override
+        boolean retry() {
+            return true;
+        }
+    }
+
+    static final class TransientResolveException extends DownloadException {
+        TransientResolveException(String message) {
+            super(message);
+        }
+
+        @Override
+        boolean retry() {
+            return true;
         }
     }
 
     final Context app;
+    private final File explicitExternalDir;
     final File store;
     final List<Task> tasks = new ArrayList<>();
     final ThreadPoolExecutor pool;
     final ExecutorService saver;
+    volatile long retryBaseDelayMs = 2000L;
+    private volatile EventListener eventListener;
+    private volatile boolean privateSpaceActive;
+
+    void setEventListener(EventListener listener) {
+        this.eventListener = listener;
+    }
+
+    void setPrivateSpaceActive(boolean active) {
+        this.privateSpaceActive = active;
+    }
 
     static synchronized DownloadManager get(Context context) {
         if (instance == null) instance = new DownloadManager(context.getApplicationContext());
@@ -361,7 +423,19 @@ final class DownloadManager {
 
     private DownloadManager(Context context) {
         app = context;
+        explicitExternalDir = null;
         store = new File(context.getFilesDir(), STORE);
+        LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+        pool = new ThreadPoolExecutor(PARALLEL, PARALLEL, 30, TimeUnit.SECONDS, queue, THREADS);
+        pool.allowCoreThreadTimeOut(true);
+        saver = Executors.newSingleThreadExecutor(THREADS);
+        load();
+    }
+
+    DownloadManager(File filesDir, File externalMoviesDir) {
+        app = null;
+        explicitExternalDir = externalMoviesDir;
+        store = new File(filesDir, STORE);
         LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
         pool = new ThreadPoolExecutor(PARALLEL, PARALLEL, 30, TimeUnit.SECONDS, queue, THREADS);
         pool.allowCoreThreadTimeOut(true);
@@ -610,6 +684,7 @@ final class DownloadManager {
             Task t = find(id);
             if (t == null || (t.state != WAITING && t.state != RUNNING)) return;
             t.state = PAUSED;
+            t.retrying = false;
             t.speed = 0;
             t.pendingResume = false;
             run = t.run;
@@ -627,6 +702,8 @@ final class DownloadManager {
             Task t = find(id);
             if (t == null || (t.state != PAUSED && t.state != FAILED)) return;
             t.error = "";
+            t.retryCount = 0;
+            t.retrying = false;
             if (t.run != null && !t.run.finished) {
                 t.state = WAITING;
                 t.pendingResume = true;
@@ -749,30 +826,71 @@ final class DownloadManager {
             }
             run.started = true;
             t.state = RUNNING;
+            t.retrying = false;
             t.error = "";
         }
         save();
         boolean completed = false;
         String error = "";
-        try {
-            work(run);
-            completed = true;
-        } catch (Throwable e) {
-            error = reason(e);
-            if (!stopped(run)) AppLog.w(TAG, "download failed: " + t.key, e);
+        int attemptsUsed = 0;
+        while (true) {
+            try {
+                work(run);
+                completed = true;
+                error = "";
+                break;
+            } catch (Throwable rawErr) {
+                Throwable e = unwrapFailure(rawErr);
+                error = reason(e);
+                if (stopped(run)
+                        || attemptsUsed >= MAX_AUTO_RETRIES
+                        || !shouldAutoRetryTask(e, t)) {
+                    if (!stopped(run)) {
+                        if (attemptsUsed >= MAX_AUTO_RETRIES && attemptsUsed > 0) {
+                            error = "重连 " + MAX_AUTO_RETRIES + " 次仍失败：" + error;
+                        }
+                        AppLog.w(TAG, "download failed: " + t.key, e);
+                    }
+                    break;
+                }
+                attemptsUsed++;
+                synchronized (this) {
+                    if (stopped(run) || t.run != run || t.removed) break;
+                    t.retryCount = attemptsUsed;
+                    t.retrying = true;
+                    t.speed = 0;
+                    if (t.resolve && isExpiredLinkFailure(e)) {
+                        t.url = "";
+                    }
+                }
+                long delayMs = Math.max(0L, retryBaseDelayMs) * (1L << (attemptsUsed - 1));
+                if (!sleepInterruptibly(run, delayMs)) {
+                    break;
+                }
+                synchronized (this) {
+                    if (stopped(run) || t.run != run || t.removed) break;
+                    t.retrying = false;
+                }
+            }
         }
         boolean again = false;
+        boolean notifyDone = false;
+        boolean notifyFailed = false;
         synchronized (this) {
             run.finished = true;
+            t.retrying = false;
             if (!t.removed && t.run == run) {
                 if (completed) {
                     t.state = DONE;
                     t.error = "";
+                    t.retryCount = 0;
+                    notifyDone = true;
                 } else if (run.stop) {
                     again = t.pendingResume;
                 } else {
                     t.state = FAILED;
                     t.error = error;
+                    notifyFailed = true;
                 }
                 t.speed = 0;
             }
@@ -780,6 +898,71 @@ final class DownloadManager {
         if (t.removed) cleanup(t);
         if (again) schedule(t);
         save();
+        EventListener listener = this.eventListener;
+        if (listener != null) {
+            try {
+                if (notifyDone) {
+                    listener.onDownloadCompleted(t);
+                } else if (notifyFailed) {
+                    listener.onDownloadFailed(t, error, attemptsUsed);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static Throwable unwrapFailure(Throwable e) {
+        Throwable cur = e;
+        int depth = 0;
+        while (cur instanceof ExecutionException && cur.getCause() != null && depth < 6) {
+            cur = cur.getCause();
+            depth++;
+        }
+        return cur;
+    }
+
+    private static boolean isExpiredLinkFailure(Throwable e) {
+        if (e instanceof HttpStatusException) {
+            int st = ((HttpStatusException) e).status;
+            return st == 403 || st == 410;
+        }
+        return false;
+    }
+
+    static boolean shouldAutoRetryTask(Throwable error, Task t) {
+        Throwable root = unwrapFailure(error);
+        if (root == null
+                || root instanceof InterruptedException
+                || root instanceof InterruptedIOException
+                || root instanceof OutOfMemoryError) {
+            return false;
+        }
+        if (root instanceof HttpStatusException) {
+            HttpStatusException hse = (HttpStatusException) root;
+            if (hse.retry()) return true;
+            return (hse.status == 403 || hse.status == 410) && t != null && t.resolve;
+        }
+        if (root instanceof DownloadException) {
+            return ((DownloadException) root).retry();
+        }
+        return root instanceof IOException;
+    }
+
+    private static boolean sleepInterruptibly(Run run, long totalMs) {
+        if (totalMs <= 0L) return !stopped(run);
+        long remaining = totalMs;
+        while (remaining > 0L) {
+            if (stopped(run)) return false;
+            long slice = Math.min(remaining, 100L);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            remaining -= slice;
+        }
+        return !stopped(run);
     }
 
     private static boolean stopped(Run run) {
@@ -833,7 +1016,12 @@ final class DownloadManager {
     private void resolve(Run run) throws Exception {
         Task t = run.task;
         if (!t.resolve) return;
-        MainActivity a = MainActivity.activeActivity;
+        String existingUrl;
+        synchronized (this) {
+            existingUrl = t.url;
+        }
+        if (!existingUrl.isEmpty()) return;
+        MainActivity a = privateSpaceActive ? null : MainActivity.activeActivity;
         Cms.Config config = a == null ? null : a.config;
         Cms.Site site = null;
         if (config != null) {
@@ -859,7 +1047,7 @@ final class DownloadManager {
             json = scope.call(() -> engine.player(t.line, t.source));
         } catch (Exception e) {
             if (stopped(run)) throw e;
-            throw new DownloadException("解析播放地址失败：" + SourceController.message(e));
+            throw new TransientResolveException("解析播放地址失败：" + SourceController.message(e));
         } finally {
             run.scope = null;
         }
@@ -887,16 +1075,58 @@ final class DownloadManager {
     /** Require an exact slice of a known representation, not merely an HTTP 206. */
     private static boolean validSlice(
             HttpURLConnection c, long start, long length, long expectedTotal) throws IOException {
+        if (length <= 0) return false;
+        return parseValidSliceLength(c, start, expectedTotal) == length;
+    }
+
+    /**
+     * Validates an {@code HTTP 206 Partial Content} response whose {@code Content-Range} starts at
+     * {@code expectedStart} within a known positive total representation length (matching {@code
+     * expectedTotal} when {@code expectedTotal >= 0}), and whose {@code Content-Length} (when
+     * present) matches {@code end - start + 1}. Returns the validated slice byte length, or {@code
+     * -1} if invalid.
+     */
+    private static long parseValidSliceLength(
+            HttpURLConnection c, long expectedStart, long expectedTotal) throws IOException {
+        if (c.getResponseCode() != 206 || expectedStart < 0) return -1L;
         Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
-        if (c.getResponseCode() != 206 || !m.matches() || length <= 0 || start < 0) return false;
-        long end = number(m.group(2)), total = number(m.group(3));
+        if (!m.matches()) return -1L;
+        long start = number(m.group(1));
+        long end = number(m.group(2));
+        long total = number(m.group(3));
+        if (start != expectedStart || total <= 0 || end < start || end >= total) return -1L;
+        if (expectedTotal >= 0 && total != expectedTotal) return -1L;
+        long sliceLength = (end - start) + 1L;
+        if (sliceLength <= 0) return -1L;
         String declared = c.getHeaderField("Content-Length");
-        return number(m.group(1)) == start
-                && end >= start
-                && end < total
-                && end - start == length - 1
-                && (expectedTotal < 0 || total == expectedTotal)
-                && (declared == null || number(declared) == length);
+        if (declared != null && number(declared) != sliceLength) return -1L;
+        return sliceLength;
+    }
+
+    private static boolean matchesValidatorHeaders(Resume validator, HttpURLConnection c) {
+        if (validator == null || !validator.matches(c.getURL())) return false;
+        String respTag = text(c.getHeaderField("ETag"));
+        if (!validator.tag.isEmpty()) {
+            if (!validator.tag.equals(c.getHeaderField("ETag"))) return false;
+        } else if (!respTag.isEmpty()) {
+            return false;
+        }
+        String respLm = text(c.getHeaderField("Last-Modified"));
+        return validator.lastModified.isEmpty()
+                || respLm.isEmpty()
+                || validator.lastModified.equals(respLm);
+    }
+
+    private static final class SliceOutcome {
+        final boolean playlist;
+        final long total;
+        final Resume chunkValidator;
+
+        SliceOutcome(boolean playlist, long total, Resume chunkValidator) {
+            this.playlist = playlist;
+            this.total = total;
+            this.chunkValidator = chunkValidator;
+        }
     }
 
     private static boolean strongTag(String tag) {
@@ -905,12 +1135,13 @@ final class DownloadManager {
 
     /** Bind persisted bytes to the exact final URL without writing signed URLs to the part directory. */
     private static final class Resume {
-        final String urlId, tag;
+        final String urlId, tag, lastModified;
         final long total;
 
-        Resume(String urlId, String tag, long total) {
+        Resume(String urlId, String tag, String lastModified, long total) {
             this.urlId = urlId;
             this.tag = tag;
+            this.lastModified = lastModified == null ? "" : lastModified;
             this.total = total;
         }
 
@@ -919,9 +1150,14 @@ final class DownloadManager {
             try {
                 JSONObject j = new JSONObject(readText(meta));
                 String tag = j.optString("etag");
+                String lastMod = j.optString("lastModified");
                 long total = j.optLong("length", -1);
-                if (strongTag(tag) && total > offset)
-                    return new Resume(j.optString("target"), tag, total);
+                if (strongTag(tag) && total > offset) {
+                    return new Resume(j.optString("target"), tag, lastMod, total);
+                }
+                if (tag.isEmpty() && j.optBoolean("noEtag", false) && total > offset) {
+                    return new Resume(j.optString("target"), "", lastMod, total);
+                }
             } catch (Exception ignored) {
                 // Legacy or interrupted sidecar: a full response is safer than guessing.
             }
@@ -940,16 +1176,14 @@ final class DownloadManager {
         long offset = part.isFile() ? part.length() : 0;
         Resume resume = Resume.read(meta, offset);
         HttpURLConnection c = null;
-        boolean playlist;
+        SliceOutcome outcome;
         try {
             if (resume != null) {
                 try {
                     c = open(run, address, "bytes=" + offset + "-", resume);
                     if (c.getResponseCode() == 206
-                            && (!resume.matches(c.getURL())
-                                    || !resume.tag.equals(c.getHeaderField("ETag"))
-                                    || !validSlice(
-                                            c, offset, resume.total - offset, resume.total))) {
+                            && (!matchesValidatorHeaders(resume, c)
+                                    || parseValidSliceLength(c, offset, resume.total) <= 0)) {
                         release(run, c);
                         c = null;
                     }
@@ -959,18 +1193,56 @@ final class DownloadManager {
             }
             if (c == null) {
                 resume = null;
-                c = open(run, address, null);
+                offset = 0;
+                try {
+                    c = open(run, address, null);
+                } catch (HttpStatusException e) {
+                    if (e.status != 412 && e.status != 416) throw e;
+                    c = open(run, address, "bytes=0-");
+                }
             }
-            playlist = receive(run, c, part, meta, resume, offset);
+            outcome = receiveSlice(run, c, part, meta, resume, offset);
         } finally {
             if (c != null) release(run, c);
         }
         check(run);
-        if (playlist) {
+        if (outcome.playlist) {
             part.delete();
             meta.delete();
             downloadHls(run, address);
             return;
+        }
+        // Multi-chunk HTTP 206 continuation for netdisk / spider proxies that cap individual
+        // responses to fixed byte windows (e.g. bytes 0-10485759/2018508800).
+        while (outcome.total > 0 && part.length() < outcome.total) {
+            check(run);
+            long nextOffset = part.length();
+            Resume stepValidator = Resume.read(meta, nextOffset);
+            if (stepValidator == null) {
+                stepValidator = outcome.chunkValidator;
+            }
+            if (stepValidator == null) {
+                throw new IncompleteTransferException("下载分片缺少续传校验信息");
+            }
+            HttpURLConnection chunkConn = null;
+            try {
+                chunkConn = open(run, address, "bytes=" + nextOffset + "-", stepValidator);
+                if (chunkConn.getResponseCode() != 206
+                        || !matchesValidatorHeaders(stepValidator, chunkConn)
+                        || parseValidSliceLength(chunkConn, nextOffset, outcome.total) <= 0) {
+                    throw new IncompleteTransferException("服务器未返回后续视频分片");
+                }
+                outcome =
+                        receiveSlice(run, chunkConn, part, meta, stepValidator, nextOffset);
+            } finally {
+                if (chunkConn != null) release(run, chunkConn);
+            }
+            if (part.length() <= nextOffset) {
+                throw new IncompleteTransferException("下载分片未推进，请稍后重试");
+            }
+        }
+        if (part.length() == 0 || (outcome.total > 0 && part.length() != outcome.total)) {
+            throw new IncompleteTransferException("下载不完整，请稍后重试");
         }
         File target = outputFile(t, t.ext.isEmpty() ? ".mp4" : t.ext);
         if (target.exists() && !target.delete()) throw new DownloadException("无法覆盖同名文件");
@@ -1001,54 +1273,116 @@ final class DownloadManager {
         if (free > 0 && free - 16 * MB < needed) throw new DownloadException("存储空间不足，请清理后重试");
     }
 
-    /** Streams the response into the part file; returns true when the body is an HLS playlist. */
-    private boolean receive(
+    /**
+     * Streams a validated full ({@code 200}) or byte-range ({@code 206}) response slice into the
+     * part file; flags {@code playlist = true} when the body is an HLS playlist.
+     */
+    private SliceOutcome receiveSlice(
             Run run, HttpURLConnection c, File part, File meta, Resume resume, long offset)
             throws Exception {
         Task t = run.task;
         int status = c.getResponseCode();
         String type = mediaType(c);
         boolean append = resume != null && status == 206;
-        if (!append && (status != 200 || c.getHeaderField("Content-Range") != null))
-            throw new DownloadException("服务器未返回完整视频");
-        if (type.contains("mpegurl")) return true;
-        long start = append ? offset : 0;
-        long total = append ? resume.total : number(c.getHeaderField("Content-Length"));
-        if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null))
-            throw new DownloadException("视频长度无效");
-        if (t.ext.isEmpty()) t.ext = extension(c.getURL().getPath(), type);
+        long start;
+        long total;
+        long expectedSliceBytes;
+        if (append) {
+            start = offset;
+            total = resume.total;
+            expectedSliceBytes = parseValidSliceLength(c, offset, total);
+            if (expectedSliceBytes <= 0) {
+                throw new DownloadException("服务器未返回完整视频");
+            }
+        } else {
+            start = 0;
+            if (status == 200 && c.getHeaderField("Content-Range") == null) {
+                total = number(c.getHeaderField("Content-Length"));
+                if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null)) {
+                    throw new DownloadException("视频长度无效");
+                }
+                expectedSliceBytes = total;
+            } else if (status == 206) {
+                long sliceLen = parseValidSliceLength(c, 0L, -1L);
+                if (sliceLen <= 0) {
+                    throw new DownloadException("服务器未返回完整视频");
+                }
+                Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
+                if (!m.matches()) {
+                    throw new DownloadException("服务器未返回完整视频");
+                }
+                total = number(m.group(3));
+                if (total <= 0) {
+                    throw new DownloadException("视频长度无效");
+                }
+                expectedSliceBytes = sliceLen;
+            } else {
+                throw new DownloadException("服务器未返回完整视频");
+            }
+        }
+        if (type.contains("mpegurl")) return new SliceOutcome(true, -1L, null);
+        if (t.ext.isEmpty()) {
+            t.ext =
+                    extensionWithFallbackHint(
+                            c.getURL().getPath(),
+                            type,
+                            c.getHeaderField("Content-Disposition"),
+                            t.episode);
+        }
         synchronized (t) {
             t.bytes = start;
             t.total = total;
             t.segments = 0;
             t.segmentCount = 0;
         }
+        String urlFingerprint = fingerprint(c.getURL().toString());
+        String tag = text(c.getHeaderField("ETag"));
+        String lastMod = text(c.getHeaderField("Last-Modified"));
         try (BufferedInputStream in = new BufferedInputStream(c.getInputStream(), 65536)) {
-            if (start == 0 && isPlaylist(in)) return true;
+            if (start == 0 && isPlaylist(in)) return new SliceOutcome(true, -1L, null);
             File dir = part.getParentFile();
-            requireSpace(dir, Math.max(0, total - part.length()));
+            long alreadyOnDisk = append ? part.length() : 0L;
+            requireSpace(dir, Math.max(0L, total - alreadyOnDisk));
             // Invalidate the old validator before truncating. A crash must never tag old bytes as
             // new.
             if (!append && meta.exists() && !meta.delete()) throw new DownloadException("无法更新续传信息");
             try (OutputStream out =
                     new BufferedOutputStream(new FileOutputStream(part, append), 65536)) {
-                String tag = text(c.getHeaderField("ETag"));
                 if (!append && strongTag(tag) && total > 0) {
                     writeUtf8Atomic(
                             meta,
                             new JSONObject()
                                     .put("etag", tag)
-                                    .put("target", fingerprint(c.getURL().toString()))
+                                    .put("target", urlFingerprint)
+                                    .put("length", total)
+                                    .toString());
+                } else if (!append && tag.isEmpty() && total > 0) {
+                    // Server sent no ETag at all (distinct from weak W/"..." ETags, which
+                    // intentionally bypass Range resume); allow byte-offset continuation on
+                    // transient socket drops when Content-Range total matches identically.
+                    writeUtf8Atomic(
+                            meta,
+                            new JSONObject()
+                                    .put("noEtag", true)
+                                    .put("lastModified", lastMod)
+                                    .put("target", urlFingerprint)
                                     .put("length", total)
                                     .toString());
                 }
-                copy(run, in, out, dir, total - start);
+                copy(run, in, out, dir, expectedSliceBytes);
             }
         }
-        if (part.length() == 0 || (total > 0 && part.length() != total)) {
-            throw new DownloadException("下载不完整，请稍后重试");
+        long expectedLenAfterSlice =
+                expectedSliceBytes > 0 ? (start + expectedSliceBytes) : -1L;
+        if (part.length() == 0
+                || (expectedLenAfterSlice > 0 && part.length() != expectedLenAfterSlice)) {
+            throw new IncompleteTransferException("下载不完整，请稍后重试");
         }
-        return false;
+        Resume chunkValidator =
+                append
+                        ? resume
+                        : (total > 0 ? new Resume(urlFingerprint, tag, lastMod, total) : null);
+        return new SliceOutcome(false, total, chunkValidator);
     }
 
     private static boolean isPlaylist(BufferedInputStream in) throws IOException {
@@ -1087,11 +1421,39 @@ final class DownloadManager {
         String lower = text(path).toLowerCase(Locale.ROOT);
         boolean known = lower.matches(".*\\.(" + VIDEO_EXT + ")$");
         if (known) return lower.substring(lower.lastIndexOf('.'));
-        if (type.contains("matroska")) return ".mkv";
-        if (type.contains("flv")) return ".flv";
-        if (type.contains("webm")) return ".webm";
-        if (type.contains("mp2t")) return ".ts";
-        if (type.contains("quicktime")) return ".mov";
+        String cleanType = text(type).toLowerCase(Locale.ROOT);
+        if (cleanType.contains("matroska")) return ".mkv";
+        if (cleanType.contains("flv")) return ".flv";
+        if (cleanType.contains("webm")) return ".webm";
+        if (cleanType.contains("mp2t")) return ".ts";
+        if (cleanType.contains("quicktime")) return ".mov";
+        return ".mp4";
+    }
+
+    private static final Pattern VIDEO_EXT_TAIL =
+            Pattern.compile("(?i).*\\.(" + VIDEO_EXT + ")(?:[\"'\\s)\\]….]*)$");
+
+    static String extensionWithFallbackHint(
+            String path, String type, String contentDisposition, String episodeHint) {
+        String lowerPath = text(path).toLowerCase(Locale.ROOT);
+        if (lowerPath.matches(".*\\.(" + VIDEO_EXT + ")$")) {
+            return lowerPath.substring(lowerPath.lastIndexOf('.'));
+        }
+        String cleanType = text(type).toLowerCase(Locale.ROOT);
+        if (cleanType.contains("matroska")
+                || cleanType.contains("flv")
+                || cleanType.contains("webm")
+                || cleanType.contains("mp2t")
+                || cleanType.contains("quicktime")
+                || cleanType.contains("mp4")) {
+            return extension(path, cleanType);
+        }
+        for (String hint : new String[] {contentDisposition, episodeHint}) {
+            Matcher m = VIDEO_EXT_TAIL.matcher(text(hint).trim());
+            if (m.matches()) {
+                return "." + m.group(1).toLowerCase(Locale.ROOT);
+            }
+        }
         return ".mp4";
     }
 
@@ -2172,7 +2534,13 @@ final class DownloadManager {
             }
             if (range != null && (resume == null || resume.matches(next))) {
                 c.setRequestProperty("Range", range);
-                if (resume != null) c.setRequestProperty("If-Range", resume.tag);
+                if (resume != null) {
+                    if (strongTag(resume.tag)) {
+                        c.setRequestProperty("If-Range", resume.tag);
+                    } else if (!resume.lastModified.isEmpty()) {
+                        c.setRequestProperty("If-Range", resume.lastModified);
+                    }
+                }
             }
             synchronized (run.connections) {
                 run.connections.add(c);
@@ -2254,6 +2622,12 @@ final class DownloadManager {
     // ---------------------------------------------------------------------
 
     File folder() throws IOException {
+        if (explicitExternalDir != null) {
+            if (!explicitExternalDir.isDirectory() && !explicitExternalDir.mkdirs()) {
+                throw new DownloadException("无法创建下载目录");
+            }
+            return explicitExternalDir;
+        }
         File dir = null;
         try {
             dir = app.getExternalFilesDir(Environment.DIRECTORY_MOVIES);

@@ -97,7 +97,13 @@ final class MobileDownloads {
     private static String signature(List<DownloadManager.Task> tasks) {
         StringBuilder out = new StringBuilder();
         for (DownloadManager.Task t : tasks) {
-            out.append(t.id).append(':').append(t.state).append(';');
+            out.append(t.id)
+                    .append(':')
+                    .append(t.state)
+                    .append(':')
+                    .append(t.retrying ? 'R' : 'N')
+                    .append(t.retryCount)
+                    .append(';');
         }
         return out.toString();
     }
@@ -418,11 +424,19 @@ final class MobileDownloads {
             }
         }
         row.status.setText(statusText);
-        row.status.setTextColor(statusColor(state, p));
+        row.status.setTextColor(
+                state == DownloadManager.RUNNING && t.retrying
+                        ? p.warning
+                        : statusColor(state, p));
         float done = Math.max(0, t.percent());
         weight(row.fill, done);
         weight(row.rest, 100f - done);
-        row.fill.setBackground(a.bg(barColor(state, p), 999));
+        row.fill.setBackground(
+                a.bg(
+                        state == DownloadManager.RUNNING && t.retrying
+                                ? p.warning
+                                : barColor(state, p),
+                        999));
     }
 
     private static int statusColor(int state, MobileTheme.Palette p) {
@@ -511,6 +525,7 @@ final class MobileDownloads {
             a.toast("下载文件不存在，可能已被删除");
             return;
         }
+        MobileFloatingMiniPlayer.closeIfActive(a, true);
         Cms.Site site = new Cms.Site();
         site.key = DOWNLOAD_SITE_KEY;
         site.name = "本地下载";

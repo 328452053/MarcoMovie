@@ -404,15 +404,76 @@ final class CrashReportStore {
     }
 
     static final int IMPORTANCE_CACHED_THRESHOLD = 400;
+    static final int IMPORTANCE_NON_PERCEPTIBLE_THRESHOLD = 300;
+
+    /**
+     * Returns {@code true} only when an {@code ApplicationExitInfo} belongs to Marco Movie's own
+     * single-process runtime rather than an Android System WebView isolated renderer child service
+     * (e.g. {@code *:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:*}).
+     */
+    static boolean isOwnedAppProcessName(String packageName, String processName) {
+        if (processName == null) return true;
+        String proc = processName.trim();
+        if (proc.isEmpty()) return true;
+        String lower = proc.toLowerCase(Locale.ROOT);
+        if (lower.contains("sandboxed_process")
+                || lower.contains("sandboxedprocessservice")
+                || lower.contains("isolated")
+                || lower.contains("webview")) {
+            return false;
+        }
+        if (packageName == null || packageName.trim().isEmpty()) {
+            return true;
+        }
+        return proc.equals(packageName.trim());
+    }
+
+    /**
+     * Recognizes routine AOSP {@code ActiveServices} / {@code ProcessList} non-crash subreason
+     * descriptions attached to {@code REASON_LOW_MEMORY}, notably {@code "isolated not needed"}
+     * ({@code SUBREASON_ISOLATED_NOT_NEEDED}) emitted whenever Android unbinds an idle WebView
+     * {@code SandboxedProcessService}.
+     */
+    static boolean isBenignLowMemoryDescription(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String lower = text.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("isolated not needed")
+                || lower.contains("sandboxed_process")
+                || lower.contains("trim empty")
+                || lower.contains("too many cached")
+                || lower.contains("too many empty");
+    }
 
     /**
      * Pure-JVM policy: only treat {@code REASON_LOW_MEMORY} as an actionable crash report when the
-     * process was actively visible or perceptible to the user ({@code importance <
-     * IMPORTANCE_CACHED (400)}). Background cached reclaims ({@code importance >= 400}) are normal
-     * Android OS memory management rather than user-facing crashes.
+     * app's own process was actively visible or perceptible to the user ({@code importance <
+     * IMPORTANCE_SERVICE (300)}, i.e. foreground/visible/perceptible tiers {@code 100..230}).
+     * Background bound services ({@code 300}, including WebView {@code SandboxedProcessService}),
+     * screen-off sleeping ({@code 325}), and cached reclaims ({@code >= 400}) are normal Android
+     * OS lifecycle management rather than user-facing crashes.
      */
     static boolean shouldRecordLowMemoryExit(int importance) {
-        return importance > 0 && importance < IMPORTANCE_CACHED_THRESHOLD;
+        return importance > 0 && importance < IMPORTANCE_NON_PERCEPTIBLE_THRESHOLD;
+    }
+
+    static boolean shouldRecordLowMemoryExit(
+            int importance, String packageName, String processName, String description) {
+        if (!isOwnedAppProcessName(packageName, processName)) return false;
+        if (isBenignLowMemoryDescription(description)) return false;
+        return shouldRecordLowMemoryExit(importance);
+    }
+
+    static String parseExitField(String stackTrace, String prefix) {
+        if (stackTrace == null || stackTrace.isEmpty() || !stackTrace.contains(prefix)) {
+            return "";
+        }
+        for (String line : stackTrace.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith(prefix)) {
+                return trimmed.substring(prefix.length()).trim();
+            }
+        }
+        return "";
     }
 
     /**
@@ -420,27 +481,21 @@ final class CrashReportStore {
      * block, or returns {@code -1} when missing, malformed, or non-positive.
      */
     static int parseExitImportance(String stackTrace) {
-        if (stackTrace == null || stackTrace.isEmpty() || !stackTrace.contains("Importance:")) {
+        String raw = parseExitField(stackTrace, "Importance:");
+        if (raw.isEmpty()) return -1;
+        try {
+            int imp = Integer.parseInt(raw);
+            return imp > 0 ? imp : -1;
+        } catch (NumberFormatException ignored) {
             return -1;
         }
-        for (String line : stackTrace.split("\\r?\\n")) {
-            String trimmed = line.trim();
-            if (trimmed.startsWith("Importance:")) {
-                try {
-                    int imp = Integer.parseInt(trimmed.substring("Importance:".length()).trim());
-                    return imp > 0 ? imp : -1;
-                } catch (NumberFormatException ignored) {
-                    return -1;
-                }
-            }
-        }
-        return -1;
     }
 
     /**
-     * Returns {@code true} ONLY for confirmed background cached LMK reclaims (explicit valid {@code
-     * Importance >= 400}, no native trace, and not already submitted). Unknown-importance legacy
-     * LMK reports and submitted reports are NEVER deleted from disk.
+     * Returns {@code true} ONLY for confirmed non-actionable background / isolated-service LMK
+     * reclaims (explicit {@code Importance >= 300}, WebView {@code "isolated not needed"} /
+     * {@code sandboxed_process} child exits, no native tombstone trace, and not already submitted).
+     * Unknown-importance legacy LMK reports and submitted reports are NEVER deleted from disk.
      */
     static boolean isConfirmedBackgroundLowMemoryReport(CrashReport report) {
         if (report == null || !KIND_LOW_MEMORY.equals(report.kind) || report.submitted) {
@@ -448,8 +503,16 @@ final class CrashReportStore {
         }
         String trace = report.stackTrace == null ? "" : report.stackTrace;
         if (trace.contains("--- Native/System Trace")) return false;
+        if (isBenignLowMemoryDescription(report.summary)
+                || isBenignLowMemoryDescription(parseExitField(trace, "Description:"))) {
+            return true;
+        }
+        String procName = parseExitField(trace, "ProcessName:");
+        if (!procName.isEmpty() && !isOwnedAppProcessName("com.pilipala.marcomovie", procName)) {
+            return true;
+        }
         int imp = parseExitImportance(trace);
-        return imp >= IMPORTANCE_CACHED_THRESHOLD;
+        return imp >= IMPORTANCE_NON_PERCEPTIBLE_THRESHOLD;
     }
 
     /**
@@ -509,6 +572,7 @@ final class CrashReportStore {
                     am.getHistoricalProcessExitReasons(activity.getPackageName(), 0, 5);
             if (reasons == null || reasons.isEmpty()) return;
 
+            String pkgName = safeStr(activity.getPackageName());
             List<CrashReport> existing = loadReports(filesDir);
             long newestTs = lastSeenTs;
             for (ApplicationExitInfo info : reasons) {
@@ -516,13 +580,18 @@ final class CrashReportStore {
                 long ts = info.getTimestamp();
                 if (ts <= lastSeenTs) continue;
                 if (ts > newestTs) newestTs = ts;
+                String procName = safeStr(info.getProcessName());
+                if (!isOwnedAppProcessName(pkgName, procName)) {
+                    continue;
+                }
+                String rawDesc = info.getDescription();
                 int reason = info.getReason();
                 int importance = info.getImportance();
                 String kind;
                 if (reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                     kind = KIND_NATIVE;
                 } else if (reason == ApplicationExitInfo.REASON_LOW_MEMORY) {
-                    if (!shouldRecordLowMemoryExit(importance)) {
+                    if (!shouldRecordLowMemoryExit(importance, pkgName, procName, rawDesc)) {
                         continue;
                     }
                     kind = KIND_LOW_MEMORY;
@@ -545,7 +614,7 @@ final class CrashReportStore {
                 r.timestampMs = ts;
                 r.id = "exit_" + ts + "_" + String.format(Locale.US, "%04x", reason & 0xffff);
                 r.screen = "上次运行进程异常终止";
-                String desc = sanitize(info.getDescription());
+                String desc = sanitize(rawDesc);
                 if (desc.length() > 140) desc = desc.substring(0, 140) + "…";
                 r.summary =
                         r.kindLabel()
@@ -555,9 +624,11 @@ final class CrashReportStore {
                 String traceSummary = readSanitizedExitTrace(info);
                 int configuredEngine = prefs.getInt(Prefs.PLAYER_ENGINE, 0);
                 StringBuilder traceBuf = new StringBuilder();
-                traceBuf.append("ProcessExitReason: ")
-                        .append(reason)
-                        .append("\nImportance: ")
+                traceBuf.append("ProcessExitReason: ").append(reason);
+                if (!procName.isEmpty()) {
+                    traceBuf.append("\nProcessName: ").append(sanitize(procName));
+                }
+                traceBuf.append("\nImportance: ")
                         .append(importance)
                         .append("\nStatus/Signal: ")
                         .append(info.getStatus())

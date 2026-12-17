@@ -157,12 +157,14 @@ final class SourceController {
         return engine(a, s, null);
     }
 
+    private static final Object PROXY_LOCK = new Object();
+
     static SourceEngine engine(MainActivity a, Cms.Site requestedSite, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         final Cms.Config snapshot;
         final int epoch;
-        synchronized (a) {
+        synchronized (a.engines) {
             if (context != null && !context.matches(a.config, a.privateMode, a.engineEpoch))
                 throw new IOException("搜索上下文已失效");
             SourceEngine existing = a.engines.get(requestedSite.key);
@@ -178,7 +180,7 @@ final class SourceController {
         return a.engineInitializations.get(
                 epoch + ":" + requestedSite.key,
                 () -> {
-                    synchronized (a) {
+                    synchronized (a.engines) {
                         if (epoch != a.engineEpoch) throw new IOException("配置已更改，请重新选择来源");
                         if (context != null
                                 && !context.matches(a.config, a.privateMode, a.engineEpoch))
@@ -213,7 +215,7 @@ final class SourceController {
                                         siteCfg,
                                         s,
                                         () -> {
-                                            ensureProxy(a, siteCfg);
+                                            ensureProxy(a, siteCfg, epoch);
                                             return new CspEngine(
                                                     a.getApplication(), siteCfg, s, requestedSite);
                                         });
@@ -221,14 +223,14 @@ final class SourceController {
                             && !JsEngine.eligible(s)
                             && CspEngine.eligible(s)
                             && siteCfg != null) {
-                        ensureProxy(a, siteCfg);
+                        ensureProxy(a, siteCfg, epoch);
                         raw = new CspEngine(a.getApplication(), siteCfg, s, requestedSite);
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && NativePythonEngine.eligible(s)
                             && a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)
                             && NativePythonEngine.isAvailable()
                             && siteCfg != null) {
-                        ensureProxy(a, siteCfg);
+                        ensureProxy(a, siteCfg, epoch);
                         try {
                             raw = new NativePythonEngine(a.getApplication(), siteCfg, s);
                         } catch (Throwable nativePyError) {
@@ -243,7 +245,7 @@ final class SourceController {
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && JsEngine.eligible(s)
                             && siteCfg != null) {
-                        ensureProxy(a, siteCfg);
+                        ensureProxy(a, siteCfg, epoch);
                         try {
                             raw = new JsEngine(a.getApplication(), siteCfg, s);
                         } catch (JsEngine.DrpyRuleDetected rule) {
@@ -271,7 +273,7 @@ final class SourceController {
                     } else throw new IOException("来源需要尚未启用的扩展引擎");
                     SourceEngine created = new QueuedSourceEngine(raw);
                     List<SourceEngine> evicted = java.util.Collections.emptyList();
-                    synchronized (a) {
+                    synchronized (a.engines) {
                         if (epoch == a.engineEpoch
                                 && (context == null
                                         || context.matches(
@@ -331,7 +333,7 @@ final class SourceController {
 
     static boolean hasWarmEngine(MainActivity a, Cms.Site s) {
         if (a == null || s == null || s.key == null || s.key.isEmpty()) return false;
-        synchronized (a) {
+        synchronized (a.engines) {
             SourceEngine existing = a.engines.get(s.key);
             if (existing == null || existing.isClosed()) return false;
             return !(existing instanceof QueuedSourceEngine)
@@ -342,7 +344,7 @@ final class SourceController {
     static void trimIdleSearchEngines(MainActivity a) {
         if (a == null) return;
         final List<SourceEngine> evicted;
-        synchronized (a) {
+        synchronized (a.engines) {
             evicted = collectEvictableEnginesLocked(a, 8);
         }
         if (evicted.isEmpty()) return;
@@ -361,8 +363,49 @@ final class SourceController {
         t.start();
     }
 
+    static void evictSiteEngine(MainActivity a, String siteKey) {
+        if (a == null || siteKey == null || siteKey.isEmpty()) return;
+        final SourceEngine old;
+        synchronized (a.engines) {
+            a.engineEpoch++;
+            old = a.engines.remove(siteKey);
+            if (old != null && a.engineAwaitingAccountRefresh == old) {
+                a.engineAwaitingAccountRefresh = null;
+            }
+        }
+        if (old != null) {
+            Runnable closeTask =
+                    () -> {
+                        try {
+                            old.close();
+                        } catch (Throwable ignored) {
+                        }
+                    };
+            if (!a.isTerminating() && !a.worker.isShutdown()) {
+                try {
+                    a.worker.execute(closeTask);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+            Thread fallback = new Thread(closeTask, "marco-engine-evict");
+            fallback.setDaemon(true);
+            fallback.start();
+        }
+    }
+
     static void ensureProxy(MainActivity a, Cms.Config snapshot) throws IOException {
-        synchronized (a) {
+        ensureProxy(a, snapshot, -1);
+    }
+
+    static void ensureProxy(MainActivity a, Cms.Config snapshot, int expectedEpoch)
+            throws IOException {
+        synchronized (PROXY_LOCK) {
+            if (a == null
+                    || a.isTerminating()
+                    || (expectedEpoch >= 0 && expectedEpoch != a.engineEpoch)) {
+                throw new IOException("配置已更改，请重新选择来源");
+            }
             if (a.localProxy == null || a.localProxy.closed) {
                 a.localProxy = new LocalProxy(a.getApplication(), snapshot);
             }
@@ -383,7 +426,7 @@ final class SourceController {
         } catch (Throwable ignored) {
         }
         final List<SourceEngine> evicted = new ArrayList<>();
-        synchronized (a) {
+        synchronized (a.engines) {
             // An initialization started with the old account must not repopulate the cache.
             a.engineEpoch++;
             a.engineAwaitingAccountRefresh = a.engines.get(playingKey);
@@ -426,7 +469,7 @@ final class SourceController {
 
     static SourceEngine engineForPlayback(MainActivity a, Cms.Site site) throws Exception {
         SourceEngine stale = null;
-        synchronized (a) {
+        synchronized (a.engines) {
             if (a.engineAwaitingAccountRefresh != null
                     && a.engineAwaitingAccountRefresh == a.engines.get(site.key)) {
                 stale = a.engines.remove(site.key);
@@ -446,16 +489,18 @@ final class SourceController {
         if (a.detailPrefetch != null) a.detailPrefetch.cancel(true);
         a.detailCache.clear();
         a.homeData.clear();
-        if (a.localProxy != null) {
-            a.localProxy.close();
-            a.localProxy = null;
-        }
         final List<SourceEngine> old;
-        synchronized (a) {
+        synchronized (a.engines) {
             a.engineEpoch++;
             old = new ArrayList<>(a.engines.values());
             a.engines.clear();
             a.engineAwaitingAccountRefresh = null;
+        }
+        synchronized (PROXY_LOCK) {
+            if (a.localProxy != null) {
+                a.localProxy.close();
+                a.localProxy = null;
+            }
         }
         if (!old.isEmpty())
             new Thread(
@@ -641,7 +686,7 @@ final class SourceController {
         // Already-initialized engines (including TV CSP/JS/CatPaw sites) may safely prefetch while
         // idle so pressing OK opens the detail page immediately.
         final SourceEngine source;
-        synchronized (a) {
+        synchronized (a.engines) {
             source = a.engines.get(site.key);
         }
         if (source == null) return;
@@ -1061,6 +1106,7 @@ final class SourceController {
         lastConfigActionAt = SystemClock.elapsedRealtime();
         pendingConfigRefreshOnFocus = false;
         CspEngine.syncAllPluginActivities(a);
+        PluginDialogStyler.allowInteractivePluginUi();
         PluginDialogStyler.watch(a);
         final int ticket = a.generation;
         a.worker.execute(
@@ -1128,6 +1174,7 @@ final class SourceController {
             }
         }
         CspEngine.syncAllPluginActivities(a);
+        PluginDialogStyler.allowInteractivePluginUi();
         PluginDialogStyler.watch(a);
         final int ticket = a.generation;
         a.worker.execute(
@@ -2650,8 +2697,27 @@ final class SourceController {
                 .show();
     }
 
+    private static String sanitizeLiveFileName(String raw) {
+        if (raw == null) return "live.txt";
+        String s = raw.trim();
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        StringBuilder sb = new StringBuilder(Math.min(s.length(), 80));
+        for (int i = 0; i < s.length() && sb.length() < 80; i++) {
+            char c = s.charAt(i);
+            if (c >= 0x20 && c != 0x7f && c != '<' && c != '>' && c != ':' && c != '"' && c != '|'
+                    && c != '?' && c != '*') {
+                sb.append(c);
+            }
+        }
+        String out = sb.toString().trim();
+        while (out.contains("..")) out = out.replace("..", ".");
+        while (out.startsWith(".")) out = out.substring(1);
+        return out.isEmpty() ? "live.txt" : out;
+    }
+
     static String stripFileExtension(String fileName) {
-        String safe = RemoteInputServer.sanitizeFileName(fileName);
+        String safe = sanitizeLiveFileName(fileName);
         int dot = safe.lastIndexOf('.');
         String base = dot > 0 ? safe.substring(0, dot).trim() : safe.trim();
         return base.isEmpty() ? "本地直播" : base;
@@ -2670,7 +2736,7 @@ final class SourceController {
         if (rawBytes.length > LiveCatalog.MAX_BYTES) {
             throw new IllegalArgumentException("文件超过 8MB 大小限制");
         }
-        String safeName = RemoteInputServer.sanitizeFileName(fileName);
+        String safeName = sanitizeLiveFileName(fileName);
         String baseName = stripFileExtension(safeName);
         String text = Cms.document(rawBytes);
         String trimmed = text == null ? "" : text.trim();

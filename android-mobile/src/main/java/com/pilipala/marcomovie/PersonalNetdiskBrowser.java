@@ -95,6 +95,20 @@ final class PersonalNetdiskBrowser {
         }
     }
 
+    static synchronized void releaseLeaseById(String leaseId) {
+        if (leaseId == null || leaseId.isEmpty()) return;
+        CloudMediaProxy.Lease cur = activeCloudLease;
+        if (cur != null && leaseId.equals(cur.id)) {
+            activeCloudLease = null;
+            revokeQuietly(cur);
+        }
+        CloudMediaProxy.Lease pend = pendingCloudLease;
+        if (pend != null && leaseId.equals(pend.id)) {
+            pendingCloudLease = null;
+            revokeQuietly(pend);
+        }
+    }
+
     static synchronized boolean adoptLeaseIfMatching(String leaseId) {
         if (leaseId == null || leaseId.isEmpty()) return false;
         CloudMediaProxy.Lease pend = pendingCloudLease;

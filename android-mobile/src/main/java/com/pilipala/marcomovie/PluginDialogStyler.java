@@ -95,7 +95,8 @@ final class PluginDialogStyler {
     }
 
     private static final Set<View> STYLED_DECORS =
-            Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
+            Collections.synchronizedSet(
+                    Collections.newSetFromMap(new WeakHashMap<View, Boolean>()));
     private static final Set<View> STYLED_CARD_ROOTS =
             Collections.newSetFromMap(new WeakHashMap<View, Boolean>());
     private static final Set<View> STYLED_DRIVE_ROWS =
@@ -114,11 +115,14 @@ final class PluginDialogStyler {
     };
     private static final long DIRECT_DRIVE_FORWARD_TTL_MS = 10000L;
     private static final long FORWARD_DISMISS_GRACE_MS = 2600L;
+    private static final long DEFAULT_INTERACTIVE_PLUGIN_UI_LEASE_MS = 25000L;
     private static volatile boolean continuousMonitorScheduled;
+    private static volatile long interactivePluginUiAllowedUntilUptimeMs;
+    private static volatile long lastSuppressedDialogLogAtUptimeMs;
 
-    private static String pendingForwardDriveKey;
-    private static boolean pendingForwardToggleEnable;
-    private static long pendingForwardExpiresAtMs;
+    private static volatile String pendingForwardDriveKey;
+    private static volatile boolean pendingForwardToggleEnable;
+    private static volatile long pendingForwardExpiresAtMs;
     private static WeakReference<View> pendingDismissIntermediateDecor;
 
     /** Pure-JVM horizontal row layout mode classification. */
@@ -131,22 +135,134 @@ final class PluginDialogStyler {
 
     private PluginDialogStyler() {}
 
+    static void allowInteractivePluginUi() {
+        allowInteractivePluginUi(DEFAULT_INTERACTIVE_PLUGIN_UI_LEASE_MS);
+    }
+
+    static void allowInteractivePluginUi(long durationMs) {
+        long now = SystemClock.uptimeMillis();
+        long until = now + Math.max(1000L, durationMs);
+        if (until > interactivePluginUiAllowedUntilUptimeMs) {
+            interactivePluginUiAllowedUntilUptimeMs = until;
+        }
+    }
+
+    static void clearInteractivePluginUiLease() {
+        interactivePluginUiAllowedUntilUptimeMs = 0L;
+    }
+
+    static void clearInteractivePluginUiLeaseIfNoVisibleDialog(MainActivity a) {
+        if (hasVisibleApprovedStyledDecor()) {
+            return;
+        }
+        clearInteractivePluginUiLease();
+        clearDirectDriveForward();
+    }
+
+    private static boolean hasVisibleApprovedStyledDecor() {
+        try {
+            synchronized (STYLED_DECORS) {
+                for (View decor : STYLED_DECORS) {
+                    if (decor != null
+                            && decor.isAttachedToWindow()
+                            && decor.getVisibility() == View.VISIBLE
+                            && decor.getAlpha() > 0.05f) {
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
+    static boolean isInteractivePluginUiAllowedNow(
+            long nowUptimeMs,
+            long leaseUntilUptimeMs,
+            boolean hasPendingForward,
+            boolean onForegroundConfigSite,
+            int backgroundRaceDepth) {
+        if (leaseUntilUptimeMs > 0L && nowUptimeMs <= leaseUntilUptimeMs) {
+            return true;
+        }
+        if (hasPendingForward) {
+            return true;
+        }
+        return onForegroundConfigSite && backgroundRaceDepth <= 0;
+    }
+
+    static boolean isInteractivePluginUiAllowed(MainActivity a) {
+        try {
+            if (hasVisibleApprovedStyledDecor()) {
+                allowInteractivePluginUi(12000L);
+                return true;
+            }
+            long now = SystemClock.uptimeMillis();
+            boolean hasForward =
+                    pendingForwardDriveKey != null && now <= pendingForwardExpiresAtMs;
+            boolean onConfigSite = isViewingConfigSiteOnHome(a);
+            int raceDepth = a != null ? a.backgroundRaceDepth.get() : 0;
+            return isInteractivePluginUiAllowedNow(
+                    now,
+                    interactivePluginUiAllowedUntilUptimeMs,
+                    hasForward,
+                    onConfigSite,
+                    raceDepth);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isViewingConfigSiteOnHome(MainActivity a) {
+        if (a == null || a.isTerminating()) {
+            return false;
+        }
+        try {
+            final MainActivity.Screen cur = a.current;
+            final Cms.Config cfg = a.config;
+            final android.content.SharedPreferences sp = a.prefs;
+            if (cur == null || !cur.home || cfg == null || sp == null) {
+                return false;
+            }
+            List<Cms.Site> sites = cfg.sites;
+            if (sites == null) return false;
+            if (a.mobileShell != null && MobileRootShell.activeTab != MobileRootShell.TAB_HOME) {
+                return false;
+            }
+            if (a.lastBackgroundRaceEndedAtMs > 0L
+                    && System.currentTimeMillis() - a.lastBackgroundRaceEndedAtMs <= 1200L) {
+                return false;
+            }
+            String selKey = sp.getString(Prefs.SELECTED_SITE, "");
+            if (selKey == null || selKey.isEmpty()) return false;
+            for (int i = 0, n = sites.size(); i < n; i++) {
+                Cms.Site s = sites.get(i);
+                if (s != null && selKey.equals(s.key)) {
+                    return SourceController.isConfigOrNetdiskSite(s);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     static void armDirectDriveForward(
             final MainActivity a, final String driveKey, final boolean toggleEnableOnly) {
         if (driveKey == null || driveKey.trim().isEmpty()) {
             clearDirectDriveForward();
             return;
         }
-        pendingForwardDriveKey = driveKey.trim().toLowerCase(Locale.ROOT);
+        allowInteractivePluginUi(DEFAULT_INTERACTIVE_PLUGIN_UI_LEASE_MS);
         pendingForwardToggleEnable = toggleEnableOnly;
         pendingForwardExpiresAtMs = SystemClock.uptimeMillis() + DIRECT_DRIVE_FORWARD_TTL_MS;
+        pendingForwardDriveKey = driveKey.trim().toLowerCase(Locale.ROOT);
         watch(a);
     }
 
     static void clearDirectDriveForward() {
         pendingForwardDriveKey = null;
-        pendingForwardToggleEnable = false;
         pendingForwardExpiresAtMs = 0L;
+        pendingForwardToggleEnable = false;
     }
 
     static boolean shouldExpandToMatchParent(boolean inHScroll, boolean inHorizontalLinearLayout) {
@@ -436,11 +552,10 @@ final class PluginDialogStyler {
                 || upper.contains("XUNLEI")) {
             return "thunder";
         }
-        if (raw.contains("光鸭")
-                || raw.contains("光雅")
-                || raw.contains("派克")
-                || upper.contains("GUANGYA")
-                || upper.contains("PIKPAK")) {
+        if (raw.contains("光鸭") || raw.contains("光雅") || upper.contains("GUANGYA")) {
+            return "guangya";
+        }
+        if (raw.contains("派克") || upper.contains("PIKPAK")) {
             return "pikpak";
         }
         return null;
@@ -467,12 +582,12 @@ final class PluginDialogStyler {
     }
 
     static void watch(final MainActivity a) {
-        if (a == null) return;
+        if (a == null || a.isTerminating()) return;
         for (int delay : WATCH_DELAYS_MS) {
             mainHandler()
                     .postDelayed(
                             () -> {
-                                if (!a.isFinishing() && !a.isDestroyed()) {
+                                if (!a.isTerminating()) {
                                     scanAndStyleWindows(a);
                                 }
                             },
@@ -482,16 +597,16 @@ final class PluginDialogStyler {
     }
 
     private static void scheduleContinuousMonitor(final MainActivity a) {
-        if (a == null || continuousMonitorScheduled) return;
+        if (a == null || a.isTerminating() || continuousMonitorScheduled) return;
         continuousMonitorScheduled = true;
         final long deadline = SystemClock.uptimeMillis() + 60000L;
         final Runnable ticker =
                 new Runnable() {
                     @Override
                     public void run() {
-                        if (a.isFinishing()
-                                || a.isDestroyed()
-                                || SystemClock.uptimeMillis() > deadline) {
+                        if (a.isTerminating()
+                                || (SystemClock.uptimeMillis() > deadline
+                                        && !hasVisibleApprovedStyledDecor())) {
                             continuousMonitorScheduled = false;
                             return;
                         }
@@ -507,7 +622,7 @@ final class PluginDialogStyler {
     }
 
     static boolean hasVisiblePluginDialog(MainActivity a) {
-        if (a == null || a.isFinishing() || a.isDestroyed()) return false;
+        if (a == null || a.isTerminating()) return false;
         try {
             View activityDecor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
             for (View root : getGlobalWindowViews()) {
@@ -531,12 +646,13 @@ final class PluginDialogStyler {
     }
 
     static boolean scanAndStyleWindows(final MainActivity a) {
-        if (a == null || a.isFinishing() || a.isDestroyed()) return false;
+        if (a == null || a.isTerminating()) return false;
         try {
             if (pendingForwardDriveKey != null
                     && SystemClock.uptimeMillis() > pendingForwardExpiresAtMs) {
                 clearDirectDriveForward();
             }
+            final boolean allowPluginUi = isInteractivePluginUiAllowed(a);
             View activityDecor = a.getWindow() != null ? a.getWindow().getDecorView() : null;
             List<View> views = getGlobalWindowViews();
             List<ViewGroup> pluginDecors = new ArrayList<>();
@@ -549,7 +665,13 @@ final class PluginDialogStyler {
                 ViewGroup.LayoutParams rawLp = root.getLayoutParams();
                 if (rawLp instanceof WindowManager.LayoutParams) {
                     WindowManager.LayoutParams wlp = (WindowManager.LayoutParams) rawLp;
-                    if (wlp.type == WindowManager.LayoutParams.TYPE_TOAST) continue;
+                    if (wlp.type == WindowManager.LayoutParams.TYPE_TOAST) {
+                        if (!allowPluginUi) {
+                            root.setAlpha(0f);
+                            root.setVisibility(View.GONE);
+                        }
+                        continue;
+                    }
                     if ((wlp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0) continue;
                 }
                 View content = root.findViewById(android.R.id.content);
@@ -589,6 +711,25 @@ final class PluginDialogStyler {
             }
 
             long now = SystemClock.uptimeMillis();
+            if (!allowPluginUi) {
+                boolean dismissedAny = false;
+                for (int i = 0; i < pluginDecors.size(); i++) {
+                    ViewGroup decor = pluginDecors.get(i);
+                    if (STYLED_DECORS.contains(decor)) continue;
+                    ViewGroup content = pluginContents.get(i);
+                    boolean hasQr = containsQrImageView(a, content);
+                    if (!hasQr && shouldPreserveBoundedPopup(decor)) continue;
+                    decor.setAlpha(0f);
+                    decor.setVisibility(View.GONE);
+                    dismissPluginDecor(decor, content);
+                    dismissedAny = true;
+                }
+                if (dismissedAny && now - lastSuppressedDialogLogAtUptimeMs > 3000L) {
+                    lastSuppressedDialogLogAtUptimeMs = now;
+                    AppLog.i("PluginGuard", "suppressed unsolicited background plugin dialog");
+                }
+                return false;
+            }
             for (int i = 0; i < pluginDecors.size(); i++) {
                 ViewGroup decor = pluginDecors.get(i);
                 ViewGroup content = pluginContents.get(i);
@@ -844,12 +985,15 @@ final class PluginDialogStyler {
     private static void dismissPluginDecor(ViewGroup decor, ViewGroup content) {
         if (decor == null || !decor.isAttachedToWindow()) return;
         try {
-            View cancel = findDismissButton(content, 0);
-            if (cancel != null && cancel.isClickable()) {
-                cancel.performClick();
+            if (tryDismissOwningDialog(decor)) {
                 return;
             }
             if (tryDismissEnclosingPopupWindow(decor)) {
+                return;
+            }
+            View cancel = findDismissButton(content, 0);
+            if (cancel != null && cancel.isClickable()) {
+                cancel.performClick();
                 return;
             }
             KeyEvent down = new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BACK);
@@ -858,6 +1002,29 @@ final class PluginDialogStyler {
             decor.dispatchKeyEvent(up);
         } catch (Throwable ignored) {
         }
+    }
+
+    private static boolean tryDismissOwningDialog(ViewGroup decor) {
+        if (decor == null) return false;
+        for (Class<?> cls = decor.getClass(); cls != null && cls != Object.class; cls = cls.getSuperclass()) {
+            for (Field f : cls.getDeclaredFields()) {
+                try {
+                    if (!android.view.Window.class.isAssignableFrom(f.getType())) continue;
+                    f.setAccessible(true);
+                    Object winObj = f.get(decor);
+                    if (winObj instanceof android.view.Window) {
+                        android.view.Window.Callback cb =
+                                ((android.view.Window) winObj).getCallback();
+                        if (cb instanceof android.app.Dialog) {
+                            ((android.app.Dialog) cb).dismiss();
+                            return true;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        return false;
     }
 
     private static boolean tryDismissEnclosingPopupWindow(ViewGroup decor) {
@@ -1022,19 +1189,47 @@ final class PluginDialogStyler {
             adjustWindowLayoutParams(a, decor, maxDialogWidth, winH, false);
 
             if (firstPass) {
-                if (Build.VERSION.SDK_INT >= 18) {
-                    decor.getViewTreeObserver()
-                            .addOnWindowFocusChangeListener(
-                                    hasFocus -> {
-                                        try {
-                                            if (!hasFocus) watch(a);
-                                            else
-                                                styleHierarchyPass(
-                                                        a, decor, content, maxDialogWidth, winH);
-                                        } catch (Throwable ignored) {
+                final ViewTreeObserver.OnWindowFocusChangeListener focusListener =
+                        Build.VERSION.SDK_INT >= 18
+                                ? hasFocus -> {
+                                    try {
+                                        if (a.isTerminating()) return;
+                                        if (!hasFocus) {
+                                            allowInteractivePluginUi(12000L);
+                                            watch(a);
+                                        } else {
+                                            styleHierarchyPass(
+                                                    a, decor, content, maxDialogWidth, winH);
                                         }
-                                    });
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                : null;
+                if (Build.VERSION.SDK_INT >= 18 && focusListener != null) {
+                    decor.getViewTreeObserver().addOnWindowFocusChangeListener(focusListener);
                 }
+                decor.addOnAttachStateChangeListener(
+                        new View.OnAttachStateChangeListener() {
+                            @Override
+                            public void onViewAttachedToWindow(View v) {}
+
+                            @Override
+                            public void onViewDetachedFromWindow(View v) {
+                                v.removeOnAttachStateChangeListener(this);
+                                STYLED_DECORS.remove(v);
+                                if (Build.VERSION.SDK_INT >= 18 && focusListener != null) {
+                                    try {
+                                        v.getViewTreeObserver()
+                                                .removeOnWindowFocusChangeListener(focusListener);
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
+                                if (!a.isTerminating()) {
+                                    allowInteractivePluginUi(12000L);
+                                    watch(a);
+                                }
+                            }
+                        });
                 decor.getViewTreeObserver()
                         .addOnPreDrawListener(
                                 new ViewTreeObserver.OnPreDrawListener() {

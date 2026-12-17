@@ -2085,23 +2085,31 @@ final class CloudSyncDialog {
                         String[] options = {"1 分钟", "5 分钟", "15 分钟", "30 分钟"};
                         int current = a.prefs.getInt(Prefs.WEBDAV_INTERVAL_MINUTES, 5);
                         int selected = java.util.Arrays.binarySearch(intervals, current);
-                        new android.app.AlertDialog.Builder(a)
-                                .setTitle("播放进度推送间隔")
-                                .setSingleChoiceItems(
-                                        options,
-                                        selected,
-                                        (dialog, which) -> {
-                                            a.prefs
-                                                    .edit()
-                                                    .putInt(
-                                                            Prefs.WEBDAV_INTERVAL_MINUTES,
-                                                            intervals[which])
-                                                    .apply();
-                                            updateInterval.run();
-                                            dialog.dismiss();
-                                        })
-                                .setNegativeButton("取消", null)
-                                .show();
+                        android.app.AlertDialog intervalDialog =
+                                new android.app.AlertDialog.Builder(a)
+                                        .setTitle("播放进度推送间隔")
+                                        .setSingleChoiceItems(
+                                                options,
+                                                selected,
+                                                (dialog, which) -> {
+                                                    a.prefs
+                                                            .edit()
+                                                            .putInt(
+                                                                    Prefs.WEBDAV_INTERVAL_MINUTES,
+                                                                    intervals[which])
+                                                            .apply();
+                                                    updateInterval.run();
+                                                    dialog.dismiss();
+                                                })
+                                        .setNegativeButton("取消", null)
+                                        .create();
+                        if (intervalDialog.getWindow() != null) {
+                            intervalDialog.getWindow().getDecorView().setTag("app-dialog");
+                        }
+                        intervalDialog.show();
+                        if (intervalDialog.getWindow() != null) {
+                            intervalDialog.getWindow().getDecorView().setTag("app-dialog");
+                        }
                     });
             panel.addView(interval);
             panel.addView(

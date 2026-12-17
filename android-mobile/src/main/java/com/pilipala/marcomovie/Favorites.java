@@ -34,29 +34,76 @@ final class Favorites {
         }
     }
 
-    static List<Entry> read(String raw) {
-        List<Entry> out = new ArrayList<>();
+    private static final class CachedFavorites {
+        final String raw;
+        final List<Entry> entries;
+        final Set<String> keys;
+
+        CachedFavorites(String raw, List<Entry> entries, Set<String> keys) {
+            this.raw = raw;
+            this.entries = entries;
+            this.keys = keys;
+        }
+    }
+
+    private static volatile CachedFavorites cachedFavorites;
+
+    private static Entry copyEntry(Entry src) {
+        Entry e = new Entry();
+        e.site = src.site;
+        e.id = src.id;
+        e.title = src.title;
+        e.poster = src.poster;
+        return e;
+    }
+
+    private static CachedFavorites parseCached(String raw) {
+        String safeRaw = raw == null ? "" : raw;
+        CachedFavorites snap = cachedFavorites;
+        if (snap != null && safeRaw.equals(snap.raw)) {
+            return snap;
+        }
+        List<Entry> parsed = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         try {
-            JSONArray list = new JSONArray(raw);
-            for (int i = 0; i < list.length() && out.size() < LIMIT; i++) {
-                JSONObject o = list.optJSONObject(i);
-                if (o == null) continue;
-                Entry e = new Entry();
-                e.site = o.optString("site");
-                e.id = o.optString("id");
-                e.title = o.optString("title");
-                e.poster = o.optString("poster");
-                if (!e.site.isEmpty() && !e.id.isEmpty() && seen.add(e.key())) out.add(e);
+            if (!safeRaw.isEmpty() && !"[]".equals(safeRaw)) {
+                JSONArray list = new JSONArray(safeRaw);
+                for (int i = 0; i < list.length() && parsed.size() < LIMIT; i++) {
+                    JSONObject o = list.optJSONObject(i);
+                    if (o == null) continue;
+                    Entry e = new Entry();
+                    e.site = o.optString("site");
+                    e.id = o.optString("id");
+                    e.title = o.optString("title");
+                    e.poster = o.optString("poster");
+                    if (!e.site.isEmpty() && !e.id.isEmpty() && seen.add(e.key())) {
+                        parsed.add(e);
+                    }
+                }
             }
         } catch (Exception ignored) {
+        }
+        CachedFavorites next =
+                new CachedFavorites(
+                        safeRaw,
+                        Collections.unmodifiableList(parsed),
+                        Collections.unmodifiableSet(seen));
+        cachedFavorites = next;
+        return next;
+    }
+
+    static List<Entry> read(String raw) {
+        CachedFavorites snap = parseCached(raw);
+        List<Entry> out = new ArrayList<>(snap.entries.size());
+        for (int i = 0; i < snap.entries.size(); i++) {
+            out.add(copyEntry(snap.entries.get(i)));
         }
         return out;
     }
 
     static boolean contains(String raw, String site, String id) {
-        for (Entry e : read(raw)) if (e.site.equals(site) && e.id.equals(id)) return true;
-        return false;
+        if (site == null || site.isEmpty() || id == null || id.isEmpty()) return false;
+        return parseCached(raw).keys.contains(site + "\n" + id);
     }
 
     static String toggle(String raw, String site, Cms.Video video) {

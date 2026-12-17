@@ -68,7 +68,7 @@ final class MobileRootShell {
         MobileIcons.IC_SEARCH
     };
 
-    static int activeTab = TAB_HOME;
+    static volatile int activeTab = TAB_HOME;
     static int lastPrimaryTab = TAB_HOME;
     static int librarySubTab = 0;
     static int settingsSubPage = 0;
@@ -130,6 +130,7 @@ final class MobileRootShell {
     private long cachedLibraryHistoryRev = -1L;
     private int cachedLibrarySubTab = -1;
     private int cachedLibraryLayoutMode = -1;
+    private int cachedLiveCatalogRev = -1;
     LinearLayout expandedDockLayer;
     LinearLayout collapsedDockLayer;
     LinearLayout mainCapsule;
@@ -823,6 +824,8 @@ final class MobileRootShell {
         pendingSearchKeyword = "";
         clearPendingRelayoutScrollState();
         MobileSearchPage.invalidateSession();
+        MobileSearchPage.resetScopeMemory();
+        LiveController.clearPrivateMemoryCaches();
         MobilePosterTransition.clearSavedState(null);
     }
 
@@ -993,6 +996,9 @@ final class MobileRootShell {
             a.setContentView(shellRoot);
         }
         a.watchRootLayout(shellRoot);
+        if (ambientCanvas != null) {
+            ambientCanvas.resetWallpaper();
+        }
         expandDock();
         if (dynamicPill != null) {
             dynamicPill.refreshState(true);
@@ -1008,6 +1014,13 @@ final class MobileRootShell {
             renderedHistoryRev = WatchHistory.revision();
             switchTab(activeTab);
             return true;
+        }
+        if (activeTab == TAB_LIVE && cachedLiveCatalogRev != LiveController.catalogRevision()) {
+            switchTab(TAB_LIVE);
+            return true;
+        }
+        if (activeTab == TAB_LIVE) {
+            MobileLivePage.onPageEnter();
         }
         ImageLoader.resumeMissingPosters(a, shellRoot);
         return true;
@@ -1060,6 +1073,21 @@ final class MobileRootShell {
         // even when it is the first entry in config.sites so Home opens the next healthy site.
         // If no alternative site exists, leave activeSite null so MobileHomePage offers manual
         // switch-source and manual retry controls instead of looping back into the crashed site.
+        // Prefer genuine VOD media sites over utility/config pseudo-sites on cold import fallback.
+        for (Cms.Site s : a.config.sites) {
+            if (a.available(s)
+                    && (skipSite.isEmpty() || !s.key.equals(skipSite))
+                    && !MobileSearchPage.isNonMediaUtilitySite(s)) {
+                activeSite = s;
+                android.content.SharedPreferences.Editor ed =
+                        a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key);
+                if (!skipSite.isEmpty()) {
+                    ed.putString(Prefs.RECOVERED_SKIP_SITE, "");
+                }
+                ed.apply();
+                return;
+            }
+        }
         for (Cms.Site s : a.config.sites) {
             if (a.available(s) && (skipSite.isEmpty() || !s.key.equals(skipSite))) {
                 activeSite = s;
@@ -1365,6 +1393,7 @@ final class MobileRootShell {
         cachedLibraryHistoryRev = -1L;
         cachedLibrarySubTab = -1;
         cachedLibraryLayoutMode = -1;
+        cachedLiveCatalogRev = -1;
         floatingDockWrap = null;
         sideRailWrap = null;
         expandedDockLayer = null;
@@ -1638,6 +1667,7 @@ final class MobileRootShell {
                     if (libIdx >= 0 && !primaryPageRendered[libIdx]) {
                         ensurePrimarySlotRendered(libIdx, false);
                     }
+                    LiveController.prewarmDefaultCatalogAsync(a);
                 },
                 isThemeSwitch ? 900L : 460L);
     }
@@ -2992,6 +3022,11 @@ final class MobileRootShell {
                     || cachedHomeSectionsRev != MobileHomeSections.revision()
                     || cachedHomeHistoryRev != WatchHistory.revision();
         }
+        if (tab == TAB_LIVE) {
+            FrameLayout slot = swipeHost != null ? swipeHost.getPageHost(primaryIdx) : null;
+            return cachedLiveCatalogRev != LiveController.catalogRevision()
+                    || !MobileLivePage.hasActiveCatalog(slot);
+        }
         if (tab == TAB_LIBRARY) {
             int curLayout =
                     MobileLibraryPage.clampHistoryLayout(
@@ -3025,6 +3060,7 @@ final class MobileRootShell {
                 renderedHistoryRev = cachedHomeHistoryRev;
                 MobileHomePage.render(this, slot);
             } else if (tab == TAB_LIVE) {
+                cachedLiveCatalogRev = LiveController.catalogRevision();
                 MobileLivePage.render(this, slot);
             } else if (tab == TAB_LIBRARY) {
                 cachedLibraryHistoryRev = WatchHistory.revision();
@@ -3057,6 +3093,9 @@ final class MobileRootShell {
             persistentTopBar.setActiveTab(targetTab, !fromSwipe);
             applyPrimaryTabChrome(primaryIdx);
         }
+        if (prevTab != TAB_LIVE && targetTab == TAB_LIVE) {
+            MobileLivePage.onPageEnter();
+        }
         if (dynamicPill != null) {
             dynamicPill.syncActiveTab(targetTab);
             if (MobileDynamicPill.hasPendingPlaybackReturn()) {
@@ -3074,6 +3113,10 @@ final class MobileRootShell {
 
     void switchTab(int index, boolean forceRebuild) {
         dismissQuickMenu(false);
+        PluginDialogStyler.clearInteractivePluginUiLeaseIfNoVisibleDialog(a);
+        if (forceRebuild && ambientCanvas != null) {
+            ambientCanvas.resetWallpaper();
+        }
         if (pendingCrossSwapCancel != null) {
             Runnable cancelPrev = pendingCrossSwapCancel;
             pendingCrossSwapCancel = null;
@@ -3136,6 +3179,9 @@ final class MobileRootShell {
             applyPrimaryTabChrome(primaryIdx);
             if (switched && wasPrimary) {
                 swipeHost.animateToPrimaryIndex(primaryIdx);
+                if (index == TAB_LIVE) {
+                    a.ui.postDelayed(MobileLivePage::onPageEnter, 160L);
+                }
             } else {
                 swipeHost.snapToPrimaryIndex(primaryIdx);
                 if (index == TAB_LIVE) {
@@ -3191,6 +3237,11 @@ final class MobileRootShell {
         private MotionLoop.Step springStep;
         private int activeIndex = -1;
         private boolean laidOut;
+        private android.graphics.LinearGradient cachedPillShader;
+        private float shaderTop = Float.NaN;
+        private float shaderBottom = Float.NaN;
+        private int shaderTopTint;
+        private int shaderBotTint;
 
         SpringNavTrackView(MainActivity activity, boolean vertical, int fillColor) {
             this(activity, vertical, fillColor, true);
@@ -3339,15 +3390,26 @@ final class MobileRootShell {
                             Math.round((isDark ? 0x26 : Math.min(0x38, origAlpha + 12)) * aFrac));
             int botTint =
                     MobileTheme.withAlpha(baseFillColor, Math.round(origAlpha * aFrac));
-            pillPaint.setShader(
-                    new android.graphics.LinearGradient(
-                            pillRect.left,
-                            pillRect.top,
-                            pillRect.left,
-                            pillRect.bottom,
-                            topTint,
-                            botTint,
-                            Shader.TileMode.CLAMP));
+            if (cachedPillShader == null
+                    || Math.abs(pillRect.top - shaderTop) > 0.5f
+                    || Math.abs(pillRect.bottom - shaderBottom) > 0.5f
+                    || topTint != shaderTopTint
+                    || botTint != shaderBotTint) {
+                shaderTop = pillRect.top;
+                shaderBottom = pillRect.bottom;
+                shaderTopTint = topTint;
+                shaderBotTint = botTint;
+                cachedPillShader =
+                        new android.graphics.LinearGradient(
+                                0f,
+                                pillRect.top,
+                                0f,
+                                pillRect.bottom,
+                                topTint,
+                                botTint,
+                                Shader.TileMode.CLAMP);
+            }
+            pillPaint.setShader(cachedPillShader);
             float r = Math.min(pillRect.width(), pillRect.height()) * 0.5f;
             canvas.drawRoundRect(pillRect, r, r, pillPaint);
             pillPaint.setShader(null);
@@ -3373,9 +3435,15 @@ final class MobileRootShell {
     static final class AmbientCanvasView extends View {
         private final MainActivity a;
         private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final RectF dstRect = new RectF();
         private int dynamicTint;
         private Bitmap wallpaper;
         private boolean wallpaperChecked;
+        private int wallpaperGen;
+        private RadialGradient cachedGlowShader;
+        private int cachedGlowW;
+        private int cachedGlowH;
+        private int cachedGlowColor;
 
         AmbientCanvasView(MainActivity activity) {
             super(activity);
@@ -3390,16 +3458,69 @@ final class MobileRootShell {
             }
         }
 
-        private void ensureWallpaper() {
-            if (wallpaperChecked) return;
+        void resetWallpaper() {
+            wallpaperGen++;
+            wallpaper = null;
+            wallpaperChecked = false;
+            invalidate();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            wallpaperGen++;
+            wallpaper = null;
+            wallpaperChecked = false;
+            super.onDetachedFromWindow();
+        }
+
+        private void ensureWallpaper(final int targetW, final int targetH) {
+            if (wallpaperChecked || a.isTerminating() || a.artwork.isShutdown()) return;
             wallpaperChecked = true;
-            if (!a.prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false)) return;
-            File f = new File(a.getFilesDir(), "wallpaper.jpg");
-            if (f.exists()) {
-                try {
-                    wallpaper = BitmapFactory.decodeFile(f.getAbsolutePath());
-                } catch (Throwable ignored) {
-                }
+            final File f = new File(a.getFilesDir(), "wallpaper.jpg");
+            if (!f.exists()) return;
+            final int reqW = Math.max(1080, targetW);
+            final int reqH = Math.max(1920, targetH);
+            final int myGen = wallpaperGen;
+            try {
+                a.artwork.execute(
+                        () -> {
+                            Bitmap decoded = null;
+                            try {
+                                String path = f.getAbsolutePath();
+                                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                                bounds.inJustDecodeBounds = true;
+                                BitmapFactory.decodeFile(path, bounds);
+                                int sample = 1;
+                                if (bounds.outWidth > reqW || bounds.outHeight > reqH) {
+                                    int halfW = bounds.outWidth / 2;
+                                    int halfH = bounds.outHeight / 2;
+                                    while ((halfW / sample) >= reqW && (halfH / sample) >= reqH) {
+                                        sample *= 2;
+                                    }
+                                }
+                                BitmapFactory.Options opts = new BitmapFactory.Options();
+                                opts.inSampleSize = sample;
+                                opts.inPreferredConfig = Bitmap.Config.RGB_565;
+                                decoded = BitmapFactory.decodeFile(path, opts);
+                            } catch (Throwable ignored) {
+                            }
+                            final Bitmap ready = decoded;
+                            if (ready != null) {
+                                a.ui.post(
+                                        () -> {
+                                            if (myGen != wallpaperGen
+                                                    || a.isTerminating()
+                                                    || !UiCompat.isAttached(AmbientCanvasView.this)
+                                                    || !a.prefs.getBoolean(
+                                                            Prefs.WALLPAPER_ENABLED, false)) {
+                                                return;
+                                            }
+                                            wallpaper = ready;
+                                            invalidate();
+                                        });
+                            }
+                        });
+            } catch (Throwable ignored) {
             }
         }
 
@@ -3408,10 +3529,19 @@ final class MobileRootShell {
             int w = getWidth(), h = getHeight();
             if (w <= 0 || h <= 0) return;
             MobileTheme.Palette p = MobileTheme.of(a);
-            ensureWallpaper();
-            if (wallpaper != null && !wallpaper.isRecycled()) {
-                RectF dst = new RectF(0, 0, w, h);
-                canvas.drawBitmap(wallpaper, null, dst, paint);
+            boolean wallpaperEnabled = a.prefs.getBoolean(Prefs.WALLPAPER_ENABLED, false);
+            if (!wallpaperEnabled) {
+                if (wallpaper != null || wallpaperChecked) {
+                    wallpaperGen++;
+                    wallpaper = null;
+                    wallpaperChecked = false;
+                }
+            } else {
+                ensureWallpaper(w, h);
+            }
+            if (wallpaperEnabled && wallpaper != null && !wallpaper.isRecycled()) {
+                dstRect.set(0, 0, w, h);
+                canvas.drawBitmap(wallpaper, null, dstRect, paint);
                 int dim = Prefs.clampWallpaperDim(a.prefs.getInt(Prefs.WALLPAPER_DIM, 65));
                 int alpha = Math.round(255 * (dim / 100f));
                 int veilBase = p.isDark ? 0x0A0B0E : 0xF3F5F9;
@@ -3424,14 +3554,23 @@ final class MobileRootShell {
             if (a.mobilePrefs().getBoolean(Prefs.COVER_AMBIENT, true)) {
                 int glowAlpha = p.isDark ? 0x34 : 0x1A;
                 int glow = MobileTheme.withAlpha(dynamicTint, glowAlpha);
-                paint.setShader(
-                        new RadialGradient(
-                                w * 0.5f,
-                                h * 0.08f,
-                                Math.max(w, h) * 0.65f,
-                                new int[] {glow, Color.TRANSPARENT},
-                                null,
-                                Shader.TileMode.CLAMP));
+                if (cachedGlowShader == null
+                        || cachedGlowW != w
+                        || cachedGlowH != h
+                        || cachedGlowColor != glow) {
+                    cachedGlowW = w;
+                    cachedGlowH = h;
+                    cachedGlowColor = glow;
+                    cachedGlowShader =
+                            new RadialGradient(
+                                    w * 0.5f,
+                                    h * 0.08f,
+                                    Math.max(w, h) * 0.65f,
+                                    new int[] {glow, Color.TRANSPARENT},
+                                    null,
+                                    Shader.TileMode.CLAMP);
+                }
+                paint.setShader(cachedGlowShader);
                 canvas.drawRect(0, 0, w, h, paint);
                 paint.setShader(null);
             }
