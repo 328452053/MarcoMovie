@@ -2496,7 +2496,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         false
     }
 
-    public func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+    public override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === deckPanGesture {
             return activeArcFanOverlay == nil && !isScrollMinimized
         }

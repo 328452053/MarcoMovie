@@ -6788,7 +6788,7 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    private func handleOpenDownloadPicker() {
+    @objc private func handleOpenDownloadPicker() {
         MarcoHaptics.selection()
         if activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked {
             showAlert(title: "隐私保护", message: DownloadManager.privacyBlockedMessage)

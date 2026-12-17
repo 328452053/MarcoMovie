@@ -2395,10 +2395,10 @@ public final class AppStateStore {
                 resolvedSite = CmsSite(
                     key: task.siteKey.isEmpty ? "download_site" : task.siteKey,
                     name: task.siteName.isEmpty ? "片源" : task.siteName,
-                    api: task.siteApi,
                     type: task.siteType,
-                    subscriptionId: task.subscriptionId,
-                    isPrivate: task.isPrivate
+                    api: task.siteApi,
+                    isPrivate: task.isPrivate,
+                    subscriptionId: task.subscriptionId
                 )
             }
             return (resolvedSite, self.config.parses, self.cmsClient, self.storage)
@@ -2414,18 +2414,16 @@ public final class AppStateStore {
         var resolvedHeaders = task.headers
 
         do {
-            // Pass `headerProxy: nil, rangeProxy: nil` so offline downloads receive the true
+            // Omit headerProxy & rangeProxy (default nil) so offline downloads receive the true
             // upstream HTTP(S) direct/HLS URL and headers rather than an ephemeral loopback proxy URL.
             let playback = try await client.resolvePlayableStream(
                 site: effectiveSite,
                 lineName: task.lineName,
                 episode: ep,
                 parses: parses,
-                storage: storeStorage,
-                headerProxy: nil,
-                rangeProxy: nil
+                storage: storeStorage
             )
-            let candidatePlayable = playback.playableUrl.trimmingCharacters(in: .whitespacesAndNewlines)
+            let candidatePlayable = playback.playableUrl.absoluteString.trimmingCharacters(in: .whitespacesAndNewlines)
             let candidateOriginal = playback.originalUrl.trimmingCharacters(in: .whitespacesAndNewlines)
             if let u = DownloadManager.parseDownloadURL(candidatePlayable),
                u.host?.lowercased() != "127.0.0.1",
