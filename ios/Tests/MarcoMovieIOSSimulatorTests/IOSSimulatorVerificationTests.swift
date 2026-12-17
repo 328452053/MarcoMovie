@@ -7486,6 +7486,16 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(pill.isUserInteractionEnabled, "Dynamic Pill must accept user interaction")
         XCTAssertTrue(classicDock.isHidden || classicDock.alpha < 0.05, "Classic Dock must stay hidden when Dynamic Pill is active")
 
+        // Verify Android-aligned Persistent Editorial Top Bar mounts with `发现 · 直播 · 我的` + borderless Brand Wordmark
+        let editorialTopBar = try XCTUnwrap(
+            coordinator.editorialTopBarViewForTesting,
+            "RootNavigationCoordinator must mount MarcoEditorialTopBarView for Dynamic Pill mode"
+        )
+        XCTAssertFalse(editorialTopBar.isHidden, "Editorial Top Bar must be visible in Dynamic Pill mode on Home")
+        XCTAssertGreaterThan(editorialTopBar.alpha, 0.9)
+        XCTAssertEqual(editorialTopBar.tabButtonsForTesting.count, 3, "Editorial Top Bar must render 发现 · 直播 · 我的 tabs")
+        XCTAssertTrue(editorialTopBar.usesBorderlessBrandWordmarkForTesting, "Editorial Top Bar on Home must render borderless official Brand Wordmark")
+
         // Verify >= 44pt HIG hit targets & accurate hitTest routing
         for button in [
             pill.deckActionButtonForTesting,
@@ -7498,27 +7508,27 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             XCTAssertTrue(pill.hitTest(centerInPill, with: nil) === button, "Dynamic Pill hitTest must route directly to \(button.accessibilityIdentifier ?? "button")")
         }
 
-        // Capture Dark Mode Home with Brand Tactile Dynamic Pill
+        // Capture Dark Mode Home with Brand Tactile Dynamic Pill & Editorial Top Bar
         window.overrideUserInterfaceStyle = .dark
         window.setNeedsLayout()
         window.layoutIfNeeded()
         _ = try await captureWindow(window, filename: "\(env.prefix)_25_dynamic_pill_dark.png", settleSeconds: 0.35)
 
-        // Verify macOS Dock-style curved semi-arc fan showcase opens cleanly with all 6 cards and dismisses cleanly
+        // Verify upward curved tactile card fan showcase opens cleanly with all 6 cards and dismisses cleanly
         pill.presentArcFanForTesting(animated: false)
-        XCTAssertTrue(pill.isArcFanPresentedForTesting, "Long-press semi-arc fan overlay must present")
+        XCTAssertTrue(pill.isArcFanPresentedForTesting, "Long-press upward card fan overlay must present")
         XCTAssertEqual(pill.arcFanItemCountForTesting, DynamicPillCardKind.allCases.count)
         _ = try await captureWindow(window, filename: "\(env.prefix)_25b_dynamic_pill_arc_fan.png", settleSeconds: 0.25)
         pill.dismissArcFanForTesting(animated: false)
-        XCTAssertFalse(pill.isArcFanPresentedForTesting, "Semi-arc fan overlay must dismiss cleanly")
+        XCTAssertFalse(pill.isArcFanPresentedForTesting, "Upward card fan overlay must dismiss cleanly")
 
-        // Verify scroll-down morph into slim Logo+Text card and scroll-stop auto-expand back to full Dynamic Pill
+        // Verify scroll-down morph into slim official brand wordmark card and scroll-stop auto-expand back to full Dynamic Pill
         let fullWidth = pill.outerCapsuleViewForTesting.bounds.width
         pill.setScrollMinimized(true, animated: false)
         window.layoutIfNeeded()
         XCTAssertTrue(pill.isScrollMinimized)
         XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled slim card must shrink width")
-        XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Slim Logo+Text card must be visible while scrolled down")
+        XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Slim official brand card must be visible while scrolled down")
         pill.setScrollMinimized(false, animated: false)
         window.layoutIfNeeded()
         XCTAssertFalse(pill.isScrollMinimized)
@@ -7547,6 +7557,13 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         window.setNeedsLayout()
         window.layoutIfNeeded()
         _ = try await captureWindow(window, filename: "\(env.prefix)_26_dynamic_pill_resume_light.png", settleSeconds: 0.35)
+
+        // Verify toggling back to Classic 4-Dock cleanly hides Editorial Top Bar and restores Classic Dock
+        coordinator.setBottomDockStyleOverrideForTesting(.classicDock)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        XCTAssertTrue(editorialTopBar.isHidden || editorialTopBar.alpha < 0.05, "Editorial Top Bar must hide in Classic 4-Dock mode")
+        XCTAssertFalse(classicDock.isHidden, "Classic 4-Dock must reappear when switched back")
 
         // Verify AppearanceSettingsViewController exposes the bottom dock style selector cleanly
         let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)

@@ -248,6 +248,12 @@ public final class RootNavigationCoordinator: UIViewController,
     private var lastObservedHistoryUpdatedMs: Int64 = 0
     private var dynamicPillPreviousScrollOffsetY: CGFloat = 0
     private var dynamicPillScrollIdleWorkItem: DispatchWorkItem?
+    private var editorialTopBarView: MarcoEditorialTopBarView?
+    private var homeEditorialOverDarkHero: Bool = true
+    private var homeEditorialScrolled: Bool = false
+    private var lastAppliedEditorialTopBarHidden: Bool?
+    private var lastEditorialTopBarSection: AppSection?
+    private weak var activeDockStyleToastView: UIView?
 
     // Dual-edge vertical Liquid Glass dock (`.duoOuterCompact`, `.duoOuterLandscape`, `.duoInnerLandscape`, Book)
     // Center axis pinned at 48pt from physical edge (`trailing = -20pt` / `leading = +20pt` standard 56pt; `-22pt`/`+22pt` compact 52pt)
@@ -342,12 +348,28 @@ public final class RootNavigationCoordinator: UIViewController,
         dynamicPillDockView
     }
 
+    public var editorialTopBarViewForTesting: MarcoEditorialTopBarView? {
+        editorialTopBarView
+    }
+
     public func setBottomDockStyleOverrideForTesting(_ style: IosBottomDockStyle?) {
         dynamicPillStyleOverrideForTesting = style
         lastAppliedBottomDockStyle = nil
         lastAppliedDockHidden = nil
+        lastAppliedEditorialTopBarHidden = nil
+        lastEditorialTopBarSection = nil
         syncDynamicPillLiveData(force: true)
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
+    }
+
+    public func updateHomeEditorialTopBarPolarity(overDarkHero: Bool, scrolled: Bool) {
+        homeEditorialOverDarkHero = overDarkHero
+        homeEditorialScrolled = scrolled
+        guard let bar = editorialTopBarView, activeSection == .home || activeSection == .discover else {
+            return
+        }
+        bar.setOverDarkHero(overDarkHero, animated: true)
+        bar.setContentScrolled(scrolled, animated: true)
     }
 
     public var verticalSideDockViewForTesting: MarcoVerticalSideDockView? {
@@ -1104,6 +1126,9 @@ public final class RootNavigationCoordinator: UIViewController,
         dock.onMenuAction = { [weak self] action in
             self?.handleDockMenuAction(action)
         }
+        dock.onRequestSwitchToDynamicPill = { [weak self] in
+            self?.switchBottomDockStyle(.dynamicPill, showFeedbackToast: true)
+        }
         tabController.view.addSubview(dock)
 
         let safeGuide = tabController.view.safeAreaLayoutGuide
@@ -1126,7 +1151,7 @@ public final class RootNavigationCoordinator: UIViewController,
             bottomC,
         ])
 
-        // 1b. Mount Native iOS 26/27 Liquid Glass Dynamic Pill Dock (coexists cleanly with classic Dock)
+        // 1b. Mount Native iOS Tactile Dynamic Pill Dock (coexists cleanly with classic Dock)
         let dynamicPill = MarcoDynamicPillDockView()
         dynamicPill.translatesAutoresizingMaskIntoConstraints = false
         dynamicPill.isCompactLandscape = isCompactLandscape()
@@ -1152,7 +1177,7 @@ public final class RootNavigationCoordinator: UIViewController,
             self?.handleDockMenuAction(action)
         }
         dynamicPill.onRequestSwitchToClassicDock = { [weak self] in
-            self?.switchBottomDockStyle(.classicDock)
+            self?.switchBottomDockStyle(.classicDock, showFeedbackToast: true)
         }
         dynamicPill.onTapSlimBrandCard = { [weak self] in
             self?.handleLogoMenuScrollToTop()
@@ -1176,6 +1201,39 @@ public final class RootNavigationCoordinator: UIViewController,
             preferredPillWidth,
             fillPillWidth,
             pillBottomC,
+        ])
+
+        // 1c. Mount Android-Aligned Persistent Editorial Top Bar for Dynamic Pill Mode (`发现 · 直播 · 我的` + Brand Hub)
+        let editorialBar = MarcoEditorialTopBarView()
+        editorialBar.translatesAutoresizingMaskIntoConstraints = false
+        editorialBar.isHidden = true
+        editorialBar.alpha = 0
+        editorialBar.onSelectSection = { [weak self] section in
+            self?.selectSection(section)
+        }
+        editorialBar.onTapBrandHub = { [weak self] in
+            self?.presentEditorialBrandHubSheet()
+        }
+        editorialBar.onLongPressBrandHub = { [weak self] in
+            guard let self = self else { return }
+            let store = AppStateStore.shared
+            if store.isPrivacySpaceUnlocked {
+                store.lockPrivacySpace()
+            } else {
+                store.promptUnlockPrivacySpace(from: self)
+            }
+        }
+        editorialBar.onTapExitPrivacy = { [weak self] in
+            AppStateStore.shared.lockPrivacySpace()
+            (self?.cachedControllers[.home] as? HomeViewController)?.refreshHomeContent()
+        }
+        tabController.view.addSubview(editorialBar)
+        editorialTopBarView = editorialBar
+
+        NSLayoutConstraint.activate([
+            editorialBar.topAnchor.constraint(equalTo: tabController.view.topAnchor),
+            editorialBar.leadingAnchor.constraint(equalTo: tabController.view.leadingAnchor),
+            editorialBar.trailingAnchor.constraint(equalTo: tabController.view.trailingAnchor),
         ])
 
         // 2. Mount Dual-Edge Vertical Liquid Glass Dock (center axis strictly aligned to 48pt from physical edge:
@@ -1502,6 +1560,9 @@ public final class RootNavigationCoordinator: UIViewController,
             topBar.isHidden = true
             topBar.setHiddenForPushedContent(true, animated: false)
             lastAppliedTopBarHidden = true
+            if activeDockStyle == .dynamicPill, let bar = editorialTopBarView {
+                tabController.view.bringSubviewToFront(bar)
+            }
             if tabController.view.subviews.last !== activeBottomView {
                 tabController.view.bringSubviewToFront(activeBottomView)
             }
@@ -1575,6 +1636,13 @@ public final class RootNavigationCoordinator: UIViewController,
             pill.isUserInteractionEnabled = false
             pill.settleScrollCondenseProgress(0, animated: false)
         }
+        if let bar = editorialTopBarView {
+            bar.isHidden = true
+            bar.alpha = 0
+            bar.isUserInteractionEnabled = false
+        }
+        syncChildEditorialTopBarMode(false)
+        lastAppliedEditorialTopBarHidden = true
         lastAppliedDockHidden = true
     }
 
@@ -1640,8 +1708,13 @@ public final class RootNavigationCoordinator: UIViewController,
             }
         }
         if let pill = dynamicPillDockView {
-            if snapshot.usesBottomFloatingDock && useDynamicPill, tabController.view.subviews.last !== pill {
-                tabController.view.bringSubviewToFront(pill)
+            if snapshot.usesBottomFloatingDock && useDynamicPill {
+                if let bar = editorialTopBarView {
+                    tabController.view.bringSubviewToFront(bar)
+                }
+                if tabController.view.subviews.last !== pill {
+                    tabController.view.bringSubviewToFront(pill)
+                }
             }
             pill.setSelectedSection(section, animated: !wasSameTab)
             syncDynamicPillLiveData(force: false)
@@ -1756,7 +1829,8 @@ public final class RootNavigationCoordinator: UIViewController,
                 }
             }
 
-            // Top floating Liquid Glass capsule clearance on non-Home root tabs (`.live`, `.library`, `.settings`)
+            // Top floating Liquid Glass capsule clearance on non-Home root tabs (`.live`, `.library`, `.settings`),
+            // OR persistent editorial top bar clearance on `.live` / `.library` in Dynamic Pill mode.
             let targetTop: CGFloat
             if snapshot.usesTopGlassCapsuleNav
                 && section != .home
@@ -1766,6 +1840,13 @@ public final class RootNavigationCoordinator: UIViewController,
                 let baseClearance: CGFloat = snapshot.isDuoBook ? 50.0 : 56.0
                 let neededFromPhysical = max(0.0, (capsuleMinY + capsuleHeight + 6.0) - physicalTop)
                 targetTop = max(baseClearance, neededFromPhysical)
+            } else if snapshot.usesBottomFloatingDock
+                && effectiveBottomDockStyle == .dynamicPill
+                && (section == .live || section == .library)
+                && !isPushed
+                && dockHideReasons.isEmpty
+            {
+                targetTop = MarcoEditorialTopBarView.contentHeight + 6.0
             } else {
                 targetTop = 0.0
             }
@@ -1862,6 +1943,11 @@ public final class RootNavigationCoordinator: UIViewController,
         lastAppliedBottomDockStyle = style
 
         let isHiddenNow = !dockHideReasons.isEmpty || dockOwner == .hidden
+        syncEditorialTopBarPresentation(
+            useDynamicPill: useDynamicPill,
+            isHiddenNow: isHiddenNow,
+            animated: animated && !styleChanged
+        )
 
         if useDynamicPill, let pill = dynamicPillDockView {
             // Ensure classic dock stays completely hidden when Dynamic Pill is active
@@ -2127,10 +2213,168 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
+    // MARK: - Editorial Top Bar & Dock Style Switching
+
+    private func syncChildEditorialTopBarMode(_ active: Bool) {
+        (cachedControllers[.home] as? HomeViewController)?.setEditorialTopBarMode(active)
+        (cachedControllers[.live] as? LiveTvViewController)?.setEditorialTopBarMode(active)
+        (cachedControllers[.library] as? LibraryViewController)?.setEditorialTopBarMode(active)
+    }
+
+    private func syncEditorialTopBarPresentation(
+        useDynamicPill: Bool,
+        isHiddenNow: Bool,
+        animated: Bool
+    ) {
+        syncChildEditorialTopBarMode(useDynamicPill)
+        guard let bar = editorialTopBarView else { return }
+
+        let visualSection: AppSection = (activeSection == .discover) ? .home : activeSection
+        let isEditorialPrimaryTab = (visualSection == .home || visualSection == .live || visualSection == .library)
+        let shouldHide = !useDynamicPill || isHiddenNow || !isEditorialPrimaryTab
+
+        bar.refreshPrivacyBadge()
+
+        if !shouldHide {
+            bar.isHidden = false
+            if bar.selectedSection != visualSection {
+                bar.setSelectedSection(visualSection, animated: animated)
+            }
+            if lastEditorialTopBarSection != visualSection {
+                lastEditorialTopBarSection = visualSection
+                switch visualSection {
+                case .home, .discover:
+                    bar.setRightBrandHub()
+                    bar.setOverDarkHero(homeEditorialOverDarkHero, animated: animated)
+                    bar.setContentScrolled(homeEditorialScrolled, animated: animated)
+                case .live:
+                    bar.setOverDarkHero(false, animated: animated)
+                    bar.setContentScrolled(false, animated: animated)
+                    bar.setRightActions([
+                        MarcoEditorialTopAction(id: "live.import", title: "导入", symbolName: "plus.circle") { [weak self] in
+                            if let liveVC = self?.cachedControllers[.live] as? LiveTvViewController {
+                                liveVC.loadViewIfNeeded()
+                                liveVC.presentImportLiveSource()
+                            }
+                        },
+                        MarcoEditorialTopAction(id: "live.refresh", title: "刷新", symbolName: "arrow.clockwise") { [weak self] in
+                            if let liveVC = self?.cachedControllers[.live] as? LiveTvViewController {
+                                liveVC.loadViewIfNeeded()
+                                liveVC.refreshActiveLivePlaylist()
+                            }
+                        },
+                    ])
+                case .library:
+                    bar.setOverDarkHero(false, animated: animated)
+                    bar.setContentScrolled(false, animated: animated)
+                    bar.setRightActions([
+                        MarcoEditorialTopAction(id: "library.netdisk", title: "网盘", symbolName: "icloud") { [weak self] in
+                            self?.openSettingsCategory(.netdisk)
+                        },
+                        MarcoEditorialTopAction(id: "library.sync", title: "同步", symbolName: "arrow.2.circlepath") { [weak self] in
+                            self?.openSettingsCategory(.cloudSync)
+                        },
+                    ])
+                case .settings:
+                    break
+                }
+            } else if visualSection == .home {
+                bar.setOverDarkHero(homeEditorialOverDarkHero, animated: animated)
+                bar.setContentScrolled(homeEditorialScrolled, animated: animated)
+            }
+
+            if let hostView = rootTabBarController?.view {
+                if let pill = dynamicPillDockView, pill.superview === hostView {
+                    hostView.insertSubview(bar, belowSubview: pill)
+                } else {
+                    hostView.bringSubviewToFront(bar)
+                }
+            }
+        }
+
+        let targetAlpha: CGFloat = shouldHide ? 0.0 : 1.0
+        let visibilityMatches = (lastAppliedEditorialTopBarHidden == shouldHide)
+            && abs(bar.alpha - targetAlpha) < 0.005
+            && bar.isUserInteractionEnabled == !shouldHide
+        if visibilityMatches {
+            if shouldHide {
+                bar.isHidden = true
+            }
+            return
+        }
+        lastAppliedEditorialTopBarHidden = shouldHide
+
+        let applyState = {
+            bar.alpha = targetAlpha
+            bar.transform = shouldHide ? CGAffineTransform(translationX: 0, y: -14) : .identity
+            bar.isUserInteractionEnabled = !shouldHide
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.88,
+                initialSpringVelocity: 0.15,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: applyState,
+                completion: { _ in
+                    if shouldHide {
+                        bar.isHidden = true
+                    }
+                }
+            )
+        } else {
+            applyState()
+            if shouldHide {
+                bar.isHidden = true
+            }
+        }
+    }
+
+    private func presentEditorialBrandHubSheet() {
+        let store = AppStateStore.shared
+        let activeSiteName = store.activeSite?.name.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let subtitle = activeSiteName.isEmpty
+            ? "选择数据源、多仓或网盘配置"
+            : "当前片源：\(activeSiteName)"
+        let sheet = UIAlertController(title: "Marco Movie", message: subtitle, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "切换片源", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.selectSection(.home)
+            self.homeNavigationController()?.popToRootViewController(animated: false)
+            (self.cachedControllers[.home] as? HomeViewController)?.presentSitePicker()
+        })
+        sheet.addAction(UIAlertAction(title: "切换多仓子源", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.selectSection(.home)
+            self.homeNavigationController()?.popToRootViewController(animated: false)
+            (self.cachedControllers[.home] as? HomeViewController)?.presentMultiDepotPicker()
+        })
+        sheet.addAction(UIAlertAction(title: "配置中心", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            ConfigCenterViewController.presentSheet(from: self, store: AppStateStore.shared)
+        })
+        sheet.addAction(UIAlertAction(title: "刷新首页内容", style: .default) { [weak self] _ in
+            guard let self = self else { return }
+            self.selectSection(.home)
+            self.homeNavigationController()?.popToRootViewController(animated: false)
+            (self.cachedControllers[.home] as? HomeViewController)?.refreshHomeContent()
+        })
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+
+        if let popover = sheet.popoverPresentationController, let anchor = editorialTopBarView?.brandHubContainerForTesting {
+            popover.sourceView = anchor
+            popover.sourceRect = anchor.bounds
+            popover.permittedArrowDirections = .up
+        }
+        MarcoModalPresenter.topPresenter(from: self).present(sheet, animated: true)
+    }
+
     // MARK: - Native Liquid Glass Dynamic Pill Live Data & Actions
 
     @objc private func handleDynamicPillStateDidChange() {
         syncDynamicPillLiveData(force: false)
+        editorialTopBarView?.refreshPrivacyBadge()
         guard isViewLoaded, !isRotationTransitionInFlight else { return }
         if lastAppliedBottomDockStyle != effectiveBottomDockStyle {
             lastAppliedPostureKey = ""
@@ -2138,10 +2382,128 @@ public final class RootNavigationCoordinator: UIViewController,
         }
     }
 
-    private func switchBottomDockStyle(_ style: IosBottomDockStyle) {
+    private func switchBottomDockStyle(
+        _ style: IosBottomDockStyle,
+        showFeedbackToast: Bool = false
+    ) {
         let store = AppStateStore.shared
         store.storage.updatePreferences { $0.iosBottomDockStyle = style }
+        if dynamicPillStyleOverrideForTesting != nil {
+            dynamicPillStyleOverrideForTesting = style
+        }
         NotificationCenter.default.post(name: .marcoStateDidChange, object: store)
+
+        lastAppliedPostureKey = ""
+        lastAppliedBottomDockStyle = nil
+        lastAppliedDockHidden = nil
+        lastAppliedEditorialTopBarHidden = nil
+        lastEditorialTopBarSection = nil
+        applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: true, force: true)
+
+        if showFeedbackToast {
+            let label = (style == .dynamicPill) ? "已切换至灵动丸样式" : "已切换至经典四栏底栏"
+            showDockStyleSwitchToast(label)
+        }
+    }
+
+    private func showDockStyleSwitchToast(_ message: String) {
+        guard let hostView = rootTabBarController?.view ?? view else { return }
+        activeDockStyleToastView?.removeFromSuperview()
+
+        let dark = (traitCollection.userInterfaceStyle == .dark)
+        let container = UIView()
+        container.translatesAutoresizingMaskIntoConstraints = false
+        container.clipsToBounds = true
+        container.layer.cornerCurve = .continuous
+        container.layer.cornerRadius = 18
+        container.layer.borderWidth = 0.6
+        container.layer.borderColor = (dark
+            ? UIColor.white.withAlphaComponent(0.22)
+            : UIColor.black.withAlphaComponent(0.10)).cgColor
+        container.backgroundColor = dark
+            ? UIColor(red: 0.10, green: 0.12, blue: 0.17, alpha: 0.78)
+            : UIColor.white.withAlphaComponent(0.86)
+        container.isUserInteractionEnabled = false
+        container.accessibilityIdentifier = "marco.dock_style_toast"
+
+        let blur = UIVisualEffectView(
+            effect: UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+        )
+        blur.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(blur)
+
+        let iconView = UIImageView(
+            image: MarcoSymbols.image(
+                "sparkles",
+                pointSize: 13,
+                weight: .semibold,
+                hierarchicalColor: MarcoColors.accentTint.resolvedColor(with: traitCollection)
+            )
+        )
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.contentMode = .scaleAspectFit
+
+        let label = UILabel()
+        label.translatesAutoresizingMaskIntoConstraints = false
+        label.text = message
+        label.font = UIFont.systemFont(ofSize: 13.0, weight: .semibold)
+        label.textColor = dark ? .white : MarcoColors.primaryText.resolvedColor(with: traitCollection)
+
+        let stack = UIStackView(arrangedSubviews: [iconView, label])
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        container.addSubview(stack)
+
+        hostView.addSubview(container)
+        activeDockStyleToastView = container
+
+        let bottomOffset = dockBottomMarginForCurrentSafeArea() + 78.0
+        NSLayoutConstraint.activate([
+            blur.topAnchor.constraint(equalTo: container.topAnchor),
+            blur.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+            blur.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            blur.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+
+            stack.topAnchor.constraint(equalTo: container.topAnchor, constant: 9),
+            stack.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -9),
+            stack.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -15),
+
+            container.centerXAnchor.constraint(equalTo: hostView.safeAreaLayoutGuide.centerXAnchor),
+            container.bottomAnchor.constraint(equalTo: hostView.bottomAnchor, constant: -bottomOffset),
+        ])
+
+        container.alpha = 0
+        container.transform = CGAffineTransform(translationX: 0, y: 12).scaledBy(x: 0.94, y: 0.94)
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.80,
+            initialSpringVelocity: 0.4,
+            options: [.allowUserInteraction],
+            animations: {
+                container.alpha = 1
+                container.transform = .identity
+            }
+        )
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.85) { [weak container] in
+            guard let toast = container, toast.superview != nil else { return }
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.curveEaseIn],
+                animations: {
+                    toast.alpha = 0
+                    toast.transform = CGAffineTransform(translationX: 0, y: 8).scaledBy(x: 0.96, y: 0.96)
+                },
+                completion: { _ in
+                    toast.removeFromSuperview()
+                }
+            )
+        }
     }
 
     private func latestWatchHistoryItemForDynamicPill() -> WatchHistoryItem? {

@@ -25,6 +25,11 @@ let uiSpecExists = FileManager.default.fileExists(
         .appendingPathComponent("Sources/MarcoIOSCore/Resources/ui-spec")
         .path
 )
+let mediaBadgesExists = FileManager.default.fileExists(
+    atPath: packageDir
+        .appendingPathComponent("Sources/MarcoIOSCore/Resources/media_badges")
+        .path
+)
 let resourcesReadmeExists = FileManager.default.fileExists(
     atPath: packageDir
         .appendingPathComponent("Sources/MarcoIOSCore/Resources/README.md")
@@ -43,6 +48,9 @@ if shadersExists {
 }
 if uiSpecExists {
     coreResources.append(.copy("Resources/ui-spec"))
+}
+if mediaBadgesExists {
+    coreResources.append(.copy("Resources/media_badges"))
 }
 
 var coreExcludes: [String] = []

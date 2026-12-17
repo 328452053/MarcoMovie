@@ -5488,6 +5488,17 @@ public final class HomeViewController: UIViewController,
     private let topEdgeFeatherView = UIView()
     private let topEdgeFeatherLayer = CAGradientLayer()
     private let floatingHeaderBar = UIView()
+    private var usesExternalEditorialTopBar: Bool = false
+
+    public func setEditorialTopBarMode(_ active: Bool) {
+        guard usesExternalEditorialTopBar != active else { return }
+        usesExternalEditorialTopBar = active
+        guard isViewLoaded else { return }
+        floatingHeaderBar.isHidden = active
+        topHeaderBlurShieldView.isHidden = active
+        topEdgeFeatherView.isHidden = active
+        updateFloatingHeaderInkForCurrentOffset()
+    }
     private let leftHeaderStack = UIStackView()
     private let brandHeaderView = MarcoBrandHeaderView()
     private let rightPillsContainer = MarcoGlassContainerView(spacing: 4)
@@ -7498,6 +7509,9 @@ public final class HomeViewController: UIViewController,
     private func updateFloatingHeaderInkForCurrentOffset() {
         guard collectionView != nil else { return }
         let effectiveOffsetY = collectionView.contentOffset.y + collectionView.contentInset.top
+        floatingHeaderBar.isHidden = usesExternalEditorialTopBar
+        topHeaderBlurShieldView.isHidden = usesExternalEditorialTopBar
+        topEdgeFeatherView.isHidden = usesExternalEditorialTopBar
         updateTopHeaderBlurShield(forEffectiveOffsetY: effectiveOffsetY)
         if hasActiveHero {
             let fadeProgress = ambientGlowView.currentBackdropFadeProgress
@@ -7512,6 +7526,10 @@ public final class HomeViewController: UIViewController,
             updateTopEdgeFeatherColors(fadeProgress: 1.0, force: false)
             applyBackdropFadeInk(1.0, force: false)
         }
+        marcoRootCoordinator?.updateHomeEditorialTopBarPolarity(
+            overDarkHero: hasActiveHero && currentBackdropFadeProgress < 0.65,
+            scrolled: effectiveOffsetY > 12.0
+        )
     }
 
     // MARK: - Header Quick Menus

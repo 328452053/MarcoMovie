@@ -521,14 +521,17 @@ public final class CinemaPlayerViewController: UIViewController,
     // Req #5: Folded outer landscape top-left camera merged right-edge More button (fuses Download / Favorite / Cast)
     private let mergedTopRightMoreButton = CinemaHudButton(symbolName: "ellipsis", pointSize: 16, diameter: 44)
 
-    // Row 2: High-contrast Decoded Spec Badge Bar
+    // Row 2: Borderless Monochrome Studio Decoded Spec Badge Bar (Android `mono_160` parity)
     private let specBadgeScrollView = UIScrollView()
     private let specBadgeStackView = UIStackView()
     private let livePulseBadgeView = CinemaLivePulseBadgeView()
     private let resolutionBadgePill = CinemaSpecBadgePill()
     private let dolbyBadgePill = CinemaSpecBadgePill()
     private let audioSpecBadgePill = CinemaSpecBadgePill()
+    private let audioChannelsBadgePill = CinemaSpecBadgePill()
     private let codecSpecBadgePill = CinemaSpecBadgePill()
+    private let sourceSpecBadgePill = CinemaSpecBadgePill()
+    private let containerSpecBadgePill = CinemaSpecBadgePill()
     private let fpsSpecBadgePill = CinemaSpecBadgePill()
     private let strategyBadgeButton = CinemaStrategyBadgeButton()
     private let liveEpgInlinePill = CinemaSpecBadgePill()
@@ -2496,11 +2499,17 @@ public final class CinemaPlayerViewController: UIViewController,
         specBadgeStackView.translatesAutoresizingMaskIntoConstraints = false
         specBadgeStackView.axis = .horizontal
         specBadgeStackView.alignment = .center
-        specBadgeStackView.spacing = 6
+        specBadgeStackView.spacing = 9
         specBadgeScrollView.addSubview(specBadgeStackView)
 
         resolutionBadgePill.accessibilityIdentifier = "marco.player.resolution_badge"
         dolbyBadgePill.accessibilityIdentifier = "marco.player.dolby_badge"
+        audioSpecBadgePill.accessibilityIdentifier = "marco.player.audio_badge"
+        audioChannelsBadgePill.accessibilityIdentifier = "marco.player.audio_channels_badge"
+        codecSpecBadgePill.accessibilityIdentifier = "marco.player.codec_badge"
+        sourceSpecBadgePill.accessibilityIdentifier = "marco.player.source_badge"
+        containerSpecBadgePill.accessibilityIdentifier = "marco.player.container_badge"
+        fpsSpecBadgePill.accessibilityIdentifier = "marco.player.fps_badge"
         strategyBadgeButton.accessibilityIdentifier = "marco.player.strategy_badge"
         strategyBadgeButton.showsMenuAsPrimaryAction = true
         strategyBadgeButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
@@ -2510,7 +2519,10 @@ public final class CinemaPlayerViewController: UIViewController,
         resolutionBadgePill.isHidden = true
         dolbyBadgePill.isHidden = true
         audioSpecBadgePill.isHidden = true
+        audioChannelsBadgePill.isHidden = true
         codecSpecBadgePill.isHidden = true
+        sourceSpecBadgePill.isHidden = true
+        containerSpecBadgePill.isHidden = true
         fpsSpecBadgePill.isHidden = true
         liveEpgInlinePill.isHidden = true
 
@@ -2519,7 +2531,10 @@ public final class CinemaPlayerViewController: UIViewController,
             resolutionBadgePill,
             dolbyBadgePill,
             audioSpecBadgePill,
+            audioChannelsBadgePill,
             codecSpecBadgePill,
+            sourceSpecBadgePill,
+            containerSpecBadgePill,
             fpsSpecBadgePill,
             strategyBadgeButton,
             liveEpgInlinePill,
@@ -11754,7 +11769,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func updateSpecBadgesUI() {
-        // 1. Live pulsing badge
+        // 1. Borderless Live pulsing indicator
         livePulseBadgeView.isHidden = !context.isLive
         if context.isLive {
             livePulseBadgeView.startPulseIfNeeded()
@@ -11762,151 +11777,41 @@ public final class CinemaPlayerViewController: UIViewController,
             livePulseBadgeView.stopPulse()
         }
 
-        // 2. Real Decoded Resolution Badge (strictly derived from actual decoded MediaTrackSpec — NEVER fake!)
-        let w = currentTrackSpec.width
-        let h = currentTrackSpec.height
-        if w > 0 || h > 0 {
-            let resLabel: String
-            let isUltraHd: Bool
-            if w >= 7000 || h >= 4000 {
-                resLabel = "8K UHD"
-                isUltraHd = true
-            } else if w >= 3600 || h >= 2000 {
-                resLabel = "4K UHD"
-                isUltraHd = true
-            } else if w >= 2400 || h >= 1300 {
-                resLabel = "2K QHD"
-                isUltraHd = false
-            } else if w >= 1800 || h >= 1000 {
-                resLabel = "1080P FHD"
-                isUltraHd = false
-            } else if w >= 1200 || h >= 680 {
-                resLabel = "720P HD"
-                isUltraHd = false
-            } else {
-                resLabel = "\(h > 0 ? h : w)P"
-                isUltraHd = false
+        // 2. Resolve real decoded media parameters + playback metadata into borderless monochrome studio emblems
+        let activeStreamURL = currentResolvedURL ?? URL(string: currentOriginalStreamURL)
+        let hintTexts: [String] = context.isLive
+            ? []
+            : [
+                currentLine()?.name ?? "",
+                currentEpisode()?.name ?? "",
+                context.video.remarks,
+            ].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        let resolved = CinemaMediaBadgeResolver.resolve(
+            spec: currentTrackSpec,
+            hintTexts: hintTexts,
+            streamURL: context.isLive ? nil : activeStreamURL
+        )
+
+        func applyEmblem(_ view: CinemaSpecBadgePill, item: CinemaMediaBadgeItem?) {
+            guard let item = item else {
+                view.isHidden = true
+                return
             }
-            resolutionBadgePill.isHidden = false
-            if isUltraHd {
-                resolutionBadgePill.configure(
-                    text: resLabel,
-                    textColor: UIColor(red: 1.0, green: 0.90, blue: 0.56, alpha: 1.0),
-                    fillColor: UIColor(red: 0.96, green: 0.76, blue: 0.25, alpha: 0.24),
-                    borderColor: UIColor(red: 1.0, green: 0.85, blue: 0.44, alpha: 0.65)
-                )
-            } else {
-                resolutionBadgePill.configure(
-                    text: resLabel,
-                    textColor: .white,
-                    fillColor: UIColor.white.withAlphaComponent(0.18),
-                    borderColor: UIColor.white.withAlphaComponent(0.36)
-                )
-            }
-        } else {
-            resolutionBadgePill.isHidden = true
+            view.isHidden = false
+            view.configure(item: item)
         }
 
-        // 3. Gilded Gold Dolby Vision / HDR10+ / HDR10 / HLG / HDR Badge
-        let drLabel: String?
-        if currentTrackSpec.isDolbyVision {
-            drLabel = "杜比视界 Dolby Vision"
-        } else if currentTrackSpec.isHdr10Plus {
-            drLabel = "HDR10+"
-        } else if currentTrackSpec.isHdr10 {
-            drLabel = "HDR10"
-        } else if currentTrackSpec.isHlg {
-            drLabel = "HLG"
-        } else if currentTrackSpec.isHdr {
-            drLabel = "HDR"
-        } else {
-            drLabel = nil
-        }
-        if let drText = drLabel {
-            dolbyBadgePill.isHidden = false
-            dolbyBadgePill.configure(
-                text: drText,
-                textColor: UIColor(red: 1.0, green: 0.87, blue: 0.46, alpha: 1.0),
-                fillColor: UIColor(red: 0.94, green: 0.72, blue: 0.18, alpha: 0.24),
-                borderColor: UIColor(red: 1.0, green: 0.84, blue: 0.38, alpha: 0.70)
-            )
-        } else {
-            dolbyBadgePill.isHidden = true
-        }
+        applyEmblem(resolutionBadgePill, item: resolved.resolution)
+        applyEmblem(dolbyBadgePill, item: resolved.dynamicRange)
+        applyEmblem(audioSpecBadgePill, item: resolved.audioCodec)
+        applyEmblem(audioChannelsBadgePill, item: resolved.audioChannels)
+        applyEmblem(codecSpecBadgePill, item: resolved.videoCodec)
+        applyEmblem(sourceSpecBadgePill, item: resolved.source)
+        applyEmblem(containerSpecBadgePill, item: resolved.container)
+        applyEmblem(fpsSpecBadgePill, item: resolved.fps)
 
-        // 4. Audio Spec Badge (Atmos / DTS:X / 7.1 / 5.1 / Codec)
-        let audioLabel: String?
-        if currentTrackSpec.isAtmos {
-            audioLabel = "杜比全景声 Atmos"
-        } else if currentTrackSpec.isDtsX {
-            audioLabel = "DTS:X"
-        } else if currentTrackSpec.audioChannels >= 8 {
-            if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
-                audioLabel = "\(ac) 7.1"
-            } else {
-                audioLabel = "7.1"
-            }
-        } else if currentTrackSpec.audioChannels >= 6 {
-            if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
-                audioLabel = "\(ac) 5.1"
-            } else {
-                audioLabel = "5.1"
-            }
-        } else if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
-            audioLabel = currentTrackSpec.audioChannels == 2 ? "\(ac) 2.0" : ac
-        } else {
-            audioLabel = nil
-        }
-        if let audioText = audioLabel {
-            audioSpecBadgePill.isHidden = false
-            if currentTrackSpec.isAtmos || currentTrackSpec.isDtsX {
-                audioSpecBadgePill.configure(
-                    text: audioText,
-                    textColor: UIColor(red: 0.78, green: 0.90, blue: 1.0, alpha: 1.0),
-                    fillColor: UIColor(red: 0.26, green: 0.56, blue: 0.98, alpha: 0.26),
-                    borderColor: UIColor(red: 0.54, green: 0.78, blue: 1.0, alpha: 0.58)
-                )
-            } else {
-                audioSpecBadgePill.configure(
-                    text: audioText,
-                    textColor: UIColor.white.withAlphaComponent(0.94),
-                    fillColor: UIColor.white.withAlphaComponent(0.14),
-                    borderColor: UIColor.white.withAlphaComponent(0.26)
-                )
-            }
-        } else {
-            audioSpecBadgePill.isHidden = true
-        }
-
-        // 5. Video Codec Badge (HEVC / AV1 / AVC / VP9)
-        if let vc = currentTrackSpec.videoCodec?.trimmingCharacters(in: .whitespacesAndNewlines), !vc.isEmpty {
-            codecSpecBadgePill.isHidden = false
-            codecSpecBadgePill.configure(
-                text: vc,
-                textColor: UIColor.white.withAlphaComponent(0.92),
-                fillColor: UIColor.white.withAlphaComponent(0.14),
-                borderColor: UIColor.white.withAlphaComponent(0.24)
-            )
-        } else {
-            codecSpecBadgePill.isHidden = true
-        }
-
-        // 6. Frame Rate Badge (60FPS / 120FPS / 24FPS)
-        if let fps = currentTrackSpec.fps, fps.isFinite && fps >= 10.0 {
-            let roundedFps = Int(fps.rounded())
-            fpsSpecBadgePill.isHidden = false
-            let isHighFps = roundedFps >= 50
-            fpsSpecBadgePill.configure(
-                text: "\(roundedFps)FPS",
-                textColor: isHighFps ? UIColor(red: 0.64, green: 0.95, blue: 0.80, alpha: 1.0) : UIColor.white.withAlphaComponent(0.92),
-                fillColor: isHighFps ? UIColor(red: 0.16, green: 0.76, blue: 0.50, alpha: 0.22) : UIColor.white.withAlphaComponent(0.14),
-                borderColor: isHighFps ? UIColor(red: 0.45, green: 0.90, blue: 0.70, alpha: 0.50) : UIColor.white.withAlphaComponent(0.24)
-            )
-        } else {
-            fpsSpecBadgePill.isHidden = true
-        }
-
-        // 7. 4-Tier Intelligent Decoder Strategy Pill (tap opens 4-tier manual selector menu)
+        // 3. Borderless 4-Tier Intelligent Decoder Strategy emblem (tap opens 4-tier manual selector menu)
         let isThermalDowngrade = activeAdaptivePlan?.thermalDowngradeActive ?? false
         let strategyText: String
         if let plan = activeAdaptivePlan, !plan.strategyBadge.isEmpty {
@@ -11923,14 +11828,12 @@ public final class CinemaPlayerViewController: UIViewController,
             isThermalWarning: isThermalDowngrade
         )
 
-        // 8. Live Mode Inline EPG Current Programme Pill
+        // 4. Live Mode Inline EPG Current Programme (borderless subtle white caption)
         if context.isLive, let prog = currentLiveEpgSchedule?.currentProgramme() {
             liveEpgInlinePill.isHidden = false
-            liveEpgInlinePill.configure(
-                text: "正在播出：\(prog.title)",
-                textColor: UIColor.white.withAlphaComponent(0.94),
-                fillColor: UIColor.white.withAlphaComponent(0.14),
-                borderColor: UIColor.white.withAlphaComponent(0.24)
+            liveEpgInlinePill.configureBorderlessText(
+                "正在播出：\(prog.title)",
+                textColor: UIColor.white.withAlphaComponent(0.88)
             )
         } else {
             liveEpgInlinePill.isHidden = true
@@ -13858,34 +13761,73 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
     }
 }
 
-// MARK: - Modern Spec Badge Bar Components
+// MARK: - Borderless Monochrome Studio Spec Badge Bar Components
 
 private final class CinemaSpecBadgePill: UIView {
+    private static let emblemImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    private static let badgeRowHeight: CGFloat = 22.0
+    private static let emblemHeight: CGFloat = 16.5
+
+    private let emblemImageView = UIImageView()
     private let label = UILabel()
+
+    private var emblemConstraints: [NSLayoutConstraint] = []
+    private var emblemWidthConstraint: NSLayoutConstraint?
+    private var labelConstraints: [NSLayoutConstraint] = []
+    private var lastAppliedKey: String = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = 7
-        layer.borderWidth = 0.75
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        clipsToBounds = false
         isUserInteractionEnabled = false
 
+        // Subtle dark readability drop shadow so pure-white borderless badges stay legible over bright scenes
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.62
+        layer.shadowRadius = 2.4
+        layer.shadowOffset = CGSize(width: 0, height: 1.0)
+
+        emblemImageView.translatesAutoresizingMaskIntoConstraints = false
+        emblemImageView.contentMode = .scaleAspectFit
+        emblemImageView.tintColor = UIColor.white.withAlphaComponent(0.96)
+        emblemImageView.isHidden = true
+        addSubview(emblemImageView)
+
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
-        label.textColor = .white
+        label.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
+        label.textColor = UIColor.white.withAlphaComponent(0.94)
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.setContentHuggingPriority(.required, for: .horizontal)
+        label.isHidden = true
         addSubview(label)
 
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+        let eWidth = emblemImageView.widthAnchor.constraint(equalToConstant: 28)
+        emblemWidthConstraint = eWidth
+        emblemConstraints = [
+            emblemImageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            emblemImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            emblemImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            emblemImageView.heightAnchor.constraint(equalToConstant: Self.emblemHeight),
+            eWidth,
+        ]
+        labelConstraints = [
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ]
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: Self.badgeRowHeight),
         ])
     }
 
@@ -13894,12 +13836,63 @@ private final class CinemaSpecBadgePill: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(text: String, textColor: UIColor, fillColor: UIColor, borderColor: UIColor) {
+    private static func loadMonoEmblem(relativePath: String) -> UIImage? {
+        let key = relativePath as NSString
+        if let cached = emblemImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = CinemaMediaBadgeResolver.assetURL(forRelativePath: relativePath),
+              let raw = UIImage(contentsOfFile: url.path)
+        else {
+            return nil
+        }
+        let template = raw.withRenderingMode(.alwaysTemplate)
+        emblemImageCache.setObject(template, forKey: key)
+        return template
+    }
+
+    func configure(item: CinemaMediaBadgeItem) {
+        let cacheKey = "item|\(item.id)|\(item.label)|\(item.monoAssetRelativePath ?? "")"
+        guard cacheKey != lastAppliedKey else { return }
+        lastAppliedKey = cacheKey
+        accessibilityLabel = item.label
+
+        if let relPath = item.monoAssetRelativePath,
+           let img = Self.loadMonoEmblem(relativePath: relPath),
+           img.size.height > 0
+        {
+            let ratio = max(0.85, min(4.2, img.size.width / img.size.height))
+            let targetWidth = ceil(Self.emblemHeight * ratio)
+            emblemWidthConstraint?.constant = targetWidth
+            emblemImageView.image = img
+            emblemImageView.tintColor = UIColor.white.withAlphaComponent(0.96)
+            emblemImageView.isHidden = false
+            label.isHidden = true
+            NSLayoutConstraint.deactivate(labelConstraints)
+            NSLayoutConstraint.activate(emblemConstraints)
+        } else {
+            let tint: UIColor = item.isAccentHighlight
+                ? UIColor.white.withAlphaComponent(0.98)
+                : UIColor.white.withAlphaComponent(0.90)
+            applyTypographicLabel(text: item.label, textColor: tint)
+        }
+    }
+
+    func configureBorderlessText(_ text: String, textColor: UIColor) {
+        let cacheKey = "text|\(text)"
+        guard cacheKey != lastAppliedKey else { return }
+        lastAppliedKey = cacheKey
+        accessibilityLabel = text
+        applyTypographicLabel(text: text, textColor: textColor)
+    }
+
+    private func applyTypographicLabel(text: String, textColor: UIColor) {
+        emblemImageView.isHidden = true
+        label.isHidden = false
         label.text = text
         label.textColor = textColor
-        backgroundColor = fillColor
-        layer.borderColor = borderColor.cgColor
-        accessibilityLabel = text
+        NSLayoutConstraint.deactivate(emblemConstraints)
+        NSLayoutConstraint.activate(labelConstraints)
     }
 }
 
@@ -13911,36 +13904,42 @@ private final class CinemaLivePulseBadgeView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor(red: 0.94, green: 0.22, blue: 0.22, alpha: 0.30)
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = 7
-        layer.borderWidth = 0.75
-        layer.borderColor = UIColor(red: 1.0, green: 0.34, blue: 0.34, alpha: 0.64).cgColor
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        clipsToBounds = false
         isUserInteractionEnabled = false
         accessibilityLabel = "实时直播"
 
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.62
+        layer.shadowRadius = 2.4
+        layer.shadowOffset = CGSize(width: 0, height: 1.0)
+
         dotView.translatesAutoresizingMaskIntoConstraints = false
-        dotView.backgroundColor = UIColor(red: 1.0, green: 0.26, blue: 0.24, alpha: 1.0)
+        dotView.backgroundColor = UIColor(red: 1.0, green: 0.28, blue: 0.24, alpha: 1.0)
         dotView.layer.cornerRadius = 3.5
+        dotView.layer.shadowColor = UIColor(red: 1.0, green: 0.26, blue: 0.24, alpha: 1.0).cgColor
+        dotView.layer.shadowOpacity = 0.72
+        dotView.layer.shadowRadius = 4.0
+        dotView.layer.shadowOffset = .zero
         addSubview(dotView)
 
         textLabel.translatesAutoresizingMaskIntoConstraints = false
-        textLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
-        textLabel.textColor = .white
+        textLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .heavy)
+        textLabel.textColor = UIColor.white.withAlphaComponent(0.96)
         textLabel.text = "LIVE"
         textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         textLabel.setContentHuggingPriority(.required, for: .horizontal)
         addSubview(textLabel)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
-            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            heightAnchor.constraint(equalToConstant: 22),
+            dotView.leadingAnchor.constraint(equalTo: leadingAnchor),
             dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
             dotView.widthAnchor.constraint(equalToConstant: 7),
             dotView.heightAnchor.constraint(equalToConstant: 7),
             textLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 5),
-            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -13980,14 +13979,17 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = 7
-        layer.borderWidth = 0.75
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        clipsToBounds = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.62
+        layer.shadowRadius = 2.4
+        layer.shadowOffset = CGSize(width: 0, height: 1.0)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
+            heightAnchor.constraint(equalToConstant: 22),
         ])
         addInteraction(UIPointerInteraction(delegate: self))
         applyAppearance()
@@ -14031,48 +14033,39 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
 
     override var isHighlighted: Bool {
         didSet {
-            alpha = isHighlighted ? 0.68 : 1.0
+            alpha = isHighlighted ? 0.62 : 1.0
         }
     }
 
     private func applyAppearance() {
-        let fg: UIColor
-        let bg: UIColor
-        let border: UIColor
-        if isThermalWarning {
-            fg = UIColor(red: 1.0, green: 0.88, blue: 0.50, alpha: 1.0)
-            bg = UIColor(red: 0.96, green: 0.60, blue: 0.14, alpha: 0.28)
-            border = UIColor(red: 1.0, green: 0.72, blue: 0.28, alpha: 0.64)
-        } else {
-            fg = UIColor(red: 0.72, green: 0.92, blue: 1.0, alpha: 1.0)
-            bg = UIColor(red: 0.16, green: 0.56, blue: 0.94, alpha: 0.26)
-            border = UIColor(red: 0.45, green: 0.78, blue: 1.0, alpha: 0.60)
-        }
-        let icon = MarcoSymbols.image(currentSymbolName, pointSize: 11, weight: .bold, hierarchicalColor: fg)
-        backgroundColor = bg
-        layer.borderColor = border.cgColor
+        let fg: UIColor = isThermalWarning
+            ? UIColor(red: 1.0, green: 0.86, blue: 0.46, alpha: 0.98)
+            : UIColor.white.withAlphaComponent(0.92)
+        let icon = MarcoSymbols.image(currentSymbolName, pointSize: 11.5, weight: .semibold, hierarchicalColor: fg)
+        backgroundColor = .clear
+        layer.borderWidth = 0
         tintColor = fg
         accessibilityLabel = "\(currentTitleText)，轻点切换解码内核"
 
         if #available(iOS 15.0, *) {
             var attr = AttributedString(currentTitleText)
-            attr.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            attr.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
             var cfg = UIButton.Configuration.plain()
             cfg.attributedTitle = attr
             cfg.titleLineBreakMode = .byClipping
             cfg.image = icon
             cfg.imagePadding = 4
             cfg.baseForegroundColor = fg
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
             self.configuration = cfg
         } else {
             setTitle(currentTitleText, for: .normal)
             setTitleColor(fg, for: .normal)
-            titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
             titleLabel?.numberOfLines = 1
             titleLabel?.lineBreakMode = .byClipping
             setImage(icon, for: .normal)
-            contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+            contentEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
             imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
             titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         }
@@ -14085,9 +14078,9 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
         guard window != nil else { return nil }
         let params = UIPreviewParameters()
         params.backgroundColor = .clear
-        params.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: 7)
+        params.visiblePath = UIBezierPath(roundedRect: bounds.insetBy(dx: -4, dy: -2), cornerRadius: 6)
         let preview = UITargetedPreview(view: self, parameters: params)
-        return UIPointerStyle(effect: .lift(preview))
+        return UIPointerStyle(effect: .highlight(preview))
     }
 }
 

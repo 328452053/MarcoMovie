@@ -40,6 +40,7 @@ IOS_JS_HOST_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "js-h
 IOS_CATPAW_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw"
 IOS_SHADERS_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "shaders" / "anime4k"
 IOS_UI_SPEC_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "ui-spec"
+IOS_MEDIA_BADGES_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "media_badges"
 
 REQUIRED_SHARED_JS_HOST_FILES = (
     "crypto-js.js",
@@ -6474,6 +6475,17 @@ def generate_xcodeproj(
             "sourceTree": "<group>",
         },
     )
+    media_badges_root = IOS_MEDIA_BADGES_DIR
+    media_badges_fref = put(
+        _pbx_id("fref:media_badges"),
+        {
+            "isa": "PBXFileReference",
+            "lastKnownFileType": "folder",
+            "name": "media_badges",
+            "path": rel_to_runner(media_badges_root),
+            "sourceTree": "<group>",
+        },
+    )
 
     assets_bfile = put(_pbx_id("bfile:Assets.xcassets"), {"isa": "PBXBuildFile", "fileRef": assets_fref})
     launch_bfile = put(_pbx_id("bfile:LaunchScreen.storyboard"), {"isa": "PBXBuildFile", "fileRef": launch_fref})
@@ -6481,12 +6493,15 @@ def generate_xcodeproj(
     catpaw_bfile = put(_pbx_id("bfile:catpaw"), {"isa": "PBXBuildFile", "fileRef": catpaw_fref})
     shaders_bfile = put(_pbx_id("bfile:shaders"), {"isa": "PBXBuildFile", "fileRef": shaders_fref})
     ui_spec_bfile = put(_pbx_id("bfile:ui-spec"), {"isa": "PBXBuildFile", "fileRef": ui_spec_fref})
+    media_badges_bfile = put(_pbx_id("bfile:media_badges"), {"isa": "PBXBuildFile", "fileRef": media_badges_fref})
 
     app_resource_bfiles = [assets_bfile, launch_bfile, jshost_bfile, catpaw_bfile]
     if shaders_root.is_dir():
         app_resource_bfiles.append(shaders_bfile)
     if ui_spec_root.is_dir():
         app_resource_bfiles.append(ui_spec_bfile)
+    if media_badges_root.is_dir():
+        app_resource_bfiles.append(media_badges_bfile)
 
     # Product references
     cquickjs_prod_ref = put(
@@ -6622,7 +6637,7 @@ def generate_xcodeproj(
         _pbx_id("grp:MarcoMovieIOS"),
         {
             "isa": "PBXGroup",
-            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, info_fref],
+            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, media_badges_fref, info_fref],
             "name": "MarcoMovieIOS",
             "sourceTree": "<group>",
         },

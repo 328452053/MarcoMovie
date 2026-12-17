@@ -3259,6 +3259,14 @@ public final class LibraryViewController: UIViewController,
     private let store: AppStateStore
 
     private let inlineHeaderView = MarcoInlinePageHeaderView(title: "我的")
+    private var usesExternalEditorialTopBar: Bool = false
+
+    public func setEditorialTopBarMode(_ active: Bool) {
+        guard usesExternalEditorialTopBar != active else { return }
+        usesExternalEditorialTopBar = active
+        guard isViewLoaded else { return }
+        applyAdaptiveHeaderLayout(for: traitCollection)
+    }
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
     private var compactHeaderConstraints: [NSLayoutConstraint] = []
@@ -3531,8 +3539,8 @@ public final class LibraryViewController: UIViewController,
             || (!snapshot.isAnyDuoPosture && traits.horizontalSizeClass == .regular)
         isRegularHeaderLayoutActive = isPadRegularNav
 
-        inlineHeaderView.isHidden = isPadRegularNav
-        regularTableTopConstraint?.isActive = isPadRegularNav
+        let hideInlineTitle = isPadRegularNav || usesExternalEditorialTopBar
+        inlineHeaderView.isHidden = hideInlineTitle
 
         if snapshot.isAnyDuoPosture && !isPadRegularNav {
             NSLayoutConstraint.deactivate(compactHeaderConstraints)
@@ -3563,9 +3571,15 @@ public final class LibraryViewController: UIViewController,
                 if abs(trail.constant - (-trailAvoid)) > 0.5 { trail.constant = -trailAvoid }
                 trail.isActive = true
             }
-            if let tableTop = duoTableTopConstraint {
-                if abs(tableTop.constant - belowStatusMinY) > 0.5 { tableTop.constant = belowStatusMinY }
-                tableTop.isActive = true
+            if usesExternalEditorialTopBar {
+                duoTableTopConstraint?.isActive = false
+                regularTableTopConstraint?.isActive = true
+            } else {
+                regularTableTopConstraint?.isActive = false
+                if let tableTop = duoTableTopConstraint {
+                    if abs(tableTop.constant - belowStatusMinY) > 0.5 { tableTop.constant = belowStatusMinY }
+                    tableTop.isActive = true
+                }
             }
 
             // Guarantee non-double-indented clearance on the vertical dock edge (`max(physicalSafeEdge, 84pt) + 16pt`
@@ -3589,7 +3603,8 @@ public final class LibraryViewController: UIViewController,
             duoHeaderLeadingConstraint?.isActive = false
             duoHeaderTrailingConstraint?.isActive = false
             duoTableTopConstraint?.isActive = false
-            compactTableTopConstraint?.isActive = !isPadRegularNav
+            regularTableTopConstraint?.isActive = hideInlineTitle
+            compactTableTopConstraint?.isActive = !hideInlineTitle
             NSLayoutConstraint.activate(compactHeaderConstraints)
             tableView.insetsContentViewsToSafeArea = true
             if let tl = tableLeadingConstraint, abs(tl.constant - 0.0) > 0.5 {

@@ -208,4 +208,111 @@ final class DynamicPillDeckMathTests: XCTestCase {
         XCTAssertTrue(DynamicPillDeckMath.resolveScrollMinimizedState(offsetY: 90, deltaY: 0, currentlyMinimized: true))
         XCTAssertFalse(DynamicPillDeckMath.resolveScrollMinimizedState(offsetY: 90, deltaY: -10, currentlyMinimized: true))
     }
+
+    func testCardTuckSample360LandsVisiblyAtBottomOfStack() {
+        let start = DynamicPillDeckMath.cardTuckSample360(
+            progress: 0.0,
+            startOffsetX: 28,
+            startOffsetY: -6,
+            startTiltRadians: 0.06,
+            swipeDX: 42,
+            swipeDY: -8,
+            cardWidth: 236,
+            cardHeight: 54
+        )
+        XCTAssertFalse(start.behindDeck, "Peel phase starts in front of deck")
+        XCTAssertEqual(start.alpha, 1.0, accuracy: 0.01)
+
+        let mid = DynamicPillDeckMath.cardTuckSample360(
+            progress: 0.44,
+            startOffsetX: 28,
+            startOffsetY: -6,
+            startTiltRadians: 0.06,
+            swipeDX: 42,
+            swipeDY: -8,
+            cardWidth: 236,
+            cardHeight: 54
+        )
+        XCTAssertTrue(mid.behindDeck, "Card must cross behind deck at tuck handoff")
+        XCTAssertGreaterThan(abs(mid.offsetX), 40.0, "Card must clear deck edge before tucking underneath")
+        XCTAssertGreaterThanOrEqual(mid.alpha, 0.72, "Card must stay visible while turning around behind stack")
+
+        let end = DynamicPillDeckMath.cardTuckSample360(
+            progress: 1.0,
+            startOffsetX: 28,
+            startOffsetY: -6,
+            startTiltRadians: 0.06,
+            swipeDX: 42,
+            swipeDY: -8,
+            cardWidth: 236,
+            cardHeight: 54
+        )
+        XCTAssertTrue(end.behindDeck, "Tucked card must finish behind stack")
+        XCTAssertEqual(end.offsetX, 0.0, accuracy: 0.01)
+        XCTAssertEqual(end.offsetY, 10.2, accuracy: 0.05, "Tucked card must settle cleanly at bottom-of-stack slot")
+        XCTAssertEqual(end.scale, 0.85, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(end.alpha, 0.70, "Tucked card must remain solidly visible at bottom of stack instead of vanishing")
+    }
+
+    func testUpwardCardFanLayoutsAndCorridorHitTesting() {
+        let layouts = DynamicPillDeckMath.upwardCardFanLayouts(
+            count: DynamicPillCardKind.allCases.count,
+            anchorX: 165.0,
+            anchorY: 770.0,
+            containerWidth: 390.0,
+            topSafeLimit: 72.0,
+            cardWidth: 236.0,
+            cardHeight: 50.0
+        )
+        XCTAssertEqual(layouts.count, 6)
+
+        // Cards fan upward monotonically (higher index sits higher on screen, all within safe bounds)
+        for i in 0..<layouts.count {
+            XCTAssertGreaterThanOrEqual(layouts[i].centerY - 25.0, 70.0)
+            XCTAssertLessThan(layouts[i].centerY, 770.0)
+            XCTAssertGreaterThanOrEqual(layouts[i].centerX - 118.0, 11.5)
+            XCTAssertLessThanOrEqual(layouts[i].centerX + 118.0, 390.0 - 11.5)
+            if i > 0 {
+                XCTAssertLessThan(layouts[i].centerY, layouts[i - 1].centerY)
+            }
+        }
+
+        // Curved fan has progressive tilt spread
+        XCTAssertLessThan(layouts.first?.rotationRadians ?? 0, layouts.last?.rotationRadians ?? 0)
+
+        // Direct thumb scrub hit testing along card corridor
+        let hit = DynamicPillDeckMath.nearestUpwardCardFanIndex(
+            pointX: layouts[4].centerX - 60.0,
+            pointY: layouts[4].centerY + 4.0,
+            layouts: layouts,
+            cardWidth: 236.0,
+            cardHeight: 50.0
+        )
+        XCTAssertEqual(hit, 4)
+
+        let farMiss = DynamicPillDeckMath.nearestUpwardCardFanIndex(
+            pointX: 195.0,
+            pointY: 20.0,
+            layouts: layouts,
+            cardWidth: 236.0,
+            cardHeight: 50.0
+        )
+        XCTAssertNil(farMiss)
+    }
+
+    func testScrollMorphSampleTwoPhaseNonOverlappingCrossFade() {
+        let expanded = DynamicPillDeckMath.scrollMorphSample(progress: 0.0)
+        XCTAssertEqual(expanded.expandedContentAlpha, 1.0, accuracy: 0.001)
+        XCTAssertEqual(expanded.slimContentAlpha, 0.0, accuracy: 0.001)
+
+        // Midpoint handoff zone must have zero cross-fade collision
+        let mid = DynamicPillDeckMath.scrollMorphSample(progress: 0.48)
+        XCTAssertEqual(mid.expandedContentAlpha, 0.0, accuracy: 0.001)
+        XCTAssertEqual(mid.slimContentAlpha, 0.0, accuracy: 0.001)
+
+        let slim = DynamicPillDeckMath.scrollMorphSample(progress: 1.0)
+        XCTAssertEqual(slim.expandedContentAlpha, 0.0, accuracy: 0.001)
+        XCTAssertEqual(slim.slimContentAlpha, 1.0, accuracy: 0.001)
+        XCTAssertEqual(slim.slimContentScale, 1.0, accuracy: 0.001)
+    }
 }

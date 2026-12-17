@@ -817,6 +817,7 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
 
     var onSelectSection: ((AppSection) -> Void)?
     var menuProvider: ((AppSection) -> UIMenu?)?
+    var onLongPressSettings: (() -> Void)?
     var onScrubbingStateChanged: ((Bool) -> Void)?
 
     var hasRexSculptedIcons: Bool {
@@ -959,18 +960,20 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             slotsStack.trailingAnchor.constraint(equalTo: effectView.contentView.trailingAnchor, constant: -5),
         ])
 
+        let longPress = UILongPressGestureRecognizer(
+            target: self,
+            action: #selector(handleTabMenuLongPress(_:))
+        )
+        longPress.minimumPressDuration = 0.4
+        longPress.allowableMovement = 8.0
+        longPress.cancelsTouchesInView = false
+        longPress.delaysTouchesBegan = false
+        longPress.delaysTouchesEnded = false
+        addGestureRecognizer(longPress)
+        tabMenuLongPress = longPress
+
         if #available(iOS 17.4, *) {
-            let longPress = UILongPressGestureRecognizer(
-                target: self,
-                action: #selector(handleTabMenuLongPress(_:))
-            )
-            longPress.minimumPressDuration = 0.4
-            longPress.allowableMovement = 8.0
-            longPress.cancelsTouchesInView = false
-            longPress.delaysTouchesBegan = false
-            longPress.delaysTouchesEnded = false
-            addGestureRecognizer(longPress)
-            tabMenuLongPress = longPress
+            // Non-lifting anchored menus handled directly in handleTabMenuLongPress
         } else {
             legacyMenuAnchorDotView.backgroundColor = .clear
             legacyMenuAnchorDotView.isOpaque = false
@@ -1473,7 +1476,14 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
         }
         let (idx, _) = indexForX(loc.x)
         guard idx >= 0, idx < slotViews.count else { return false }
-        return menuProvider?(slotViews[idx].section) != nil
+        let section = slotViews[idx].section
+        if section == .settings && onLongPressSettings != nil {
+            return true
+        }
+        if #available(iOS 17.4, *) {
+            return menuProvider?(section) != nil
+        }
+        return false
     }
 
     @objc private func handleTabMenuLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -1483,6 +1493,13 @@ private final class MarcoLiquidTabCapsuleView: UIView, UIContextMenuInteractionD
             return
         }
         let (idx, _) = indexForX(loc.x)
+        guard idx >= 0, idx < slotViews.count else { return }
+        if slotViews[idx].section == .settings, let onLongPressSettings {
+            resetScrubbingState(animated: true)
+            MarcoHaptics.medium()
+            onLongPressSettings()
+            return
+        }
         if #available(iOS 17.4, *) {
             presentTabMenuAnchored(at: idx)
         }
@@ -1631,6 +1648,7 @@ public final class MarcoFloatingDockView: UIView {
     public var onSelectSearch: (() -> Void)?
     public var onScrollToTop: (() -> Void)?
     public var onMenuAction: ((MarcoDockMenuAction) -> Void)?
+    public var onRequestSwitchToDynamicPill: (() -> Void)?
 
     public private(set) var selectedTab: AppSection = .home
     public var isSearchSelected: Bool = false
@@ -1776,6 +1794,9 @@ public final class MarcoFloatingDockView: UIView {
         }
         tabCapsule.menuProvider = { [weak self] section in
             self?.makeMenu(for: section)
+        }
+        tabCapsule.onLongPressSettings = { [weak self] in
+            self?.onRequestSwitchToDynamicPill?()
         }
         tabCapsule.onScrubbingStateChanged = { [weak self] active in
             guard let self = self else { return }
@@ -2250,6 +2271,9 @@ public final class MarcoFloatingDockView: UIView {
             return UIMenu(title: "我的", children: [primaryGroup, addLib])
 
         case .settings:
+            if onRequestSwitchToDynamicPill != nil {
+                return nil
+            }
             let configCenter = UIAction(
                 title: "网盘配置中心",
                 image: MarcoSymbols.image("cloud.fill", pointSize: 15)

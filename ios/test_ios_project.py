@@ -5410,6 +5410,50 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertIn("marco.settings.appearance.bottom_dock_style", settings_src)
 
+        # Round-2 real-device polish guardrails:
+        # 1. Persistent editorial top bar + bidirectional long-press settings dock switch
+        editorial_bar_path = IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoEditorialTopBarView.swift"
+        self.assertTrue(editorial_bar_path.is_file(), "Missing MarcoEditorialTopBarView.swift")
+        self.assertIn("editorialTopBarViewForTesting", root_src)
+        self.assertIn("onRequestSwitchToDynamicPill", root_src)
+        self.assertIn("onRequestSwitchToClassicDock", root_src)
+        floating_dock_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoFloatingDockView.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("onRequestSwitchToDynamicPill", floating_dock_src)
+
+        # 2. 360-degree peel-and-tuck bottom landing + upward curved tactile card fan + 2-phase fluid scroll morph
+        for token in (
+            "public static func cardTuckSample360(",
+            "public static func upwardCardFanLayouts(",
+            "public static func nearestUpwardCardFanIndex(",
+            "public static func scrollMorphSample(",
+        ):
+            self.assertIn(token, math_src, f"DynamicPillDeckMath.swift missing {token}")
+        for token in ("rearCard3View", "cardTuckSample360(", "upwardCardFanLayouts(", "scrollMorphSample("):
+            self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
+
+        # 3. Authentic Apple iOS Lock Screen Privacy PIN redesign (no purple aurora blob)
+        pin_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "NativeServices" / "BiometricPrivacyAuth.swift"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("auroraGlowView", pin_src, "PrivacyPinViewController must not keep Android-style purple auroraGlowView")
+        self.assertIn('"A B C"', pin_src, "PrivacyKeypadButton must render authentic Apple Lock Screen alphabet sub-labels")
+
+        # 4. Borderless monochrome studio media spec badges (`media_badges/mono_160`)
+        badge_resolver_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Playback" / "CinemaMediaBadgeResolver.swift"
+        badge_manifest_path = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "media_badges" / "mono_160" / "manifest.json"
+        self.assertTrue(badge_resolver_path.is_file(), "Missing CinemaMediaBadgeResolver.swift")
+        self.assertTrue(badge_manifest_path.is_file(), "Missing bundled media_badges/mono_160/manifest.json")
+        pkg_src = (IOS_DIR / "Package.swift").read_text(encoding="utf-8")
+        self.assertIn('Resources/media_badges', pkg_src)
+        prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
+        self.assertIn("IOS_MEDIA_BADGES_DIR", prep_src)
+        player_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("CinemaMediaBadgeResolver.resolve(", player_src)
+
 
 if __name__ == "__main__":
     unittest.main()
