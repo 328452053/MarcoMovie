@@ -144,9 +144,17 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
         }
 
         let badge = NetdiskShareResolver.inferResolutionBadge(from: file.name, fallbackQuality: "auto")
+        let lowerAbs = resolved.url.absoluteString.lowercased()
         let isHls = resolved.url.path.lowercased().hasSuffix(".m3u8")
+            || lowerAbs.contains(".m3u8")
+            || lowerAbs.contains("type=m3u8")
+            || lowerAbs.contains("format=m3u8")
         if isHls, let headerProxy = headerProxy {
-            let (sid, loopback) = try await headerProxy.registerStreamWithId(url: resolved.url, policy: resolved.policy)
+            let (sid, loopback) = try await headerProxy.registerStreamWithId(
+                url: resolved.url,
+                policy: resolved.policy,
+                stripHlsAds: false
+            )
             return ResolvedPlayback(
                 originalUrl: resolved.url.absoluteString,
                 playableUrl: loopback,
@@ -154,17 +162,29 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
                 isProxied: true,
                 kernelLabel: "HLS 代理硬解",
                 resolutionBadge: badge.isEmpty ? "HLS" : badge,
-                headerProxySessionId: sid
+                headerProxySessionId: sid,
+                containerHint: "m3u8"
             )
         }
         if let rangeProxy = rangeProxy {
-            let (rid, loopback) = try await rangeProxy.registerStream(url: resolved.url, policy: resolved.policy)
+            let (rid, loopback) = try await rangeProxy.registerStream(
+                url: resolved.url,
+                policy: resolved.policy,
+                originalFileName: file.name,
+                driveKey: file.provider.rawValue
+            )
+            let effectiveWorkers = NetdiskRangeProxyServer.recommendedMaxWorkers(
+                for: resolved.url,
+                policy: resolved.policy,
+                driveKey: file.provider.rawValue,
+                configuredWorkers: rangeProxy.workers
+            )
             return ResolvedPlayback(
                 originalUrl: resolved.url.absoluteString,
                 playableUrl: loopback,
                 headers: [:],
                 isProxied: true,
-                kernelLabel: "\(rangeProxy.workers) 线程分片代理",
+                kernelLabel: "\(effectiveWorkers) 线程分片代理",
                 resolutionBadge: badge,
                 rangeProxyResourceId: rid
             )
@@ -181,12 +201,110 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
 
     // MARK: - Provider Directory Implementations
 
-    private func listQuarkFolder(cookie: String, folderId: String, page: Int) async throws -> PersonalCloudPageResult {
-        let urlStr = "https://drive-pc.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc&pdir_fid=\(qEnc(folderId))&_page=\(page)&_size=100&_fetch_total=1&_sort=file_type:asc,file_name:asc"
-        let root = try await getJson(
-            urlString: urlStr,
-            headers: ["Origin": "https://pan.quark.cn", "Referer": "https://pan.quark.cn/", "Cookie": cookie]
+    private func quarkRawJsonRequest(
+        method: String,
+        urlString: String,
+        cookie: String,
+        userAgent: String,
+        payload: [String: Any]? = nil
+    ) async throws -> (json: [String: Any]?, http: HTTPURLResponse?) {
+        guard let url = URL(string: urlString) else {
+            throw MarcoError.invalidFormat("无效的夸克个人网盘请求地址")
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        req.httpMethod = method
+        req.httpShouldHandleCookies = false
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        req.setValue("https://pan.quark.cn", forHTTPHeaderField: "Origin")
+        req.setValue("https://pan.quark.cn/", forHTTPHeaderField: "Referer")
+        req.setValue("application/json", forHTTPHeaderField: "Accept")
+        req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        if let payload = payload {
+            req.setValue("application/json;charset=UTF-8", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: payload)
+        }
+        let (data, resp) = try await session.marcoData(for: req)
+        let http = resp as? HTTPURLResponse
+        let obj = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return (obj, http)
+    }
+
+    private func prepareQuarkCookies(_ rawCookie: String) async throws -> String {
+        var cookies = NetdiskSessionValidator.parseCookiePairs(rawCookie)
+        let originalPus = cookies["__pus"]
+        let previousPuus = cookies["__puus"]
+        var probeCookies = cookies
+        if let pus = originalPus, !pus.isEmpty {
+            probeCookies.removeValue(forKey: "__puus")
+            cookies.removeValue(forKey: "__puus")
+        }
+        func mergeSafe(from resp: HTTPURLResponse?) {
+            var temp: [String: String] = [:]
+            absorbSetCookies(from: resp, into: &temp)
+            for (k, v) in temp {
+                if k == "__pus", let orig = originalPus, !orig.isEmpty, orig != v { continue }
+                if !v.isEmpty { cookies[k] = v }
+            }
+        }
+        let (_, memberResp) = try await quarkRawJsonRequest(
+            method: "GET",
+            urlString: "https://drive-pc.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true",
+            cookie: formatCookieHeader(probeCookies),
+            userAgent: QuarkDriveClient.electronUserAgentV3
         )
+        if memberResp?.statusCode == 401 {
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: "夸克网盘授权已过期，请重新扫码或授权登录")
+        }
+        mergeSafe(from: memberResp)
+        if (cookies["__puus"] ?? "").isEmpty {
+            let (_, cfgResp) = try await quarkRawJsonRequest(
+                method: "GET",
+                urlString: "https://drive-pc.quark.cn/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str=",
+                cookie: formatCookieHeader(cookies),
+                userAgent: QuarkDriveClient.electronUserAgentV3
+            )
+            if cfgResp?.statusCode == 401 {
+                throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: "夸克网盘授权已过期，请重新扫码或授权登录")
+            }
+            mergeSafe(from: cfgResp)
+        }
+        if (cookies["__puus"] ?? "").isEmpty, let prev = previousPuus, !prev.isEmpty {
+            cookies["__puus"] = prev
+        }
+        return formatCookieHeader(cookies)
+    }
+
+    private func listQuarkFolder(cookie: String, folderId: String, page: Int) async throws -> PersonalCloudPageResult {
+        let urlStr = "https://drive-pc.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc&uc_param_str=&pdir_fid=\(qEnc(folderId))&_page=\(page)&_size=100&_fetch_total=1&_sort=file_type:asc,file_name:asc"
+        var activeCookie = cookie
+        var activeUa = QuarkDriveClient.electronUserAgent
+        var (rootOpt, http) = try await quarkRawJsonRequest(
+            method: "GET",
+            urlString: urlStr,
+            cookie: activeCookie,
+            userAgent: activeUa
+        )
+        if QuarkDriveClient.isPreconditionFailed(statusCode: http?.statusCode ?? 0, payload: rootOpt) {
+            activeCookie = try await prepareQuarkCookies(activeCookie)
+            activeUa = QuarkDriveClient.electronUserAgentV3
+            let retry = try await quarkRawJsonRequest(
+                method: "GET",
+                urlString: urlStr,
+                cookie: activeCookie,
+                userAgent: activeUa
+            )
+            rootOpt = retry.json
+            http = retry.http
+        }
+        if let code = http?.statusCode, code == 401 {
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: "夸克网盘授权已过期，请重新扫码或授权登录")
+        }
+        if let code = http?.statusCode, !(200...299).contains(code) {
+            throw MarcoError.networkFailure("夸克个人网盘接口返回 HTTP \(code)")
+        }
+        guard let root = rootOpt else {
+            throw MarcoError.invalidFormat("夸克个人网盘未返回有效 JSON")
+        }
         let dataMap = (root["data"] as? [String: Any]) ?? [:]
         let list = (dataMap["list"] as? [[String: Any]]) ?? []
         let items: [PersonalCloudFile] = list.compactMap { item in
@@ -208,29 +326,103 @@ public final class PersonalNetdiskLibrary: @unchecked Sendable {
     }
 
     private func resolveQuarkFile(cookie: String, fid: String) async throws -> (url: URL, policy: NetdiskHeaderPolicy) {
-        let resp = try await postJson(
-            urlString: "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc",
-            headers: [
-                "Content-Type": "application/json;charset=UTF-8",
-                "Origin": "https://pan.quark.cn",
-                "Referer": "https://pan.quark.cn/",
-                "Cookie": cookie,
-            ],
+        let dlUrl = "https://drive-pc.quark.cn/1/clouddrive/file/download?pr=ucpro&fr=pc&uc_param_str="
+        var activeCookie = cookie
+        var activeUa = QuarkDriveClient.electronUserAgent
+
+        var (respOpt, http) = try await quarkRawJsonRequest(
+            method: "POST",
+            urlString: dlUrl,
+            cookie: activeCookie,
+            userAgent: activeUa,
             payload: ["fids": [fid]]
         )
-        guard let list = resp["data"] as? [[String: Any]],
-              let first = list.first,
-              let dl = first["download_url"] as? String,
-              let url = URL(string: dl)
-        else {
+        if QuarkDriveClient.isPreconditionFailed(statusCode: http?.statusCode ?? 0, payload: respOpt) {
+            activeCookie = try await prepareQuarkCookies(activeCookie)
+            activeUa = QuarkDriveClient.electronUserAgentV3
+            let retry = try await quarkRawJsonRequest(
+                method: "POST",
+                urlString: dlUrl,
+                cookie: activeCookie,
+                userAgent: activeUa,
+                payload: ["fids": [fid]]
+            )
+            respOpt = retry.json
+            http = retry.http
+        }
+        if http?.statusCode == 401 {
+            throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: "夸克网盘授权已过期，请重新扫码或授权登录")
+        }
+        if let http = http {
+            activeCookie = QuarkDriveClient.refreshCookieHeader(activeCookie, from: http)
+        }
+
+        var chosenUrl: URL?
+        if let http = http, (200...299).contains(http.statusCode),
+           let resp = respOpt,
+           let list = resp["data"] as? [[String: Any]],
+           let first = list.first,
+           let dl = first["download_url"] as? String,
+           let url = URL(string: dl)
+        {
+            chosenUrl = url
+        }
+
+        if chosenUrl == nil {
+            let playUrl = "https://drive-pc.quark.cn/1/clouddrive/file/v2/play?pr=ucpro&fr=pc&uc_param_str="
+            var (playJson, playHttp) = try await quarkRawJsonRequest(
+                method: "POST",
+                urlString: playUrl,
+                cookie: activeCookie,
+                userAgent: activeUa,
+                payload: [
+                    "fid": fid,
+                    "resolutions": "normal,low,high,super,2k,4k",
+                    "supports": "fmp4,m3u8",
+                ]
+            )
+            if QuarkDriveClient.isPreconditionFailed(statusCode: playHttp?.statusCode ?? 0, payload: playJson) {
+                activeCookie = try await prepareQuarkCookies(activeCookie)
+                activeUa = QuarkDriveClient.electronUserAgentV3
+                let retryPlay = try await quarkRawJsonRequest(
+                    method: "POST",
+                    urlString: playUrl,
+                    cookie: activeCookie,
+                    userAgent: activeUa,
+                    payload: [
+                        "fid": fid,
+                        "resolutions": "normal,low,high,super,2k,4k",
+                        "supports": "fmp4,m3u8",
+                    ]
+                )
+                playJson = retryPlay.json
+                playHttp = retryPlay.http
+            }
+            if let playHttp = playHttp {
+                activeCookie = QuarkDriveClient.refreshCookieHeader(activeCookie, from: playHttp)
+            }
+            if let playJson = playJson,
+               let best = QuarkDriveClient.parseTranscodeVariants(from: playJson).first
+            {
+                chosenUrl = best.url
+            }
+        }
+
+        guard let finalUrl = chosenUrl else {
             throw MarcoError.networkFailure("夸克个人网盘未返回下载地址")
         }
         let policy = NetdiskHeaderPolicy(
             originUrl: URL(string: "https://pan.quark.cn")!,
-            baseHeaders: ["Cookie": cookie, "Origin": "https://pan.quark.cn", "Referer": "https://pan.quark.cn/"],
-            cookieDomains: NetdiskProvider.quark.trustedDomains
+            baseHeaders: [
+                "Cookie": activeCookie,
+                "User-Agent": activeUa,
+                "Origin": "https://pan.quark.cn",
+                "Referer": "https://pan.quark.cn/",
+            ],
+            cookieDomains: NetdiskProvider.quark.trustedDomains,
+            defaultUserAgent: activeUa
         )
-        return (url, policy)
+        return (finalUrl, policy)
     }
 
     private func prepareUcCookies(_ rawCookie: String) async throws -> String {

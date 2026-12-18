@@ -5976,6 +5976,22 @@ public final class CmsClient: @unchecked Sendable {
             resolvedNetdisk.audioCodecHint = episode.audioCodecHint
         }
 
+        let lowerResolvedHint = resolvedNetdisk.containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let lowerOrigUrl = resolvedNetdisk.originalUrl.lowercased()
+        let lowerPlayableUrl = resolvedNetdisk.playableUrl.absoluteString.lowercased()
+        let isTranscodedOrHlsStream = lowerResolvedHint == "m3u8"
+            || lowerOrigUrl.contains(".m3u8")
+            || lowerPlayableUrl.contains(".m3u8")
+            || resolvedNetdisk.kernelLabel.contains("HLS")
+            || resolvedNetdisk.kernelLabel.contains("转码")
+
+        if isTranscodedOrHlsStream {
+            if lowerResolvedHint == "iso" {
+                resolvedNetdisk.containerHint = (lowerOrigUrl.contains(".m3u8") || lowerPlayableUrl.contains(".m3u8")) ? "m3u8" : "mp4"
+            }
+            return resolvedNetdisk
+        }
+
         if BlurayIsoLease.isIsoTarget(resolvedNetdisk.originalUrl)
             || BlurayIsoLease.isIsoTarget(resolvedNetdisk.playableUrl.absoluteString)
             || BlurayIsoLease.isIsoTarget(episode.name)
@@ -5983,21 +5999,31 @@ public final class CmsClient: @unchecked Sendable {
         {
             let isoHeaders = resolvedNetdisk.isProxied ? [:] : resolvedNetdisk.headers
             let reader = HttpRangeIsoReader(url: resolvedNetdisk.playableUrl, headers: isoHeaders, session: session)
-            let lease = try await openAndRetainIsoLease(reader: reader)
-            return ResolvedPlayback(
-                originalUrl: resolvedNetdisk.originalUrl,
-                playableUrl: lease.url,
-                headers: [:],
-                isProxied: true,
-                kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
-                resolutionBadge: resolvedNetdisk.resolutionBadge.isEmpty ? "ISO 原盘" : resolvedNetdisk.resolutionBadge,
-                rangeProxyResourceId: resolvedNetdisk.rangeProxyResourceId,
-                headerProxySessionId: resolvedNetdisk.headerProxySessionId,
-                subtitleUrls: resolvedNetdisk.subtitleUrls,
-                externalSubtitles: resolvedNetdisk.externalSubtitles,
-                containerHint: "iso",
-                audioCodecHint: resolvedNetdisk.audioCodecHint
-            )
+            do {
+                let lease = try await openAndRetainIsoLease(reader: reader)
+                return ResolvedPlayback(
+                    originalUrl: resolvedNetdisk.originalUrl,
+                    playableUrl: lease.url,
+                    headers: [:],
+                    isProxied: true,
+                    kernelLabel: lease.playlistInfo.isDvdVob ? "DVD 原盘 ISO 代理" : "蓝光原盘 ISO 代理",
+                    resolutionBadge: resolvedNetdisk.resolutionBadge.isEmpty ? "ISO 原盘" : resolvedNetdisk.resolutionBadge,
+                    rangeProxyResourceId: resolvedNetdisk.rangeProxyResourceId,
+                    headerProxySessionId: resolvedNetdisk.headerProxySessionId,
+                    subtitleUrls: resolvedNetdisk.subtitleUrls,
+                    externalSubtitles: resolvedNetdisk.externalSubtitles,
+                    containerHint: "iso",
+                    audioCodecHint: resolvedNetdisk.audioCodecHint
+                )
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                // Uploaders frequently disguise `.mkv`/`.mp4` files with a `.iso` extension on netdisk shares.
+                // When ISO/UDF mounting fails, fall back cleanly to playing the underlying media stream directly.
+                if resolvedNetdisk.containerHint.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "iso" {
+                    resolvedNetdisk.containerHint = ""
+                }
+            }
         }
         return resolvedNetdisk
     }

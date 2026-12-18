@@ -3269,14 +3269,27 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private func findNextPlayableFailoverLineIndex(
         excluding: Set<Int>,
+        excludingDriveKey: String? = nil,
         forEpisodeIndex: Int
     ) -> Int? {
         guard !video.lines.isEmpty else { return nil }
+        let blockedDrive = excludingDriveKey?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() ?? ""
         let loggedIn = Set(store.storage.loggedInNetdiskDrives().map { $0.lowercased() })
         let sourceLine = currentActiveLine
         var candidates: [(index: Int, tier: Int)] = []
         for (idx, line) in video.lines.enumerated() {
             guard !excluding.contains(idx), !line.episodes.isEmpty else { continue }
+            if !blockedDrive.isEmpty {
+                let candDrive = (line.netdiskDriveKey
+                    ?? line.episodes.first.flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: line.name) })?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased() ?? ""
+                if candDrive == blockedDrive {
+                    continue
+                }
+            }
             let tier = CmsClient.netdiskLinePlayabilityTier(line, loggedInDrives: loggedIn)
             guard tier < 3 else { continue }
             guard matchingEpisodeIndex(
@@ -3415,11 +3428,18 @@ public final class SplitMiniPlayerViewController: UIViewController,
 
     private func handleExhaustedMiniPlaybackFailure(positionMs: Int64, failureReason: String) {
         let currentEpIdx = sharedPlaybackSession.currentEpisodeIndex
+        let inferredAuthDrive: String? = MarcoError.inferNetdiskAuthIssue(from: failureReason).map { issue in
+            if !issue.driveKey.isEmpty { return issue.driveKey }
+            return currentActiveLine?.netdiskDriveKey
+                ?? focusedEpisode().flatMap { NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: currentActiveLine?.name ?? "") }
+                ?? ""
+        }
         if PlaybackLineSelectionResolver.shouldAutoFailoverOnPlaybackError(
             userExplicitlySelectedLine: hasUserExplicitlySelectedLine
         ),
            let nextLineIdx = findNextPlayableFailoverLineIndex(
                excluding: attemptedLineIndicesForCurrentEpisode,
+               excludingDriveKey: inferredAuthDrive,
                forEpisodeIndex: currentEpIdx
            )
         {
@@ -3993,13 +4013,15 @@ public final class SplitMiniPlayerViewController: UIViewController,
                 } else if (decision.effectiveExecutionTier == .mpvMetalHardware || decision.effectiveExecutionTier == .mpvMultiCoreSoftware),
                           resolved.rangeProxyResourceId == nil,
                           newlyOwnedOfflineLease == nil,
+                          !(isNetdiskSource && headerProxySid != nil),
                           !originalUrlStr.isEmpty,
                           let directOrigUrl = URL(string: originalUrlStr),
                           let directScheme = directOrigUrl.scheme?.lowercased(),
                           (directScheme == "http" || directScheme == "https")
                 {
-                    // Direct libmpv start: avoid unnecessary LocalHeaderProxy wrapper when no range proxy is needed.
-                    // Never unwrap or revoke rangeProxyResourceId!
+                    // Direct libmpv start: avoid unnecessary LocalHeaderProxy wrapper when no range proxy
+                    // or netdisk origin-isolated HLS header proxy is needed.
+                    // Never unwrap or revoke rangeProxyResourceId or netdisk headerProxySid!
                     if let sid = headerProxySid {
                         if sid != previousHeaderSid {
                             headerProxy.revokeSession(sid)
@@ -4135,11 +4157,20 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     self.sharedPlaybackSession.isBuffering = false
                     self.miniLoadingSpinner.stopAnimating()
 
+                    let authIssue = error.marcoNetdiskAuthIssue
+                    let failedAuthDriveKey: String? = authIssue.map { issue in
+                        if !issue.driveKey.isEmpty { return issue.driveKey }
+                        return NetdiskShareResolver.detectDriveKey(for: episode.url, lineName: line.name)
+                            ?? line.netdiskDriveKey
+                            ?? ""
+                    }
+
                     if PlaybackLineSelectionResolver.shouldAutoFailoverOnPlaybackError(
                         userExplicitlySelectedLine: self.hasUserExplicitlySelectedLine
                     ),
                        let nextLineIdx = self.findNextPlayableFailoverLineIndex(
                            excluding: self.attemptedLineIndicesForCurrentEpisode,
+                           excludingDriveKey: failedAuthDriveKey,
                            forEpisodeIndex: episodeIndex
                        )
                     {
@@ -4158,7 +4189,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
                     self.sharedPlaybackSession.isPlaying = false
                     self.isMiniPlaying = false
 
-                    if let authIssue = error.marcoNetdiskAuthIssue {
+                    if let authIssue = authIssue {
                         let resolvedDriveKey: String = {
                             if !authIssue.driveKey.isEmpty { return authIssue.driveKey }
                             return NetdiskShareResolver.detectDriveKey(for: episode.url, lineName: line.name)
@@ -4474,10 +4505,25 @@ public final class SplitMiniPlayerViewController: UIViewController,
         }
 
         // Proxy Unwrap for Tiers 3 & 4 (libmpv Metal Hardware / Multi-Core Software):
-        // Strip LocalHeaderProxyServer wrapper unless netdisk range proxy or offline HLS lease is active.
+        // Strip LocalHeaderProxyServer wrapper unless netdisk range proxy, offline HLS lease,
+        // or a netdisk origin-isolated HLS header proxy session is active.
         let playUrl: URL
         if targetTier == .mpvMetalHardware || targetTier == .mpvMultiCoreSoftware {
-            if session.activeRangeProxyResourceId != nil || session.activeOfflineHlsLease != nil {
+            let activeLine = self.currentActiveLine
+            let activeIsNetdiskHeaderProxy = session.activeHeaderProxySessionId != nil && (
+                activeLine?.isNetdiskLine == true
+                    || NetdiskShareResolver.detectDriveKey(
+                        for: session.currentOriginalStreamURL,
+                        lineName: activeLine?.name ?? ""
+                    ) != nil
+                    || (self.focusedEpisode().map {
+                        NetdiskShareResolver.detectDriveKey(for: $0.url, lineName: activeLine?.name ?? "") != nil
+                    } ?? false)
+            )
+            if session.activeRangeProxyResourceId != nil
+                || session.activeOfflineHlsLease != nil
+                || activeIsNetdiskHeaderProxy
+            {
                 playUrl = session.currentResolvedURL ?? baseUrl
             } else if !session.currentOriginalStreamURL.isEmpty,
                       let unwrapped = URL(string: session.currentOriginalStreamURL),

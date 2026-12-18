@@ -1099,6 +1099,104 @@ private final class ResilientNoRedirectDelegate: NSObject, URLSessionTaskDelegat
     }
 }
 
+private final class ResilientHeaderOnlyProbeDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<HTTPURLResponse, Error>?
+    private var activeTask: URLSessionDataTask?
+    private var wasCancelled = false
+
+    func start(request: URLRequest, session: URLSession) async throws -> HTTPURLResponse {
+        try Task.checkCancellation()
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { cont in
+                let task = session.dataTask(with: request)
+                lock.lock()
+                if wasCancelled {
+                    lock.unlock()
+                    task.cancel()
+                    cont.resume(throwing: CancellationError())
+                    return
+                }
+                continuation = cont
+                activeTask = task
+                lock.unlock()
+                task.resume()
+            }
+        } onCancel: {
+            self.cancelActive()
+        }
+    }
+
+    private func cancelActive() {
+        lock.lock()
+        wasCancelled = true
+        let task = activeTask
+        activeTask = nil
+        let cont = continuation
+        continuation = nil
+        lock.unlock()
+        task?.cancel()
+        cont?.resume(throwing: CancellationError())
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        dataTask: URLSessionDataTask,
+        didReceive response: URLResponse,
+        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void
+    ) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        activeTask = nil
+        lock.unlock()
+        completionHandler(.cancel)
+        if let http = response as? HTTPURLResponse {
+            cont?.resume(returning: http)
+        } else {
+            cont?.resume(throwing: URLError(.badServerResponse))
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        didCompleteWithError error: Error?
+    ) {
+        lock.lock()
+        let cont = continuation
+        continuation = nil
+        activeTask = nil
+        let cancelled = wasCancelled
+        lock.unlock()
+        guard let cont = cont else { return }
+        if cancelled {
+            cont.resume(throwing: CancellationError())
+        } else if let error = error {
+            let nsErr = error as NSError
+            if nsErr.domain == NSURLErrorDomain && nsErr.code == NSURLErrorCancelled {
+                cont.resume(throwing: CancellationError())
+            } else {
+                cont.resume(throwing: error)
+            }
+        } else if let http = task.response as? HTTPURLResponse {
+            cont.resume(returning: http)
+        } else {
+            cont.resume(throwing: URLError(.badServerResponse))
+        }
+    }
+}
+
 /// Resilient HTTP client with manual cross-origin credential-stripping redirect loops,
 /// dead loopback system proxy direct fallback, strict-first relaxed TLS fallback for third-party
 /// media/spider hosts, DoH direct-IP fallback on DNS failure, and optional User-Agent retry fallback.
@@ -1686,6 +1784,24 @@ public final class ResilientHttpClient: @unchecked Sendable {
         if !isDesktopBrowserUserAgent(request.value(forHTTPHeaderField: "User-Agent")) {
             request.setValue(Self.bilibiliDesktopUserAgent, forHTTPHeaderField: "User-Agent")
         }
+    }
+
+    // MARK: - Header-Only Probe (Zero Body Transfer)
+
+    internal func probeResponseHeaders(_ request: URLRequest) async throws -> HTTPURLResponse {
+        try Task.checkCancellation()
+        var prepared = request
+        prepared.httpShouldHandleCookies = false
+        let baseCfg = currentPrimarySession().configuration
+        let cfg = (baseCfg.copy() as? URLSessionConfiguration) ?? URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = min(10, prepared.timeoutInterval > 0 ? prepared.timeoutInterval : 10)
+        cfg.timeoutIntervalForResource = min(15, prepared.timeoutInterval > 0 ? prepared.timeoutInterval + 5 : 15)
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        let delegate = ResilientHeaderOnlyProbeDelegate()
+        let probeSession = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        defer { probeSession.invalidateAndCancel() }
+        return try await delegate.start(request: prepared, session: probeSession)
     }
 
     // MARK: - Main Send Loop

@@ -997,9 +997,9 @@ private actor ResourceStreamCoordinator {
             throw MarcoError.networkFailure("上游媒体拒绝访问 (HTTP \(probe.statusCode))")
         }
         let isStrictBadRequest = probe.statusCode == 400 && isStrictNetdiskHost(finalUrl: probe.finalUrl)
-        if probe.statusCode == 403 || probe.statusCode == 429 || probe.statusCode == 503 || isStrictBadRequest {
+        if probe.statusCode == 403 || probe.statusCode == 412 || probe.statusCode == 429 || probe.statusCode == 503 || isStrictBadRequest {
             degradeToSingleConnection()
-            if probe.statusCode == 429 || probe.statusCode == 503 {
+            if probe.statusCode == 412 || probe.statusCode == 429 || probe.statusCode == 503 {
                 try await Task.sleep(nanoseconds: 200_000_000)
                 guard !isRevoked else { throw CancellationError() }
             }
@@ -1248,6 +1248,7 @@ private actor ResourceStreamCoordinator {
                             _ = await coordinator.markRangeUnsupported(totalSizeHint: lenHint)
                             throw UpstreamRangeNotSupportedSignal(totalSizeHint: lenHint)
                         } else if opened.statusCode == 403
+                            || opened.statusCode == 412
                             || opened.statusCode == 429
                             || opened.statusCode == 503
                             || (opened.statusCode == 400

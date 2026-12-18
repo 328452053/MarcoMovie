@@ -503,7 +503,8 @@ public final class NetdiskShareResolver: @unchecked Sendable {
             let outbound = resolvedTarget.policy.headers(for: resolvedTarget.streamUrl)
             let (sessionId, loopback) = try await headerProxy.registerStreamWithId(
                 url: resolvedTarget.streamUrl,
-                policy: resolvedTarget.policy
+                policy: resolvedTarget.policy,
+                stripHlsAds: false
             )
             return ResolvedPlayback(
                 originalUrl: resolvedTarget.streamUrl.absoluteString,

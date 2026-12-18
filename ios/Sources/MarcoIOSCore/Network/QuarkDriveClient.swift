@@ -88,6 +88,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
     public static let electronUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/2.5.20 Chrome/100.0.4896.160 Electron/18.3.5.4-b478491100 Safari/537.36 Channel/pckk_other_ch"
+    public static let electronUserAgentV3 =
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.14.2 Chrome/120.0.6099.291 Electron/28.2.11 Safari/537.36 Channel/pckk_other_ch"
     public static let referer = "https://pan.quark.cn/"
     public static let origin = "https://pan.quark.cn"
     public static let incompleteListingWarning = "目录返回不完整或总数不一致，已保留原网盘实际返回的视频，请稍后重试"
@@ -130,6 +132,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
     private struct CachedValidatedSession {
         let cookie: String
         let memberType: String
+        let prefersV3UserAgent: Bool
         let expiresAt: Date
     }
 
@@ -227,7 +230,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
         cacheLock.unlock()
     }
 
-    private func updateSessionCacheCookie(_ rotatedCookie: String) {
+    private func updateSessionCacheCookie(_ rotatedCookie: String, prefersV3UserAgent: Bool? = nil) {
         let acctKey = Self.accountIdentityKey(for: rotatedCookie)
         let now = Date()
         cacheLock.lock()
@@ -235,10 +238,22 @@ public final class QuarkDriveClient: @unchecked Sendable {
             validatedSessionCache[acctKey] = CachedValidatedSession(
                 cookie: rotatedCookie,
                 memberType: existing.memberType,
+                prefersV3UserAgent: prefersV3UserAgent ?? existing.prefersV3UserAgent,
                 expiresAt: existing.expiresAt
             )
         }
         cacheLock.unlock()
+    }
+
+    private func cachedPrefersV3UserAgent(for cookie: String) -> Bool {
+        let acctKey = Self.accountIdentityKey(for: cookie)
+        let now = Date()
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        guard let existing = validatedSessionCache[acctKey], now < existing.expiresAt else {
+            return false
+        }
+        return existing.prefersV3UserAgent
     }
 
     private func invalidateTempDirCache(for cookie: String) {
@@ -765,6 +780,29 @@ public final class QuarkDriveClient: @unchecked Sendable {
         return false
     }
 
+    internal static func isPreconditionFailed(statusCode: Int, payload: [String: Any]?) -> Bool {
+        if statusCode == 412 { return true }
+        if let payload = payload, optInt(payload["status"]) == 412 { return true }
+        return false
+    }
+
+    private static func isNotFoundOrEvictedFidError(_ error: Error) -> Bool {
+        let lower = error.localizedDescription.lowercased()
+        return lower.contains("http 404")
+            || lower.contains("code=21001")
+            || lower.contains("21001")
+            || lower.contains("file not exist")
+            || lower.contains("文件不存在")
+    }
+
+    private static func formatCookiePairs(_ pairs: [String: String]) -> String {
+        let orderedKeys = ["__pus", "__puus"] + pairs.keys.filter { $0 != "__pus" && $0 != "__puus" }.sorted()
+        return orderedKeys.compactMap { k in
+            guard let v = pairs[k], !v.isEmpty else { return nil }
+            return "\(k)=\(v)"
+        }.joined(separator: "; ")
+    }
+
     public func validateSession(cookie: String) async throws -> (cookie: String, memberType: String) {
         let cleanCookie = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: cookie)
         guard !cleanCookie.isEmpty else {
@@ -786,14 +824,74 @@ public final class QuarkDriveClient: @unchecked Sendable {
         guard let url = URL(string: urlStr) else {
             throw MarcoError.invalidFormat("夸克会员验证地址无效")
         }
-        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
-        req.httpMethod = "GET"
-        req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
-        req.setValue(Self.referer, forHTTPHeaderField: "Referer")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue(cleanCookie, forHTTPHeaderField: "Cookie")
 
-        let (data, http, _) = try await httpClient.send(req, followRedirects: false)
+        func sendMemberRequest(cookieHeader: String, userAgent: String) async throws -> (Data, HTTPURLResponse) {
+            var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            req.httpMethod = "GET"
+            req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+            req.setValue(Self.origin, forHTTPHeaderField: "Origin")
+            req.setValue(Self.referer, forHTTPHeaderField: "Referer")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(cookieHeader, forHTTPHeaderField: "Cookie")
+            let (d, h, _) = try await httpClient.send(req, followRedirects: false)
+            return (d, h)
+        }
+
+        var activeCookie = cleanCookie
+        var prefersV3Ua = false
+        var (data, http) = try await sendMemberRequest(cookieHeader: activeCookie, userAgent: Self.electronUserAgentV3)
+        var parsedRoot = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+
+        if Self.isPreconditionFailed(statusCode: http.statusCode, payload: parsedRoot) {
+            prefersV3Ua = true
+            var pairs = NetdiskSessionValidator.parseCookiePairs(activeCookie)
+            let originalPus = pairs["__pus"]
+            let previousPuus = pairs["__puus"]
+            if let pus = originalPus, !pus.isEmpty {
+                pairs.removeValue(forKey: "__puus")
+            }
+            let retryResult = try await sendMemberRequest(
+                cookieHeader: Self.formatCookiePairs(pairs),
+                userAgent: Self.electronUserAgentV3
+            )
+            data = retryResult.0
+            http = retryResult.1
+            parsedRoot = data.isEmpty ? nil : (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            if http.statusCode == 401 {
+                invalidateSessionCache(for: cleanCookie)
+                throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+            }
+            for (name, val) in Self.extractSetCookies(from: http) {
+                if name == "__pus", let orig = originalPus, !orig.isEmpty, orig != val { continue }
+                if !val.isEmpty { pairs[name] = val }
+            }
+            if (pairs["__puus"] ?? "").isEmpty,
+               let cfgUrl = URL(string: "\(apiBaseUrl)/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str=")
+            {
+                var cfgReq = URLRequest(url: cfgUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+                cfgReq.httpMethod = "GET"
+                cfgReq.setValue(Self.electronUserAgentV3, forHTTPHeaderField: "User-Agent")
+                cfgReq.setValue(Self.origin, forHTTPHeaderField: "Origin")
+                cfgReq.setValue(Self.referer, forHTTPHeaderField: "Referer")
+                cfgReq.setValue("application/json", forHTTPHeaderField: "Accept")
+                cfgReq.setValue(Self.formatCookiePairs(pairs), forHTTPHeaderField: "Cookie")
+                if let (_, cfgHttp, _) = try? await httpClient.send(cfgReq, followRedirects: false) {
+                    if cfgHttp.statusCode == 401 {
+                        invalidateSessionCache(for: cleanCookie)
+                        throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+                    }
+                    for (name, val) in Self.extractSetCookies(from: cfgHttp) {
+                        if name == "__pus", let orig = originalPus, !orig.isEmpty, orig != val { continue }
+                        if !val.isEmpty { pairs[name] = val }
+                    }
+                }
+            }
+            if (pairs["__puus"] ?? "").isEmpty, let prev = previousPuus, !prev.isEmpty {
+                pairs["__puus"] = prev
+            }
+            activeCookie = Self.formatCookiePairs(pairs)
+        }
+
         if http.statusCode == 401 {
             invalidateSessionCache(for: cleanCookie)
             throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
@@ -801,7 +899,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
         guard http.statusCode == 200 else {
             throw MarcoError.networkFailure("夸克账号验证失败（HTTP \(http.statusCode)）")
         }
-        guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+        guard let root = parsedRoot else {
             invalidateSessionCache(for: cleanCookie)
             throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
         }
@@ -820,12 +918,13 @@ public final class QuarkDriveClient: @unchecked Sendable {
             invalidateSessionCache(for: cleanCookie)
             throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
         }
-        let rotatedCookie = Self.refreshCookieHeader(cleanCookie, from: http)
+        let rotatedCookie = Self.refreshCookieHeader(activeCookie, from: http)
         let memberType = Self.str(dataObj["member_type"])
         cacheLock.lock()
         validatedSessionCache[acctKey] = CachedValidatedSession(
             cookie: rotatedCookie,
             memberType: memberType,
+            prefersV3UserAgent: prefersV3Ua,
             expiresAt: Date().addingTimeInterval(Self.cacheTtlSeconds)
         )
         cacheLock.unlock()
@@ -846,18 +945,102 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 pairs[name] = value
             }
         }
-        let orderedKeys = ["__pus", "__puus"] + pairs.keys.filter { $0 != "__pus" && $0 != "__puus" }.sorted()
-        return orderedKeys.compactMap { k in
-            guard let v = pairs[k], !v.isEmpty else { return nil }
-            return "\(k)=\(v)"
-        }.joined(separator: "; ")
+        return formatCookiePairs(pairs)
     }
 
     // MARK: - 3. Authenticated Playback Resolution
 
     private final class CookieBox {
         var value: String
-        init(_ value: String) { self.value = value }
+        var userAgent: String
+        init(_ value: String, userAgent: String = QuarkDriveClient.electronUserAgent) {
+            self.value = value
+            self.userAgent = userAgent
+        }
+    }
+
+    /// Strips a stale `__puus` while retaining `__pus`, requests `/1/clouddrive/member` (and falls
+    /// back to `/1/clouddrive/config`) with `electronUserAgentV3` so Quark mints a fresh `__puus`
+    /// after HTTP 412 Precondition Failed, and upgrades `cookieBox.userAgent` to `electronUserAgentV3`.
+    @discardableResult
+    private func refreshPuusSession(
+        cookieBox: CookieBox,
+        onCookieRotated: ((String) -> Void)?
+    ) async throws -> Bool {
+        var pairs = NetdiskSessionValidator.parseCookiePairs(cookieBox.value)
+        let originalPus = pairs["__pus"]
+        let previousPuus = pairs["__puus"]
+        let hadPus = (originalPus?.isEmpty == false)
+        if hadPus {
+            pairs.removeValue(forKey: "__puus")
+        }
+
+        func mergeResponseCookies(_ http: HTTPURLResponse) {
+            for (name, val) in Self.extractSetCookies(from: http) {
+                if name == "__pus", let orig = originalPus, !orig.isEmpty, orig != val { continue }
+                if !val.isEmpty { pairs[name] = val }
+            }
+        }
+
+        let memberUrlStr = "\(apiBaseUrl)/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true"
+        if let memberUrl = URL(string: memberUrlStr) {
+            var req = URLRequest(url: memberUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            req.httpMethod = "GET"
+            req.setValue(Self.electronUserAgentV3, forHTTPHeaderField: "User-Agent")
+            req.setValue(Self.origin, forHTTPHeaderField: "Origin")
+            req.setValue(Self.referer, forHTTPHeaderField: "Referer")
+            req.setValue("application/json", forHTTPHeaderField: "Accept")
+            req.setValue(Self.formatCookiePairs(pairs), forHTTPHeaderField: "Cookie")
+            let (data, http, _) = try await httpClient.send(req, followRedirects: false)
+            if http.statusCode == 401 {
+                invalidateSessionCache(for: cookieBox.value)
+                throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+            }
+            if let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let st = Self.optInt(root["status"])
+                let cd = Self.optInt(root["code"])
+                let msg = Self.str(root["message"]).isEmpty ? Self.str(root["msg"]) : Self.str(root["message"])
+                if Self.isQuarkAuthExpiredPayload(code: cd, status: st, message: msg) {
+                    invalidateSessionCache(for: cookieBox.value)
+                    throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+                }
+            }
+            mergeResponseCookies(http)
+        }
+
+        if (pairs["__puus"] ?? "").isEmpty,
+           let configUrl = URL(string: "\(apiBaseUrl)/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str=")
+        {
+            var cfgReq = URLRequest(url: configUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+            cfgReq.httpMethod = "GET"
+            cfgReq.setValue(Self.electronUserAgentV3, forHTTPHeaderField: "User-Agent")
+            cfgReq.setValue(Self.origin, forHTTPHeaderField: "Origin")
+            cfgReq.setValue(Self.referer, forHTTPHeaderField: "Referer")
+            cfgReq.setValue("application/json", forHTTPHeaderField: "Accept")
+            cfgReq.setValue(Self.formatCookiePairs(pairs), forHTTPHeaderField: "Cookie")
+            let (_, cfgHttp, _) = try await httpClient.send(cfgReq, followRedirects: false)
+            if cfgHttp.statusCode == 401 {
+                invalidateSessionCache(for: cookieBox.value)
+                throw MarcoError.netdiskSessionExpired(driveKey: "quark", message: Self.quarkSessionExpiredMessage)
+            }
+            mergeResponseCookies(cfgHttp)
+        }
+
+        let obtainedFreshPuus = !(pairs["__puus"] ?? "").isEmpty && pairs["__puus"] != previousPuus
+        if (pairs["__puus"] ?? "").isEmpty, let prev = previousPuus, !prev.isEmpty {
+            pairs["__puus"] = prev
+        }
+
+        cookieBox.userAgent = Self.electronUserAgentV3
+        let refreshed = Self.formatCookiePairs(pairs)
+        if !refreshed.isEmpty && refreshed != cookieBox.value {
+            cookieBox.value = refreshed
+            updateSessionCacheCookie(refreshed, prefersV3UserAgent: true)
+            onCookieRotated?(refreshed)
+        } else {
+            updateSessionCacheCookie(cookieBox.value, prefersV3UserAgent: true)
+        }
+        return obtainedFreshPuus
     }
 
     private final class WalkState {
@@ -962,7 +1145,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
         return toDelete.count
     }
 
-    private static func parseTranscodeVariants(
+    internal static func parseTranscodeVariants(
         from payload: [String: Any]
     ) -> [(rank: Int, tier: String, badge: String, url: URL)] {
         guard let dataObj = payload["data"] as? [String: Any],
@@ -972,7 +1155,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
         }
         let rankMap: [String: Int] = ["4k": 6, "2k": 5, "super": 4, "high": 3, "low": 2, "normal": 1]
         let badgeMap: [String: String] = ["4k": "4K HDR", "2k": "2K", "super": "1080P", "high": "720P", "low": "标清", "normal": "流畅"]
-        var variants: [(rank: Int, tier: String, badge: String, url: URL)] = []
+        var scored: [(score: Int, rank: Int, tier: String, badge: String, url: URL)] = []
         for choice in list {
             if (choice["available"] as? Bool) == false { continue }
             guard let vInfo = choice["video_info"] as? [String: Any] else { continue }
@@ -982,10 +1165,16 @@ public final class QuarkDriveClient: @unchecked Sendable {
             let height = Self.intVal(vInfo["height"])
             let rank = rankMap[res] ?? (height / 360)
             let badge = badgeMap[res] ?? (height > 0 ? "\(height)P" : "转码")
-            variants.append((rank, res, badge, url))
+            let lowerUrl = url.absoluteString.lowercased()
+            let isM3u8 = url.pathExtension.lowercased() == "m3u8"
+                || lowerUrl.contains(".m3u8")
+                || lowerUrl.contains("type=m3u8")
+                || lowerUrl.contains("format=m3u8")
+            let score = rank * 2 + (isM3u8 ? 0 : 1)
+            scored.append((score, rank, res, badge, url))
         }
-        variants.sort { $0.rank > $1.rank }
-        return variants
+        scored.sort { $0.score > $1.score }
+        return scored.map { (rank: $0.rank, tier: $0.tier, badge: $0.badge, url: $0.url) }
     }
 
     private final class CallerCookieTracker: @unchecked Sendable {
@@ -1119,7 +1308,10 @@ public final class QuarkDriveClient: @unchecked Sendable {
         }
 
         let validated = try await validateSession(cookie: initialCookie)
-        let cookieBox = CookieBox(validated.cookie)
+        let initialUa = cachedPrefersV3UserAgent(for: validated.cookie)
+            ? Self.electronUserAgentV3
+            : Self.electronUserAgent
+        let cookieBox = CookieBox(validated.cookie, userAgent: initialUa)
         if cookieBox.value != initialCookie {
             onCookieRotated?(cookieBox.value)
         }
@@ -1208,6 +1400,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 pwdId: parsed.pwdId,
                 stoken: effectiveStoken,
                 pdirFid: effectivePdir,
+                expectedFileName: effectiveFileName,
                 cookieBox: cookieBox,
                 onCookieRotated: onCookieRotated
             )
@@ -1233,6 +1426,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
                     pwdId: parsed.pwdId,
                     stoken: effectiveStoken,
                     pdirFid: effectivePdir,
+                    expectedFileName: effectiveFileName,
                     cookieBox: cookieBox,
                     onCookieRotated: onCookieRotated
                 )
@@ -1248,6 +1442,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
                     pwdId: parsed.pwdId,
                     stoken: effectiveStoken,
                     pdirFid: effectivePdir,
+                    expectedFileName: effectiveFileName,
                     cookieBox: cookieBox,
                     onCookieRotated: onCookieRotated
                 )
@@ -1279,7 +1474,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
         let mediaHeaders: [String: String] = [
             "Cookie": cookieBox.value,
-            "User-Agent": Self.electronUserAgent,
+            "User-Agent": cookieBox.userAgent,
             "Referer": Self.referer,
             "Origin": Self.origin,
         ]
@@ -1298,6 +1493,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
         pwdId: String,
         stoken: String,
         pdirFid: String,
+        expectedFileName: String = "",
+        expectedSize: Int64 = 0,
         cookieBox: CookieBox,
         onCookieRotated: ((String) -> Void)?
     ) async throws -> (ownedFid: String?, quotaError: Error?) {
@@ -1309,6 +1506,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 pwdId: pwdId,
                 stoken: stoken,
                 pdirFid: pdirFid,
+                expectedFileName: expectedFileName,
+                expectedSize: expectedSize,
                 cookieBox: cookieBox,
                 onCookieRotated: onCookieRotated
             )
@@ -1337,6 +1536,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                             pwdId: pwdId,
                             stoken: stoken,
                             pdirFid: pdirFid,
+                            expectedFileName: expectedFileName,
+                            expectedSize: expectedSize,
                             cookieBox: cookieBox,
                             onCookieRotated: onCookieRotated
                         )
@@ -1366,7 +1567,10 @@ public final class QuarkDriveClient: @unchecked Sendable {
     ) async throws -> ResolvedPlayback {
         // Step 1: Validate session & absorb rotated __puus (cached 10 min per __pus)
         let validated = try await validateSession(cookie: initialCookie)
-        let cookieBox = CookieBox(validated.cookie)
+        let initialUa = cachedPrefersV3UserAgent(for: validated.cookie)
+            ? Self.electronUserAgentV3
+            : Self.electronUserAgent
+        let cookieBox = CookieBox(validated.cookie, userAgent: initialUa)
         if cookieBox.value != initialCookie {
             onCookieRotated?(cookieBox.value)
         }
@@ -1482,7 +1686,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
             onCookieRotated: onCookieRotated
         )
 
-        // Step 4: Save single file to `0000temp`; auto-recover quota-full or expired fast-path stoken/tempDir ONCE
+        // Step 4: Save single file to `0000temp`; auto-recover quota-full or expired fast-path stoken/tempDir ONCE.
+        // Non-fatal save errors are recorded in `saveError` so Step 5 can still attempt share-level transcode fallback.
         var ownedFid: String?
         var saveError: Error?
         do {
@@ -1493,6 +1698,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 pwdId: parsed.pwdId,
                 stoken: stoken,
                 pdirFid: selected.parentDirId,
+                expectedFileName: selected.fileName,
+                expectedSize: selected.size,
                 cookieBox: cookieBox,
                 onCookieRotated: onCookieRotated
             )
@@ -1505,99 +1712,228 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 if tempDirFromCache {
                     invalidateTempDirCache(for: cookieBox.value)
                 }
-                let fresh = try await fetchFreshShareSelection()
-                stoken = fresh.stoken
-                selected = fresh.selected
-                let ensured = try await ensureTempDirectoryWithCacheFlag(
-                    cookieBox: cookieBox,
-                    onCookieRotated: onCookieRotated
-                )
-                tempDirFid = ensured.fid
-                tempDirFromCache = ensured.fromCache
-                let outcome = try await saveWithQuotaRecovery(
-                    shareFid: selected.fid,
-                    shareFidToken: selected.shareFidToken,
-                    toPdirFid: tempDirFid,
-                    pwdId: parsed.pwdId,
-                    stoken: stoken,
-                    pdirFid: selected.parentDirId,
-                    cookieBox: cookieBox,
-                    onCookieRotated: onCookieRotated
-                )
-                ownedFid = outcome.ownedFid
-                saveError = outcome.quotaError
+                do {
+                    let fresh = try await fetchFreshShareSelection()
+                    stoken = fresh.stoken
+                    selected = fresh.selected
+                    let ensured = try await ensureTempDirectoryWithCacheFlag(
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                    tempDirFid = ensured.fid
+                    tempDirFromCache = ensured.fromCache
+                    let outcome = try await saveWithQuotaRecovery(
+                        shareFid: selected.fid,
+                        shareFidToken: selected.shareFidToken,
+                        toPdirFid: tempDirFid,
+                        pwdId: parsed.pwdId,
+                        stoken: stoken,
+                        pdirFid: selected.parentDirId,
+                        expectedFileName: selected.fileName,
+                        expectedSize: selected.size,
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                    ownedFid = outcome.ownedFid
+                    saveError = outcome.quotaError
+                } catch {
+                    if Self.isFatalAuthOrCancellation(error) { throw error }
+                    saveError = error
+                }
             } else if tempDirFromCache {
                 invalidateTempDirCache(for: cookieBox.value)
-                let ensured = try await ensureTempDirectoryWithCacheFlag(
-                    cookieBox: cookieBox,
-                    onCookieRotated: onCookieRotated
-                )
-                tempDirFid = ensured.fid
-                let outcome = try await saveWithQuotaRecovery(
-                    shareFid: selected.fid,
-                    shareFidToken: selected.shareFidToken,
-                    toPdirFid: tempDirFid,
-                    pwdId: parsed.pwdId,
-                    stoken: stoken,
-                    pdirFid: selected.parentDirId,
-                    cookieBox: cookieBox,
-                    onCookieRotated: onCookieRotated
-                )
-                ownedFid = outcome.ownedFid
-                saveError = outcome.quotaError
+                do {
+                    let ensured = try await ensureTempDirectoryWithCacheFlag(
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                    tempDirFid = ensured.fid
+                    let outcome = try await saveWithQuotaRecovery(
+                        shareFid: selected.fid,
+                        shareFidToken: selected.shareFidToken,
+                        toPdirFid: tempDirFid,
+                        pwdId: parsed.pwdId,
+                        stoken: stoken,
+                        pdirFid: selected.parentDirId,
+                        expectedFileName: selected.fileName,
+                        expectedSize: selected.size,
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                    ownedFid = outcome.ownedFid
+                    saveError = outcome.quotaError
+                } catch {
+                    if Self.isFatalAuthOrCancellation(error) { throw error }
+                    saveError = error
+                }
             } else {
-                throw error
+                saveError = error
             }
         }
 
         // Step 5: Fetch original download URL AND transcode variants (`available != false`)
+        var activeOwnedFid = ownedFid
         var originalUrl: URL?
         var transcodeVariants: [(rank: Int, tier: String, badge: String, url: URL)] = []
         var downloadError: Error?
         var transcodeError: Error?
 
-        if let savedFid = ownedFid {
-            do {
-                let dlPayload = try await authedRequest(
-                    path: "/1/clouddrive/file/download",
-                    body: ["fids": [savedFid]],
-                    cookieBox: cookieBox,
-                    onCookieRotated: onCookieRotated
-                )
-                if let files = dlPayload["data"] as? [[String: Any]] {
-                    for item in files {
-                        let itemFid = Self.str(item["fid"])
-                        if !itemFid.isEmpty && itemFid != savedFid { continue }
-                        if let candidate = Self.validMediaUrl(Self.str(item["download_url"])) {
-                            originalUrl = candidate
-                            break
+        func extractDownloadFromPayload(_ dlPayload: [String: Any], targetFid: String) -> (url: URL, fileName: String)? {
+            guard let files = dlPayload["data"] as? [[String: Any]] else { return nil }
+            for item in files {
+                let itemFid = Self.str(item["fid"])
+                if !itemFid.isEmpty && itemFid != targetFid { continue }
+                if let candidate = Self.validMediaUrl(Self.str(item["download_url"])) {
+                    return (candidate, Self.str(item["file_name"]))
+                }
+            }
+            return nil
+        }
+
+        if activeOwnedFid != nil {
+            var didRetry404Delay = false
+            var didResaveAfter404 = false
+            while let currentFid = activeOwnedFid {
+                do {
+                    let dlPayload = try await authedRequest(
+                        path: "/1/clouddrive/file/download",
+                        body: ["fids": [currentFid]],
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                    if let extracted = extractDownloadFromPayload(dlPayload, targetFid: currentFid) {
+                        originalUrl = extracted.url
+                        if selected.fileName.isEmpty && !extracted.fileName.isEmpty {
+                            selected.fileName = extracted.fileName
                         }
                     }
+                    break
+                } catch {
+                    if Self.isFatalAuthOrCancellation(error) { throw error }
+                    if Self.isNotFoundOrEvictedFidError(error) {
+                        if !didRetry404Delay {
+                            didRetry404Delay = true
+                            try await Task.sleep(nanoseconds: 350_000_000)
+                            continue
+                        }
+                        if !didResaveAfter404 {
+                            didResaveAfter404 = true
+                            invalidateShareFileToken(pwdId: parsed.pwdId, fid: selected.fid)
+                            do {
+                                let fresh = try await fetchFreshShareSelection()
+                                stoken = fresh.stoken
+                                selected = fresh.selected
+                            } catch {
+                                if Self.isFatalAuthOrCancellation(error) { throw error }
+                            }
+                            do {
+                                let outcome = try await saveWithQuotaRecovery(
+                                    shareFid: selected.fid,
+                                    shareFidToken: selected.shareFidToken,
+                                    toPdirFid: tempDirFid,
+                                    pwdId: parsed.pwdId,
+                                    stoken: stoken,
+                                    pdirFid: selected.parentDirId,
+                                    expectedFileName: selected.fileName,
+                                    expectedSize: selected.size,
+                                    cookieBox: cookieBox,
+                                    onCookieRotated: onCookieRotated
+                                )
+                                if let resavedFid = outcome.ownedFid,
+                                   !resavedFid.isEmpty,
+                                   resavedFid != currentFid
+                                {
+                                    activeOwnedFid = resavedFid
+                                    continue
+                                }
+                            } catch {
+                                if Self.isFatalAuthOrCancellation(error) { throw error }
+                            }
+                        }
+                    }
+                    downloadError = error
+                    break
                 }
-            } catch {
-                if Self.isFatalAuthOrCancellation(error) { throw error }
-                downloadError = error
             }
 
-            do {
-                let playPayload = try await authedRequest(
-                    path: "/1/clouddrive/file/v2/play",
-                    body: [
-                        "fid": savedFid,
-                        "resolutions": "normal,low,high,super,2k,4k",
-                        "supports": "fmp4,m3u8",
-                    ],
-                    cookieBox: cookieBox,
-                    onCookieRotated: onCookieRotated
-                )
-                transcodeVariants = Self.parseTranscodeVariants(from: playPayload)
-            } catch {
-                if Self.isFatalAuthOrCancellation(error) { throw error }
-                transcodeError = error
+            if let savedFid = activeOwnedFid {
+                do {
+                    let playPayload = try await authedRequest(
+                        path: "/1/clouddrive/file/v2/play",
+                        body: [
+                            "fid": savedFid,
+                            "resolutions": "normal,low,high,super,2k,4k",
+                            "supports": "fmp4,m3u8",
+                        ],
+                        cookieBox: cookieBox,
+                        onCookieRotated: onCookieRotated
+                    )
+                    transcodeVariants = Self.parseTranscodeVariants(from: playPayload)
+                } catch {
+                    if Self.isFatalAuthOrCancellation(error) { throw error }
+                    transcodeError = error
+                }
             }
         }
 
-        // Share transcode fallback when quota-full prevented saving or owned download/play returned no stream
+        let prefLower = preferredQuality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        // Step 5b: Lightweight zero-body Range probe on real Quark CDN URLs to catch HTTP 412 / 403
+        // before handing a dead original stream to the player; refresh __puus + v3 UA and retry, or
+        // degrade automatically to transcoded fMP4 / HLS when original CDN remains blocked.
+        if prefLower != "1080p",
+           var candidateOrig = originalUrl,
+           Self.shouldProbeQuarkDownloadUrl(candidateOrig)
+        {
+            var probeStatus = await probeDownloadRangeStatus(url: candidateOrig, cookieBox: cookieBox)
+            try Task.checkCancellation()
+            if probeStatus == 412 {
+                _ = try await refreshPuusSession(cookieBox: cookieBox, onCookieRotated: onCookieRotated)
+                if let savedFid = activeOwnedFid {
+                    do {
+                        let retryDlPayload = try await authedRequest(
+                            path: "/1/clouddrive/file/download",
+                            body: ["fids": [savedFid]],
+                            cookieBox: cookieBox,
+                            onCookieRotated: onCookieRotated
+                        )
+                        if let extracted = extractDownloadFromPayload(retryDlPayload, targetFid: savedFid) {
+                            originalUrl = extracted.url
+                            candidateOrig = extracted.url
+                            probeStatus = await probeDownloadRangeStatus(url: candidateOrig, cookieBox: cookieBox)
+                            try Task.checkCancellation()
+                        }
+                    } catch {
+                        if Self.isFatalAuthOrCancellation(error) { throw error }
+                        downloadError = error
+                    }
+                }
+            }
+            if probeStatus == 412 || probeStatus == 403 {
+                originalUrl = nil
+                downloadError = MarcoError.networkFailure("夸克原画下载被拒（HTTP \(probeStatus)）")
+                if transcodeVariants.isEmpty, let savedFid = activeOwnedFid {
+                    do {
+                        let retryPlayPayload = try await authedRequest(
+                            path: "/1/clouddrive/file/v2/play",
+                            body: [
+                                "fid": savedFid,
+                                "resolutions": "normal,low,high,super,2k,4k",
+                                "supports": "fmp4,m3u8",
+                            ],
+                            cookieBox: cookieBox,
+                            onCookieRotated: onCookieRotated
+                        )
+                        transcodeVariants = Self.parseTranscodeVariants(from: retryPlayPayload)
+                    } catch {
+                        if Self.isFatalAuthOrCancellation(error) { throw error }
+                        if transcodeError == nil { transcodeError = error }
+                    }
+                }
+            }
+        }
+
+        // Share transcode fallback when quota-full/save failure prevented saving or owned download/play returned no stream
         if originalUrl == nil && transcodeVariants.isEmpty {
             do {
                 let sharePlayPayload = try await authedRequest(
@@ -1623,7 +1959,6 @@ public final class QuarkDriveClient: @unchecked Sendable {
         let chosenUrl: URL
         let chosenBadge: String
         let usedTranscode: Bool
-        let prefLower = preferredQuality.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
 
         if prefLower == "1080p",
            let match1080 = transcodeVariants.first(where: { $0.tier == "super" })
@@ -1653,6 +1988,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
             || chosenAbsLower.contains("format=m3u8")
         let inferredContainer: String = {
             if isHlsUrl { return "m3u8" }
+            if usedTranscode { return "mp4" }
             if let ext = NetdiskRangeProxyServer.inferMediaContentTypeAndExtension(
                 contentTypeHint: nil,
                 upstreamContentType: nil,
@@ -1667,7 +2003,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
         let mediaHeaders: [String: String] = [
             "Cookie": cookieBox.value,
-            "User-Agent": Self.electronUserAgent,
+            "User-Agent": cookieBox.userAgent,
             "Referer": Self.referer,
             "Origin": Self.origin,
         ]
@@ -2075,6 +2411,8 @@ public final class QuarkDriveClient: @unchecked Sendable {
         pwdId: String,
         stoken: String,
         pdirFid: String,
+        expectedFileName: String = "",
+        expectedSize: Int64 = 0,
         cookieBox: CookieBox,
         onCookieRotated: ((String) -> Void)?
     ) async throws -> String {
@@ -2098,7 +2436,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
         let taskId = Self.str(dataObj["task_id"])
 
         if owned.isEmpty && !taskId.isEmpty {
-            for retryIdx in 0..<10 {
+            for retryIdx in 0..<15 {
                 try Task.checkCancellation()
                 let task = try await authedRequest(
                     path: "/1/clouddrive/task",
@@ -2110,17 +2448,148 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 if !owned.isEmpty { break }
                 let tData = (task["data"] as? [String: Any]) ?? [:]
                 let status = Self.optInt(tData["status"])
-                if status != 0 && status != 1 { break }
-                if retryIdx < 9 {
+                let finished = (tData["finish"] as? Bool) == true
+                if finished || (status != nil && status != 0 && status != 1) { break }
+                if retryIdx < 14 {
                     try await Task.sleep(nanoseconds: 400_000_000)
                 }
             }
+        }
+
+        if owned.isEmpty,
+           let recovered = await findSavedFileInTempFolder(
+               tempDirFid: toPdirFid,
+               expectedFileName: expectedFileName,
+               expectedSize: expectedSize,
+               cookieBox: cookieBox,
+               onCookieRotated: onCookieRotated
+           )
+        {
+            owned = recovered
         }
 
         guard !owned.isEmpty else {
             throw MarcoError.networkFailure("夸克分享转存尚未完成，请稍后到网盘查看")
         }
         return owned
+    }
+
+    private func findSavedFileInTempFolder(
+        tempDirFid: String,
+        expectedFileName: String,
+        expectedSize: Int64,
+        cookieBox: CookieBox,
+        onCookieRotated: ((String) -> Void)?
+    ) async -> String? {
+        guard Self.isValidIdentifier(tempDirFid), tempDirFid != "0" else { return nil }
+        guard let listing = try? await authedRequest(
+            path: "/1/clouddrive/file/sort",
+            query: [
+                "pdir_fid": tempDirFid,
+                "_page": "1",
+                "_size": "50",
+                "_sort": "updated_at:desc",
+            ],
+            cookieBox: cookieBox,
+            onCookieRotated: onCookieRotated
+        ),
+            let dataObj = listing["data"] as? [String: Any],
+            let rows = dataObj["list"] as? [[String: Any]]
+        else {
+            return nil
+        }
+
+        let targetNameLower = expectedFileName.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let nowSeconds = Int64(Date().timeIntervalSince1970)
+        var nameOnlyMatch: String?
+        var sizeOnlyMatch: String?
+        var recentFallback: String?
+
+        for row in rows {
+            let isDir = ((row["dir"] as? Bool) == true) || (Self.optInt(row["file_type"]) == 0)
+            if isDir { continue }
+            let fid = Self.str(row["fid"])
+            guard Self.isValidIdentifier(fid), fid != tempDirFid, fid != "0" else { continue }
+            let rowNameLower = Self.str(row["file_name"]).lowercased()
+            let rowSize = Self.int64Val(row["size"])
+            var updatedSec = Self.int64Val(row["updated_at"] ?? row["l_updated_at"] ?? row["created_at"])
+            if updatedSec > 10_000_000_000 { updatedSec /= 1000 }
+            let isRecent = updatedSec > 0 && abs(nowSeconds - updatedSec) <= 120
+
+            let nameMatches = !targetNameLower.isEmpty && rowNameLower == targetNameLower
+            let sizeMatches = expectedSize > 0 && rowSize > 0 && abs(rowSize - expectedSize) <= 1024
+
+            if nameMatches && (expectedSize <= 0 || sizeMatches) {
+                return fid
+            }
+            if nameMatches && nameOnlyMatch == nil {
+                nameOnlyMatch = fid
+            }
+            if sizeMatches && (isRecent || sizeOnlyMatch == nil) {
+                sizeOnlyMatch = fid
+            }
+            if targetNameLower.isEmpty && expectedSize <= 0 && isRecent && recentFallback == nil {
+                recentFallback = fid
+            }
+        }
+        return nameOnlyMatch ?? sizeOnlyMatch ?? recentFallback
+    }
+
+    internal static func shouldProbeQuarkDownloadUrl(_ url: URL) -> Bool {
+        guard let rawHost = url.host?.trimmingCharacters(in: CharacterSet(charactersIn: ". \t\r\n")).lowercased(),
+              !rawHost.isEmpty
+        else {
+            return false
+        }
+        if rawHost == "quark.cn" || rawHost.hasSuffix(".quark.cn")
+            || rawHost == "quark.com" || rawHost.hasSuffix(".quark.com")
+        {
+            return true
+        }
+        return NetdiskHeaderPolicy.isThirdPartyCloudStorageCdn(url)
+    }
+
+    private func probeDownloadRangeStatus(
+        url: URL,
+        cookieBox: CookieBox
+    ) async -> Int {
+        guard let originUrl = URL(string: Self.origin) else { return -1 }
+        let policy = NetdiskHeaderPolicy(
+            originUrl: originUrl,
+            baseHeaders: [
+                "Cookie": cookieBox.value,
+                "User-Agent": cookieBox.userAgent,
+                "Referer": Self.referer,
+                "Origin": Self.origin,
+            ],
+            cookieDomains: ["quark.cn", "quark.com"],
+            defaultUserAgent: cookieBox.userAgent
+        )
+        var currentUrl = url
+        for _ in 0..<6 {
+            if Task.isCancelled { return -1 }
+            var req = URLRequest(url: currentUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+            req.httpMethod = "GET"
+            req.httpShouldHandleCookies = false
+            for (k, v) in policy.headers(for: currentUrl, range: "bytes=0-255") {
+                req.setValue(v, forHTTPHeaderField: k)
+            }
+            guard let http = try? await httpClient.probeResponseHeaders(req) else {
+                return -1
+            }
+            if [301, 302, 303, 307, 308].contains(http.statusCode),
+               let loc = http.value(forHTTPHeaderField: "Location")?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !loc.isEmpty,
+               let nextUrl = URL(string: loc, relativeTo: currentUrl)?.absoluteURL,
+               let nextScheme = nextUrl.scheme?.lowercased(),
+               (nextScheme == "http" || nextScheme == "https")
+            {
+                currentUrl = nextUrl
+                continue
+            }
+            return http.statusCode
+        }
+        return -1
     }
 
     private static func extractSavedFid(_ data: Any?) -> String {
@@ -2152,10 +2621,11 @@ public final class QuarkDriveClient: @unchecked Sendable {
         var useH5Fallback = (shareCookieBox?.preferH5Fallback == true) && (h5FallbackUrl != nil)
         var didFailoverOrTransientRetry = false
         var didStripStaleCookie = false
+        var didUpgradeUaFor412 = false
         var useCookieForAttempt = !anonymousFirst
         var didTryAuthedAfterAnon = false
         var attemptCount = 0
-        let maxAttempts = 5
+        let maxAttempts = 6
 
         while attemptCount < maxAttempts {
             attemptCount += 1
@@ -2171,7 +2641,9 @@ public final class QuarkDriveClient: @unchecked Sendable {
             var req = URLRequest(url: targetUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
             req.httpMethod = bodyData == nil ? "GET" : "POST"
             req.setValue(
-                useH5Fallback ? Self.mobileH5UserAgent : Self.electronUserAgent,
+                useH5Fallback
+                    ? Self.mobileH5UserAgent
+                    : (didUpgradeUaFor412 ? Self.electronUserAgentV3 : Self.electronUserAgent),
                 forHTTPHeaderField: "User-Agent"
             )
             if useH5Fallback || sentCookie != nil {
@@ -2259,6 +2731,32 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 continue
             }
 
+            // HTTP 412 recovery: strip any stale Cookie, upgrade to Quark v3 UA, and failover to H5 if needed
+            if Self.isPreconditionFailed(statusCode: http.statusCode, payload: decoded) {
+                let canStripCookie = sentCookie != nil && !didStripStaleCookie
+                let canUpgradeUa = !didUpgradeUaFor412 && !useH5Fallback
+                let canFailoverH5 = !didFailoverOrTransientRetry
+                if canStripCookie || canUpgradeUa || canFailoverH5 {
+                    if canStripCookie {
+                        shareCookieBox?.value = nil
+                        useCookieForAttempt = false
+                        didStripStaleCookie = true
+                    }
+                    if canUpgradeUa {
+                        didUpgradeUaFor412 = true
+                    } else if canFailoverH5 {
+                        didFailoverOrTransientRetry = true
+                        if h5FallbackUrl != nil {
+                            useH5Fallback = true
+                            shareCookieBox?.preferH5Fallback = true
+                        }
+                    }
+                    try await Task.sleep(nanoseconds: 200_000_000)
+                    continue
+                }
+                throw MarcoError.networkFailure("夸克接口临时限流或网络波动（HTTP 412）")
+            }
+
             // HTTP 400 recovery: strip any stale Cookie AND failover to drive-h.quark.cn (`fr=h5` + mobileH5UserAgent)
             if http.statusCode == 400 {
                 let canStripCookie = sentCookie != nil && !didStripStaleCookie
@@ -2333,6 +2831,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
 
         var useH5Fallback = false
         var didTransientRetry = false
+        var didRefreshFor412 = false
 
         while true {
             try Task.checkCancellation()
@@ -2341,7 +2840,7 @@ public final class QuarkDriveClient: @unchecked Sendable {
             req.httpMethod = bodyData == nil ? "GET" : "POST"
             req.setValue(cookieBox.value, forHTTPHeaderField: "Cookie")
             req.setValue(
-                useH5Fallback ? Self.mobileH5UserAgent : Self.electronUserAgent,
+                useH5Fallback ? Self.mobileH5UserAgent : cookieBox.userAgent,
                 forHTTPHeaderField: "User-Agent"
             )
             req.setValue(Self.origin, forHTTPHeaderField: "Origin")
@@ -2402,6 +2901,13 @@ public final class QuarkDriveClient: @unchecked Sendable {
                 }
             }
 
+            if Self.isPreconditionFailed(statusCode: http.statusCode, payload: parsedMap) && !didRefreshFor412 {
+                didRefreshFor412 = true
+                useH5Fallback = false
+                _ = try await refreshPuusSession(cookieBox: cookieBox, onCookieRotated: onCookieRotated)
+                continue
+            }
+
             if (http.statusCode == 400
                 || http.statusCode == 403
                 || http.statusCode == 429
@@ -2425,6 +2931,12 @@ public final class QuarkDriveClient: @unchecked Sendable {
             let status = Self.optInt(map["status"])
             let code = Self.optInt(map["code"])
             if code != 0 || (status != nil && status != 200) {
+                if let code = code, code != 0 {
+                    throw MarcoError.networkFailure("夸克暂时无法提供此文件（code=\(code)）")
+                }
+                if let status = status, status != 200 {
+                    throw MarcoError.networkFailure("夸克暂时无法提供此文件（HTTP \(status)）")
+                }
                 throw MarcoError.networkFailure("夸克暂时无法提供此文件")
             }
             let rotated = Self.refreshCookieHeader(cookieBox.value, from: http)
