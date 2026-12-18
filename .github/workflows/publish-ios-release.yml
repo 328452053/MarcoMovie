@@ -229,7 +229,7 @@ jobs:
           else:
               notes_final = notes_src
           notes_final = notes_final.rstrip() + f"\n\n> 发布目标主线提交：[`{target_commit[:8]}`](https://github.com/Pilipala9919/MarcoMovie/commit/{target_commit})\n"
-          (assets / "release-notes.md").write_text(notes_final, encoding="utf-8")
+          (assets / "release-notes.md").write_text("> 官网首发下载（夸克 / 百度网盘）：https://marco.pilipala9919.com/movie/ —— GitHub 只放源码与校验，国内下载认准官网，完全免费。" + chr(10) + chr(10) + notes_final, encoding="utf-8")
 
           # Final verification of all 9 expected files & checksums
           expected_files = sorted([
