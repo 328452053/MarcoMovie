@@ -5645,6 +5645,143 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(test_fn, quark_tests_src, f"QuarkAndCloudShareUrlUnwrapTests.swift missing {test_fn}")
 
+    def test_duo_editorial_top_bar_alignment_and_fty_unknown_format_guards(self) -> None:
+        editorial_bar_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "DesignSystem" / "MarcoEditorialTopBarView.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public func applyDuoHeaderLayout(",
+            "private var compactRowConstraints: [NSLayoutConstraint] = []",
+            "private var duoRowConstraints: [NSLayoutConstraint] = []",
+            "contentRow.centerYAnchor.constraint(equalTo: topAnchor, constant: 48.0)",
+            "isDuoHeaderLayoutActiveForTesting",
+        ):
+            self.assertIn(token, editorial_bar_src, f"MarcoEditorialTopBarView.swift missing {token}")
+
+        coord_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "App" / "RootNavigationCoordinator.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "bar.applyDuoHeaderLayout(",
+            "targetTop = max(0.0, belowStatusMinY - physicalTop)",
+        ):
+            self.assertIn(token, coord_src, f"RootNavigationCoordinator.swift missing {token}")
+
+        live_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Live" / "LiveTvViewController.swift"
+        ).read_text(encoding="utf-8")
+        duo_branch_idx = live_src.find("if snapshot.isAnyDuoPosture && !isPadRegularNav {")
+        self.assertGreater(duo_branch_idx, 0)
+        duo_branch_slice = live_src[duo_branch_idx : duo_branch_idx + 600]
+        self.assertIn("if usesExternalEditorialTopBar {", duo_branch_slice)
+        self.assertIn("inlineHeaderView.isHidden = true", duo_branch_slice)
+        self.assertIn("NSLayoutConstraint.activate(regularHeaderConstraints)", duo_branch_slice)
+
+        header_proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "LocalHeaderProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            'case "m4s":',
+            '"video/iso.segment"',
+            'while normalizedManifest.hasPrefix("\\u{FEFF}")',
+            "disguisedTsProbeMaxBytes = 262_144",
+            "expectVariantPlaylistUri",
+            "public func registerInlineM3u8WithId(",
+        ):
+            self.assertIn(token, header_proxy_src, f"LocalHeaderProxyServer.swift missing {token}")
+
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "jsLocalProxyServer",
+            "public static func shouldRetainHeaderProxyForDirectOrMpv(",
+            "public static func decodeInlineM3u8DataUri(",
+            "configureProxyBaseURL(",
+        ):
+            self.assertIn(token, cms_src, f"CmsClient.swift missing {token}")
+
+        models_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Models" / "MarcoModels.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            '"csp_wexduoduo": "wexduoduo-v1"',
+            '"csp_wexkanqiu": "wexkanqiu-v1"',
+            '"csp_wexhanxiaoquan": "wexhanxiaoquan-v1"',
+            '"csp_wencai": "wexwencai-v1"',
+            "public static func friendlyPlaybackDiagnostic(",
+            "public var isHeuristicJarFallbackOnly: Bool",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+
+        lan_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Storage" / "LanConfigServer.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "HTTP/1.1 100 Continue",
+            'id="uploadBtn"',
+            'id="uploadStatusBox"',
+            'json["fileContent"]',
+            'json["fileName"]',
+        ):
+            self.assertIn(token, lan_src, f"LanConfigServer.swift missing {token}")
+
+        add_lib_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "AddResourceLibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "static func readSecurityScopedData(",
+            "private func presentAlertSafely(",
+            "从本地文件选择导入",
+        ):
+            self.assertIn(token, add_lib_src, f"AddResourceLibraryViewController.swift missing {token}")
+
+        range_proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskRangeProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public enum SniffedPayloadKind:",
+            "public static func isNonMediaErrorContentType(",
+            "public static func sniffPayloadFormat(",
+            "if NetdiskRangeProxyServer.isNonMediaErrorContentType(ct)",
+            "switch Self.sniffPayloadFormat(firstSlice)",
+            "switch Self.sniffPayloadFormat(first)",
+        ):
+            self.assertIn(token, range_proxy_src, f"NetdiskRangeProxyServer.swift missing {token}")
+
+        quark_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "QuarkDriveClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "internal static func isHlsTranscodeCandidate(",
+            "internal static func isUnusableProbeResult(",
+            "internal static func parseTranscodeVariantsDetailed(",
+            "private func probeDownloadRangeInfo(",
+            'prefLower != "transcode"',
+            'else if prefLower == "transcode"',
+        ):
+            self.assertIn(token, quark_src, f"QuarkDriveClient.swift missing {token}")
+
+        for rel_path in (
+            "Sources/MarcoIOSCore/Network/CmsClient.swift",
+            "Sources/MarcoMovieIOS/Features/Detail/SplitMiniPlayerViewController.swift",
+            "Sources/MarcoMovieIOS/Player/CinemaPlayerViewController.swift",
+        ):
+            src = (IOS_DIR / rel_path).read_text(encoding="utf-8")
+            self.assertIn("qualityPreferenceOverride:", src, f"{rel_path} missing qualityPreferenceOverride")
+
+        quark_tests_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "QuarkAndCloudShareUrlUnwrapTests.swift"
+        ).read_text(encoding="utf-8")
+        for test_fn in (
+            "testQuarkTranscodeMetadataHlsDetectionAndHtmlOr404ProbeFallback",
+            "testRangeProxyRejectsNonMediaErrorsAndLocalHeaderProxyStripsM3u8Bom",
+            "testDisguised256KiBTsOffsetVariantPlaylistRewritingAndInlineDataUriManifest",
+            "testWexAndCrossRepoGuardAliasesSecondaryPlayOnHttpEpisodeAndJsLocalProxy",
+            "testLanConfigServerMultiFormatLocalFileUploadAndExpect100Continue",
+        ):
+            self.assertIn(test_fn, quark_tests_src, f"QuarkAndCloudShareUrlUnwrapTests.swift missing {test_fn}")
+
 
 if __name__ == "__main__":
     unittest.main()

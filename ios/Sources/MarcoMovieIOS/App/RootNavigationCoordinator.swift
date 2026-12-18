@@ -1874,7 +1874,14 @@ public final class RootNavigationCoordinator: UIViewController,
                 && !isPushed
                 && dockHideReasons.isEmpty
             {
-                targetTop = MarcoEditorialTopBarView.contentHeight + 6.0
+                if snapshot.isAnyDuoPosture {
+                    let header = snapshot.statusHeaderGeometry
+                    let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(snapshot.topRowCenterY > 0 ? snapshot.topRowCenterY : 48.0))
+                    let belowStatusMinY = max(CGFloat(header.contentBelowStatusMinY), row1CenterY + 28.0)
+                    targetTop = max(0.0, belowStatusMinY - physicalTop)
+                } else {
+                    targetTop = MarcoEditorialTopBarView.contentHeight + 6.0
+                }
             } else {
                 targetTop = 0.0
             }
@@ -2252,10 +2259,27 @@ public final class RootNavigationCoordinator: UIViewController,
     private func syncEditorialTopBarPresentation(
         useDynamicPill: Bool,
         isHiddenNow: Bool,
-        animated: Bool
+        animated: Bool,
+        snapshot: MarcoPostureSnapshot? = nil
     ) {
         syncChildEditorialTopBarMode(useDynamicPill)
         guard let bar = editorialTopBarView else { return }
+
+        let activeSnapshot = snapshot ?? resolveCurrentPostureSnapshot()
+        if activeSnapshot.isAnyDuoPosture && activeSnapshot.usesBottomFloatingDock {
+            let header = activeSnapshot.statusHeaderGeometry
+            let row1CenterY = CGFloat(header.rowCenterY > 0.0 ? header.rowCenterY : Double(activeSnapshot.topRowCenterY > 0 ? activeSnapshot.topRowCenterY : 48.0))
+            let leadAvoid = max(CGFloat(DuoPostureLayoutMath.duoDefaultTopRowLeadingAvoidance), CGFloat(header.topRowLeadingAvoidance))
+            let trailAvoid = max(CGFloat(header.topRowTrailingAvoidance), 148.0)
+            bar.applyDuoHeaderLayout(
+                isDuo: true,
+                rowCenterY: row1CenterY,
+                leadingAvoidance: leadAvoid,
+                trailingAvoidance: trailAvoid
+            )
+        } else {
+            bar.applyDuoHeaderLayout(isDuo: false)
+        }
 
         let visualSection: AppSection = (activeSection == .discover) ? .home : activeSection
         let isEditorialPrimaryTab = (visualSection == .home || visualSection == .live || visualSection == .library)

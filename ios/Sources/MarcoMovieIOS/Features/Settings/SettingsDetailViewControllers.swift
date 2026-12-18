@@ -90,7 +90,49 @@ public class MarcoBaseSettingsTableController: UITableViewController {
     func showMessage(title: String, message: String) {
         let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好的", style: .default))
-        present(alert, animated: true)
+        presentAlertSafely(alert)
+    }
+
+    /// Coordinated security-scoped reader for `UIDocumentPickerViewController` URLs (handles unmaterialized
+    /// iCloud Drive / WeChat / Quark / Baidu FileProvider items cleanly with a hard byte cap).
+    static func readSecurityScopedData(from url: URL, maxBytes: Int64 = 32 * 1024 * 1024) throws -> Data {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer {
+            if secured {
+                url.stopAccessingSecurityScopedResource()
+            }
+        }
+        if let vals = try? url.resourceValues(forKeys: [.fileSizeKey]),
+           let size = vals.fileSize,
+           Int64(size) > maxBytes
+        {
+            throw MarcoError.invalidFormat("所选文件超过 \(maxBytes / (1024 * 1024)) MB 上限")
+        }
+        var coordError: NSError?
+        var readResult: Result<Data, Error>?
+        let coordinator = NSFileCoordinator()
+        coordinator.coordinate(readingItemAt: url, options: [], error: &coordError) { coordinatedUrl in
+            do {
+                let d = try Data(contentsOf: coordinatedUrl)
+                if Int64(d.count) > maxBytes {
+                    readResult = .failure(MarcoError.invalidFormat("所选文件超过 \(maxBytes / (1024 * 1024)) MB 上限"))
+                } else {
+                    readResult = .success(d)
+                }
+            } catch {
+                readResult = .failure(error)
+            }
+        }
+        if let res = readResult {
+            return try res.get()
+        }
+        if let direct = try? Data(contentsOf: url) {
+            guard Int64(direct.count) <= maxBytes else {
+                throw MarcoError.invalidFormat("所选文件超过 \(maxBytes / (1024 * 1024)) MB 上限")
+            }
+            return direct
+        }
+        throw coordError ?? MarcoError.invalidFormat("无法读取所选本地文件")
     }
 
     /// Anchors an `.actionSheet` alert cleanly to the tapped cell on iPadOS instead of screen center.
@@ -131,27 +173,36 @@ public class MarcoBaseSettingsTableController: UITableViewController {
         }
     }
 
-    func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 20) {
-        if let dismissing = presentedViewController, dismissing.isBeingDismissed {
-            if let coordinator = dismissing.transitionCoordinator {
-                coordinator.animate(alongsideTransition: nil) { [weak self] _ in
-                    DispatchQueue.main.async {
-                        self?.presentAlertSafely(alert, retriesRemaining: max(0, retriesRemaining - 1))
+    func presentAlertSafely(_ alert: UIAlertController, retriesRemaining: Int = 30) {
+        if let existing = presentedViewController {
+            let clsName = String(describing: type(of: existing))
+            let isTransientPicker = existing is UIDocumentPickerViewController
+                || clsName.contains("DocumentPicker")
+                || clsName.contains("PHPicker")
+            if isTransientPicker || existing.isBeingDismissed || existing.isBeingPresented {
+                if let coordinator = existing.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+                        DispatchQueue.main.async {
+                            self?.presentAlertSafely(alert, retriesRemaining: max(0, retriesRemaining - 1))
+                        }
                     }
+                    return
                 }
-                return
-            }
-            if retriesRemaining > 0 {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
-                    self?.presentAlertSafely(alert, retriesRemaining: retriesRemaining - 1)
+                if retriesRemaining > 0 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
+                        self?.presentAlertSafely(alert, retriesRemaining: retriesRemaining - 1)
+                    }
+                    return
                 }
-                return
             }
         }
         guard alert.presentingViewController == nil else { return }
         if presentedViewController == nil {
             present(alert, animated: true)
-        } else if let top = presentedViewController, !top.isBeingDismissed {
+        } else if let top = presentedViewController,
+                  !(top is UIDocumentPickerViewController),
+                  !top.isBeingDismissed
+        {
             top.present(alert, animated: true)
         }
     }
@@ -2792,21 +2843,43 @@ public final class CloudSyncAndLanSettingsViewController: MarcoBaseSettingsTable
 extension CloudSyncAndLanSettingsViewController: UIDocumentPickerDelegate {
     public func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
         guard let url = urls.first else { return }
-        let accessed = url.startAccessingSecurityScopedResource()
-        defer {
-            if accessed {
-                url.stopAccessingSecurityScopedResource()
-            }
-        }
         do {
-            let data = try Data(contentsOf: url)
-            guard let raw = String(data: data, encoding: .utf8), !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                showMessage(title: "恢复失败", message: "所选备份文件为空或编码格式无效。")
+            let data = try Self.readSecurityScopedData(from: url, maxBytes: 32 * 1024 * 1024)
+            let raw = ConfigDecoder.decodeText(data).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !raw.isEmpty else {
+                showMessage(title: "恢复失败", message: "所选文件为空或编码格式无效。")
                 return
             }
-            _ = try store.storage.importBackupJson(raw)
-            store.reloadConfig()
-            showMessage(title: "恢复成功", message: "已从备份文件「\(url.lastPathComponent)」恢复订阅、收藏、观看记录与偏好设置。")
+            if BackupCodec.isBackupPayload(raw) {
+                _ = try store.storage.importBackupJson(raw)
+                store.reloadConfig()
+                showMessage(title: "恢复成功", message: "已从备份文件「\(url.lastPathComponent)」恢复订阅、收藏、观看记录与偏好设置。")
+                return
+            }
+            let fileStem = url.deletingPathExtension().lastPathComponent
+            let alert = UIAlertController(
+                title: "识别为片源订阅配置",
+                message: "「\(url.lastPathComponent)」不是备份归档，是否直接作为片源订阅配置导入？",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+            alert.addAction(UIAlertAction(title: "作为订阅源导入", style: .default) { [weak self] _ in
+                guard let self = self else { return }
+                Task { [weak self] in
+                    guard let self = self else { return }
+                    do {
+                        _ = try await self.store.addSubscriptionFromRawInput(
+                            raw,
+                            name: fileStem.isEmpty ? "本地配置" : fileStem,
+                            isPrivate: self.store.isPrivacySpaceUnlocked
+                        )
+                        self.showMessage(title: "订阅导入成功", message: "已从本地文件导入「\(url.lastPathComponent)」。")
+                    } catch {
+                        self.showMessage(title: "导入失败", message: error.localizedDescription)
+                    }
+                }
+            })
+            presentAlertSafely(alert)
         } catch {
             showMessage(title: "恢复失败", message: error.localizedDescription)
         }
