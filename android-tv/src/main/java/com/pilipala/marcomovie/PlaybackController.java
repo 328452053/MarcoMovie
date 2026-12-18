@@ -2789,16 +2789,26 @@ final class PlaybackController {
         else retained = null;
         releasePlayer(a, true);
         a.activeDanmuContext = pageDanmuCtx;
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_OPENING);
         try {
             android.app.ActivityManager am =
                     (android.app.ActivityManager)
                             a.getSystemService(android.content.Context.ACTIVITY_SERVICE);
-            if (am != null
-                    && ((android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice())
-                            || am.getMemoryClass() <= 128)) {
+            int trimMode =
+                    am == null
+                            ? PRE_PLAYBACK_TRIM_NONE
+                            : prePlaybackCacheTrimMode(
+                                    android.os.Build.VERSION.SDK_INT >= 19 && am.isLowRamDevice(),
+                                    am.getMemoryClass());
+            if (trimMode == PRE_PLAYBACK_TRIM_FULL) {
                 a.images.evictAll();
+                ImageLoader.clearWallpaperCache();
                 ImmersivePoster.trimMemory(
                         android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW);
+            } else if (trimMode == PRE_PLAYBACK_TRIM_SOFT) {
+                UiCompat.trimCache(a.images, a.images.maxSize() / 2);
+                ImmersivePoster.trimMemory(
+                        android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN);
             }
         } catch (Throwable ignored) {
         }
@@ -2904,11 +2914,12 @@ final class PlaybackController {
         a.scroll = null;
         final int decoderPreference = a.prefs.getInt(Prefs.DECODER_MODE, 0);
         final boolean autoMpvSelected =
-                !ep.media.optBoolean("_systemFallback")
-                        && !ep.media.optBoolean("_mpvFallback")
-                        && MpvPlayer.isAvailable()
-                        && (ep.media.optBoolean("_dvMpvFallback")
-                                || ep.media.optBoolean("_autoMpvFallback"));
+                shouldSelectAutoMpv(
+                        ep.media.optBoolean("_systemFallback"),
+                        ep.media.optBoolean("_mpvFallback"),
+                        ep.media.optBoolean("_dvMpvFallback"),
+                        ep.media.optBoolean("_autoMpvFallback"),
+                        MpvPlayer::isAvailable);
         final boolean useDecoderFallback =
                 !autoMpvSelected
                         && useAutomaticDecoderFallback(
@@ -3087,16 +3098,16 @@ final class PlaybackController {
                                                                             "_dvProfile5Detected")
                                                                     && engPref != 3));
                                     boolean useMpv =
-                                            !useDv5GlMedia3
-                                                    && !ep.media.optBoolean("_systemFallback")
-                                                    && !useDecoderFallback
-                                                    && !ep.media.optBoolean("_mpvFallback")
-                                                    && drmScheme.isEmpty()
-                                                    && MpvPlayer.isAvailable()
-                                                    && (engPref == 3
-                                                            || ep.media.optBoolean("_dvMpvFallback")
-                                                            || ep.media.optBoolean(
-                                                                    "_autoMpvFallback"));
+                                            shouldUseMpvEngine(
+                                                    useDv5GlMedia3,
+                                                    ep.media.optBoolean("_systemFallback"),
+                                                    useDecoderFallback,
+                                                    ep.media.optBoolean("_mpvFallback"),
+                                                    drmScheme,
+                                                    engPref,
+                                                    ep.media.optBoolean("_dvMpvFallback"),
+                                                    ep.media.optBoolean("_autoMpvFallback"),
+                                                    MpvPlayer::isAvailable);
                                     boolean forceDvToneMapMpv =
                                             ep.media.optBoolean("_dvMpvFallback")
                                                     || ep.media.optBoolean("_dvToneMapMpv")
@@ -4645,7 +4656,9 @@ final class PlaybackController {
                                                                     7500L);
                                                         }
                                                     }
-                                                } catch (Exception attachErr) {
+                                                } catch (Throwable attachErr) {
+                                                    if (attachErr instanceof ThreadDeath)
+                                                        throw (ThreadDeath) attachErr;
                                                     handleRecoverablePlaybackException(
                                                             a,
                                                             ticket,
@@ -5085,6 +5098,59 @@ final class PlaybackController {
         a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, updated).apply();
     }
 
+    interface AvailabilityCheck {
+        boolean isAvailable();
+    }
+
+    static final int PRE_PLAYBACK_TRIM_NONE = 0;
+    static final int PRE_PLAYBACK_TRIM_SOFT = 1;
+    static final int PRE_PLAYBACK_TRIM_FULL = 2;
+
+    static int prePlaybackCacheTrimMode(boolean lowRamDevice, int memoryClassMb) {
+        if (lowRamDevice || (memoryClassMb > 0 && memoryClassMb <= 192)) {
+            return PRE_PLAYBACK_TRIM_FULL;
+        }
+        if (memoryClassMb > 0 && memoryClassMb <= 256) {
+            return PRE_PLAYBACK_TRIM_SOFT;
+        }
+        return PRE_PLAYBACK_TRIM_NONE;
+    }
+
+    /** Short-circuits fallback flags before probing {@link MpvPlayer#isAvailable()} so engine=0 never loads libmpv. */
+    static boolean shouldSelectAutoMpv(
+            boolean systemFallback,
+            boolean mpvFallback,
+            boolean dvMpvFallback,
+            boolean autoMpvFallback,
+            AvailabilityCheck mpvAvailable) {
+        return !systemFallback
+                && !mpvFallback
+                && (dvMpvFallback || autoMpvFallback)
+                && mpvAvailable != null
+                && mpvAvailable.isAvailable();
+    }
+
+    /** Short-circuits engine/fallback predicates before loading libmpv native libraries. */
+    static boolean shouldUseMpvEngine(
+            boolean useDv5GlMedia3,
+            boolean systemFallback,
+            boolean useDecoderFallback,
+            boolean mpvFallback,
+            String drmScheme,
+            int engPref,
+            boolean dvMpvFallback,
+            boolean autoMpvFallback,
+            AvailabilityCheck mpvAvailable) {
+        return !useDv5GlMedia3
+                && !systemFallback
+                && !useDecoderFallback
+                && !mpvFallback
+                && (drmScheme == null || drmScheme.isEmpty())
+                && (engPref == 3 || dvMpvFallback || autoMpvFallback)
+                && mpvAvailable != null
+                && mpvAvailable.isAvailable();
+    }
+
     private static void handleRecoverablePlaybackException(
             MainActivity a,
             int ticket,
@@ -5094,7 +5160,7 @@ final class PlaybackController {
             Cms.Video v,
             Cms.Episode ep,
             String phase,
-            Exception error) {
+            Throwable error) {
         AppLog.w("PlaybackController", "recoverable playback exception at " + phase, error);
         if (a == null
                 || ticket != a.generation
@@ -5799,6 +5865,7 @@ final class PlaybackController {
     }
 
     static void showLivePlaybackFailure(MainActivity a, String reason) {
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
         if (a.liveWatchdog != null) a.liveWatchdog.stop();
         Cms.Episode activeEp = a.playbackControls != null ? a.playbackControls.resolved : null;
         if (LiveController.handleAutoPlayTerminalFailure(a, activeEp)) {
@@ -6087,8 +6154,8 @@ final class PlaybackController {
         a.playbackControls = null;
         a.prepared = false;
         a.playing = false;
+        CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
         if (a.player != null) {
-            CrashReportStore.notePlayerState(a, CrashReportStore.ExitPhase.PLAYER_RELEASE);
             try {
                 a.player.release();
             } catch (Exception error) {

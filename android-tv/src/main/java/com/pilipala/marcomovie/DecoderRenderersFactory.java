@@ -71,9 +71,10 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
         this.dv5GlToneMap = dv5GlToneMap;
         displaySupportsDolbyVision = hasDisplayDolbyVisionSupport(appContext);
         setEnableDecoderFallback(true);
-        if (Build.VERSION.SDK_INT >= 26) {
-            // Offload MediaCodec input/output queueing off ExoPlayer's playback thread so
-            // 4K 60fps streams on Android 8-11 TV SoCs (e.g. Amlogic) avoid OMX queue stalls.
+        if (shouldForceAsyncMediaCodecQueueing(Build.VERSION.SDK_INT)) {
+            // Media3 1.10 restricts default asynchronous MediaCodec queueing to API 31+ because
+            // Android 8-10 vendor OMX HALs (notably MediaTek/Realtek TVs) can abort natively under
+            // async callback + queueing-thread concurrency during codec startup.
             forceEnableMediaCodecAsynchronousQueueing();
         }
         setExtensionRendererMode(
@@ -83,6 +84,10 @@ final class DecoderRenderersFactory extends DefaultRenderersFactory {
                                         .getBoolean(Prefs.SOFTWARE_AUDIO, false))
                         ? EXTENSION_RENDERER_MODE_PREFER
                         : EXTENSION_RENDERER_MODE_ON);
+    }
+
+    static boolean shouldForceAsyncMediaCodecQueueing(int sdkInt) {
+        return sdkInt >= 31;
     }
 
     static boolean isSoftwareCodec(MediaCodecInfo info) {

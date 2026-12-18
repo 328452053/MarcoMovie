@@ -219,6 +219,9 @@ final class TvFirstPlayGuideOverlay extends FrameLayout {
     void showAnimated() {
         dismissed = false;
         markSeen(store);
+        if (Build.VERSION.SDK_INT >= 11 && getLayerType() != LAYER_TYPE_HARDWARE) {
+            setLayerType(LAYER_TYPE_HARDWARE, null);
+        }
         setVisibility(VISIBLE);
         if (a.reduced) {
             setAlpha(1f);
@@ -245,11 +248,18 @@ final class TvFirstPlayGuideOverlay extends FrameLayout {
                 });
     }
 
+    private void releaseHardwareLayer() {
+        if (Build.VERSION.SDK_INT >= 11 && getLayerType() != LAYER_TYPE_NONE) {
+            setLayerType(LAYER_TYPE_NONE, null);
+        }
+    }
+
     void hideImmediate() {
         dismissed = true;
         stopSpotlightAnim();
         animate().cancel();
         card.animate().cancel();
+        releaseHardwareLayer();
         setVisibility(GONE);
     }
 
@@ -259,6 +269,7 @@ final class TvFirstPlayGuideOverlay extends FrameLayout {
         markSeen(store);
         stopSpotlightAnim();
         if (a.reduced || !isAttachedToWindow()) {
+            releaseHardwareLayer();
             setVisibility(GONE);
             if (onDismissed != null) onDismissed.run();
             return;
@@ -268,6 +279,7 @@ final class TvFirstPlayGuideOverlay extends FrameLayout {
                 this,
                 180L,
                 () -> {
+                    releaseHardwareLayer();
                     setVisibility(GONE);
                     if (onDismissed != null) onDismissed.run();
                 });
@@ -324,6 +336,7 @@ final class TvFirstPlayGuideOverlay extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         stopSpotlightAnim();
+        releaseHardwareLayer();
         super.onDetachedFromWindow();
     }
 

@@ -34,7 +34,8 @@ final class TvPlatformCodecList {
         try {
             ActivityManager am =
                     (ActivityManager) application.getSystemService(Context.ACTIVITY_SERVICE);
-            if (am == null || am.isLowRamDevice() || am.getMemoryClass() <= 128) return;
+            if (am == null || am.isLowRamDevice() || !isMemoryClassEligible(am.getMemoryClass()))
+                return;
             ActivityManager.MemoryInfo memory = new ActivityManager.MemoryInfo();
             am.getMemoryInfo(memory);
             Runtime heap = Runtime.getRuntime();
@@ -54,6 +55,10 @@ final class TvPlatformCodecList {
         } catch (RuntimeException | LinkageError | OutOfMemoryError ignored) {
             // Media3 can perform its usual lookup on demand.
         }
+    }
+
+    static boolean isMemoryClassEligible(int memoryClassMb) {
+        return memoryClassMb >= 256;
     }
 
     static boolean hasMemoryHeadroom(

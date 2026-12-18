@@ -7665,6 +7665,7 @@ final class PlaybackControls {
 
     void prepared() {
         resetEpisodeTransientState();
+        if (a.player == null) return;
         if (a.isTvDevice() && !a.isLive() && !a.isCast()) {
             markerObservedPlayer = a.player;
             final MoviePlayer owner = markerObservedPlayer;
@@ -7677,7 +7678,6 @@ final class PlaybackControls {
                             markerTail.observe(actualPosition);
                     });
         }
-        if (a.player == null) return;
         if (resolved.media.optString("danmaku").isEmpty()) {
             String recentDm = CspEngine.consumeRecentPluginDanmaku(danmuOwner, 120000L);
             if (!recentDm.isEmpty()) {

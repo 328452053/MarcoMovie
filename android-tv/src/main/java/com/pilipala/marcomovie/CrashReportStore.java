@@ -40,6 +40,7 @@ final class CrashReportStore {
             "https://github.com/Pilipala9919/MarcoMovie/issues/new";
 
     static final String DIR_NAME = "crash_reports";
+    static final String PHASE_BREADCRUMB_FILE = "crash_reports_phase.txt";
     static final int MAX_REPORTS = 5;
     static final int MAX_REPORT_BYTES = 60 * 1024;
     static final long MAX_AGE_MS = 14L * 24L * 60L * 60L * 1000L;
@@ -275,9 +276,103 @@ final class CrashReportStore {
             report.fingerprint = computeFingerprint(KIND_JAVA, exName, report.stackTrace);
             report.recentLogs = collectSanitizedAppLogs(MAX_APPLOG_LINES);
             saveReport(filesDir, report);
-        } catch (Throwable ignored) {
-            // Never throw inside an uncaught exception handler.
+        } catch (Throwable secondary) {
+            try {
+                writeMinimalCrashFallback(activity.getFilesDir(), thread, error, activity);
+            } catch (Throwable ignored) {
+                // Never throw inside an uncaught exception handler.
+            }
         }
+    }
+
+    /**
+     * Low-allocation fallback persistence when full crash serialization fails (e.g., during an
+     * {@link OutOfMemoryError} on a constrained 192 MB TV heap).
+     */
+    static synchronized void writeMinimalCrashFallback(
+            File filesDir, Thread thread, Throwable error, MainActivity activity) {
+        if (filesDir == null || error == null || (activity != null && activity.privateMode)) return;
+        File dir = reportDir(filesDir);
+        if (!dir.exists() && !dir.mkdirs()) return;
+        long now = System.currentTimeMillis();
+        String exName = error.getClass().getSimpleName();
+        if (exName == null || exName.isEmpty()) exName = "Throwable";
+        String threadName = thread == null ? "?" : safeStr(thread.getName());
+        if (threadName.length() > 48) threadName = threadName.substring(0, 48);
+        String id = "crash_" + now + "_min";
+        String screen = activity == null ? "未知页面" : detectScreenLabel(activity);
+        String snapshot = activity == null ? "" : capturePlaybackSnapshot(activity);
+        String abi = "";
+        if (Build.VERSION.SDK_INT >= 21
+                && Build.SUPPORTED_ABIS != null
+                && Build.SUPPORTED_ABIS.length > 0) {
+            abi = safeStr(Build.SUPPORTED_ABIS[0]);
+        } else {
+            abi = safeStr(Build.CPU_ABI);
+        }
+        String fp = computeFingerprint(KIND_JAVA, exName, "minimal|" + threadName);
+        String json =
+                "{\"id\":\""
+                        + escapeJsonMinimal(id)
+                        + "\",\"timestampMs\":"
+                        + now
+                        + ",\"kind\":\""
+                        + KIND_JAVA
+                        + "\",\"screen\":\""
+                        + escapeJsonMinimal(screen)
+                        + "\",\"summary\":\""
+                        + escapeJsonMinimal(screen + " · " + exName + " (低内存精简记录)")
+                        + "\",\"fingerprint\":\""
+                        + escapeJsonMinimal(fp)
+                        + "\",\"edition\":\"android-tv\""
+                        + ",\"deviceModel\":\""
+                        + escapeJsonMinimal(safeStr(Build.MODEL))
+                        + "\",\"manufacturer\":\""
+                        + escapeJsonMinimal(safeStr(Build.MANUFACTURER))
+                        + "\",\"board\":\""
+                        + escapeJsonMinimal(safeStr(Build.BOARD))
+                        + "\",\"hardware\":\""
+                        + escapeJsonMinimal(safeStr(Build.HARDWARE))
+                        + "\",\"abi\":\""
+                        + escapeJsonMinimal(abi)
+                        + "\",\"androidRelease\":\""
+                        + escapeJsonMinimal(safeStr(Build.VERSION.RELEASE))
+                        + "\",\"sdkInt\":"
+                        + Build.VERSION.SDK_INT
+                        + ",\"playbackSnapshot\":\""
+                        + escapeJsonMinimal(snapshot)
+                        + "\",\"stackTrace\":\""
+                        + escapeJsonMinimal(
+                                "Thread: "
+                                        + threadName
+                                        + "\n"
+                                        + error.getClass().getName()
+                                        + " (full stack omitted under memory pressure)")
+                        + "\",\"recentLogs\":\"\",\"submitted\":false}";
+        File target = new File(dir, sanitizeFileName(id) + ".json");
+        try (FileOutputStream out = new FileOutputStream(target)) {
+            out.write(json.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String escapeJsonMinimal(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(raw.length() + 8);
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\\' || c == '"') {
+                sb.append('\\').append(c);
+            } else if (c == '\n') {
+                sb.append("\\n");
+            } else if (c == '\r') {
+                sb.append("\\r");
+            } else if (c >= 0x20) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     /** Creates a manual sanitized diagnostic snapshot (never written inside Privacy Space). */
@@ -370,15 +465,205 @@ final class CrashReportStore {
 
     /**
      * On Android 11+ (API 30+), imports recent Native crashes / LMK OOM kills / ANRs from {@link
-     * ActivityManager#getHistoricalProcessExitReasons} so even native/LMK exits (e.g. Android 14
-     * TV boxes) can be reviewed and reported on next launch.
+     * ActivityManager#getHistoricalProcessExitReasons}. On Android 6–10 (API 23–29), harvests any
+     * unclosed {@link ExitPhase#PLAYER_OPENING} breadcrumb left by an abrupt prior-PID exit.
      */
     static void collectHistoricalExitReasons(MainActivity activity) {
-        if (activity == null || activity.privateMode || Build.VERSION.SDK_INT < 30) return;
+        if (activity == null || activity.privateMode) return;
         try {
-            Api30ExitReasonHelper.collect(activity);
+            if (Build.VERSION.SDK_INT >= 30) {
+                Api30ExitReasonHelper.collect(activity);
+            } else {
+                File filesDir = activity.getFilesDir();
+                if (filesDir == null) return;
+                CrashReport base = createBaseReport(activity, KIND_NATIVE);
+                collectPreApi30Breadcrumb(
+                        filesDir,
+                        android.os.Process.myPid(),
+                        System.currentTimeMillis(),
+                        base);
+            }
         } catch (Throwable ignored) {
         }
+    }
+
+    static File phaseBreadcrumbFile(File filesDir) {
+        return new File(filesDir, PHASE_BREADCRUMB_FILE);
+    }
+
+    /**
+     * Persists a tiny sanitized playback-opening breadcrumb for pre-API-30 devices where {@code
+     * ApplicationExitInfo} is unavailable. Never clears a breadcrumb written by a different PID so
+     * a cold relaunch cannot erase a prior crashed process's marker before startup harvest runs.
+     */
+    static synchronized void updatePreApi30PhaseBreadcrumb(
+            File filesDir,
+            ExitPhase phase,
+            int currentPid,
+            long nowMs,
+            int engine,
+            int decoder,
+            int output,
+            int versionCode,
+            String versionName) {
+        updatePreApi30PhaseBreadcrumb(
+                filesDir, phase, currentPid, nowMs, engine, decoder, output, versionCode,
+                versionName, null);
+    }
+
+    static synchronized void updatePreApi30PhaseBreadcrumb(
+            File filesDir,
+            ExitPhase phase,
+            int currentPid,
+            long nowMs,
+            int engine,
+            int decoder,
+            int output,
+            int versionCode,
+            String versionName,
+            CrashReport harvestTemplate) {
+        if (filesDir == null || phase == null) return;
+        File file = phaseBreadcrumbFile(filesDir);
+        if (phase == ExitPhase.PLAYER_OPENING) {
+            // If the user clicked Play right after cold relaunch before startup harvest ran,
+            // preserve any unharvested prior-PID breadcrumb instead of overwriting it.
+            if (file.isFile() && harvestTemplate != null) {
+                collectPreApi30Breadcrumb(filesDir, currentPid, nowMs, harvestTemplate);
+            }
+            String payload =
+                    currentPid
+                            + "|"
+                            + nowMs
+                            + "|"
+                            + engine
+                            + "|"
+                            + decoder
+                            + "|"
+                            + output
+                            + "|"
+                            + versionCode
+                            + "|"
+                            + safeStr(versionName).replace('|', '_');
+            File tmp = new File(filesDir, PHASE_BREADCRUMB_FILE + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(payload.getBytes(StandardCharsets.UTF_8));
+                out.flush();
+            } catch (Throwable ignored) {
+                tmp.delete();
+                return;
+            }
+            if (!tmp.renameTo(file)) {
+                try (FileOutputStream out = new FileOutputStream(file)) {
+                    out.write(payload.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                } catch (Throwable ignored) {
+                }
+                tmp.delete();
+            }
+            return;
+        }
+        if (!file.isFile()) return;
+        try {
+            String raw = new String(readAllBytes(file, 512), StandardCharsets.UTF_8).trim();
+            String[] parts = raw.split("\\|", -1);
+            if (parts.length >= 1) {
+                int recordedPid = Integer.parseInt(parts[0].trim());
+                if (recordedPid == currentPid) {
+                    file.delete();
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    static synchronized boolean collectPreApi30Breadcrumb(
+            File filesDir, int currentPid, long nowMs, CrashReport template) {
+        if (filesDir == null || template == null) return false;
+        File file = phaseBreadcrumbFile(filesDir);
+        if (!file.isFile()) return false;
+        String raw;
+        try {
+            raw = new String(readAllBytes(file, 512), StandardCharsets.UTF_8).trim();
+        } catch (Throwable ignored) {
+            file.delete();
+            return false;
+        }
+        String[] parts = raw.split("\\|", -1);
+        if (parts.length < 5) {
+            file.delete();
+            return false;
+        }
+        int priorPid;
+        long ts;
+        int engine;
+        int decoder;
+        int output;
+        try {
+            priorPid = Integer.parseInt(parts[0].trim());
+            ts = Long.parseLong(parts[1].trim());
+            engine = Integer.parseInt(parts[2].trim());
+            decoder = Integer.parseInt(parts[3].trim());
+            output = Integer.parseInt(parts[4].trim());
+        } catch (NumberFormatException ignored) {
+            file.delete();
+            return false;
+        }
+        if (priorPid == currentPid) {
+            return false;
+        }
+        int priorVerCode = 0;
+        String priorVerName = "";
+        if (parts.length >= 6) {
+            try {
+                priorVerCode = Integer.parseInt(parts[5].trim());
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        if (parts.length >= 7) {
+            priorVerName = safeStr(parts[6]);
+        }
+        file.delete();
+        if (ts <= 0L || (nowMs > ts && nowMs - ts > MAX_AGE_MS)) {
+            return false;
+        }
+        List<CrashReport> existing = loadReports(filesDir);
+        for (CrashReport ex : existing) {
+            if (Math.abs(ex.timestampMs - ts) <= 15_000L) {
+                return false;
+            }
+        }
+        template.timestampMs = ts;
+        if (priorVerCode > 0) template.appVersionCode = priorVerCode;
+        if (!priorVerName.isEmpty()) template.appVersion = priorVerName;
+        template.kind = KIND_NATIVE;
+        template.id = "exit_legacy_" + ts + "_" + Math.abs(priorPid);
+        template.screen = "上次播放启动阶段进程异常终止";
+        template.playbackSnapshot =
+                "engine=" + engine + ", decoder=" + decoder + ", output=" + output;
+        String stateDesc = describeExitState(encodeExitState(ExitPhase.PLAYER_OPENING, engine, decoder));
+        template.summary =
+                "播放启动阶段异常终止 (API "
+                        + template.sdkInt
+                        + " 无系统 ExitReason, "
+                        + template.playbackSnapshot
+                        + ")";
+        template.stackTrace =
+                "PreApi30Breadcrumb: "
+                        + (stateDesc.isEmpty() ? "PLAYER_OPENING" : stateDesc)
+                        + "\nPriorPid: "
+                        + priorPid
+                        + "\nPlaybackConfig: "
+                        + template.playbackSnapshot
+                        + "\nNote: Android < 11 does not provide ApplicationExitInfo; the prior"
+                        + " process exited before PLAYER_PREPARED or PLAYER_RELEASE (likely native"
+                        + " crash or LMK/OOM kill).";
+        template.fingerprint =
+                computeFingerprint(
+                        KIND_NATIVE,
+                        "pre_api30_player_opening_e" + engine + "_d" + decoder + "_o" + output,
+                        "at com.pilipala.marcomovie.PlaybackController.playerPage");
+        saveReport(filesDir, template);
+        return true;
     }
 
     enum ExitPhase { STARTUP, PLAYER_OPENING, PLAYER_PREPARED, PLAYER_RELEASE, HOME_READY }
@@ -394,17 +679,97 @@ final class CrashReportStore {
                     });
 
     static void notePlayerState(MainActivity activity, ExitPhase phase) {
+        if (activity == null || activity.prefs == null) return;
         noteExitState(activity, phase, activity.prefs.getInt(Prefs.PLAYER_ENGINE, 0),
                 activity.prefs.getInt(Prefs.DECODER_MODE, 0));
     }
 
+    private static volatile int cachedAppVersionCode = -1;
+    private static volatile String cachedAppVersionName = null;
+
     static void noteExitState(MainActivity activity, ExitPhase phase, int engine, int decoder) {
-        if (Build.VERSION.SDK_INT < 30) return;
+        if (activity == null || phase == null) return;
+        if (Build.VERSION.SDK_INT < 30) {
+            final File filesDir = activity.getFilesDir();
+            if (filesDir == null) return;
+            final boolean isPrivate = activity.privateMode;
+            final int pid = android.os.Process.myPid();
+            final long nowMs = System.currentTimeMillis();
+            final int output =
+                    activity.prefs != null ? activity.prefs.getInt(Prefs.VIDEO_OUTPUT, 0) : 0;
+            final ExitPhase effectivePhase = isPrivate ? ExitPhase.HOME_READY : phase;
+            final Context appContext = activity.getApplicationContext();
+            final boolean isTv = activity.isTvDevice();
+            EXIT_STATE_POOL.execute(
+                    () -> {
+                        int verCode = cachedAppVersionCode;
+                        String verName = cachedAppVersionName;
+                        if ((verCode <= 0 || verName == null)
+                                && effectivePhase != ExitPhase.PLAYER_OPENING
+                                && appContext != null) {
+                            try {
+                                verCode = UpdateManager.installedCode(appContext);
+                                verName = UpdateManager.installedVersion(appContext);
+                                cachedAppVersionCode = verCode;
+                                cachedAppVersionName = verName;
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        CrashReport earlyHarvestTemplate = null;
+                        if (!isPrivate
+                                && effectivePhase == ExitPhase.PLAYER_OPENING
+                                && phaseBreadcrumbFile(filesDir).isFile()) {
+                            earlyHarvestTemplate =
+                                    createMinimalBaseReport(
+                                            isTv,
+                                            Math.max(0, verCode),
+                                            verName == null ? "" : verName);
+                        }
+                        updatePreApi30PhaseBreadcrumb(
+                                filesDir,
+                                effectivePhase,
+                                pid,
+                                nowMs,
+                                engine,
+                                decoder,
+                                output,
+                                Math.max(0, verCode),
+                                verName == null ? "" : verName,
+                                earlyHarvestTemplate);
+                    });
+            return;
+        }
         final byte[] state = activity.privateMode ? null : encodeExitState(phase, engine, decoder);
         final int serial = exitStateSerial.incrementAndGet();
         EXIT_STATE_POOL.execute(() -> {
             if (serial == exitStateSerial.get()) Api30ExitReasonHelper.updateState(activity, state, serial);
         });
+    }
+
+    private static CrashReport createMinimalBaseReport(
+            boolean tvDevice, int versionCode, String versionName) {
+        CrashReport r = new CrashReport();
+        long now = System.currentTimeMillis();
+        r.timestampMs = now;
+        r.kind = KIND_NATIVE;
+        r.id = "crash_" + now + "_" + String.format(Locale.US, "%04x", (int) (now & 0xffff));
+        r.appVersion = safeStr(versionName);
+        r.appVersionCode = Math.max(0, versionCode);
+        r.edition = tvDevice ? "android-tv" : "android-mobile";
+        r.deviceModel = safeStr(Build.MODEL);
+        r.manufacturer = safeStr(Build.MANUFACTURER);
+        r.board = safeStr(Build.BOARD);
+        r.hardware = safeStr(Build.HARDWARE);
+        r.androidRelease = safeStr(Build.VERSION.RELEASE);
+        r.sdkInt = Build.VERSION.SDK_INT;
+        if (Build.VERSION.SDK_INT >= 21
+                && Build.SUPPORTED_ABIS != null
+                && Build.SUPPORTED_ABIS.length > 0) {
+            r.abi = safeStr(Build.SUPPORTED_ABIS[0]);
+        } else {
+            r.abi = safeStr(Build.CPU_ABI);
+        }
+        return r;
     }
 
     static byte[] encodeExitState(ExitPhase phase, int engine, int decoder) {
@@ -647,10 +1012,13 @@ final class CrashReportStore {
         if (filesDir == null) return;
         File dir = reportDir(filesDir);
         File[] files = dir.listFiles();
-        if (files == null) return;
-        for (File f : files) {
-            f.delete();
+        if (files != null) {
+            for (File f : files) {
+                f.delete();
+            }
         }
+        phaseBreadcrumbFile(filesDir).delete();
+        new File(filesDir, PHASE_BREADCRUMB_FILE + ".tmp").delete();
     }
 
     static synchronized void pruneReports(File filesDir, long nowMs) {

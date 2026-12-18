@@ -793,11 +793,18 @@ public final class PlayerTransitionHelper {
                 new AtomicFinish(
                         animator,
                         () -> {
+                            if (detailLayer != null && promoteDetailLayer) {
+                                detailLayer.setLayerType(prevDetailLayer, null);
+                            }
+                            if (animatePoster && promotePosterLayer) {
+                                posterView.setLayerType(prevPosterLayer, null);
+                            }
                             try {
                                 if (onComplete != null) onComplete.run();
                             } finally {
                                 if (detailLayer != null) {
-                                    if (promoteDetailLayer) {
+                                    if (promoteDetailLayer
+                                            && detailLayer.getLayerType() != prevDetailLayer) {
                                         detailLayer.setLayerType(prevDetailLayer, null);
                                     }
                                     detailLayer.setScaleX(1f);
@@ -806,7 +813,8 @@ public final class PlayerTransitionHelper {
                                     detailLayer.setAlpha(1f);
                                 }
                                 if (animatePoster) {
-                                    if (promotePosterLayer) {
+                                    if (promotePosterLayer
+                                            && posterView.getLayerType() != prevPosterLayer) {
                                         posterView.setLayerType(prevPosterLayer, null);
                                     }
                                     posterView.setScaleX(1f);
@@ -893,12 +901,19 @@ public final class PlayerTransitionHelper {
                 new AtomicFinish(
                         animator,
                         () -> {
+                            if (detailLayer != null && promoteDetailLayer) {
+                                detailLayer.setLayerType(prevDetailLayer, null);
+                            }
+                            if (animatePoster && promotePosterLayer) {
+                                posterView.setLayerType(prevPosterLayer, null);
+                            }
                             try {
                                 if (onComplete != null) onComplete.run();
                             } finally {
                                 try {
                                     if (detailLayer != null) {
-                                        if (promoteDetailLayer) {
+                                        if (promoteDetailLayer
+                                                && detailLayer.getLayerType() != prevDetailLayer) {
                                             detailLayer.setLayerType(prevDetailLayer, null);
                                         }
                                         detailLayer.setScaleX(1f);
@@ -907,7 +922,8 @@ public final class PlayerTransitionHelper {
                                         detailLayer.setAlpha(1f);
                                     }
                                     if (animatePoster) {
-                                        if (promotePosterLayer) {
+                                        if (promotePosterLayer
+                                                && posterView.getLayerType() != prevPosterLayer) {
                                             posterView.setLayerType(prevPosterLayer, null);
                                         }
                                         posterView.setScaleX(1f);

@@ -1306,6 +1306,7 @@ final class TvV17LiveScreen {
             return;
         }
         LiveCatalog.Source source = activeSource();
+        if (source == null) return;
         rememberReturnFocus(source.selectionKey(), activeGroupName, orderKey, channel);
         LiveController.playFromCatalog(
                 a,

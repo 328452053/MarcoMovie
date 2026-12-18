@@ -1066,21 +1066,31 @@ public final class MainActivity extends Activity {
         final Thread main = android.os.Looper.getMainLooper().getThread();
         Thread.setDefaultUncaughtExceptionHandler(
                 (thread, error) -> {
-                    boolean pluginTrace =
-                            ListingRoute.hasPluginFrame(error) || hasDexClassLoaderFrame(error);
-                    boolean bgPlugin =
-                            isPluginBackgroundCrash(thread, error, main)
-                                    || (thread != null
-                                            && thread != main
-                                            && (pluginTrace
-                                                    || thread.getContextClassLoader()
-                                                            instanceof
-                                                            dalvik.system.DexClassLoader));
+                    boolean pluginTrace = false;
+                    boolean bgPlugin = false;
+                    try {
+                        pluginTrace =
+                                ListingRoute.hasPluginFrame(error) || hasDexClassLoaderFrame(error);
+                        bgPlugin =
+                                isPluginBackgroundCrash(thread, error, main)
+                                        || (thread != null
+                                                && thread != main
+                                                && (pluginTrace
+                                                        || thread.getContextClassLoader()
+                                                                instanceof
+                                                                dalvik.system.DexClassLoader));
+                    } catch (Throwable ignored) {
+                        // Never allow OOM or reflection failure during classification to preempt
+                        // crash report persistence.
+                    }
                     if (bgPlugin) {
-                        AppLog.w(
-                                "PluginGuard",
-                                "extension thread failed: " + thread.getName(),
-                                error);
+                        try {
+                            AppLog.w(
+                                    "PluginGuard",
+                                    "extension thread failed: " + thread.getName(),
+                                    error);
+                        } catch (Throwable ignored) {
+                        }
                         MainActivity activity = activeActivity;
                         if (activity != null)
                             activity.ui.post(
@@ -1091,7 +1101,10 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (thread == main && pluginTrace) {
-                        AppLog.w("PluginGuard", "extension main-thread callback failed", error);
+                        try {
+                            AppLog.w("PluginGuard", "extension main-thread callback failed", error);
+                        } catch (Throwable ignored) {
+                        }
                         MainActivity activity = activeActivity;
                         if (activity != null && activity.prefs != null) {
                             activity.prefs.edit().putString(Prefs.LOADING_SITE, "").commit();
@@ -1105,35 +1118,50 @@ public final class MainActivity extends Activity {
                                 android.os.Looper.loop();
                                 return;
                             } catch (Throwable nextError) {
-                                if (!ListingRoute.hasPluginFrame(nextError)
-                                        && !hasDexClassLoaderFrame(nextError)) {
+                                boolean nextPlugin = false;
+                                try {
+                                    nextPlugin =
+                                            ListingRoute.hasPluginFrame(nextError)
+                                                    || hasDexClassLoaderFrame(nextError);
+                                } catch (Throwable ignored) {
+                                }
+                                if (!nextPlugin) {
                                     CrashReportStore.recordUncaughtCrash(
                                             activeActivity, thread, nextError);
                                     if (previous != null)
                                         previous.uncaughtException(thread, nextError);
                                     return;
                                 }
-                                AppLog.w(
-                                        "PluginGuard",
-                                        "extension main-thread follow-up error",
-                                        nextError);
+                                try {
+                                    AppLog.w(
+                                            "PluginGuard",
+                                            "extension main-thread follow-up error",
+                                            nextError);
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
                     }
-                    AppLog.w(
-                            "FatalCrash",
-                            "uncaught on " + (thread == null ? "?" : thread.getName()),
-                            error);
+                    try {
+                        AppLog.w(
+                                "FatalCrash",
+                                "uncaught on " + (thread == null ? "?" : thread.getName()),
+                                error);
+                    } catch (Throwable ignored) {
+                    }
                     MainActivity activity = activeActivity;
                     CrashReportStore.recordUncaughtCrash(activity, thread, error);
-                    if (activity != null && activity.prefs != null) {
-                        String currentSite = activity.prefs.getString(Prefs.SELECTED_SITE, "");
-                        if (currentSite != null && !currentSite.isEmpty()) {
-                            activity.prefs
-                                    .edit()
-                                    .putString(Prefs.LOADING_SITE, currentSite)
-                                    .commit();
+                    try {
+                        if (activity != null && activity.prefs != null) {
+                            String currentSite = activity.prefs.getString(Prefs.SELECTED_SITE, "");
+                            if (currentSite != null && !currentSite.isEmpty()) {
+                                activity.prefs
+                                        .edit()
+                                        .putString(Prefs.LOADING_SITE, currentSite)
+                                        .commit();
+                            }
                         }
+                    } catch (Throwable ignored) {
                     }
                     if (previous != null) previous.uncaughtException(thread, error);
                 });
@@ -5480,6 +5508,9 @@ public final class MainActivity extends Activity {
             playbackOutputState.onPlayStateChanged(false, false, nowMs);
         }
         super.onStop();
+        if (current != null && current.player && !prepared) {
+            CrashReportStore.notePlayerState(this, CrashReportStore.ExitPhase.PLAYER_RELEASE);
+        }
         PlaybackController.suspendStoppedPlayback(this);
         if (player != null)
             try {
