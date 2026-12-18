@@ -1145,7 +1145,7 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         let highestCardTop = (itemLayouts.map(\.centerY).min() ?? Double(anchorPointInHost.y - 240)) - cardH * 0.5
         let hintW = min(bounds.width - 40.0, 260.0)
         let hintH: CGFloat = 24.0
-        let hintY = max(CGFloat(safeTop) + 20.0, CGFloat(highestCardTop) - 24.0)
+        let hintY = max(CGFloat(safeTop) + 20.0, CGFloat(highestCardTop) - 30.0)
         hintPill.bounds = CGRect(x: 0, y: 0, width: hintW, height: hintH)
         hintPill.center = CGPoint(x: bounds.width * 0.5, y: hintY)
         hintLabel.frame = hintPill.bounds

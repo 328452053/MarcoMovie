@@ -3011,6 +3011,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let mineVC = try XCTUnwrap(findDescendant(ofType: LibraryViewController.self, in: coordinator))
         XCTAssertEqual(mineVC.tableViewForTesting.style, .insetGrouped)
         XCTAssertEqual(mineVC.profileNicknameForTesting, "V6 真机影迷")
+        let greetingLabel = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.mine.greeting_label", in: mineVC.view) as? UILabel,
+            "Mine profile card must render time-of-day greeting label"
+        )
+        XCTAssertEqual(greetingLabel.text, mineVC.profileGreetingForTesting)
+        XCTAssertFalse((greetingLabel.text ?? "").isEmpty)
+        for presetId in UserProfile.presetAvatarIds {
+            XCTAssertNotNil(
+                UIImage(named: presetId),
+                "Built-in Android-parity Punk Monster avatar asset \(presetId) must be compiled into Assets.xcassets"
+            )
+        }
         try await captureWindow(window, filename: "\(prefix)_19_v6_mine_center.png", settleSeconds: 0.3)
 
         // 6. Settings 5 Clean Groups

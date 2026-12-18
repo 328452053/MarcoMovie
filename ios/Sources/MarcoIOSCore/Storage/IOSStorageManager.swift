@@ -1284,8 +1284,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         privateSearchHistoryCache = readCodable(from: file("private_search_history.json")) ?? []
         preferencesCache = readCodable(from: file("preferences.json")) ?? PlaybackPreferences()
         privatePreferencesCache = readCodable(from: file("private_preferences.json")) ?? PlaybackPreferences()
-        userProfileCache = readCodable(from: file("user_profile.json")) ?? UserProfile()
-        privateUserProfileCache = readCodable(from: file("private_user_profile.json")) ?? UserProfile()
+        userProfileCache = loadOrBootstrapUserProfileLocked(fileName: "user_profile.json")
+        privateUserProfileCache = loadOrBootstrapUserProfileLocked(fileName: "private_user_profile.json")
         tombstonesCache = readCodable(from: file("tombstones.json")) ?? [:]
         videoSkipRecordsCache = readCodable(from: file("video_skip_records.json")) ?? [:]
         standaloneLivesCache = readCodable(from: file("standalone_lives.json")) ?? []
@@ -3596,6 +3596,36 @@ public final class IOSStorageManager: @unchecked Sendable {
 
     // MARK: - User Profile & Custom Avatar
 
+    private func loadOrBootstrapUserProfileLocked(fileName: String) -> UserProfile {
+        let targetFile = file(fileName)
+        if var loaded: UserProfile = readCodable(from: targetFile) {
+            var needsPersist = false
+            if UserProfile.isPlaceholderDefaultNickname(loaded.nickname) {
+                loaded.nickname = UserProfile.makeRandomUserNickname()
+                needsPersist = true
+            }
+            if loaded.presetAvatarId == "cinema_prism", loaded.customAvatarFileName == nil {
+                loaded.presetAvatarId = UserProfile.defaultPresetAvatarId
+                needsPersist = true
+            }
+            if !UserProfile.isSupportedPresetAvatarId(loaded.presetAvatarId) {
+                loaded.presetAvatarId = UserProfile.defaultPresetAvatarId
+                needsPersist = true
+            }
+            if needsPersist {
+                writeCodableAtomically(loaded, to: targetFile)
+            }
+            return loaded
+        }
+        let fresh = UserProfile(
+            nickname: UserProfile.makeRandomUserNickname(),
+            bio: UserProfile.defaultBio,
+            presetAvatarId: UserProfile.defaultPresetAvatarId
+        )
+        writeCodableAtomically(fresh, to: targetFile)
+        return fresh
+    }
+
     public func publicUserProfile() -> UserProfile {
         lock.lock()
         defer { lock.unlock() }
@@ -3615,11 +3645,16 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func updatePublicUserProfile(_ transform: (inout UserProfile) -> Void) {
         lock.lock()
         defer { lock.unlock() }
+        let previousNickname = userProfileCache.nickname
         var next = userProfileCache
         transform(&next)
+        let trimmedNick = next.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedNick = trimmedNick.isEmpty
+            ? (UserProfile.isPlaceholderDefaultNickname(previousNickname) ? UserProfile.makeRandomUserNickname() : previousNickname)
+            : trimmedNick
         next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         userProfileCache = UserProfile(
-            nickname: next.nickname,
+            nickname: resolvedNick,
             bio: next.bio,
             presetAvatarId: next.presetAvatarId,
             customAvatarFileName: next.customAvatarFileName,
@@ -3631,11 +3666,16 @@ public final class IOSStorageManager: @unchecked Sendable {
     public func updatePrivateUserProfile(_ transform: (inout UserProfile) -> Void) {
         lock.lock()
         defer { lock.unlock() }
+        let previousNickname = privateUserProfileCache.nickname
         var next = privateUserProfileCache
         transform(&next)
+        let trimmedNick = next.nickname.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedNick = trimmedNick.isEmpty
+            ? (UserProfile.isPlaceholderDefaultNickname(previousNickname) ? UserProfile.makeRandomUserNickname() : previousNickname)
+            : trimmedNick
         next.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000.0)
         privateUserProfileCache = UserProfile(
-            nickname: next.nickname,
+            nickname: resolvedNick,
             bio: next.bio,
             presetAvatarId: next.presetAvatarId,
             customAvatarFileName: next.customAvatarFileName,
@@ -5468,6 +5508,8 @@ public final class IOSStorageManager: @unchecked Sendable {
         persistCoordinator.cancelPendingAndWaitSync()
         try? FileManager.default.removeItem(at: storageDirectory)
         try? FileManager.default.createDirectory(at: storageDirectory, withIntermediateDirectories: true)
+        writeCodableAtomically(userProfileCache, to: file("user_profile.json"))
+        writeCodableAtomically(privateUserProfileCache, to: file("private_user_profile.json"))
 
         try? deleteCachedKeychain(forAccount: Self.accountWebDavSecret)
         try? deleteCachedKeychain(forAccount: Self.accountPrivacyPin)

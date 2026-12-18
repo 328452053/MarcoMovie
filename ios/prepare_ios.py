@@ -103,6 +103,9 @@ BRAND_HORIZONTAL_LIGHT_CANDIDATES = (
     REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png",
 )
 
+IOS_AVATAR_PRESETS_DIR = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Resources" / "avatars"
+AVATAR_PRESET_NAMES: tuple[str, ...] = tuple(f"avatar_punk_{i}" for i in range(1, 9))
+
 RUNNER_DIR = IOS_DIR / "RunnerProject"
 XCODEPROJ_DIR = RUNNER_DIR / "MarcoMovieIOS.xcodeproj"
 XCSCHEMES_DIR = XCODEPROJ_DIR / "xcshareddata" / "xcschemes"
@@ -6157,6 +6160,24 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         launch_dir / "Contents.json",
         {"images": launch_images, "info": {"author": "xcode", "version": 1}},
     )
+
+    # 7. Built-in Punk Little Monster Avatar Presets (avatar_punk_1..8.imageset)
+    for preset_name in AVATAR_PRESET_NAMES:
+        src_png = IOS_AVATAR_PRESETS_DIR / f"{preset_name}.png"
+        if not src_png.is_file():
+            raise FileNotFoundError(f"Missing iOS preset avatar asset: {src_png}")
+        raw_bytes = src_png.read_bytes()
+        avatar_set_dir = assets_dir / f"{preset_name}.imageset"
+        avatar_set_dir.mkdir(parents=True, exist_ok=True)
+        avatar_images: list[dict[str, str]] = []
+        for scale in (1, 2, 3):
+            fname = f"{preset_name}_{scale}x.png"
+            (avatar_set_dir / fname).write_bytes(raw_bytes)
+            avatar_images.append({"filename": fname, "idiom": "universal", "scale": f"{scale}x"})
+        _write_json(
+            avatar_set_dir / "Contents.json",
+            {"images": avatar_images, "info": {"author": "xcode", "version": 1}},
+        )
 
 
 def generate_launch_storyboard(runner_dir: Path = RUNNER_DIR) -> Path:

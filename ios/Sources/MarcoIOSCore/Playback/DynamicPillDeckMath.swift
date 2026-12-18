@@ -319,15 +319,18 @@ public enum DynamicPillDeckMath {
         let minCenterX = safeHalfW
         let maxCenterX = max(minCenterX, containerWidth - safeHalfW)
 
-        let lowestY = anchorY - (cardHeight * 0.5 + 22.0)
+        let bottomClearance = min(34.0, max(18.0, containerHeight * 0.042))
+        let lowestY = anchorY - (cardHeight * 0.5 + bottomClearance)
         let highestAllowedY = max(topSafeInset + cardHeight * 0.5 + 26.0, 96.0)
-        let availableRise = max(Double(max(1, count - 1)) * 34.0, lowestY - highestAllowedY)
-        let desiredStepY = min(56.0, max(38.0, availableRise / Double(max(1, count - 1))))
+        let availableRise = max(Double(max(1, count - 1)) * 38.0, lowestY - highestAllowedY)
+        // Generous airy breathing room (~28pt open gap between consecutive cards on portrait phones)
+        let targetStepY = cardHeight + 28.0
+        let desiredStepY = min(targetStepY, max(44.0, availableRise / Double(max(1, count - 1))))
 
         // Align directly above the held bottom Dynamic Pill card and fan smoothly upward & outward
         let screenMidX = containerWidth * 0.5
         let baseCenterX = min(maxCenterX, max(minCenterX, anchorX))
-        let maxArcBowX = min(34.0, max(12.0, (containerWidth - cardWidth) * 0.28))
+        let maxArcBowX = min(40.0, max(14.0, (containerWidth - cardWidth) * 0.30))
         // Fan diagonally toward the open side of the screen (sweeping cleanly right when deck is on left of pill)
         let bowSign: Double = (anchorX <= screenMidX) ? 1.0 : -1.0
 
@@ -371,7 +374,7 @@ public enum DynamicPillDeckMath {
         for item in layouts {
             let dx = abs(pointX - item.centerX)
             let dy = abs(pointY - item.centerY)
-            guard dx <= cardHalfWidth + 44.0, dy <= cardHalfHeight + 18.0 else { continue }
+            guard dx <= cardHalfWidth + 44.0, dy <= cardHalfHeight + 24.0 else { continue }
             // Weight vertical proximity higher since cards fan upward along Y
             let score = dy * 1.45 + dx * 0.28
             if score < bestScore {

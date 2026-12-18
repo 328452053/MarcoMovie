@@ -272,6 +272,11 @@ final class DynamicPillDeckMathTests: XCTestCase {
             XCTAssertLessThanOrEqual(layouts[i].centerX + 118.0, 390.0 - 11.5)
             if i > 0 {
                 XCTAssertLessThan(layouts[i].centerY, layouts[i - 1].centerY)
+                XCTAssertGreaterThanOrEqual(
+                    layouts[i - 1].centerY - layouts[i].centerY,
+                    70.0,
+                    "Upward fanned cards on standard portrait screens must keep generous airy breathing spacing"
+                )
             }
         }
 
@@ -316,5 +321,65 @@ final class DynamicPillDeckMathTests: XCTestCase {
         XCTAssertEqual(slim.fullContentAlpha, 0.0, accuracy: 0.001)
         XCTAssertEqual(slim.slimBrandAlpha, 1.0, accuracy: 0.001)
         XCTAssertEqual(slim.slimBrandScale, 1.0, accuracy: 0.001)
+    }
+
+    func testUserProfilePunkPresetsRandomNicknameAndTimeGreetings() throws {
+        // 1. 8 Android-parity Punk Little Monster presets + exact names + legacy compatibility
+        XCTAssertEqual(UserProfile.presetAvatarIds.count, 8)
+        XCTAssertEqual(
+            UserProfile.presetAvatarIds.map { UserProfile.presetAvatarDisplayName(for: $0) },
+            ["莫西干", "赛博目镜", "铆钉耳麦", "闪电红毛", "星芒墨镜", "棋盘幽灵", "独眼伏特", "暗夜小蝠"]
+        )
+        XCTAssertEqual(UserProfile.resolvedPunkPresetAvatarId(for: "cinema_prism"), "avatar_punk_1")
+        XCTAssertEqual(UserProfile.resolvedPunkPresetAvatarId(for: "neon_director"), "avatar_punk_3")
+        XCTAssertEqual(UserProfile.resolvedPunkPresetAvatarId(for: "midnight_owl"), "avatar_punk_8")
+
+        // 2. Random 第xxxx号用户 (1000...30000) generation + clamping + first-launch persistence across reload
+        XCTAssertEqual(UserProfile.makeRandomUserNickname(number: 500), "第1000号用户")
+        XCTAssertEqual(UserProfile.makeRandomUserNickname(number: 12846), "第12846号用户")
+        XCTAssertEqual(UserProfile.makeRandomUserNickname(number: 99999), "第30000号用户")
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("marco_profile_bootstrap_\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let storageA = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
+        let firstProfile = storageA.userProfile()
+        XCTAssertTrue(firstProfile.nickname.hasPrefix("第"), "First-launch nickname must start with 第")
+        XCTAssertTrue(firstProfile.nickname.hasSuffix("号用户"), "First-launch nickname must end with 号用户")
+        let digits = firstProfile.nickname.dropFirst().dropLast(3)
+        let parsedNumber = try XCTUnwrap(Int(digits), "Nickname digits must parse as Int: \(firstProfile.nickname)")
+        XCTAssertTrue(UserProfile.randomUserNumberRange.contains(parsedNumber), "Random user number must stay in 1000...30000")
+        XCTAssertEqual(firstProfile.presetAvatarId, "avatar_punk_1")
+
+        // Reloading from disk must keep the exact same persisted first-launch number
+        let storageB = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
+        XCTAssertEqual(storageB.userProfile().nickname, firstProfile.nickname)
+
+        // Custom user nickname must never be overwritten on reload
+        storageB.updateUserProfile { profile in
+            profile.nickname = "影院老友"
+            profile.presetAvatarId = "avatar_punk_5"
+        }
+        let storageC = IOSStorageManager(storageDirectory: tempDir, keychain: InMemoryKeychainStore())
+        XCTAssertEqual(storageC.userProfile().nickname, "影院老友")
+        XCTAssertEqual(storageC.userProfile().presetAvatarId, "avatar_punk_5")
+
+        // 3. Time-of-day welcome greetings across all 24 hours (public & private space)
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(secondsFromGMT: 0) ?? .current
+        var distinctTitles = Set<String>()
+        for hour in 0..<24 {
+            let date = try XCTUnwrap(cal.date(from: DateComponents(year: 2026, month: 6, day: 1, hour: hour, minute: 15)))
+            let greeting = UserProfile.timeOfDayGreeting(for: date, calendar: cal, isPrivate: false)
+            XCTAssertFalse(greeting.title.isEmpty)
+            XCTAssertFalse(greeting.subtitle.isEmpty)
+            XCTAssertFalse(greeting.symbolName.isEmpty)
+            distinctTitles.insert(greeting.title)
+
+            let privateGreeting = UserProfile.timeOfDayGreeting(for: date, calendar: cal, isPrivate: true)
+            XCTAssertTrue(privateGreeting.title.hasPrefix("隐私空间 · "))
+        }
+        XCTAssertGreaterThanOrEqual(distinctTitles.count, 6, "Must show distinct greetings across different times of day")
     }
 }

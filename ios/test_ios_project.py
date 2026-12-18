@@ -5519,6 +5519,28 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                 f"MarcoDynamicPillDockView cards must remain pure borderless cards without {forbidden}",
             )
 
+        # 8. Android-parity 8 Punk Little Monster avatars, random 1000..30000 nickname, time greetings & airy card fan spacing
+        avatars_dir = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Resources" / "avatars"
+        for idx in range(1, 9):
+            self.assertTrue(
+                (avatars_dir / f"avatar_punk_{idx}.png").is_file(),
+                f"Missing self-contained iOS Punk Monster preset avatar_punk_{idx}.png",
+            )
+        self.assertIn("AVATAR_PRESET_NAMES", prep_src)
+        for token in (
+            "1000...30000",
+            "makeRandomUserNickname(",
+            "timeOfDayGreeting(",
+            "avatar_punk_8",
+        ):
+            self.assertIn(token, models_src, f"MarcoModels.swift missing {token}")
+        lib_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Library" / "LibraryViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in ("marco.mine.greeting_label", "内置朋克小怪物头像", "profileGreetingForTesting"):
+            self.assertIn(token, lib_src, f"LibraryViewController.swift missing {token}")
+        self.assertIn("cardHeight + 28.0", math_src, "upwardCardFanLayouts must preserve airy breathing vertical spacing")
+
 
 if __name__ == "__main__":
     unittest.main()

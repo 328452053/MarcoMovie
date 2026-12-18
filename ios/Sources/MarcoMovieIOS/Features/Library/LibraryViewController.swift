@@ -191,18 +191,9 @@ private struct LibraryDownloadGroup: Hashable {
     }
 }
 
-// MARK: - Procedural Cinephile Preset Avatar Artwork Renderer
+// MARK: - Built-in Punk Little Monster Avatar Artwork Loader (Android-Parity 8 Presets)
 
 private enum MineAvatarArtworkRenderer {
-    private struct CacheKey: Hashable {
-        let presetId: String
-        let dimension: Int
-        let scaleTenths: Int
-    }
-
-    @MainActor
-    private static var cache: [CacheKey: UIImage] = [:]
-
     private static let customAvatarCache: NSCache<NSString, UIImage> = {
         let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 16
@@ -214,15 +205,7 @@ private enum MineAvatarArtworkRenderer {
     }
 
     static func displayName(for presetId: String) -> String {
-        switch presetId {
-        case "cinema_prism": return "光棱影院"
-        case "film_reel": return "胶片卷轴"
-        case "neon_director": return "霓虹导演"
-        case "starlight_cat": return "星夜影猫"
-        case "retro_projector": return "复古放映"
-        case "midnight_owl": return "午夜猫头鹰"
-        default: return "光棱影院"
-        }
+        UserProfile.presetAvatarDisplayName(for: presetId)
     }
 
     private static func fileModificationTimestamp(for url: URL) -> Int64 {
@@ -303,282 +286,31 @@ private enum MineAvatarArtworkRenderer {
 
     @MainActor
     static func presetImage(for rawPresetId: String, pointSize: CGFloat = 66) -> UIImage {
-        let presetId = UserProfile.presetAvatarIds.contains(rawPresetId) ? rawPresetId : "cinema_prism"
-        let scale = max(UIScreen.main.scale, 2.0)
-        let dim = max(Int(pointSize.rounded()), 44)
-        let key = CacheKey(presetId: presetId, dimension: dim, scaleTenths: Int((scale * 10).rounded()))
-        if let cached = cache[key] {
-            return cached
+        let resolvedId = UserProfile.resolvedPunkPresetAvatarId(for: rawPresetId)
+        if let bundled = UIImage(named: resolvedId)?.withRenderingMode(.alwaysOriginal) {
+            return bundled
+        }
+        if let fallbackBundled = UIImage(named: UserProfile.defaultPresetAvatarId)?.withRenderingMode(.alwaysOriginal) {
+            return fallbackBundled
         }
 
+        // Pure safety fallback only when running outside a compiled Asset Catalog bundle
+        let dim = max(Int(pointSize.rounded()), 44)
         let size = CGSize(width: CGFloat(dim), height: CGFloat(dim))
         let format = UIGraphicsImageRendererFormat()
-        format.scale = scale
+        format.scale = max(UIScreen.main.scale, 2.0)
         format.opaque = false
-
-        let rendered = UIGraphicsImageRenderer(size: size, format: format).image { ctxHolder in
-            let cg = ctxHolder.cgContext
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             let rect = CGRect(origin: .zero, size: size)
-            let w = rect.width
-            let h = rect.height
-            cg.setAllowsAntialiasing(true)
-            cg.setShouldAntialias(true)
-
-            let circleClip = UIBezierPath(ovalIn: rect).cgPath
-            cg.addPath(circleClip)
-            cg.clip()
-
-            let (c1, c2): (UIColor, UIColor) = {
-                switch presetId {
-                case "cinema_prism":
-                    return (
-                        UIColor(red: 0.14, green: 0.36, blue: 0.92, alpha: 1.0),
-                        UIColor(red: 0.44, green: 0.18, blue: 0.84, alpha: 1.0)
-                    )
-                case "film_reel":
-                    return (
-                        UIColor(red: 0.92, green: 0.56, blue: 0.14, alpha: 1.0),
-                        UIColor(red: 0.72, green: 0.28, blue: 0.12, alpha: 1.0)
-                    )
-                case "neon_director":
-                    return (
-                        UIColor(red: 0.10, green: 0.14, blue: 0.28, alpha: 1.0),
-                        UIColor(red: 0.40, green: 0.14, blue: 0.58, alpha: 1.0)
-                    )
-                case "starlight_cat":
-                    return (
-                        UIColor(red: 0.12, green: 0.18, blue: 0.44, alpha: 1.0),
-                        UIColor(red: 0.24, green: 0.44, blue: 0.78, alpha: 1.0)
-                    )
-                case "retro_projector":
-                    return (
-                        UIColor(red: 0.82, green: 0.24, blue: 0.32, alpha: 1.0),
-                        UIColor(red: 0.94, green: 0.52, blue: 0.20, alpha: 1.0)
-                    )
-                case "midnight_owl":
-                    return (
-                        UIColor(red: 0.08, green: 0.32, blue: 0.38, alpha: 1.0),
-                        UIColor(red: 0.12, green: 0.52, blue: 0.48, alpha: 1.0)
-                    )
-                default:
-                    return (
-                        UIColor(red: 0.14, green: 0.36, blue: 0.92, alpha: 1.0),
-                        UIColor(red: 0.44, green: 0.18, blue: 0.84, alpha: 1.0)
-                    )
-                }
-            }()
-
-            if let grad = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [c1.cgColor, c2.cgColor] as CFArray,
-                locations: [0.0, 1.0]
-            ) {
-                cg.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: 0, y: 0),
-                    end: CGPoint(x: w, y: h),
-                    options: []
-                )
-            }
-
-            // Subtle upper-left studio sheen
-            if let sheen = CGGradient(
-                colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                colors: [UIColor.white.withAlphaComponent(0.28).cgColor, UIColor.white.withAlphaComponent(0.0).cgColor] as CFArray,
-                locations: [0.0, 1.0]
-            ) {
-                let pt = CGPoint(x: w * 0.28, y: h * 0.22)
-                cg.drawRadialGradient(sheen, startCenter: pt, startRadius: 0, endCenter: pt, endRadius: w * 0.58, options: [])
-            }
-
-            switch presetId {
-            case "cinema_prism":
-                // Sculpted luminous glass prism + refracted light ribbon
-                let beam = CGMutablePath()
-                beam.move(to: CGPoint(x: w * 0.50, y: h * 0.48))
-                beam.addLine(to: CGPoint(x: w * 0.96, y: h * 0.32))
-                beam.addLine(to: CGPoint(x: w * 0.96, y: h * 0.64))
-                beam.closeSubpath()
-                cg.setFillColor(UIColor(red: 0.50, green: 0.94, blue: 1.0, alpha: 0.32).cgColor)
-                cg.addPath(beam)
-                cg.fillPath()
-
-                let tri = CGMutablePath()
-                tri.move(to: CGPoint(x: w * 0.50, y: h * 0.20))
-                tri.addLine(to: CGPoint(x: w * 0.77, y: h * 0.74))
-                tri.addLine(to: CGPoint(x: w * 0.23, y: h * 0.74))
-                tri.closeSubpath()
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.28).cgColor)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.92).cgColor)
-                cg.addPath(tri)
-                cg.fillPath()
-                cg.restoreGState()
-
-                let inner = CGMutablePath()
-                inner.move(to: CGPoint(x: w * 0.50, y: h * 0.34))
-                inner.addLine(to: CGPoint(x: w * 0.65, y: h * 0.66))
-                inner.addLine(to: CGPoint(x: w * 0.35, y: h * 0.66))
-                inner.closeSubpath()
-                cg.setFillColor(UIColor(red: 0.22, green: 0.44, blue: 0.96, alpha: 0.36).cgColor)
-                cg.addPath(inner)
-                cg.fillPath()
-
-            case "film_reel":
-                // Classic golden cinema reel with 5 sprocket holes
-                let outerRect = CGRect(x: w * 0.18, y: h * 0.18, width: w * 0.64, height: h * 0.64)
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 4, color: UIColor.black.withAlphaComponent(0.28).cgColor)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.94).cgColor)
-                cg.fillEllipse(in: outerRect)
-                cg.restoreGState()
-
-                let center = CGPoint(x: w * 0.5, y: h * 0.5)
-                let orbit = w * 0.19
-                let holeR = w * 0.068
-                cg.setFillColor(c2.cgColor)
-                for idx in 0..<5 {
-                    let angle = (CGFloat(idx) * 2.0 * .pi / 5.0) - (.pi * 0.5)
-                    let hx = center.x + cos(angle) * orbit
-                    let hy = center.y + sin(angle) * orbit
-                    cg.fillEllipse(in: CGRect(x: hx - holeR, y: hy - holeR, width: holeR * 2, height: holeR * 2))
-                }
-                let hubR = w * 0.055
-                cg.setFillColor(c1.cgColor)
-                cg.fillEllipse(in: CGRect(x: center.x - hubR, y: center.y - hubR, width: hubR * 2, height: hubR * 2))
-
-            case "neon_director":
-                // Sleek director clapperboard with luminous cyan/pink slate stripes
-                let boardRect = CGRect(x: w * 0.20, y: h * 0.38, width: w * 0.60, height: h * 0.38)
-                let boardPath = UIBezierPath(roundedRect: boardRect, cornerRadius: w * 0.07).cgPath
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 5, color: UIColor.black.withAlphaComponent(0.35).cgColor)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.94).cgColor)
-                cg.addPath(boardPath)
-                cg.fillPath()
-                cg.restoreGState()
-
-                cg.saveGState()
-                cg.translateBy(x: w * 0.22, y: h * 0.34)
-                cg.rotate(by: -0.16)
-                let bar = UIBezierPath(roundedRect: CGRect(x: 0, y: -h * 0.10, width: w * 0.58, height: h * 0.12), cornerRadius: w * 0.03).cgPath
-                cg.setFillColor(UIColor(red: 0.32, green: 0.90, blue: 1.0, alpha: 0.95).cgColor)
-                cg.addPath(bar)
-                cg.fillPath()
-                cg.restoreGState()
-
-                let play = CGMutablePath()
-                play.move(to: CGPoint(x: w * 0.44, y: h * 0.47))
-                play.addLine(to: CGPoint(x: w * 0.60, y: h * 0.57))
-                play.addLine(to: CGPoint(x: w * 0.44, y: h * 0.67))
-                play.closeSubpath()
-                cg.setFillColor(UIColor(red: 0.40, green: 0.16, blue: 0.62, alpha: 0.90).cgColor)
-                cg.addPath(play)
-                cg.fillPath()
-
-            case "starlight_cat":
-                // Minimalist movie-buff cat silhouette under twinkling stars
-                cg.setFillColor(UIColor(red: 1.0, green: 0.92, blue: 0.62, alpha: 0.90).cgColor)
-                for star in [CGPoint(x: 0.24, y: 0.26), CGPoint(x: 0.76, y: 0.22), CGPoint(x: 0.80, y: 0.40)] {
-                    let sr = w * 0.032
-                    cg.fillEllipse(in: CGRect(x: w * star.x - sr, y: h * star.y - sr, width: sr * 2, height: sr * 2))
-                }
-
-                let cat = CGMutablePath()
-                cat.move(to: CGPoint(x: w * 0.30, y: h * 0.46))
-                cat.addLine(to: CGPoint(x: w * 0.33, y: h * 0.26))
-                cat.addLine(to: CGPoint(x: w * 0.45, y: h * 0.38))
-                cat.addLine(to: CGPoint(x: w * 0.55, y: h * 0.38))
-                cat.addLine(to: CGPoint(x: w * 0.67, y: h * 0.26))
-                cat.addLine(to: CGPoint(x: w * 0.70, y: h * 0.46))
-                cat.addCurve(to: CGPoint(x: w * 0.50, y: h * 0.76), control1: CGPoint(x: w * 0.76, y: h * 0.64), control2: CGPoint(x: w * 0.66, y: h * 0.76))
-                cat.addCurve(to: CGPoint(x: w * 0.30, y: h * 0.46), control1: CGPoint(x: w * 0.34, y: h * 0.76), control2: CGPoint(x: w * 0.24, y: h * 0.64))
-                cat.closeSubpath()
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 4, color: UIColor.black.withAlphaComponent(0.28).cgColor)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.95).cgColor)
-                cg.addPath(cat)
-                cg.fillPath()
-                cg.restoreGState()
-
-                cg.setFillColor(c1.cgColor)
-                let eyeR = w * 0.038
-                cg.fillEllipse(in: CGRect(x: w * 0.41 - eyeR, y: h * 0.54 - eyeR, width: eyeR * 2, height: eyeR * 2))
-                cg.fillEllipse(in: CGRect(x: w * 0.59 - eyeR, y: h * 0.54 - eyeR, width: eyeR * 2, height: eyeR * 2))
-
-            case "retro_projector":
-                // Vintage dual-spool cinema projector + bright light cone
-                let cone = CGMutablePath()
-                cone.move(to: CGPoint(x: w * 0.64, y: h * 0.54))
-                cone.addLine(to: CGPoint(x: w * 0.96, y: h * 0.36))
-                cone.addLine(to: CGPoint(x: w * 0.96, y: h * 0.76))
-                cone.closeSubpath()
-                cg.setFillColor(UIColor(red: 1.0, green: 0.95, blue: 0.72, alpha: 0.42).cgColor)
-                cg.addPath(cone)
-                cg.fillPath()
-
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 4, color: UIColor.black.withAlphaComponent(0.26).cgColor)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.95).cgColor)
-                cg.fillEllipse(in: CGRect(x: w * 0.22, y: h * 0.22, width: w * 0.22, height: h * 0.22))
-                cg.fillEllipse(in: CGRect(x: w * 0.45, y: h * 0.24, width: w * 0.20, height: h * 0.20))
-                let body = UIBezierPath(roundedRect: CGRect(x: w * 0.22, y: h * 0.44, width: w * 0.42, height: h * 0.26), cornerRadius: w * 0.06).cgPath
-                cg.addPath(body)
-                cg.fillPath()
-                let lens = UIBezierPath(roundedRect: CGRect(x: w * 0.61, y: h * 0.49, width: w * 0.11, height: h * 0.16), cornerRadius: w * 0.03).cgPath
-                cg.addPath(lens)
-                cg.fillPath()
-                cg.restoreGState()
-
-                cg.setFillColor(c1.cgColor)
-                cg.fillEllipse(in: CGRect(x: w * 0.29, y: h * 0.29, width: w * 0.08, height: h * 0.08))
-                cg.fillEllipse(in: CGRect(x: w * 0.51, y: h * 0.30, width: w * 0.08, height: h * 0.08))
-
-            case "midnight_owl":
-                // Nocturnal cinema owl with glowing golden eyes under crescent moon
-                cg.setFillColor(UIColor(red: 1.0, green: 0.90, blue: 0.54, alpha: 0.92).cgColor)
-                cg.fillEllipse(in: CGRect(x: w * 0.68, y: h * 0.16, width: w * 0.16, height: h * 0.16))
-                cg.setFillColor(c1.cgColor)
-                cg.fillEllipse(in: CGRect(x: w * 0.73, y: h * 0.14, width: w * 0.15, height: h * 0.15))
-
-                let owlBody = UIBezierPath(roundedRect: CGRect(x: w * 0.26, y: h * 0.30, width: w * 0.48, height: h * 0.48), cornerRadius: w * 0.22).cgPath
-                cg.saveGState()
-                cg.setShadow(offset: CGSize(width: 0, height: 2), blur: 4, color: UIColor.black.withAlphaComponent(0.28).cgColor)
-                cg.setFillColor(UIColor.white.withAlphaComponent(0.94).cgColor)
-                cg.addPath(owlBody)
-                cg.fillPath()
-                cg.restoreGState()
-
-                let eyeBgR = w * 0.088
-                cg.setFillColor(c1.cgColor)
-                cg.fillEllipse(in: CGRect(x: w * 0.40 - eyeBgR, y: h * 0.48 - eyeBgR, width: eyeBgR * 2, height: eyeBgR * 2))
-                cg.fillEllipse(in: CGRect(x: w * 0.60 - eyeBgR, y: h * 0.48 - eyeBgR, width: eyeBgR * 2, height: eyeBgR * 2))
-                let pupilR = w * 0.044
-                cg.setFillColor(UIColor(red: 1.0, green: 0.80, blue: 0.24, alpha: 1.0).cgColor)
-                cg.fillEllipse(in: CGRect(x: w * 0.40 - pupilR, y: h * 0.48 - pupilR, width: pupilR * 2, height: pupilR * 2))
-                cg.fillEllipse(in: CGRect(x: w * 0.60 - pupilR, y: h * 0.48 - pupilR, width: pupilR * 2, height: pupilR * 2))
-
-                let beak = CGMutablePath()
-                beak.move(to: CGPoint(x: w * 0.50, y: h * 0.53))
-                beak.addLine(to: CGPoint(x: w * 0.55, y: h * 0.60))
-                beak.addLine(to: CGPoint(x: w * 0.45, y: h * 0.60))
-                beak.closeSubpath()
-                cg.setFillColor(UIColor(red: 0.96, green: 0.62, blue: 0.16, alpha: 1.0).cgColor)
-                cg.addPath(beak)
-                cg.fillPath()
-
-            default:
-                break
-            }
-        }
-
-        let finalImage = rendered.withRenderingMode(.alwaysOriginal)
-        cache[key] = finalImage
-        return finalImage
+            UIColor(red: 0.16, green: 0.24, blue: 0.42, alpha: 1.0).setFill()
+            UIBezierPath(ovalIn: rect).fill()
+            let symbol = UIImage(systemName: "person.fill")?.withTintColor(.white, renderingMode: .alwaysOriginal)
+            symbol?.draw(in: rect.insetBy(dx: size.width * 0.24, dy: size.height * 0.24))
+        }.withRenderingMode(.alwaysOriginal)
     }
 }
 
-// MARK: - Preset Avatar Visual Picker Sheet
+// MARK: - Preset Avatar Visual Picker Sheet (4x2 Punk Little Monsters Gallery)
 
 private final class PresetAvatarPickerCell: UICollectionViewCell {
     static let reuseIdentifier = "PresetAvatarPickerCell"
@@ -591,7 +323,7 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
     override init(frame: CGRect) {
         super.init(frame: frame)
         ringView.translatesAutoresizingMaskIntoConstraints = false
-        ringView.layer.cornerRadius = 39
+        ringView.layer.cornerRadius = 34
         ringView.layer.cornerCurve = .continuous
         ringView.layer.borderWidth = 2.5
         ringView.layer.borderColor = UIColor.clear.cgColor
@@ -599,44 +331,46 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
 
         avatarImageView.translatesAutoresizingMaskIntoConstraints = false
         avatarImageView.contentMode = .scaleAspectFill
-        avatarImageView.layer.cornerRadius = 35
+        avatarImageView.layer.cornerRadius = 30
         avatarImageView.layer.cornerCurve = .continuous
         avatarImageView.clipsToBounds = true
         ringView.addSubview(avatarImageView)
 
         checkBadge.translatesAutoresizingMaskIntoConstraints = false
-        checkBadge.image = MarcoSymbols.image("checkmark.circle.fill", pointSize: 18, weight: .bold, hierarchicalColor: MarcoColors.accentTint)
+        checkBadge.image = MarcoSymbols.image("checkmark.circle.fill", pointSize: 17, weight: .bold, hierarchicalColor: MarcoColors.accentTint)
         checkBadge.backgroundColor = MarcoColors.canvasBackground
-        checkBadge.applyContinuousCorners(10)
+        checkBadge.applyContinuousCorners(9.5)
         checkBadge.isHidden = true
         contentView.addSubview(checkBadge)
 
         nameLabel.translatesAutoresizingMaskIntoConstraints = false
-        nameLabel.font = MarcoTypography.caption
+        nameLabel.font = UIFont.systemFont(ofSize: 11.5, weight: .medium)
         nameLabel.textColor = MarcoColors.primaryText
         nameLabel.textAlignment = .center
         nameLabel.numberOfLines = 1
+        nameLabel.adjustsFontSizeToFitWidth = true
+        nameLabel.minimumScaleFactor = 0.85
         contentView.addSubview(nameLabel)
 
         NSLayoutConstraint.activate([
             ringView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 4),
             ringView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
-            ringView.widthAnchor.constraint(equalToConstant: 78),
-            ringView.heightAnchor.constraint(equalToConstant: 78),
+            ringView.widthAnchor.constraint(equalToConstant: 68),
+            ringView.heightAnchor.constraint(equalToConstant: 68),
 
             avatarImageView.centerXAnchor.constraint(equalTo: ringView.centerXAnchor),
             avatarImageView.centerYAnchor.constraint(equalTo: ringView.centerYAnchor),
-            avatarImageView.widthAnchor.constraint(equalToConstant: 70),
-            avatarImageView.heightAnchor.constraint(equalToConstant: 70),
+            avatarImageView.widthAnchor.constraint(equalToConstant: 60),
+            avatarImageView.heightAnchor.constraint(equalToConstant: 60),
 
             checkBadge.trailingAnchor.constraint(equalTo: ringView.trailingAnchor, constant: 1),
             checkBadge.bottomAnchor.constraint(equalTo: ringView.bottomAnchor, constant: 1),
-            checkBadge.widthAnchor.constraint(equalToConstant: 20),
-            checkBadge.heightAnchor.constraint(equalToConstant: 20),
+            checkBadge.widthAnchor.constraint(equalToConstant: 19),
+            checkBadge.heightAnchor.constraint(equalToConstant: 19),
 
             nameLabel.topAnchor.constraint(equalTo: ringView.bottomAnchor, constant: 6),
-            nameLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
-            nameLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
+            nameLabel.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 1),
+            nameLabel.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -1),
         ])
     }
 
@@ -646,11 +380,16 @@ private final class PresetAvatarPickerCell: UICollectionViewCell {
     }
 
     func configure(presetId: String, selected: Bool) {
-        avatarImageView.image = MineAvatarArtworkRenderer.presetImage(for: presetId, pointSize: 70)
+        accessibilityIdentifier = "marco.mine.avatar_preset.\(presetId)"
+        avatarImageView.image = MineAvatarArtworkRenderer.presetImage(for: presetId, pointSize: 60)
         nameLabel.text = MineAvatarArtworkRenderer.displayName(for: presetId)
-        ringView.layer.borderColor = selected ? MarcoColors.accentTint.cgColor : UIColor.clear.cgColor
+        ringView.layer.borderColor = selected
+            ? MarcoColors.accentTint.cgColor
+            : MarcoColors.hairlineBorder.resolvedColor(with: traitCollection).cgColor
+        ringView.layer.borderWidth = selected ? 2.5 : 1.0
         checkBadge.isHidden = !selected
         nameLabel.textColor = selected ? MarcoColors.accentTint : MarcoColors.primaryText
+        nameLabel.font = UIFont.systemFont(ofSize: 11.5, weight: selected ? .bold : .medium)
     }
 }
 
@@ -662,7 +401,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
     private var collectionView: UICollectionView!
 
     init(selectedPresetId: String, hasCustomPhoto: Bool, onSelect: @escaping (String) -> Void) {
-        self.selectedPresetId = selectedPresetId
+        self.selectedPresetId = UserProfile.resolvedPunkPresetAvatarId(for: selectedPresetId)
         self.hasCustomPhoto = hasCustomPhoto
         self.onSelect = onSelect
         super.init(nibName: nil, bundle: nil)
@@ -675,7 +414,7 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        navigationItem.title = "选择预设影迷头像"
+        navigationItem.title = "内置朋克小怪物头像"
         navigationItem.largeTitleDisplayMode = .never
         view.backgroundColor = MarcoColors.canvasBackground
 
@@ -688,17 +427,17 @@ private final class PresetAvatarPickerViewController: UIViewController, UICollec
 
         let layout = UICollectionViewCompositionalLayout { _, _ in
             let item = NSCollectionLayoutItem(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0 / 3.0), heightDimension: .absolute(108))
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(0.25), heightDimension: .absolute(98))
             )
             let group = NSCollectionLayoutGroup.horizontal(
-                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(108)),
+                layoutSize: NSCollectionLayoutSize(widthDimension: .fractionalWidth(1.0), heightDimension: .absolute(98)),
                 subitem: item,
-                count: 3
+                count: 4
             )
-            group.interItemSpacing = .fixed(12)
+            group.interItemSpacing = .fixed(8)
             let sec = NSCollectionLayoutSection(group: group)
-            sec.interGroupSpacing = 14
-            sec.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 16, bottom: 20, trailing: 16)
+            sec.interGroupSpacing = 16
+            sec.contentInsets = NSDirectionalEdgeInsets(top: 18, leading: 14, bottom: 20, trailing: 14)
             return sec
         }
 
@@ -2400,6 +2139,9 @@ private final class MineProfileCardCell: UITableViewCell {
     private let cameraIcon = UIImageView()
 
     private let textStack = UIStackView()
+    private let greetingRow = UIStackView()
+    private let greetingIconView = UIImageView()
+    private let greetingLabel = UILabel()
     private let nicknameLabel = UILabel()
     private let bioLabel = UILabel()
     private let chevronView = UIImageView()
@@ -2497,9 +2239,31 @@ private final class MineProfileCardCell: UITableViewCell {
 
         textStack.translatesAutoresizingMaskIntoConstraints = false
         textStack.axis = .vertical
-        textStack.spacing = 4
+        textStack.spacing = 3
         textStack.alignment = .fill
         contentView.addSubview(textStack)
+
+        greetingRow.axis = .horizontal
+        greetingRow.spacing = 4.5
+        greetingRow.alignment = .center
+
+        greetingIconView.translatesAutoresizingMaskIntoConstraints = false
+        greetingIconView.contentMode = .scaleAspectFit
+        greetingIconView.setContentHuggingPriority(.required, for: .horizontal)
+        greetingIconView.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        greetingLabel.font = UIFontMetrics(forTextStyle: .caption1).scaledFont(
+            for: .systemFont(ofSize: 12.5, weight: .semibold),
+            maximumPointSize: 15
+        )
+        greetingLabel.adjustsFontForContentSizeCategory = true
+        greetingLabel.textColor = MarcoColors.accentTint
+        greetingLabel.numberOfLines = 1
+        greetingLabel.lineBreakMode = .byTruncatingTail
+        greetingLabel.accessibilityIdentifier = "marco.mine.greeting_label"
+
+        greetingRow.addArrangedSubview(greetingIconView)
+        greetingRow.addArrangedSubview(greetingLabel)
 
         nicknameLabel.font = UIFontMetrics(forTextStyle: .title3).scaledFont(
             for: .systemFont(ofSize: 20, weight: .bold),
@@ -2512,14 +2276,15 @@ private final class MineProfileCardCell: UITableViewCell {
         nicknameLabel.accessibilityIdentifier = "marco.mine.nickname_label"
 
         bioLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(
-            for: .systemFont(ofSize: 13, weight: .regular),
-            maximumPointSize: 16
+            for: .systemFont(ofSize: 12.5, weight: .regular),
+            maximumPointSize: 15.5
         )
         bioLabel.adjustsFontForContentSizeCategory = true
         bioLabel.textColor = MarcoColors.secondaryText
         bioLabel.numberOfLines = 2
         bioLabel.lineBreakMode = .byTruncatingTail
 
+        textStack.addArrangedSubview(greetingRow)
         textStack.addArrangedSubview(nicknameLabel)
         textStack.addArrangedSubview(bioLabel)
 
@@ -2551,6 +2316,9 @@ private final class MineProfileCardCell: UITableViewCell {
         statsColumnsStack.addArrangedSubview(mediaCol)
         statsPillView.addSubview(statsColumnsStack)
 
+        let textCenterY = textStack.centerYAnchor.constraint(equalTo: avatarButton.centerYAnchor)
+        textCenterY.priority = .defaultHigh
+
         NSLayoutConstraint.activate([
             avatarButton.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 16),
             avatarButton.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
@@ -2575,11 +2343,16 @@ private final class MineProfileCardCell: UITableViewCell {
             chevronView.widthAnchor.constraint(equalToConstant: 12),
             chevronView.heightAnchor.constraint(equalToConstant: 12),
 
+            greetingIconView.widthAnchor.constraint(equalToConstant: 13),
+            greetingIconView.heightAnchor.constraint(equalToConstant: 13),
+
             textStack.leadingAnchor.constraint(equalTo: avatarButton.trailingAnchor, constant: 14),
             textStack.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -10),
-            textStack.centerYAnchor.constraint(equalTo: avatarButton.centerYAnchor),
+            textStack.topAnchor.constraint(greaterThanOrEqualTo: contentView.topAnchor, constant: 14),
+            textCenterY,
 
-            statsPillView.topAnchor.constraint(equalTo: avatarButton.bottomAnchor, constant: 14),
+            statsPillView.topAnchor.constraint(greaterThanOrEqualTo: avatarButton.bottomAnchor, constant: 14),
+            statsPillView.topAnchor.constraint(greaterThanOrEqualTo: textStack.bottomAnchor, constant: 14),
             statsPillView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 16),
             statsPillView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -16),
             statsPillView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -14),
@@ -2609,14 +2382,22 @@ private final class MineProfileCardCell: UITableViewCell {
 
     func configure(
         profile: UserProfile,
+        greeting: UserProfileGreeting,
         avatarImage: UIImage,
         favoritesCount: Int,
         historyCount: Int,
         mediaLibraryCount: Int
     ) {
         avatarImageView.image = avatarImage
+        greetingIconView.image = MarcoSymbols.image(
+            greeting.symbolName,
+            pointSize: 11.5,
+            weight: .semibold,
+            hierarchicalColor: MarcoColors.accentTint
+        )
+        greetingLabel.text = greeting.title
         nicknameLabel.text = profile.nickname
-        bioLabel.text = profile.bio
+        bioLabel.text = UserProfile.isDefaultBio(profile.bio) ? greeting.subtitle : profile.bio
         favoritesCountLabel.text = "\(favoritesCount)"
         historyCountLabel.text = "\(historyCount)"
         mediaCountLabel.text = "\(mediaLibraryCount)"
@@ -3303,6 +3084,10 @@ public final class LibraryViewController: UIViewController,
         store.storage.userProfile().nickname
     }
 
+    public var profileGreetingForTesting: String {
+        UserProfile.timeOfDayGreeting(isPrivate: store.isPrivacySpaceUnlocked).title
+    }
+
     public var mountedMediaLibraryCountForTesting: Int {
         refreshMountedLibrariesSync()
         return mountedMediaEntries.count
@@ -3417,6 +3202,7 @@ public final class LibraryViewController: UIViewController,
             reloadAllData()
         } else {
             refreshDownloadsCountSilently()
+            refreshProfileCardGreetingSilently()
         }
         reloadVisibleRecentArtworkIfNeeded()
     }
@@ -3636,6 +3422,8 @@ public final class LibraryViewController: UIViewController,
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoStateDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoPrivacyDidChange, object: nil)
         nc.addObserver(self, selector: #selector(handleStateChanged), name: .marcoDownloadsDidChange, object: nil)
+        nc.addObserver(self, selector: #selector(handleGreetingRefreshNeeded), name: UIApplication.willEnterForegroundNotification, object: nil)
+        nc.addObserver(self, selector: #selector(handleGreetingRefreshNeeded), name: UIApplication.significantTimeChangeNotification, object: nil)
         postureObserver = nc.addObserver(
             forName: .marcoDevicePostureDidChange,
             object: nil,
@@ -3664,6 +3452,31 @@ public final class LibraryViewController: UIViewController,
                 guard let self = self, self.isViewLoaded, self.view.window != nil else { return }
                 self.reloadVisibleRecentArtworkIfNeeded()
             }
+        }
+    }
+
+    @objc private func handleGreetingRefreshNeeded() {
+        refreshProfileCardGreetingSilently()
+    }
+
+    private func refreshProfileCardGreetingSilently() {
+        guard isViewLoaded, view.window != nil,
+              tableView.numberOfSections > 0,
+              tableView.numberOfRows(inSection: 0) > 0
+        else { return }
+        let idx = IndexPath(row: 0, section: 0)
+        if let cell = tableView.cellForRow(at: idx) as? MineProfileCardCell {
+            let profile = store.storage.userProfile()
+            let greeting = UserProfile.timeOfDayGreeting(isPrivate: store.isPrivacySpaceUnlocked)
+            let avatarImg = MineAvatarArtworkRenderer.loadDisplayAvatar(for: profile, storage: store.storage, pointSize: 66)
+            cell.configure(
+                profile: profile,
+                greeting: greeting,
+                avatarImage: avatarImg,
+                favoritesCount: favoritesCount,
+                historyCount: recentWatchHistory.count,
+                mediaLibraryCount: mountedMediaEntries.count
+            )
         }
     }
 
@@ -3761,7 +3574,7 @@ public final class LibraryViewController: UIViewController,
         sheet.addAction(UIAlertAction(title: "从系统相册选取照片", style: .default) { [weak self] _ in
             self?.presentPhotoPicker()
         })
-        sheet.addAction(UIAlertAction(title: "选择预设影迷头像", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "选择内置朋克小怪物头像", style: .default) { [weak self] _ in
             self?.presentPresetAvatarPicker()
         })
         if store.storage.customAvatarFileURL() != nil {
@@ -3855,8 +3668,8 @@ public final class LibraryViewController: UIViewController,
             field.clearButtonMode = .whileEditing
         }
         alert.addTextField { field in
-            field.placeholder = "个人签名"
-            field.text = profile.bio
+            field.placeholder = "个人签名（留空随时间显示动态欢迎语）"
+            field.text = UserProfile.isDefaultBio(profile.bio) ? "" : profile.bio
             field.clearButtonMode = .whileEditing
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
@@ -4064,9 +3877,11 @@ public final class LibraryViewController: UIViewController,
                 for: indexPath
             ) as! MineProfileCardCell
             let profile = store.storage.userProfile()
+            let greeting = UserProfile.timeOfDayGreeting(isPrivate: store.isPrivacySpaceUnlocked)
             let avatarImg = MineAvatarArtworkRenderer.loadDisplayAvatar(for: profile, storage: store.storage, pointSize: 66)
             cell.configure(
                 profile: profile,
+                greeting: greeting,
                 avatarImage: avatarImg,
                 favoritesCount: favoritesCount,
                 historyCount: recentWatchHistory.count,
