@@ -97,6 +97,7 @@ final class HomeScreen {
             new WeakHashMap<>();
     final int[] heroImageToken = new int[1];
     private Runnable pendingHeroLoad;
+    private Runnable pendingHeroLoadAfterText;
     private Runnable pendingHeroPrewarm;
     private Runnable pendingColdMovieShelf;
     private View crossShelfTarget;
@@ -795,9 +796,27 @@ final class HomeScreen {
         return reducedMotion || (sdkInt <= 28 && navigating);
     }
 
+    static final long HERO_TEXT_SLIDE_DURATION_MS = 120L;
+    static final long HERO_TEXT_PREVIEW_DURATION_MS = 190L;
+
     static boolean shouldSkipHeroPreviewTextAnimators(
             int sdkInt, boolean reducedMotion, boolean isPreview) {
         return reducedMotion || (sdkInt <= 28 && isPreview);
+    }
+
+    /**
+     * On Android 9 and below (OpenGL FrameBuilder / constrained Mali GPU), starting a full-screen
+     * dual-1280x720 HeroCrossfadeDrawable + HomeAmbient morph while the 120ms 60fps text
+     * ViewPropertyAnimators are still running forces 60fps full-screen dual-bitmap compositing,
+     * saturating SurfaceFlinger QueueBuffer (20-24ms stalls on MiTV-ASTP0). Deferring the
+     * synchronous RAM-cache backdrop commit until right after the 120ms text slide finishes keeps
+     * all text animations, 360ms crossfade, ambient morph, and 2-slot wide cache intact while
+     * preserving the 30fps TvBackdropFramePacer GPU budget.
+     */
+    static long heroBackdropAfterTextDelayMs(
+            int sdkInt, boolean animatingText, boolean isPreview, boolean wideInRamCache) {
+        if (sdkInt > 28 || !animatingText || isPreview || !wideInRamCache) return 0L;
+        return HERO_TEXT_SLIDE_DURATION_MS + 16L;
     }
 
     static long heroCrossfadeFrameIntervalMs(int sdkInt) {
@@ -4136,6 +4155,7 @@ final class HomeScreen {
             a.ui.removeCallbacks(pendingHeroLoad);
             pendingHeroLoad = null;
         }
+        pendingHeroLoadAfterText = null;
         if (pendingHeroLogoApply != null) {
             a.ui.removeCallbacks(pendingHeroLogoApply);
             pendingHeroLogoApply = null;
@@ -4304,7 +4324,10 @@ final class HomeScreen {
                 android.view.ViewPropertyAnimator vpa =
                         tv.animate()
                                 .translationX(0f)
-                                .setDuration(isPreview ? 190L : 120L)
+                                .setDuration(
+                                        isPreview
+                                                ? HERO_TEXT_PREVIEW_DURATION_MS
+                                                : HERO_TEXT_SLIDE_DURATION_MS)
                                 .setInterpolator(MotionTokens.createDecelerateInterpolator());
                 if (isPreview) {
                     vpa.alpha(1f);
@@ -4314,6 +4337,12 @@ final class HomeScreen {
                             () -> {
                                 if (heroTextAnimSeq == animSeq) {
                                     heroTextAnimating = false;
+                                    Runnable deferredLoad = pendingHeroLoadAfterText;
+                                    pendingHeroLoadAfterText = null;
+                                    if (deferredLoad != null && deferredLoad == pendingHeroLoad) {
+                                        a.ui.removeCallbacks(deferredLoad);
+                                        a.ui.post(deferredLoad);
+                                    }
                                 }
                             });
                 }
@@ -4334,6 +4363,7 @@ final class HomeScreen {
             a.ui.removeCallbacks(pendingHeroLoad);
             pendingHeroLoad = null;
         }
+        pendingHeroLoadAfterText = null;
         if (pendingHeroLogoApply != null) {
             a.ui.removeCallbacks(pendingHeroLogoApply);
             pendingHeroLogoApply = null;
@@ -4347,6 +4377,7 @@ final class HomeScreen {
         final TvArtisticTitleView targetTitle = heroArtisticTitle;
         final Runnable loadHeroNow =
                 () -> {
+                    pendingHeroLoadAfterText = null;
                     if (!active()
                             || heroTicket != ticket
                             || reqToken != heroImageToken[0]
@@ -4492,8 +4523,23 @@ final class HomeScreen {
                             });
                 };
         // Paint the new title and indicator first. A newer input can supersede this lookup.
+        boolean wideInRamCache = ImmersivePoster.hasWideBackdropInCache(item);
+        long loadDelayMs =
+                heroBackdropAfterTextDelayMs(
+                        android.os.Build.VERSION.SDK_INT,
+                        heroTextAnimating,
+                        isPreview,
+                        wideInRamCache);
         pendingHeroLoad = loadHeroNow;
-        a.ui.post(loadHeroNow);
+        if (loadDelayMs > 0L) {
+            pendingHeroLoadAfterText = loadHeroNow;
+            // Safety fallback slightly past the text slide; normal completion flushes right after
+            // the final 120ms text frame via withEndAction -> a.ui.post(deferredLoad).
+            a.ui.postDelayed(loadHeroNow, loadDelayMs + 16L);
+        } else {
+            pendingHeroLoadAfterText = null;
+            a.ui.post(loadHeroNow);
+        }
         if (carouselForPrewarm != null && carouselForPrewarm.size() > 1 && carouselIdx >= 0) {
             final int size = carouselForPrewarm.size();
             int direction = slideDir < 0 ? -1 : 1;
@@ -4514,7 +4560,7 @@ final class HomeScreen {
                                     a, nextHero, heroTargetW, heroTargetH);
                         }
                     };
-            a.ui.postDelayed(pendingHeroPrewarm, 420L);
+            a.ui.postDelayed(pendingHeroPrewarm, 420L + loadDelayMs);
         }
     }
 

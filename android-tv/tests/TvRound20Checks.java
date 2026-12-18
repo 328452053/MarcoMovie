@@ -65,6 +65,7 @@ public final class TvRound20Checks {
         testConstrainedBudgetFitsTwoFullHeroBitmaps();
         testPrewarmEvictionGuardAndHomeSlotCacheRecognition();
         testSwipeHintFixedBoundsZeroUpwardRelayout();
+        testHeroBackdropAfterTextStaggerPolicy();
         testProductionSourceWiring();
         System.out.println("ALL ROUND 20 CHECKS PASSED (" + passed + " checks)");
     }
@@ -223,6 +224,35 @@ public final class TvRound20Checks {
                 "FixedBoundsTextView swipeHint confines relayout locally with ZERO upward TvScrollView.requestLayout() calls");
     }
 
+    private static void testHeroBackdropAfterTextStaggerPolicy() {
+        // Android 9 (API 28) top-Hero switch with 120ms text slide + RAM-cached backdrop MUST
+        // defer backdrop commit past 120ms so dual-1280x720 crossfade + ambient morph never collide
+        // with 60fps text ViewPropertyAnimators (eliminating QueueBuffer 20-24ms GPU stalls).
+        long delayApi28Hit = HomeScreen.heroBackdropAfterTextDelayMs(28, true, false, true);
+        check(
+                delayApi28Hit >= HomeScreen.HERO_TEXT_SLIDE_DURATION_MS + 16L,
+                "API 28 animated top-Hero RAM hit defers backdrop commit past 120ms text slide ("
+                        + delayApi28Hit
+                        + "ms)");
+        // Cache miss on API 28 starts immediately (0ms) so background disk/network decode runs in parallel
+        check(
+                HomeScreen.heroBackdropAfterTextDelayMs(28, true, false, false) == 0L,
+                "API 28 cache miss starts background decode immediately (0ms)");
+        // Preview switches skip text animators on API 28 anyway -> 0ms delay
+        check(
+                HomeScreen.heroBackdropAfterTextDelayMs(28, true, true, true) == 0L,
+                "API 28 card-preview switch does not add backdrop delay (0ms)");
+        // Non-animated switch (e.g. reduced motion) -> 0ms delay
+        check(
+                HomeScreen.heroBackdropAfterTextDelayMs(28, false, false, true) == 0L,
+                "API 28 non-animated Hero switch applies cached backdrop immediately (0ms)");
+        // Modern API 29+ (Skia/Vulkan HWUI) -> 0ms delay
+        check(
+                HomeScreen.heroBackdropAfterTextDelayMs(29, true, false, true) == 0L
+                        && HomeScreen.heroBackdropAfterTextDelayMs(34, true, false, true) == 0L,
+                "API 29+ keeps immediate 0ms RAM-cache Hero commit");
+    }
+
     private static void testProductionSourceWiring() throws Exception {
         Path srcDir = Paths.get("android-tv/src/main/java/com/pilipala/marcomovie");
         String homeSrc =
@@ -247,8 +277,10 @@ public final class TvRound20Checks {
                         && homeSrc.contains("if (!TextUtils.equals(swipeHint.getText(), nextHint))")
                         && homeSrc.contains("swipeHint.flushLocalRelayout();")
                         && homeSrc.contains("if (Math.abs(heroDotsRow.getAlpha() - 1f) > 0.005f)")
-                        && homeSrc.contains("if (heroSwipeHint != null && Math.abs(heroSwipeHint.getAlpha() - 1f) > 0.005f)"),
-                "HomeScreen wires FixedBoundsTextView swipeHint, TextUtils.equals guard, and alpha change guards on Hero switch");
+                        && homeSrc.contains("if (heroSwipeHint != null && Math.abs(heroSwipeHint.getAlpha() - 1f) > 0.005f)")
+                        && homeSrc.contains("heroBackdropAfterTextDelayMs(")
+                        && homeSrc.contains("pendingHeroLoadAfterText"),
+                "HomeScreen wires FixedBoundsTextView swipeHint, alpha guards, and post-text RAM backdrop stagger on Hero switch");
 
         check(
                 posterSrc.contains("static boolean shouldStoreWideInMemCache(")
