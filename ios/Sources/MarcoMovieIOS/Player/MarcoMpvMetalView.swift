@@ -291,6 +291,7 @@ public final class MarcoMpvMetalView: UIView {
     private var dvProbeTask: Task<Void, Never>?
     private var dvRpuEnrichmentTask: Task<Void, Never>?
     private var lastDrawableSize: CGSize = .zero
+    private var lastBridgeDrawableSize: CGSize = .zero
     private var latestPixelBuffer: CVPixelBuffer?
     private var cachedTracksSnapshot = MarcoMpvTracksSnapshot()
     private var subtitleDisplayEnabled: Bool = true
@@ -791,7 +792,7 @@ public final class MarcoMpvMetalView: UIView {
     private func commonInit() {
         backgroundColor = .black
         isOpaque = true
-        contentMode = .scaleAspectFit
+        contentMode = .scaleToFill
         setupMetalPipeline()
         installLifecycleObservers()
     }
@@ -810,6 +811,7 @@ public final class MarcoMpvMetalView: UIView {
         layer.framebufferOnly = true
         layer.isOpaque = true
         layer.backgroundColor = UIColor.black.cgColor
+        layer.contentsGravity = .resize
         layer.maximumDrawableCount = 3
         layer.allowsNextDrawableTimeout = true
         layer.contentsScale = window?.screen.scale ?? UIScreen.main.scale
@@ -1103,15 +1105,28 @@ public final class MarcoMpvMetalView: UIView {
         let pixelSize = currentPixelDrawableSize()
         let sizeChanged = abs(pixelSize.width - lastDrawableSize.width) >= 1.0
             || abs(pixelSize.height - lastDrawableSize.height) >= 1.0
-        guard forceRebuild || wasPendingSmallBounds || sizeChanged else {
+        #if canImport(MarcoNativeBridges)
+        let hasBridge = (bridge != nil)
+        let bridgeSizeChanged = hasBridge && (
+            abs(pixelSize.width - lastBridgeDrawableSize.width) >= 1.0
+                || abs(pixelSize.height - lastBridgeDrawableSize.height) >= 1.0
+        )
+        #else
+        let bridgeSizeChanged = false
+        #endif
+        guard forceRebuild || wasPendingSmallBounds || sizeChanged || bridgeSizeChanged else {
             return false
         }
         pendingDrawableRebuildAfterSmallBounds = false
         lastDrawableSize = pixelSize
+        metalLayer.contentsGravity = .resize
         metalLayer.drawableSize = pixelSize
 
         #if canImport(MarcoNativeBridges)
-        bridge?.resizeDrawable(pixelSize)
+        if let activeBridge = bridge {
+            lastBridgeDrawableSize = pixelSize
+            activeBridge.resizeDrawable(pixelSize)
+        }
         #endif
 
         var cachedBuffer: CVPixelBuffer?
@@ -1119,11 +1134,19 @@ public final class MarcoMpvMetalView: UIView {
         let blocked = lockedHoldInitialFrameUntilFileSync
         cachedBuffer = blocked ? nil : latestPixelBuffer
         stateLock.unlock()
-        if let buffer = cachedBuffer,
-           CVPixelBufferGetWidth(buffer) >= 64,
-           CVPixelBufferGetHeight(buffer) >= 64
-        {
-            enqueueRender(pixelBuffer: buffer)
+        if let buffer = cachedBuffer {
+            let bufW = CGFloat(CVPixelBufferGetWidth(buffer))
+            let bufH = CGFloat(CVPixelBufferGetHeight(buffer))
+            if bufW >= 64, bufH >= 64 {
+                let bufAspect = bufW / bufH
+                let dstAspect = pixelSize.width / max(1.0, pixelSize.height)
+                // Only re-blit the cached FBO immediately when its aspect closely matches the new
+                // drawable; otherwise wait for `bridge.resizeDrawable` to deliver a fresh FBO so
+                // an already-letterboxed frame is never double-letterboxed into 4-sided black bars.
+                if abs(bufAspect - dstAspect) <= 0.04 {
+                    enqueueRender(pixelBuffer: buffer)
+                }
+            }
         }
         return true
     }
@@ -1253,6 +1276,7 @@ public final class MarcoMpvMetalView: UIView {
         }
 
         var didCommitValidFrame = false
+        var needsMainDrawableResync = false
         autoreleasepool {
             guard let drawable = metalLayer.nextDrawable() else {
                 return
@@ -1274,10 +1298,20 @@ public final class MarcoMpvMetalView: UIView {
             let drawableH = max(1.0, Float(drawable.texture.height))
             let sourceAspect = Float(bufWidth) / Float(bufHeight)
             let targetAspect = drawableW / drawableH
+            let aspectDelta = abs(sourceAspect - targetAspect) / max(0.01, targetAspect)
+            if abs(Float(bufWidth) - drawableW) > 4.0 || abs(Float(bufHeight) - drawableH) > 4.0 {
+                needsMainDrawableResync = true
+            }
+            // libmpv already applies `keepaspect` / `panscan` inside its FBO. When buffer & drawable
+            // aspects match (steady state), blit 1:1; when a transient pre-resize FBO arrives in `.fit`,
+            // avoid double-letterboxing it on the orthogonal axis while `resizeDrawable` completes.
+            let effectiveBlitMode: MarcoVideoAspectMode = (aspectDelta <= 0.02)
+                ? .stretch
+                : (currentAspectMode == .fit ? .fill : currentAspectMode)
             let viewportScale = Self.computeVertexViewportScale(
                 sourceAspect: sourceAspect,
                 targetAspect: targetAspect,
-                aspectMode: currentAspectMode
+                aspectMode: effectiveBlitMode
             )
             var scale = MarcoMetalViewportScale(
                 scaleX: viewportScale.scaleX,
@@ -1323,6 +1357,13 @@ public final class MarcoMpvMetalView: UIView {
             didCommitValidFrame = (bufWidth >= 64 && bufHeight >= 64)
         }
 
+        if needsMainDrawableResync {
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.bounds.width >= 2, self.bounds.height >= 2 else { return }
+                _ = self.updateDrawableSizeIfNeeded(forceRebuild: false)
+            }
+        }
+
         if didCommitValidFrame {
             var shouldNotifyFirstFrame = false
             stateLock.lock()
@@ -1351,6 +1392,7 @@ public final class MarcoMpvMetalView: UIView {
     @discardableResult
     private func ensureBridgeReady() -> MMMpvNativeBridge? {
         if let existing = bridge {
+            _ = updateDrawableSizeIfNeeded(forceRebuild: false)
             return existing
         }
         guard MMMpvNativeBridge.isRuntimeAvailable() else {
@@ -1366,6 +1408,8 @@ public final class MarcoMpvMetalView: UIView {
             pendingDrawableRebuildAfterSmallBounds = false
         }
         lastDrawableSize = initialSize
+        lastBridgeDrawableSize = initialSize
+        metalLayer.contentsGravity = .resize
         metalLayer.drawableSize = initialSize
 
         guard let created = MMMpvNativeBridge(renderSize: initialSize) else {
@@ -1456,6 +1500,13 @@ public final class MarcoMpvMetalView: UIView {
 
     private func applyAspectModeToBridge(_ mode: MarcoVideoAspectMode) {
         guard let target = bridge else { return }
+        target.setPropertyString("video-unscaled", value: "no")
+        target.setPropertyString("video-zoom", value: "0.0")
+        target.setPropertyString("video-aspect-override", value: "-1")
+        target.setPropertyString("video-margin-ratio-left", value: "0.0")
+        target.setPropertyString("video-margin-ratio-right", value: "0.0")
+        target.setPropertyString("video-margin-ratio-top", value: "0.0")
+        target.setPropertyString("video-margin-ratio-bottom", value: "0.0")
         switch mode {
         case .fit:
             target.setPropertyString("keepaspect", value: "yes")
@@ -2057,7 +2108,7 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func setRate(_ rate: Float) {
-        let clamped = max(0.25, min(rate, 4.0))
+        let clamped = max(0.25, min(rate, 5.0))
         currentRate = clamped
         #if canImport(MarcoNativeBridges)
         if !isLiveStream {
@@ -2077,29 +2128,20 @@ public final class MarcoMpvMetalView: UIView {
     }
 
     public func setAspectMode(_ mode: MarcoVideoAspectMode) {
-        var cachedBuffer: CVPixelBuffer?
         stateLock.lock()
         lockedAspectMode = mode
-        cachedBuffer = lockedHoldInitialFrameUntilFileSync ? nil : latestPixelBuffer
         stateLock.unlock()
 
-        switch mode {
-        case .fit:
-            contentMode = .scaleAspectFit
-        case .fill:
-            contentMode = .scaleAspectFill
-        case .stretch:
-            contentMode = .scaleToFill
-        }
+        // Always keep the Metal view at 1:1 fill so Core Animation never adds secondary letterboxing
+        // on top of libmpv's FBO viewport scaling.
+        contentMode = .scaleToFill
+        metalLayer.contentsGravity = .resize
+        _ = updateDrawableSizeIfNeeded(forceRebuild: false)
 
         #if canImport(MarcoNativeBridges)
         applyAspectModeToBridge(mode)
         bridge?.renderIfNeeded()
         #endif
-
-        if let buffer = cachedBuffer {
-            enqueueRender(pixelBuffer: buffer)
-        }
     }
 
     public func setAnime4kEnabled(_ enabled: Bool, shaderPath: String? = nil) {

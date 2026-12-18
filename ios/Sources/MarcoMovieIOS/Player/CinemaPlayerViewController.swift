@@ -310,8 +310,9 @@ public final class CinemaPlayerViewController: UIViewController,
     private var isScreenLocked = false
     private var isClearLogoAdjustPanelVisible = false
     private var isSubtitleAdjustPanelVisible = false
+    private var isSpeedAdjustPanelVisible = false
     private var isAnyInlineAdjustPanelVisible: Bool {
-        isClearLogoAdjustPanelVisible || isSubtitleAdjustPanelVisible
+        isClearLogoAdjustPanelVisible || isSubtitleAdjustPanelVisible || isSpeedAdjustPanelVisible
     }
     private var subtitleFontSize: Double = PlaybackPreferences.subtitleDefaultFontSize
     private var subtitleBottomOffsetPt: Double = 0.0
@@ -360,6 +361,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private var panStartBrightness: CGFloat = 0.5
     private var panStartVolume: Float = 0.5
     private var rateBeforeLongPress: Float?
+    private var longPressOriginPoint: CGPoint = .zero
+    private var longPressActiveRate: Float = Float(PlayerSpeedGestureMath.defaultLongPressBoostSpeed)
+    private var longPressLockArmed: Bool = false
+    private var longPressLastNotch: Double?
+    private var longPressDismissWorkItem: DispatchWorkItem?
+    private var speedSliderLastNotch: Double?
 
     // Skip Intro / Outro State
     private var privateMemorySkipRecord: VideoSkipRecord?
@@ -452,7 +459,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private var activeDuoHudMode: DuoPostureLayoutMath.DuoPlayerHudLayoutMode = .standard
     private var gestureHudDefaultCenterYConstraint: NSLayoutConstraint?
     private var gestureHudTabletopCenterYConstraint: NSLayoutConstraint?
-    private let bottomBarSurface = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 22, isInteractive: true)
+    private let bottomBarSurface: UIView = {
+        let v = UIView()
+        v.backgroundColor = .clear
+        v.isOpaque = false
+        return v
+    }()
     private var bottomBarLeadingConstraint: NSLayoutConstraint?
     private var bottomBarTrailingConstraint: NSLayoutConstraint?
     private var bottomBarBottomConstraint: NSLayoutConstraint?
@@ -476,6 +488,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private let subtitleFontSizeValueLabel = UILabel()
     private let subtitlePositionSlider = UISlider()
     private let subtitlePositionValueLabel = UILabel()
+
+    // Continuous 0.5x–5.0x Playback Speed Slider Track Panel
+    private let speedAdjustPanel = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20, isInteractive: true)
+    private let speedAdjustSlider = UISlider()
+    private let speedAdjustValueLabel = UILabel()
+    private let speedAdjustResetButton = UIButton(type: .system)
 
     // Duo Tabletop Inline Compact Cascading Route & Episode Selector Deck (strictly inside bottomDeckPaneRect)
     private let duoTabletopDeckAccessoryBar = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 18, isInteractive: true)
@@ -508,14 +526,17 @@ public final class CinemaPlayerViewController: UIViewController,
     // Req #5: Folded outer landscape top-left camera merged right-edge More button (fuses Download / Favorite / Cast)
     private let mergedTopRightMoreButton = CinemaHudButton(symbolName: "ellipsis", pointSize: 16, diameter: 44)
 
-    // Row 2: High-contrast Decoded Spec Badge Bar
+    // Row 2: Borderless Monochrome Studio Decoded Spec Badge Bar (Android `mono_160` parity)
     private let specBadgeScrollView = UIScrollView()
     private let specBadgeStackView = UIStackView()
     private let livePulseBadgeView = CinemaLivePulseBadgeView()
     private let resolutionBadgePill = CinemaSpecBadgePill()
     private let dolbyBadgePill = CinemaSpecBadgePill()
     private let audioSpecBadgePill = CinemaSpecBadgePill()
+    private let audioChannelsBadgePill = CinemaSpecBadgePill()
     private let codecSpecBadgePill = CinemaSpecBadgePill()
+    private let sourceSpecBadgePill = CinemaSpecBadgePill()
+    private let containerSpecBadgePill = CinemaSpecBadgePill()
     private let fpsSpecBadgePill = CinemaSpecBadgePill()
     private let strategyBadgeButton = CinemaStrategyBadgeButton()
     private let liveEpgInlinePill = CinemaSpecBadgePill()
@@ -524,9 +545,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // Center transport controls
     private let centerTransportStack = UIStackView()
-    private let skipBackwardButton = CinemaHudButton(symbolName: "gobackward.15", pointSize: 22, diameter: 48)
+    private let skipBackwardButton = CinemaHudButton(symbolName: "gobackward.15", pointSize: 19, diameter: 42)
     private let centerPlayPauseButton = CinemaCenterPlayButton()
-    private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 22, diameter: 48)
+    private let skipForwardButton = CinemaHudButton(symbolName: "goforward.15", pointSize: 19, diameter: 42)
     private let lockToggleButton = CinemaHudButton(symbolName: "lock.open", pointSize: 16, diameter: 44)
     private let aiFloatingButton = CinemaHudButton(symbolName: "sparkles", pointSize: 16, diameter: 44)
     private enum PendingAiQuickAction: Equatable {
@@ -558,6 +579,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private let elapsedTimeLabel = UILabel()
     private let remainingTimeLabel = UILabel()
     private let bufferedProgressView = UIProgressView(progressViewStyle: .default)
+    private let scrubberBaseTrackView = UIView()
+    private let scrubberBufferedFillView = UIView()
+    private let scrubberPlayedFillView = UIView()
+    private var scrubberTrackHeightConstraint: NSLayoutConstraint?
+    private var scrubberBufferedWidthConstraint: NSLayoutConstraint?
+    private var scrubberPlayedWidthConstraint: NSLayoutConstraint?
     private let progressSlider = UISlider()
     private let scrubThumbHaloView = UIView()
     private var scrubThumbHaloCenterXConstraint: NSLayoutConstraint?
@@ -597,8 +624,15 @@ public final class CinemaPlayerViewController: UIViewController,
     private let gestureHudBarFill = UIView()
     private var gestureHudBarFillWidthConstraint: NSLayoutConstraint?
 
-    private let longPressPill = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 18)
+    private let longPressPill = MarcoGlassSurfaceView(style: .chrome, cornerRadius: 20)
+    private let longPressChevronViews: [UIImageView] = (0..<3).map { _ in UIImageView() }
+    private let longPressLockBadge = UIView()
+    private let longPressLockIconView = UIImageView()
     private let longPressLabel = UILabel()
+    private let longPressGaugeTrack = UIView()
+    private let longPressGaugeFill = UIView()
+    private var longPressGaugeFillWidthConstraint: NSLayoutConstraint?
+    private let longPressHintLabel = UILabel()
 
     private let toastPill = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 18)
     private let toastLabel = UILabel()
@@ -769,6 +803,18 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarSurface
     }
 
+    public var progressSliderForTesting: UISlider {
+        progressSlider
+    }
+
+    public var scrubberBaseTrackViewForTesting: UIView {
+        scrubberBaseTrackView
+    }
+
+    public var longPressPillForTesting: UIView {
+        longPressPill
+    }
+
     public var activeDuoHudModeForTesting: DuoPostureLayoutMath.DuoPlayerHudLayoutMode {
         activeDuoHudMode
     }
@@ -914,6 +960,7 @@ public final class CinemaPlayerViewController: UIViewController,
         hudAutoHideWorkItem?.cancel()
         clearLogoAutoFadeWorkItem?.cancel()
         toastHideWorkItem?.cancel()
+        longPressDismissWorkItem?.cancel()
         pendingPortraitReturnFallbackWorkItem?.cancel()
         pendingPortraitReturnCompletion = nil
         for token in thermalPowerObservers {
@@ -1469,8 +1516,8 @@ public final class CinemaPlayerViewController: UIViewController,
             topScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(0.0, topHeight))
             bottomScrimLayer.frame = .zero
         } else {
-            let topHeight = min(184.0, bounds.height * 0.34)
-            let bottomHeight = min(192.0, bounds.height * 0.38)
+            let topHeight = min(124.0, bounds.height * 0.24)
+            let bottomHeight = min(128.0, bounds.height * 0.27)
             topScrimLayer.frame = CGRect(x: 0, y: 0, width: bounds.width, height: topHeight)
             bottomScrimLayer.frame = CGRect(
                 x: 0,
@@ -1480,6 +1527,7 @@ public final class CinemaPlayerViewController: UIViewController,
             )
         }
         CATransaction.commit()
+        updateScrubberVisualTracks()
     }
 
     private func applyPresentationModeAppearance(animated: Bool) {
@@ -1640,9 +1688,13 @@ public final class CinemaPlayerViewController: UIViewController,
             && !snapshot.isPad
 
         let cameraCorner = DuoPostureLayoutMath.outerLandscapeCameraCorner(for: snapshot.metrics)
+        let naturalVideoSize = playbackSession.refreshNaturalVideoSize()
+        let naturalAspectKey = (naturalVideoSize.width > 1 && naturalVideoSize.height > 1)
+            ? Int((naturalVideoSize.width / naturalVideoSize.height * 100.0).rounded())
+            : 178
         // Exclude transient HUD/lock visibility flags so pulling up or hiding HUD never tears down
         // and reactivates stage/HUD constraints on the main thread during live video playback.
-        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.statusHeaderGeometry.verticalRailEdge.rawValue)|\(cameraCorner.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)"
+        let signature = "\(Int(effectiveSize.width))x\(Int(effectiveSize.height))|\(Int(safeTop))|\(Int(safeBottom))|\(snapshot.posture.rawValue)|\(snapshot.partialFoldMode.rawValue)|\(snapshot.statusHeaderGeometry.verticalRailEdge.rawValue)|\(cameraCorner.rawValue)|\(isPortraitMode)|\(verticalVideo)|\(aspectMode.rawValue)|\(naturalAspectKey)"
         if !force && signature == lastAppliedPortraitStageSignature {
             return
         }
@@ -1669,8 +1721,14 @@ public final class CinemaPlayerViewController: UIViewController,
             stageContainer.layer.borderWidth = 0
             stageContainer.layer.borderColor = nil
         } else if usePortraitHorizontalDeck {
-            let idealHeight = round(effectiveSize.width * 9.0 / 16.0)
-            let stageHeight = max(180.0, min(idealHeight, round(effectiveSize.height * 0.44)))
+            let videoAspect: CGFloat = {
+                guard naturalVideoSize.width > 1, naturalVideoSize.height > 1 else {
+                    return 16.0 / 9.0
+                }
+                return min(max(naturalVideoSize.width / naturalVideoSize.height, 1.25), 2.55)
+            }()
+            let idealHeight = round(effectiveSize.width / videoAspect)
+            let stageHeight = max(168.0, min(idealHeight, round(effectiveSize.height * 0.48)))
             let minTop = safeTop + 84.0
             let maxTop = max(minTop, effectiveSize.height - safeBottom - 236.0 - stageHeight)
             let goldenCenterTop = round(effectiveSize.height * 0.40 - stageHeight * 0.5)
@@ -1687,8 +1745,8 @@ public final class CinemaPlayerViewController: UIViewController,
             portraitSubtitleDanmakuDeck.alpha = 1.0
             portraitToLandscapeButton.isHidden = false
             portraitToLandscapeButton.alpha = 1.0
-            stageContainer.layer.borderWidth = 0.5
-            stageContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+            stageContainer.layer.borderWidth = 0
+            stageContainer.layer.borderColor = nil
         } else {
             NSLayoutConstraint.deactivate(portraitDeckConstraints)
             NSLayoutConstraint.deactivate(portraitBelowStageButtonConstraints)
@@ -2280,19 +2338,19 @@ public final class CinemaPlayerViewController: UIViewController,
         clearLogoOverlayImageView.layer.shadowOffset = CGSize(width: 0, height: 2)
         view.addSubview(clearLogoOverlayImageView)
 
-        // 5. Soft Borderless Scrims & HUD Container
+        // 5. Airy Borderless Gradient Scrims & HUD Container (爱优腾 low-obstruction cinema style)
         topScrimLayer.colors = [
-            UIColor.black.withAlphaComponent(0.74).cgColor,
-            UIColor.black.withAlphaComponent(0.38).cgColor,
+            UIColor.black.withAlphaComponent(0.62).cgColor,
+            UIColor.black.withAlphaComponent(0.24).cgColor,
             UIColor.clear.cgColor,
         ]
-        topScrimLayer.locations = [0.0, 0.56, 1.0]
+        topScrimLayer.locations = [0.0, 0.54, 1.0]
         bottomScrimLayer.colors = [
             UIColor.clear.cgColor,
-            UIColor.black.withAlphaComponent(0.42).cgColor,
-            UIColor.black.withAlphaComponent(0.82).cgColor,
+            UIColor.black.withAlphaComponent(0.26).cgColor,
+            UIColor.black.withAlphaComponent(0.68).cgColor,
         ]
-        bottomScrimLayer.locations = [0.0, 0.45, 1.0]
+        bottomScrimLayer.locations = [0.0, 0.46, 1.0]
 
         hudContainerView.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.backgroundColor = .clear
@@ -2465,11 +2523,17 @@ public final class CinemaPlayerViewController: UIViewController,
         specBadgeStackView.translatesAutoresizingMaskIntoConstraints = false
         specBadgeStackView.axis = .horizontal
         specBadgeStackView.alignment = .center
-        specBadgeStackView.spacing = 6
+        specBadgeStackView.spacing = 9
         specBadgeScrollView.addSubview(specBadgeStackView)
 
         resolutionBadgePill.accessibilityIdentifier = "marco.player.resolution_badge"
         dolbyBadgePill.accessibilityIdentifier = "marco.player.dolby_badge"
+        audioSpecBadgePill.accessibilityIdentifier = "marco.player.audio_badge"
+        audioChannelsBadgePill.accessibilityIdentifier = "marco.player.audio_channels_badge"
+        codecSpecBadgePill.accessibilityIdentifier = "marco.player.codec_badge"
+        sourceSpecBadgePill.accessibilityIdentifier = "marco.player.source_badge"
+        containerSpecBadgePill.accessibilityIdentifier = "marco.player.container_badge"
+        fpsSpecBadgePill.accessibilityIdentifier = "marco.player.fps_badge"
         strategyBadgeButton.accessibilityIdentifier = "marco.player.strategy_badge"
         strategyBadgeButton.showsMenuAsPrimaryAction = true
         strategyBadgeButton.onMenuWillDisplay = { [weak self] in self?.handleHudMenuWillDisplay() }
@@ -2479,7 +2543,10 @@ public final class CinemaPlayerViewController: UIViewController,
         resolutionBadgePill.isHidden = true
         dolbyBadgePill.isHidden = true
         audioSpecBadgePill.isHidden = true
+        audioChannelsBadgePill.isHidden = true
         codecSpecBadgePill.isHidden = true
+        sourceSpecBadgePill.isHidden = true
+        containerSpecBadgePill.isHidden = true
         fpsSpecBadgePill.isHidden = true
         liveEpgInlinePill.isHidden = true
 
@@ -2488,7 +2555,10 @@ public final class CinemaPlayerViewController: UIViewController,
             resolutionBadgePill,
             dolbyBadgePill,
             audioSpecBadgePill,
+            audioChannelsBadgePill,
             codecSpecBadgePill,
+            sourceSpecBadgePill,
+            containerSpecBadgePill,
             fpsSpecBadgePill,
             strategyBadgeButton,
             liveEpgInlinePill,
@@ -2662,7 +2732,7 @@ public final class CinemaPlayerViewController: UIViewController,
         centerTransportStack.translatesAutoresizingMaskIntoConstraints = false
         centerTransportStack.axis = .horizontal
         centerTransportStack.alignment = .center
-        centerTransportStack.spacing = 34
+        centerTransportStack.spacing = 28
         centerTransportStack.addArrangedSubview(skipBackwardButton)
         centerTransportStack.addArrangedSubview(centerPlayPauseButton)
         centerTransportStack.addArrangedSubview(skipForwardButton)
@@ -2768,67 +2838,120 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarSurface.translatesAutoresizingMaskIntoConstraints = false
         hudContainerView.addSubview(bottomBarSurface)
 
-        // Row 1 (VOD): Precision Timeline Progress Scrubber + Thumb Halo + Floating Preview Bubble
+        let applyHudShadow: (UILabel) -> Void = { label in
+            label.layer.shadowColor = UIColor.black.cgColor
+            label.layer.shadowOpacity = 0.65
+            label.layer.shadowRadius = 2.5
+            label.layer.shadowOffset = CGSize(width: 0, height: 1)
+        }
+
+        // Row 1 (VOD): Always-Visible 3.5pt Cinema Progress Track + Buffered/Played Fill + Native Thumb & Tap-to-Seek
         scrubberContainer.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold)
-        elapsedTimeLabel.textColor = .white
+        elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
+        elapsedTimeLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         elapsedTimeLabel.text = "00:00"
         elapsedTimeLabel.textAlignment = .left
+        elapsedTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        elapsedTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        applyHudShadow(elapsedTimeLabel)
 
         remainingTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        remainingTimeLabel.font = MarcoTypography.monospacedDigits(size: 12.5, weight: .semibold)
-        remainingTimeLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        remainingTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
+        remainingTimeLabel.textColor = UIColor.white.withAlphaComponent(0.84)
         remainingTimeLabel.text = "00:00"
         remainingTimeLabel.textAlignment = .right
+        remainingTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        remainingTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         remainingTimeLabel.isUserInteractionEnabled = true
         remainingTimeLabel.addGestureRecognizer(
             UITapGestureRecognizer(target: self, action: #selector(handleToggleRemainingTimeDisplay))
         )
+        applyHudShadow(remainingTimeLabel)
 
+        // Retain bufferedProgressView hidden for state parity; draw deterministic 3-layer track above
+        // so iOS 26/27 Liquid Glass UISlider/UIProgressView track styling can NEVER hide the progress bar.
         bufferedProgressView.translatesAutoresizingMaskIntoConstraints = false
-        bufferedProgressView.progressTintColor = UIColor.white.withAlphaComponent(0.35)
-        bufferedProgressView.trackTintColor = UIColor.white.withAlphaComponent(0.16)
-        bufferedProgressView.layer.cornerRadius = 2
-        bufferedProgressView.clipsToBounds = true
+        bufferedProgressView.isHidden = true
+
+        scrubberBaseTrackView.translatesAutoresizingMaskIntoConstraints = false
+        scrubberBaseTrackView.backgroundColor = UIColor.white.withAlphaComponent(0.34)
+        scrubberBaseTrackView.layer.cornerRadius = 1.75
+        scrubberBaseTrackView.layer.cornerCurve = .continuous
+        scrubberBaseTrackView.isUserInteractionEnabled = false
+
+        scrubberBufferedFillView.translatesAutoresizingMaskIntoConstraints = false
+        scrubberBufferedFillView.backgroundColor = UIColor.white.withAlphaComponent(0.56)
+        scrubberBufferedFillView.layer.cornerRadius = 1.75
+        scrubberBufferedFillView.layer.cornerCurve = .continuous
+        scrubberBufferedFillView.clipsToBounds = true
+        scrubberBufferedFillView.isUserInteractionEnabled = false
+
+        scrubberPlayedFillView.translatesAutoresizingMaskIntoConstraints = false
+        scrubberPlayedFillView.backgroundColor = .white
+        scrubberPlayedFillView.layer.cornerRadius = 1.75
+        scrubberPlayedFillView.layer.cornerCurve = .continuous
+        scrubberPlayedFillView.clipsToBounds = true
+        scrubberPlayedFillView.isUserInteractionEnabled = false
 
         progressSlider.translatesAutoresizingMaskIntoConstraints = false
         progressSlider.minimumValue = 0
         progressSlider.maximumValue = 1
-        progressSlider.minimumTrackTintColor = .white
+        progressSlider.minimumTrackTintColor = .clear
         progressSlider.maximumTrackTintColor = .clear
-        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 14), for: .normal)
-        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 18), for: .highlighted)
+        let clearTrack = Self.makeTransparentSliderTrackImage()
+        for state: UIControl.State in [.normal, .highlighted, .disabled] {
+            progressSlider.setMinimumTrackImage(clearTrack, for: state)
+            progressSlider.setMaximumTrackImage(clearTrack, for: state)
+        }
+        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 12), for: .normal)
+        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 16), for: .highlighted)
+        progressSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progressSlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchDown), for: .touchDown)
         progressSlider.addTarget(self, action: #selector(handleScrubberValueChanged), for: .valueChanged)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let scrubberTap = UITapGestureRecognizer(target: self, action: #selector(handleScrubberTapped(_:)))
+        scrubberTap.cancelsTouchesInView = false
+        progressSlider.addGestureRecognizer(scrubberTap)
 
         scrubThumbHaloView.translatesAutoresizingMaskIntoConstraints = false
-        scrubThumbHaloView.backgroundColor = UIColor.white.withAlphaComponent(0.26)
-        scrubThumbHaloView.layer.borderColor = UIColor.white.withAlphaComponent(0.82).cgColor
-        scrubThumbHaloView.layer.borderWidth = 1.25
-        scrubThumbHaloView.layer.cornerRadius = 15
+        scrubThumbHaloView.backgroundColor = UIColor.white.withAlphaComponent(0.24)
+        scrubThumbHaloView.layer.borderColor = UIColor.white.withAlphaComponent(0.84).cgColor
+        scrubThumbHaloView.layer.borderWidth = 1.15
+        scrubThumbHaloView.layer.cornerRadius = 12
         scrubThumbHaloView.isUserInteractionEnabled = false
         scrubThumbHaloView.isHidden = true
         scrubThumbHaloView.alpha = 0
 
         scrubberContainer.addSubview(elapsedTimeLabel)
         scrubberContainer.addSubview(bufferedProgressView)
+        scrubberContainer.addSubview(scrubberBaseTrackView)
+        scrubberContainer.addSubview(scrubberBufferedFillView)
+        scrubberContainer.addSubview(scrubberPlayedFillView)
         scrubberContainer.addSubview(scrubThumbHaloView)
         scrubberContainer.addSubview(progressSlider)
         scrubberContainer.addSubview(remainingTimeLabel)
 
         let haloCenterX = scrubThumbHaloView.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 10)
         scrubThumbHaloCenterXConstraint = haloCenterX
+        let trackHeightC = scrubberBaseTrackView.heightAnchor.constraint(equalToConstant: 3.5)
+        let bufferedWidthC = scrubberBufferedFillView.widthAnchor.constraint(equalToConstant: 0)
+        let playedWidthC = scrubberPlayedFillView.widthAnchor.constraint(equalToConstant: 0)
+        scrubberTrackHeightConstraint = trackHeightC
+        scrubberBufferedWidthConstraint = bufferedWidthC
+        scrubberPlayedWidthConstraint = playedWidthC
 
         NSLayoutConstraint.activate([
+            scrubberContainer.heightAnchor.constraint(equalToConstant: 32),
+
             elapsedTimeLabel.leadingAnchor.constraint(equalTo: scrubberContainer.leadingAnchor),
             elapsedTimeLabel.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
-            elapsedTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 46),
+            elapsedTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 42),
 
             remainingTimeLabel.trailingAnchor.constraint(equalTo: scrubberContainer.trailingAnchor),
             remainingTimeLabel.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
-            remainingTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
+            remainingTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
             progressSlider.leadingAnchor.constraint(equalTo: elapsedTimeLabel.trailingAnchor, constant: 10),
             progressSlider.trailingAnchor.constraint(equalTo: remainingTimeLabel.leadingAnchor, constant: -10),
@@ -2838,12 +2961,27 @@ public final class CinemaPlayerViewController: UIViewController,
             bufferedProgressView.leadingAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 2),
             bufferedProgressView.trailingAnchor.constraint(equalTo: progressSlider.trailingAnchor, constant: -2),
             bufferedProgressView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
-            bufferedProgressView.heightAnchor.constraint(equalToConstant: 3.5),
+            bufferedProgressView.heightAnchor.constraint(equalToConstant: 2.5),
+
+            scrubberBaseTrackView.leadingAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 2),
+            scrubberBaseTrackView.trailingAnchor.constraint(equalTo: progressSlider.trailingAnchor, constant: -2),
+            scrubberBaseTrackView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
+            trackHeightC,
+
+            scrubberBufferedFillView.leadingAnchor.constraint(equalTo: scrubberBaseTrackView.leadingAnchor),
+            scrubberBufferedFillView.topAnchor.constraint(equalTo: scrubberBaseTrackView.topAnchor),
+            scrubberBufferedFillView.bottomAnchor.constraint(equalTo: scrubberBaseTrackView.bottomAnchor),
+            bufferedWidthC,
+
+            scrubberPlayedFillView.leadingAnchor.constraint(equalTo: scrubberBaseTrackView.leadingAnchor),
+            scrubberPlayedFillView.topAnchor.constraint(equalTo: scrubberBaseTrackView.topAnchor),
+            scrubberPlayedFillView.bottomAnchor.constraint(equalTo: scrubberBaseTrackView.bottomAnchor),
+            playedWidthC,
 
             haloCenterX,
             scrubThumbHaloView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
-            scrubThumbHaloView.widthAnchor.constraint(equalToConstant: 30),
-            scrubThumbHaloView.heightAnchor.constraint(equalToConstant: 30),
+            scrubThumbHaloView.widthAnchor.constraint(equalToConstant: 24),
+            scrubThumbHaloView.heightAnchor.constraint(equalToConstant: 24),
         ])
 
         // Floating Time Preview Bubble pinned cleanly above the active scrubber thumb
@@ -2865,26 +3003,28 @@ public final class CinemaPlayerViewController: UIViewController,
             scrubPreviewLabel.trailingAnchor.constraint(equalTo: scrubPreviewBubble.contentView.trailingAnchor, constant: -12),
         ])
 
-        // Row 1 (Live): EPG Current Program Name + Live Program Progress Bar
+        // Row 1 (Live): EPG Current Program Name + Slim Live Program Progress Bar
         liveEpgDeckView.translatesAutoresizingMaskIntoConstraints = false
         liveEpgTitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        liveEpgTitleLabel.font = UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+        liveEpgTitleLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
         liveEpgTitleLabel.textColor = .white
         liveEpgTitleLabel.numberOfLines = 1
         liveEpgTitleLabel.lineBreakMode = .byTruncatingTail
         liveEpgTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        applyHudShadow(liveEpgTitleLabel)
 
         liveEpgTimeLabel.translatesAutoresizingMaskIntoConstraints = false
-        liveEpgTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .medium)
-        liveEpgTimeLabel.textColor = UIColor.white.withAlphaComponent(0.74)
+        liveEpgTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.0, weight: .medium)
+        liveEpgTimeLabel.textColor = UIColor.white.withAlphaComponent(0.78)
         liveEpgTimeLabel.textAlignment = .right
         liveEpgTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         liveEpgTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        applyHudShadow(liveEpgTimeLabel)
 
         epgProgressBar.translatesAutoresizingMaskIntoConstraints = false
         epgProgressBar.progressTintColor = MarcoColors.accentTint
         epgProgressBar.trackTintColor = UIColor.white.withAlphaComponent(0.20)
-        epgProgressBar.layer.cornerRadius = 2
+        epgProgressBar.layer.cornerRadius = 1.25
         epgProgressBar.clipsToBounds = true
 
         liveEpgDeckView.addSubview(liveEpgTitleLabel)
@@ -2898,17 +3038,17 @@ public final class CinemaPlayerViewController: UIViewController,
             liveEpgTimeLabel.centerYAnchor.constraint(equalTo: liveEpgTitleLabel.centerYAnchor),
             liveEpgTimeLabel.trailingAnchor.constraint(equalTo: liveEpgDeckView.trailingAnchor),
 
-            epgProgressBar.topAnchor.constraint(equalTo: liveEpgTitleLabel.bottomAnchor, constant: 6),
+            epgProgressBar.topAnchor.constraint(equalTo: liveEpgTitleLabel.bottomAnchor, constant: 5),
             epgProgressBar.leadingAnchor.constraint(equalTo: liveEpgDeckView.leadingAnchor),
             epgProgressBar.trailingAnchor.constraint(equalTo: liveEpgDeckView.trailingAnchor),
-            epgProgressBar.heightAnchor.constraint(equalToConstant: 3.5),
+            epgProgressBar.heightAnchor.constraint(equalToConstant: 2.5),
             epgProgressBar.bottomAnchor.constraint(equalTo: liveEpgDeckView.bottomAnchor),
         ])
 
         scrubberContainer.isHidden = context.isLive
         liveEpgDeckView.isHidden = true
 
-        // Row 2: Action buttons (Live deck vs Dynamic 14-item customizable VOD deck)
+        // Row 2: Borderless Action Controls (Live deck vs Dynamic 14-item customizable VOD deck)
         bottomPlayPauseButton.addTarget(self, action: #selector(handlePlayPauseTapped), for: .touchUpInside)
         nextEpisodeButton.addTarget(self, action: #selector(handleNextEpisodeTapped), for: .touchUpInside)
 
@@ -2929,7 +3069,7 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomActionsScroll.alwaysBounceHorizontal = true
         bottomActionsScroll.contentInsetAdjustmentBehavior = .never
         bottomActionsScroll.clipsToBounds = true
-        bottomActionsScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 6)
+        bottomActionsScroll.contentInset = UIEdgeInsets(top: 0, left: 0, bottom: 0, right: 4)
 
         bottomActionsStack.translatesAutoresizingMaskIntoConstraints = false
         bottomActionsStack.axis = .horizontal
@@ -2944,7 +3084,7 @@ public final class CinemaPlayerViewController: UIViewController,
             bottomActionsStack.leadingAnchor.constraint(equalTo: bottomActionsScroll.contentLayoutGuide.leadingAnchor),
             bottomActionsStack.trailingAnchor.constraint(equalTo: bottomActionsScroll.contentLayoutGuide.trailingAnchor),
             bottomActionsStack.heightAnchor.constraint(equalTo: bottomActionsScroll.frameLayoutGuide.heightAnchor),
-            bottomActionsScroll.heightAnchor.constraint(equalToConstant: 38),
+            bottomActionsScroll.heightAnchor.constraint(equalToConstant: 32),
         ])
 
         if context.isLive {
@@ -2956,8 +3096,8 @@ public final class CinemaPlayerViewController: UIViewController,
         let bottomVStack = UIStackView(arrangedSubviews: [scrubberContainer, liveEpgDeckView, bottomActionsScroll])
         bottomVStack.translatesAutoresizingMaskIntoConstraints = false
         bottomVStack.axis = .vertical
-        bottomVStack.spacing = 8
-        bottomBarSurface.contentView.addSubview(bottomVStack)
+        bottomVStack.spacing = 4
+        bottomBarSurface.addSubview(bottomVStack)
 
         let previewCenterX = scrubPreviewBubble.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 40)
         previewCenterX.priority = .defaultHigh
@@ -2965,11 +3105,11 @@ public final class CinemaPlayerViewController: UIViewController,
 
         let bottomLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14)
         let bottomTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14)
-        let bottomBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -10)
+        let bottomBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -6)
         bottomBottom.priority = UILayoutPriority(999)
-        let bottomPhysLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20)
-        let bottomPhysTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20)
-        let bottomPhysBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -14)
+        let bottomPhysLeading = bottomBarSurface.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 18)
+        let bottomPhysTrailing = bottomBarSurface.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -18)
+        let bottomPhysBottom = bottomBarSurface.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8)
         bottomPhysBottom.priority = UILayoutPriority(999)
         let tabletopMinTop = bottomBarSurface.topAnchor.constraint(greaterThanOrEqualTo: view.topAnchor, constant: 0)
         bottomBarLeadingConstraint = bottomLeading
@@ -2981,17 +3121,17 @@ public final class CinemaPlayerViewController: UIViewController,
         bottomBarTabletopMinTopConstraint = tabletopMinTop
 
         NSLayoutConstraint.activate([
-            bottomVStack.topAnchor.constraint(equalTo: bottomBarSurface.contentView.topAnchor, constant: 10),
-            bottomVStack.bottomAnchor.constraint(equalTo: bottomBarSurface.contentView.bottomAnchor, constant: -10),
-            bottomVStack.leadingAnchor.constraint(equalTo: bottomBarSurface.contentView.leadingAnchor, constant: 14),
-            bottomVStack.trailingAnchor.constraint(equalTo: bottomBarSurface.contentView.trailingAnchor, constant: -14),
+            bottomVStack.topAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: 2),
+            bottomVStack.bottomAnchor.constraint(equalTo: bottomBarSurface.bottomAnchor, constant: -2),
+            bottomVStack.leadingAnchor.constraint(equalTo: bottomBarSurface.leadingAnchor, constant: 2),
+            bottomVStack.trailingAnchor.constraint(equalTo: bottomBarSurface.trailingAnchor, constant: -2),
 
             bottomLeading,
             bottomTrailing,
             bottomBottom,
 
             previewCenterX,
-            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -10),
+            scrubPreviewBubble.bottomAnchor.constraint(equalTo: bottomBarSurface.topAnchor, constant: -8),
             scrubPreviewBubble.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 14),
             scrubPreviewBubble.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -14),
         ])
@@ -3387,7 +3527,10 @@ public final class CinemaPlayerViewController: UIViewController,
             button.addTarget(self, action: #selector(handleToolbarAnime4kTapped), for: .touchUpInside)
         case "pip":
             button.addTarget(self, action: #selector(handlePipTapped), for: .touchUpInside)
-        case "speed", "engine", "danmu_subtitle", "aspect", "audio", "skip_intro_outro", "loudness", "sleep_timer", "more":
+        case "speed":
+            button.showsMenuAsPrimaryAction = false
+            button.addTarget(self, action: #selector(handleSpeedButtonTapped), for: .touchUpInside)
+        case "engine", "danmu_subtitle", "aspect", "audio", "skip_intro_outro", "loudness", "sleep_timer", "more":
             button.showsMenuAsPrimaryAction = true
         default:
             button.showsMenuAsPrimaryAction = true
@@ -3452,23 +3595,100 @@ public final class CinemaPlayerViewController: UIViewController,
             gestureDefaultCY,
         ])
 
-        // 2. Long-Press 2.0x Pill
+        // 2. Long-Press 0.5x–5.0x Continuous Scrub & Swipe-Up Lock Capsule
         longPressPill.translatesAutoresizingMaskIntoConstraints = false
+        longPressPill.accessibilityIdentifier = "marco.player.long_press_speed_pill"
+        longPressPill.overrideUserInterfaceStyle = .dark
         longPressPill.isHidden = true
         longPressPill.isUserInteractionEnabled = false
+
+        let chevronStack = UIStackView()
+        chevronStack.axis = .horizontal
+        chevronStack.alignment = .center
+        chevronStack.spacing = -3
+        for iv in longPressChevronViews {
+            iv.translatesAutoresizingMaskIntoConstraints = false
+            iv.image = MarcoSymbols.image("chevron.right", pointSize: 11, weight: .bold)?
+                .withRenderingMode(.alwaysTemplate)
+            iv.tintColor = UIColor.white.withAlphaComponent(0.92)
+            iv.contentMode = .scaleAspectFit
+            NSLayoutConstraint.activate([
+                iv.widthAnchor.constraint(equalToConstant: 10),
+                iv.heightAnchor.constraint(equalToConstant: 12),
+            ])
+            chevronStack.addArrangedSubview(iv)
+        }
+
+        longPressLockBadge.translatesAutoresizingMaskIntoConstraints = false
+        longPressLockBadge.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        longPressLockBadge.layer.cornerCurve = .continuous
+        longPressLockBadge.layer.cornerRadius = 10
+        longPressLockBadge.clipsToBounds = true
+
+        longPressLockIconView.translatesAutoresizingMaskIntoConstraints = false
+        longPressLockIconView.image = MarcoSymbols.image("lock.open.fill", pointSize: 11, weight: .semibold)?
+            .withRenderingMode(.alwaysTemplate)
+        longPressLockIconView.tintColor = UIColor.white.withAlphaComponent(0.76)
+        longPressLockIconView.contentMode = .scaleAspectFit
+        longPressLockBadge.addSubview(longPressLockIconView)
+
         longPressLabel.translatesAutoresizingMaskIntoConstraints = false
-        longPressLabel.font = MarcoTypography.badge
+        longPressLabel.font = MarcoTypography.monospacedDigits(size: 16, weight: .bold)
         longPressLabel.textColor = .white
-        longPressLabel.text = "2.0x 倍速播放中"
-        longPressPill.contentView.addSubview(longPressLabel)
+        longPressLabel.text = "2.0x"
+
+        let lpTopRow = UIStackView(arrangedSubviews: [chevronStack, longPressLabel, longPressLockBadge])
+        lpTopRow.axis = .horizontal
+        lpTopRow.alignment = .center
+        lpTopRow.spacing = 8
+
+        longPressGaugeTrack.translatesAutoresizingMaskIntoConstraints = false
+        longPressGaugeTrack.backgroundColor = UIColor.white.withAlphaComponent(0.20)
+        longPressGaugeTrack.layer.cornerRadius = 2.0
+        longPressGaugeTrack.clipsToBounds = true
+
+        longPressGaugeFill.translatesAutoresizingMaskIntoConstraints = false
+        longPressGaugeFill.backgroundColor = MarcoColors.accentTint
+        longPressGaugeFill.layer.cornerRadius = 2.0
+        longPressGaugeTrack.addSubview(longPressGaugeFill)
+
+        let lpGaugeW = longPressGaugeFill.widthAnchor.constraint(equalToConstant: 48)
+        longPressGaugeFillWidthConstraint = lpGaugeW
+
+        longPressHintLabel.translatesAutoresizingMaskIntoConstraints = false
+        longPressHintLabel.font = UIFont.systemFont(ofSize: 10.5, weight: .medium)
+        longPressHintLabel.textColor = UIColor.white.withAlphaComponent(0.76)
+        longPressHintLabel.textAlignment = .center
+        longPressHintLabel.text = "← 左右滑调速 · ↑ 上滑锁定"
+
+        let lpStack = UIStackView(arrangedSubviews: [lpTopRow, longPressGaugeTrack, longPressHintLabel])
+        lpStack.translatesAutoresizingMaskIntoConstraints = false
+        lpStack.axis = .vertical
+        lpStack.alignment = .center
+        lpStack.spacing = 6
+        longPressPill.contentView.addSubview(lpStack)
         view.addSubview(longPressPill)
         NSLayoutConstraint.activate([
-            longPressLabel.topAnchor.constraint(equalTo: longPressPill.contentView.topAnchor, constant: 7),
-            longPressLabel.bottomAnchor.constraint(equalTo: longPressPill.contentView.bottomAnchor, constant: -7),
-            longPressLabel.leadingAnchor.constraint(equalTo: longPressPill.contentView.leadingAnchor, constant: 14),
-            longPressLabel.trailingAnchor.constraint(equalTo: longPressPill.contentView.trailingAnchor, constant: -14),
+            longPressLockBadge.widthAnchor.constraint(equalToConstant: 20),
+            longPressLockBadge.heightAnchor.constraint(equalToConstant: 20),
+            longPressLockIconView.centerXAnchor.constraint(equalTo: longPressLockBadge.centerXAnchor),
+            longPressLockIconView.centerYAnchor.constraint(equalTo: longPressLockBadge.centerYAnchor),
+            longPressLockIconView.widthAnchor.constraint(equalToConstant: 12),
+            longPressLockIconView.heightAnchor.constraint(equalToConstant: 12),
+
+            longPressGaugeTrack.widthAnchor.constraint(equalToConstant: 144),
+            longPressGaugeTrack.heightAnchor.constraint(equalToConstant: 4),
+            longPressGaugeFill.leadingAnchor.constraint(equalTo: longPressGaugeTrack.leadingAnchor),
+            longPressGaugeFill.topAnchor.constraint(equalTo: longPressGaugeTrack.topAnchor),
+            longPressGaugeFill.bottomAnchor.constraint(equalTo: longPressGaugeTrack.bottomAnchor),
+            lpGaugeW,
+
+            lpStack.topAnchor.constraint(equalTo: longPressPill.contentView.topAnchor, constant: 10),
+            lpStack.bottomAnchor.constraint(equalTo: longPressPill.contentView.bottomAnchor, constant: -9),
+            lpStack.leadingAnchor.constraint(equalTo: longPressPill.contentView.leadingAnchor, constant: 16),
+            lpStack.trailingAnchor.constraint(equalTo: longPressPill.contentView.trailingAnchor, constant: -16),
             longPressPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            longPressPill.topAnchor.constraint(equalTo: topHudContainer.bottomAnchor, constant: 12),
+            longPressPill.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 22),
         ])
 
         // 3. Toast Pill
@@ -3659,6 +3879,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
         buildClearLogoAdjustPanel()
         buildSubtitleAdjustPanel()
+        buildSpeedAdjustPanel()
     }
 
     private func configureInlineBannerButton(_ button: UIButton, title: String, primary: Bool) {
@@ -3698,7 +3919,8 @@ public final class CinemaPlayerViewController: UIViewController,
         singleTap.delegate = self
 
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress(_:)))
-        longPress.minimumPressDuration = 0.45
+        longPress.minimumPressDuration = 0.36
+        longPress.allowableMovement = 14
         longPress.delegate = self
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePanGesture(_:)))
@@ -3723,6 +3945,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 || touchedView.isDescendant(of: bottomBarSurface)
                 || touchedView.isDescendant(of: clearLogoAdjustPanel)
                 || touchedView.isDescendant(of: subtitleAdjustPanel)
+                || touchedView.isDescendant(of: speedAdjustPanel)
                 || touchedView.isDescendant(of: duoTabletopDeckAccessoryBar)
                 || touchedView.isDescendant(of: portraitToLandscapeButton)
                 || touchedView.isDescendant(of: skipBannerSurface)
@@ -3736,6 +3959,10 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleSingleTap(_ recognizer: UITapGestureRecognizer) {
+        if isSpeedAdjustPanelVisible {
+            dismissSpeedAdjustPanel(animated: true)
+            return
+        }
         if isSubtitleAdjustPanelVisible {
             dismissSubtitleAdjustPanel(animated: true)
             return
@@ -3893,20 +4120,241 @@ public final class CinemaPlayerViewController: UIViewController,
         }
     }
 
+    private func startLongPressChevronWaveAnimation() {
+        stopLongPressChevronWaveAnimation()
+        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        for (idx, iv) in longPressChevronViews.enumerated() {
+            iv.alpha = 0.28
+            let anim = CAKeyframeAnimation(keyPath: "opacity")
+            anim.values = [0.25, 1.0, 0.25, 0.25]
+            anim.keyTimes = [0.0, 0.30, 0.65, 1.0]
+            anim.duration = 0.72
+            anim.beginTime = CACurrentMediaTime() + Double(idx) * 0.14
+            anim.repeatCount = .infinity
+            iv.layer.add(anim, forKey: "marco.longpress.chevron.wave")
+        }
+    }
+
+    private func stopLongPressChevronWaveAnimation() {
+        for iv in longPressChevronViews {
+            iv.layer.removeAnimation(forKey: "marco.longpress.chevron.wave")
+            iv.alpha = 0.92
+        }
+    }
+
+    private func updateLongPressPillVisuals(
+        speed: Double,
+        isLockArmed: Bool,
+        lockPullProgress: Double,
+        lockedConfirmed: Bool = false
+    ) {
+        let formatted = PlayerSpeedGestureMath.formatSpeed(speed)
+        longPressLabel.text = formatted
+        let gaugeWidth = max(6.0, 144.0 * CGFloat(PlayerSpeedGestureMath.normalizedProgress(for: speed)))
+        longPressGaugeFillWidthConstraint?.constant = gaugeWidth
+
+        if lockedConfirmed {
+            stopLongPressChevronWaveAnimation()
+            longPressLockIconView.image = MarcoSymbols.image("lock.fill", pointSize: 11, weight: .bold)?
+                .withRenderingMode(.alwaysTemplate)
+            longPressLockIconView.tintColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 1.0)
+            longPressLockBadge.backgroundColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 0.28)
+            longPressLockBadge.transform = CGAffineTransform(scaleX: 1.14, y: 1.14)
+            longPressGaugeFill.backgroundColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 1.0)
+            longPressHintLabel.text = "已锁定 \(formatted) 倍速播放"
+            longPressHintLabel.textColor = UIColor(red: 0.55, green: 0.98, blue: 0.76, alpha: 1.0)
+        } else if isLockArmed {
+            longPressLockIconView.image = MarcoSymbols.image("lock.fill", pointSize: 11, weight: .bold)?
+                .withRenderingMode(.alwaysTemplate)
+            longPressLockIconView.tintColor = MarcoColors.ratingGold
+            longPressLockBadge.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.32)
+            longPressGaugeFill.backgroundColor = MarcoColors.ratingGold
+            longPressHintLabel.text = "↑ 松手锁定 \(formatted)"
+            longPressHintLabel.textColor = MarcoColors.ratingGold
+        } else {
+            longPressLockIconView.image = MarcoSymbols.image("lock.open.fill", pointSize: 11, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate)
+            longPressLockIconView.tintColor = UIColor.white.withAlphaComponent(0.74)
+            longPressLockBadge.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+            longPressGaugeFill.backgroundColor = MarcoColors.accentTint
+            longPressHintLabel.text = lockPullProgress > 0.22
+                ? "↑ 继续上滑锁定 \(formatted)"
+                : "← 左右滑调速 · ↑ 上滑锁定"
+            longPressHintLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        }
+        // Never draw a border on `longPressPill.layer` directly (`MarcoGlassSurfaceView` rounds its inner
+        // `effectView`, not its outer host layer, which would otherwise paint a harsh rectangular frame).
+        longPressPill.layer.borderWidth = 0
+        longPressPill.layer.borderColor = nil
+
+        let liftY = lockedConfirmed ? 0.0 : (-CGFloat(lockPullProgress) * 11.0)
+        let scale: CGFloat = lockedConfirmed ? 1.04 : (1.0 + CGFloat(lockPullProgress) * 0.035)
+        longPressPill.transform = CGAffineTransform(translationX: 0, y: liftY).scaledBy(x: scale, y: scale)
+        longPressPill.layoutIfNeeded()
+    }
+
     @objc private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
         guard !isScreenLocked, !context.isLive else { return }
         switch recognizer.state {
         case .began:
-            guard rateBeforeLongPress == nil else { return }
+            guard rateBeforeLongPress == nil, !isHudVisible, !isAnyInlineAdjustPanelVisible else { return }
+            longPressDismissWorkItem?.cancel()
+            longPressDismissWorkItem = nil
             rateBeforeLongPress = currentRate
-            applyPlaybackRate(2.0, persist: false)
+            longPressOriginPoint = recognizer.location(in: view)
+            let initialBoost = PlayerSpeedGestureMath.defaultLongPressBoostSpeed
+            longPressActiveRate = Float(initialBoost)
+            longPressLockArmed = false
+            longPressLastNotch = initialBoost
+            applyPlaybackRate(longPressActiveRate, persist: false)
+
             longPressPill.isHidden = false
             longPressPill.alpha = 0
-            UIView.animate(withDuration: 0.16) {
+            longPressLockBadge.transform = .identity
+            updateLongPressPillVisuals(speed: initialBoost, isLockArmed: false, lockPullProgress: 0)
+            longPressPill.transform = CGAffineTransform(translationX: 0, y: -8).scaledBy(x: 0.90, y: 0.90)
+            startLongPressChevronWaveAnimation()
+            UIView.animate(
+                withDuration: 0.26,
+                delay: 0,
+                usingSpringWithDamping: 0.78,
+                initialSpringVelocity: 0.35,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
                 self.longPressPill.alpha = 1
+                self.longPressPill.transform = .identity
             }
             MarcoHaptics.medium()
-        case .ended, .cancelled, .failed:
+
+        case .changed:
+            guard rateBeforeLongPress != nil else { return }
+            let loc = recognizer.location(in: view)
+            let dx = Double(loc.x - longPressOriginPoint.x)
+            let dy = Double(loc.y - longPressOriginPoint.y)
+            let sample = PlayerSpeedGestureMath.evaluateLongPressDrag(
+                dx: dx,
+                dy: dy,
+                containerWidthPt: Double(max(240.0, view.bounds.width)),
+                previousSpeed: Double(longPressActiveRate),
+                currentlyArmedForLock: longPressLockArmed
+            )
+
+            let prevLockArmed = longPressLockArmed
+            let prevSpeed = Double(longPressActiveRate)
+            longPressLockArmed = sample.isLockArmed
+
+            if abs(sample.speed - prevSpeed) >= 0.01 {
+                longPressActiveRate = Float(sample.speed)
+                applyPlaybackRate(longPressActiveRate, persist: false)
+                if let notch = sample.snappedNotch, longPressLastNotch != notch {
+                    longPressLastNotch = notch
+                    MarcoHaptics.selection()
+                    if !UIAccessibility.isReduceMotionEnabled {
+                        UIView.animate(withDuration: 0.09, animations: {
+                            self.longPressLabel.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+                        }) { _ in
+                            UIView.animate(withDuration: 0.14) {
+                                self.longPressLabel.transform = .identity
+                            }
+                        }
+                    }
+                } else if sample.snappedNotch == nil {
+                    longPressLastNotch = nil
+                }
+            }
+
+            if prevLockArmed != sample.isLockArmed {
+                MarcoHaptics.medium()
+                let armed = sample.isLockArmed
+                if !UIAccessibility.isReduceMotionEnabled {
+                    UIView.animate(
+                        withDuration: 0.22,
+                        delay: 0,
+                        usingSpringWithDamping: 0.62,
+                        initialSpringVelocity: 0.5,
+                        options: [.allowUserInteraction, .beginFromCurrentState]
+                    ) {
+                        self.longPressLockBadge.transform = armed
+                            ? CGAffineTransform(scaleX: 1.24, y: 1.24)
+                            : .identity
+                    } completion: { _ in
+                        if armed && self.longPressLockArmed {
+                            UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                                self.longPressLockBadge.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+                            }
+                        }
+                    }
+                } else {
+                    longPressLockBadge.transform = armed ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
+                }
+            }
+
+            updateLongPressPillVisuals(
+                speed: sample.speed,
+                isLockArmed: sample.isLockArmed,
+                lockPullProgress: sample.lockPullProgress
+            )
+
+        case .ended:
+            guard let original = rateBeforeLongPress else { return }
+            rateBeforeLongPress = nil
+            let shouldLock = longPressLockArmed
+            let finalSpeed = Double(longPressActiveRate)
+            longPressLockArmed = false
+
+            if shouldLock {
+                applyPlaybackRate(Float(finalSpeed), persist: true)
+                updateLongPressPillVisuals(
+                    speed: finalSpeed,
+                    isLockArmed: true,
+                    lockPullProgress: 0,
+                    lockedConfirmed: true
+                )
+                MarcoHaptics.success()
+                if !UIAccessibility.isReduceMotionEnabled {
+                    UIView.animate(
+                        withDuration: 0.28,
+                        delay: 0,
+                        usingSpringWithDamping: 0.66,
+                        initialSpringVelocity: 0.4,
+                        options: [.allowUserInteraction, .beginFromCurrentState]
+                    ) {
+                        self.longPressPill.transform = CGAffineTransform(scaleX: 1.05, y: 1.05)
+                    } completion: { _ in
+                        UIView.animate(withDuration: 0.18) {
+                            self.longPressPill.transform = .identity
+                        }
+                    }
+                }
+                let hideWork = DispatchWorkItem { [weak self] in
+                    guard let self = self, self.rateBeforeLongPress == nil else { return }
+                    UIView.animate(withDuration: 0.22, animations: {
+                        self.longPressPill.alpha = 0
+                        self.longPressPill.transform = CGAffineTransform(translationX: 0, y: -6).scaledBy(x: 0.94, y: 0.94)
+                    }) { _ in
+                        guard self.rateBeforeLongPress == nil else { return }
+                        self.longPressPill.isHidden = true
+                        self.longPressPill.transform = .identity
+                    }
+                }
+                longPressDismissWorkItem = hideWork
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.92, execute: hideWork)
+            } else {
+                stopLongPressChevronWaveAnimation()
+                applyPlaybackRate(original, persist: false)
+                UIView.animate(withDuration: 0.18, animations: {
+                    self.longPressPill.alpha = 0
+                    self.longPressPill.transform = CGAffineTransform(translationX: 0, y: -6).scaledBy(x: 0.92, y: 0.92)
+                }) { _ in
+                    guard self.rateBeforeLongPress == nil else { return }
+                    self.longPressPill.isHidden = true
+                    self.longPressPill.transform = .identity
+                }
+            }
+
+        case .cancelled, .failed:
+            stopLongPressChevronWaveAnimation()
+            longPressLockArmed = false
             if let original = rateBeforeLongPress {
                 rateBeforeLongPress = nil
                 applyPlaybackRate(original, persist: false)
@@ -3915,6 +4363,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 self.longPressPill.alpha = 0
             }) { _ in
                 self.longPressPill.isHidden = true
+                self.longPressPill.transform = .identity
             }
         default:
             break
@@ -3922,7 +4371,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handlePanGesture(_ recognizer: UIPanGestureRecognizer) {
-        guard !isScreenLocked else { return }
+        guard !isScreenLocked, rateBeforeLongPress == nil else { return }
         let translation = recognizer.translation(in: view)
         let location = recognizer.location(in: view)
 
@@ -5762,9 +6211,12 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func applyPlaybackRate(_ rate: Float, persist: Bool) {
-        let clamped = max(0.5, min(rate, 3.0))
+        let clamped = Float(PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(rate)))
         currentRate = clamped
         vodToolbarButtonsById["speed"]?.setContent(title: Self.formatRate(clamped), symbolName: "speedometer")
+        if isSpeedAdjustPanelVisible {
+            syncSpeedAdjustPanelControls()
+        }
         if !context.demoPreviewMode {
             if activeEngineMode == .avplayer {
                 avEngine.setRate(clamped)
@@ -5776,12 +6228,12 @@ public final class CinemaPlayerViewController: UIViewController,
             storage.updatePreferences { $0.playSpeed = Double(clamped) }
         }
         refreshHudButtonLabelsOnly()
-        scheduleLegacyMenuUpdateIfNeeded([.speed])
     }
 
     private func applyAspectMode(_ mode: MarcoVideoAspectMode, showBannerToast: Bool = true) {
         aspectMode = mode
         avLayerView.setAspectMode(mode)
+        avEngine.setAspectMode(mode)
         mpvMetalView.setAspectMode(mode)
         storage.updatePreferences { $0.defaultAspectMode = mode.rawValue }
         if showBannerToast {
@@ -5791,6 +6243,9 @@ public final class CinemaPlayerViewController: UIViewController,
         scheduleLegacyMenuUpdateIfNeeded([.aspect, .more])
         updateStageLayoutForPresentationMode(force: true)
         view.layoutIfNeeded()
+        stageContainer.layoutIfNeeded()
+        playbackSession.stageContainerView.setNeedsLayout()
+        playbackSession.stageContainerView.layoutIfNeeded()
         avLayerView.setNeedsLayout()
         avLayerView.layoutIfNeeded()
         mpvMetalView.setNeedsLayout()
@@ -6292,9 +6747,8 @@ public final class CinemaPlayerViewController: UIViewController,
     @available(iOS 15.0, *)
     private func bindLazyVodToolbarMenus() {
         if let speedBtn = vodToolbarButtonsById["speed"] {
-            speedBtn.menu = makeLazyDeferredMenu(title: "播放倍速") { [weak self] in
-                self?.makeSpeedMenu().children ?? []
-            }
+            speedBtn.menu = nil
+            speedBtn.showsMenuAsPrimaryAction = false
         }
         if let vodLinesBtn = vodToolbarButtonsById["lines"] {
             vodLinesBtn.menu = makeLazyDeferredMenu(title: "切换播放线路") { [weak self] in
@@ -6481,7 +6935,8 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         if categories.contains(.speed), let speedBtn = vodToolbarButtonsById["speed"] {
-            speedBtn.menu = makeSpeedMenu()
+            speedBtn.menu = nil
+            speedBtn.showsMenuAsPrimaryAction = false
         }
         if categories.contains(.lines), let vodLinesBtn = vodToolbarButtonsById["lines"] {
             vodLinesBtn.menu = makeVodLinesMenu()
@@ -7335,6 +7790,7 @@ public final class CinemaPlayerViewController: UIViewController,
     private func presentClearLogoAdjustPanel() {
         guard !context.isLive else { return }
         dismissSubtitleAdjustPanel(animated: false)
+        dismissSpeedAdjustPanel(animated: false)
         if playerClearLogoVisibilityMode == .hidden {
             playerClearLogoVisibilityMode = .alwaysVisible
             storage.updatePreferences { $0.playerClearLogoVisibilityMode = .alwaysVisible }
@@ -7617,6 +8073,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
     private func presentSubtitleAdjustPanel() {
         dismissClearLogoAdjustPanel(animated: false)
+        dismissSpeedAdjustPanel(animated: false)
         isSubtitleAdjustPanelVisible = true
         cancelHudAutoHide()
         syncSubtitleAdjustPanelControls()
@@ -7733,6 +8190,250 @@ public final class CinemaPlayerViewController: UIViewController,
     @objc private func handleSubtitleAdjustDoneTapped() {
         MarcoHaptics.selection()
         dismissSubtitleAdjustPanel(animated: true)
+    }
+
+    // MARK: - Inline Continuous 0.5x–5.0x Playback Speed Slider Panel
+
+    private func buildSpeedAdjustPanel() {
+        speedAdjustPanel.translatesAutoresizingMaskIntoConstraints = false
+        speedAdjustPanel.accessibilityIdentifier = "marco.player.speed_adjust_panel"
+        speedAdjustPanel.overrideUserInterfaceStyle = .dark
+        speedAdjustPanel.isHidden = true
+        speedAdjustPanel.alpha = 0.0
+        view.addSubview(speedAdjustPanel)
+
+        let titleLabel = UILabel()
+        titleLabel.text = "播放倍速"
+        titleLabel.font = UIFont.systemFont(ofSize: 14.5, weight: .bold)
+        titleLabel.textColor = .white
+
+        speedAdjustValueLabel.font = MarcoTypography.monospacedDigits(size: 19, weight: .bold)
+        speedAdjustValueLabel.textColor = MarcoColors.accentTint
+        speedAdjustValueLabel.textAlignment = .center
+        speedAdjustValueLabel.accessibilityIdentifier = "marco.player.speed_value_label"
+
+        speedAdjustResetButton.setTitle("1.0x 重置", for: .normal)
+        speedAdjustResetButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        speedAdjustResetButton.setTitleColor(UIColor.white.withAlphaComponent(0.86), for: .normal)
+        speedAdjustResetButton.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        speedAdjustResetButton.applyContinuousCorners(10)
+        speedAdjustResetButton.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+        speedAdjustResetButton.addTarget(self, action: #selector(handleSpeedResetTapped), for: .touchUpInside)
+
+        let doneBtn = UIButton(type: .system)
+        doneBtn.setTitle("完成", for: .normal)
+        doneBtn.titleLabel?.font = UIFont.systemFont(ofSize: 13.0, weight: .bold)
+        doneBtn.setTitleColor(MarcoColors.accentTint, for: .normal)
+        doneBtn.addTarget(self, action: #selector(handleSpeedAdjustDoneTapped), for: .touchUpInside)
+
+        let headerStack = UIStackView(arrangedSubviews: [titleLabel, speedAdjustValueLabel, UIView(), speedAdjustResetButton, doneBtn])
+        headerStack.axis = .horizontal
+        headerStack.alignment = .center
+        headerStack.spacing = 10
+
+        speedAdjustSlider.minimumValue = Float(PlayerSpeedGestureMath.minSpeed)
+        speedAdjustSlider.maximumValue = Float(PlayerSpeedGestureMath.maxSpeed)
+        speedAdjustSlider.minimumTrackTintColor = MarcoColors.accentTint
+        speedAdjustSlider.maximumTrackTintColor = UIColor.white.withAlphaComponent(0.24)
+        speedAdjustSlider.accessibilityIdentifier = "marco.player.speed_slider"
+        speedAdjustSlider.addTarget(self, action: #selector(handleSpeedSliderChanged), for: .valueChanged)
+        speedAdjustSlider.addTarget(self, action: #selector(handleSpeedSliderFinished), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+        let minusBtn = UIButton(type: .system)
+        minusBtn.setImage(MarcoSymbols.image("minus.circle.fill", pointSize: 20), for: .normal)
+        minusBtn.tintColor = UIColor.white.withAlphaComponent(0.86)
+        minusBtn.accessibilityLabel = "降低倍速"
+        minusBtn.addTarget(self, action: #selector(handleSpeedStepMinus), for: .touchUpInside)
+
+        let plusBtn = UIButton(type: .system)
+        plusBtn.setImage(MarcoSymbols.image("plus.circle.fill", pointSize: 20), for: .normal)
+        plusBtn.tintColor = UIColor.white.withAlphaComponent(0.86)
+        plusBtn.accessibilityLabel = "提高倍速"
+        plusBtn.addTarget(self, action: #selector(handleSpeedStepPlus), for: .touchUpInside)
+
+        let sliderRow = UIStackView(arrangedSubviews: [minusBtn, speedAdjustSlider, plusBtn])
+        sliderRow.axis = .horizontal
+        sliderRow.alignment = .center
+        sliderRow.spacing = 10
+
+        // Continuous ruler scale labels (0.5x – 5.0x) beneath track
+        let scaleLabels = ["0.5x", "1x", "2x", "3x", "4x", "5x"].map { text -> UILabel in
+            let l = UILabel()
+            l.text = text
+            l.font = MarcoTypography.monospacedDigits(size: 10.5, weight: .medium)
+            l.textColor = UIColor.white.withAlphaComponent(0.60)
+            l.textAlignment = .center
+            return l
+        }
+        let scaleRow = UIStackView(arrangedSubviews: scaleLabels)
+        scaleRow.axis = .horizontal
+        scaleRow.distribution = .equalSpacing
+        scaleRow.alignment = .center
+
+        let scaleWrap = UIView()
+        scaleWrap.translatesAutoresizingMaskIntoConstraints = false
+        scaleRow.translatesAutoresizingMaskIntoConstraints = false
+        scaleWrap.addSubview(scaleRow)
+        NSLayoutConstraint.activate([
+            scaleRow.topAnchor.constraint(equalTo: scaleWrap.topAnchor),
+            scaleRow.bottomAnchor.constraint(equalTo: scaleWrap.bottomAnchor),
+            scaleRow.leadingAnchor.constraint(equalTo: scaleWrap.leadingAnchor, constant: 28),
+            scaleRow.trailingAnchor.constraint(equalTo: scaleWrap.trailingAnchor, constant: -28),
+        ])
+
+        let gestureTipLabel = UILabel()
+        gestureTipLabel.text = "全屏隐藏控制栏时长按画面默认 2x，左右滑调速，上滑锁定"
+        gestureTipLabel.font = UIFont.systemFont(ofSize: 11.0, weight: .regular)
+        gestureTipLabel.textColor = UIColor.white.withAlphaComponent(0.56)
+        gestureTipLabel.textAlignment = .center
+        gestureTipLabel.numberOfLines = 1
+        gestureTipLabel.adjustsFontSizeToFitWidth = true
+        gestureTipLabel.minimumScaleFactor = 0.85
+
+        let panelStack = UIStackView(arrangedSubviews: [headerStack, sliderRow, scaleWrap, gestureTipLabel])
+        panelStack.translatesAutoresizingMaskIntoConstraints = false
+        panelStack.axis = .vertical
+        panelStack.spacing = 9
+        speedAdjustPanel.contentView.addSubview(panelStack)
+
+        let preferredWidth = speedAdjustPanel.widthAnchor.constraint(equalToConstant: 364)
+        preferredWidth.priority = .defaultHigh
+
+        NSLayoutConstraint.activate([
+            panelStack.topAnchor.constraint(equalTo: speedAdjustPanel.contentView.topAnchor, constant: 14),
+            panelStack.bottomAnchor.constraint(equalTo: speedAdjustPanel.contentView.bottomAnchor, constant: -14),
+            panelStack.leadingAnchor.constraint(equalTo: speedAdjustPanel.contentView.leadingAnchor, constant: 16),
+            panelStack.trailingAnchor.constraint(equalTo: speedAdjustPanel.contentView.trailingAnchor, constant: -16),
+
+            preferredWidth,
+            speedAdjustPanel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            speedAdjustPanel.leadingAnchor.constraint(greaterThanOrEqualTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 16),
+            speedAdjustPanel.trailingAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
+            speedAdjustPanel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -22),
+        ])
+        syncSpeedAdjustPanelControls()
+    }
+
+    private func syncSpeedAdjustPanelControls() {
+        let clamped = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(currentRate))
+        if !speedAdjustSlider.isTracking {
+            speedAdjustSlider.value = Float(clamped)
+        }
+        speedAdjustValueLabel.text = PlayerSpeedGestureMath.formatSpeed(clamped)
+        let isDefault = abs(clamped - 1.0) < 0.01
+        speedAdjustResetButton.alpha = isDefault ? 0.45 : 1.0
+        speedAdjustResetButton.isEnabled = !isDefault
+    }
+
+    @objc private func handleSpeedButtonTapped() {
+        guard !context.isLive else { return }
+        MarcoHaptics.selection()
+        if isSpeedAdjustPanelVisible {
+            dismissSpeedAdjustPanel(animated: true)
+        } else {
+            presentSpeedAdjustPanel()
+        }
+    }
+
+    private func presentSpeedAdjustPanel() {
+        dismissClearLogoAdjustPanel(animated: false)
+        dismissSubtitleAdjustPanel(animated: false)
+        isSpeedAdjustPanelVisible = true
+        speedSliderLastNotch = PlayerSpeedGestureMath.matchingNotch(for: Double(currentRate))
+        cancelHudAutoHide()
+        syncSpeedAdjustPanelControls()
+        speedAdjustPanel.isHidden = false
+        speedAdjustPanel.transform = CGAffineTransform(translationX: 0, y: 14).scaledBy(x: 0.96, y: 0.96)
+        view.bringSubviewToFront(speedAdjustPanel)
+        UIView.animate(
+            withDuration: 0.28,
+            delay: 0,
+            usingSpringWithDamping: 0.82,
+            initialSpringVelocity: 0.25,
+            options: [.allowUserInteraction, .beginFromCurrentState]
+        ) {
+            self.applyHudVisibilityStateForCurrentPosture()
+            self.speedAdjustPanel.alpha = 1.0
+            self.speedAdjustPanel.transform = .identity
+            self.view.layoutIfNeeded()
+        }
+    }
+
+    private func dismissSpeedAdjustPanel(animated: Bool) {
+        guard isSpeedAdjustPanelVisible || !speedAdjustPanel.isHidden else { return }
+        isSpeedAdjustPanelVisible = false
+        let finish = {
+            self.speedAdjustPanel.alpha = 0.0
+            self.speedAdjustPanel.transform = .identity
+            self.speedAdjustPanel.isHidden = true
+            self.applyHudVisibilityStateForCurrentPosture()
+            if self.isHudVisible {
+                self.scheduleHudAutoHide()
+            }
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.20,
+                delay: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: {
+                    self.speedAdjustPanel.alpha = 0.0
+                    self.speedAdjustPanel.transform = CGAffineTransform(translationX: 0, y: 10).scaledBy(x: 0.96, y: 0.96)
+                    self.applyHudVisibilityStateForCurrentPosture()
+                },
+                completion: { _ in finish() }
+            )
+        } else {
+            finish()
+        }
+    }
+
+    @objc private func handleSpeedSliderChanged() {
+        let quantized = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(speedAdjustSlider.value))
+        speedAdjustValueLabel.text = PlayerSpeedGestureMath.formatSpeed(quantized)
+        if abs(Double(currentRate) - quantized) >= 0.01 {
+            applyPlaybackRate(Float(quantized), persist: false)
+            if let notch = PlayerSpeedGestureMath.matchingNotch(for: quantized), speedSliderLastNotch != notch {
+                speedSliderLastNotch = notch
+                MarcoHaptics.selection()
+            } else if PlayerSpeedGestureMath.matchingNotch(for: quantized) == nil {
+                speedSliderLastNotch = nil
+            }
+        }
+        let isDefault = abs(quantized - 1.0) < 0.01
+        speedAdjustResetButton.alpha = isDefault ? 0.45 : 1.0
+        speedAdjustResetButton.isEnabled = !isDefault
+    }
+
+    @objc private func handleSpeedSliderFinished() {
+        let quantized = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(speedAdjustSlider.value))
+        speedAdjustSlider.value = Float(quantized)
+        applyPlaybackRate(Float(quantized), persist: true)
+    }
+
+    @objc private func handleSpeedStepMinus() {
+        MarcoHaptics.light()
+        let next = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(currentRate) - 0.10)
+        speedAdjustSlider.value = Float(next)
+        applyPlaybackRate(Float(next), persist: true)
+    }
+
+    @objc private func handleSpeedStepPlus() {
+        MarcoHaptics.light()
+        let next = PlayerSpeedGestureMath.clampAndQuantizeSpeed(Double(currentRate) + 0.10)
+        speedAdjustSlider.value = Float(next)
+        applyPlaybackRate(Float(next), persist: true)
+    }
+
+    @objc private func handleSpeedResetTapped() {
+        MarcoHaptics.selection()
+        speedAdjustSlider.value = 1.0
+        applyPlaybackRate(1.0, persist: true)
+    }
+
+    @objc private func handleSpeedAdjustDoneTapped() {
+        MarcoHaptics.selection()
+        dismissSpeedAdjustPanel(animated: true)
     }
 
     private func applyPlayerClearLogoVisibilityMode(_ mode: PlayerClearLogoVisibilityMode) {
@@ -10009,6 +10710,14 @@ public final class CinemaPlayerViewController: UIViewController,
             return
         }
         let targetVideo = context.video
+        let trimmedEpUrl = ep.url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectiveSourceUrl = trimmedEpUrl.isEmpty
+            ? currentOriginalStreamURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            : trimmedEpUrl
+        var mergedHeaders = ep.headers
+        for (k, v) in currentResolvedHeaders where mergedHeaders[k] == nil {
+            mergedHeaders[k] = v
+        }
         let task = DownloadTask(
             id: "\(site.key)_\(targetVideo.id)_\(line.id)_\(currentEpisodeIndex)",
             siteKey: site.key,
@@ -10021,8 +10730,8 @@ public final class CinemaPlayerViewController: UIViewController,
             lineName: line.name,
             episodeName: ep.name,
             episodeIndex: currentEpisodeIndex,
-            sourceUrl: ep.url,
-            headers: ep.headers,
+            sourceUrl: effectiveSourceUrl,
+            headers: mergedHeaders,
             sourceSite: site,
             isPrivate: site.isEffectivelyPrivate,
             subscriptionId: site.subscriptionId
@@ -10631,7 +11340,92 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - Precision Scrubber Handlers (Thumb Halo + Floating Time Preview Bubble)
 
+    private func updateScrubberVisualTracks() {
+        let trackWidth = scrubberBaseTrackView.bounds.width
+        let sliderBounds = progressSlider.bounds
+        guard trackWidth > 1.0, sliderBounds.width > 1.0 else { return }
+
+        let playedFraction = min(max(progressSlider.value, 0), 1)
+        let bufferedFraction = max(min(max(bufferedProgressView.progress, 0), 1), playedFraction)
+        let trackRect = progressSlider.trackRect(forBounds: sliderBounds)
+        let sliderMinX = progressSlider.frame.minX
+        let baseMinX = scrubberBaseTrackView.frame.minX
+
+        let targetPlayedW: CGFloat
+        if playedFraction <= 0.0001 {
+            targetPlayedW = 0
+        } else if playedFraction >= 0.9999 {
+            targetPlayedW = trackWidth
+        } else {
+            let thumbMidX = progressSlider.thumbRect(
+                forBounds: sliderBounds,
+                trackRect: trackRect,
+                value: playedFraction
+            ).midX
+            targetPlayedW = min(trackWidth, max(0, (sliderMinX + thumbMidX) - baseMinX))
+        }
+
+        let targetBufferedW: CGFloat
+        if bufferedFraction <= 0.0001 {
+            targetBufferedW = 0
+        } else if bufferedFraction >= 0.9999 {
+            targetBufferedW = trackWidth
+        } else {
+            let bufMidX = progressSlider.thumbRect(
+                forBounds: sliderBounds,
+                trackRect: trackRect,
+                value: bufferedFraction
+            ).midX
+            targetBufferedW = min(trackWidth, max(targetPlayedW, (sliderMinX + bufMidX) - baseMinX))
+        }
+
+        if abs((scrubberPlayedWidthConstraint?.constant ?? -1) - targetPlayedW) > 0.25 {
+            scrubberPlayedWidthConstraint?.constant = targetPlayedW
+        }
+        if abs((scrubberBufferedWidthConstraint?.constant ?? -1) - targetBufferedW) > 0.25 {
+            scrubberBufferedWidthConstraint?.constant = targetBufferedW
+        }
+    }
+
+    private func setScrubberTrackExpanded(_ expanded: Bool, animated: Bool) {
+        let targetH: CGFloat = expanded ? 5.5 : 3.5
+        let targetR: CGFloat = targetH * 0.5
+        scrubberTrackHeightConstraint?.constant = targetH
+        let apply = {
+            self.scrubberBaseTrackView.layer.cornerRadius = targetR
+            self.scrubberBufferedFillView.layer.cornerRadius = targetR
+            self.scrubberPlayedFillView.layer.cornerRadius = targetR
+            self.scrubberContainer.layoutIfNeeded()
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    @objc private func handleScrubberTapped(_ tap: UITapGestureRecognizer) {
+        guard !isScrubbing, !context.isLive, currentDurationMs > 0 else { return }
+        let sliderBounds = progressSlider.bounds
+        guard sliderBounds.width > 4.0 else { return }
+        let trackRect = progressSlider.trackRect(forBounds: sliderBounds)
+        let minMidX = progressSlider.thumbRect(forBounds: sliderBounds, trackRect: trackRect, value: 0).midX
+        let maxMidX = progressSlider.thumbRect(forBounds: sliderBounds, trackRect: trackRect, value: 1).midX
+        let span = max(1.0, maxMidX - minMidX)
+        let x = tap.location(in: progressSlider).x
+        let fraction = Float(min(max((x - minMidX) / span, 0), 1))
+        progressSlider.setValue(fraction, animated: false)
+        let targetMs = Int64((Double(fraction) * Double(currentDurationMs)).rounded())
+        elapsedTimeLabel.text = Self.formatTime(ms: targetMs)
+        let remMs = max(0, currentDurationMs - targetMs)
+        remainingTimeLabel.text = showRemainingTime ? "-\(Self.formatTime(ms: remMs))" : Self.formatTime(ms: currentDurationMs)
+        updateScrubberVisualTracks()
+        MarcoHaptics.selection()
+        seekToPosition(ms: targetMs)
+    }
+
     private func updateScrubberPreviewOverlay(targetMs: Int64) {
+        updateScrubberVisualTracks()
         let trackRect = progressSlider.trackRect(forBounds: progressSlider.bounds)
         let thumbRect = progressSlider.thumbRect(
             forBounds: progressSlider.bounds,
@@ -10653,6 +11447,7 @@ public final class CinemaPlayerViewController: UIViewController,
         isScrubbing = true
         scrubStartPositionMs = currentPositionMs
         cancelHudAutoHide()
+        setScrubberTrackExpanded(true, animated: true)
         guard currentDurationMs > 0 else { return }
 
         let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
@@ -10670,6 +11465,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleScrubberValueChanged() {
+        updateScrubberVisualTracks()
         guard currentDurationMs > 0 else { return }
         let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
         elapsedTimeLabel.text = Self.formatTime(ms: targetMs)
@@ -10680,6 +11476,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleScrubberTouchUp() {
         isScrubbing = false
+        setScrubberTrackExpanded(false, animated: true)
+        updateScrubberVisualTracks()
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
             self.scrubThumbHaloView.alpha = 0
             self.scrubPreviewBubble.alpha = 0
@@ -10744,10 +11542,13 @@ public final class CinemaPlayerViewController: UIViewController,
             clearLogoAdjustPanel.alpha = 0.0
             subtitleAdjustPanel.isHidden = true
             subtitleAdjustPanel.alpha = 0.0
+            speedAdjustPanel.isHidden = true
+            speedAdjustPanel.alpha = 0.0
             alwaysClockSurface.isHidden = true
             alwaysClockSurface.alpha = 0.0
             isClearLogoAdjustPanelVisible = false
             isSubtitleAdjustPanelVisible = false
+            isSpeedAdjustPanelVisible = false
             return false
         }
         let snapshot = activePostureSnapshot ?? resolvedPostureSnapshot()
@@ -11154,7 +11955,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private func updateSpecBadgesUI() {
-        // 1. Live pulsing badge
+        // 1. Borderless Live pulsing indicator
         livePulseBadgeView.isHidden = !context.isLive
         if context.isLive {
             livePulseBadgeView.startPulseIfNeeded()
@@ -11162,151 +11963,41 @@ public final class CinemaPlayerViewController: UIViewController,
             livePulseBadgeView.stopPulse()
         }
 
-        // 2. Real Decoded Resolution Badge (strictly derived from actual decoded MediaTrackSpec — NEVER fake!)
-        let w = currentTrackSpec.width
-        let h = currentTrackSpec.height
-        if w > 0 || h > 0 {
-            let resLabel: String
-            let isUltraHd: Bool
-            if w >= 7000 || h >= 4000 {
-                resLabel = "8K UHD"
-                isUltraHd = true
-            } else if w >= 3600 || h >= 2000 {
-                resLabel = "4K UHD"
-                isUltraHd = true
-            } else if w >= 2400 || h >= 1300 {
-                resLabel = "2K QHD"
-                isUltraHd = false
-            } else if w >= 1800 || h >= 1000 {
-                resLabel = "1080P FHD"
-                isUltraHd = false
-            } else if w >= 1200 || h >= 680 {
-                resLabel = "720P HD"
-                isUltraHd = false
-            } else {
-                resLabel = "\(h > 0 ? h : w)P"
-                isUltraHd = false
+        // 2. Resolve real decoded media parameters + playback metadata into borderless monochrome studio emblems
+        let activeStreamURL = currentResolvedURL ?? URL(string: currentOriginalStreamURL)
+        let hintTexts: [String] = context.isLive
+            ? []
+            : [
+                currentLine()?.name ?? "",
+                currentEpisode()?.name ?? "",
+                context.video.remarks,
+            ].filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        let resolved = CinemaMediaBadgeResolver.resolve(
+            spec: currentTrackSpec,
+            hintTexts: hintTexts,
+            streamURL: context.isLive ? nil : activeStreamURL
+        )
+
+        func applyEmblem(_ view: CinemaSpecBadgePill, item: CinemaMediaBadgeItem?) {
+            guard let item = item else {
+                view.isHidden = true
+                return
             }
-            resolutionBadgePill.isHidden = false
-            if isUltraHd {
-                resolutionBadgePill.configure(
-                    text: resLabel,
-                    textColor: UIColor(red: 1.0, green: 0.90, blue: 0.56, alpha: 1.0),
-                    fillColor: UIColor(red: 0.96, green: 0.76, blue: 0.25, alpha: 0.24),
-                    borderColor: UIColor(red: 1.0, green: 0.85, blue: 0.44, alpha: 0.65)
-                )
-            } else {
-                resolutionBadgePill.configure(
-                    text: resLabel,
-                    textColor: .white,
-                    fillColor: UIColor.white.withAlphaComponent(0.18),
-                    borderColor: UIColor.white.withAlphaComponent(0.36)
-                )
-            }
-        } else {
-            resolutionBadgePill.isHidden = true
+            view.isHidden = false
+            view.configure(item: item)
         }
 
-        // 3. Gilded Gold Dolby Vision / HDR10+ / HDR10 / HLG / HDR Badge
-        let drLabel: String?
-        if currentTrackSpec.isDolbyVision {
-            drLabel = "杜比视界 Dolby Vision"
-        } else if currentTrackSpec.isHdr10Plus {
-            drLabel = "HDR10+"
-        } else if currentTrackSpec.isHdr10 {
-            drLabel = "HDR10"
-        } else if currentTrackSpec.isHlg {
-            drLabel = "HLG"
-        } else if currentTrackSpec.isHdr {
-            drLabel = "HDR"
-        } else {
-            drLabel = nil
-        }
-        if let drText = drLabel {
-            dolbyBadgePill.isHidden = false
-            dolbyBadgePill.configure(
-                text: drText,
-                textColor: UIColor(red: 1.0, green: 0.87, blue: 0.46, alpha: 1.0),
-                fillColor: UIColor(red: 0.94, green: 0.72, blue: 0.18, alpha: 0.24),
-                borderColor: UIColor(red: 1.0, green: 0.84, blue: 0.38, alpha: 0.70)
-            )
-        } else {
-            dolbyBadgePill.isHidden = true
-        }
+        applyEmblem(resolutionBadgePill, item: resolved.resolution)
+        applyEmblem(dolbyBadgePill, item: resolved.dynamicRange)
+        applyEmblem(audioSpecBadgePill, item: resolved.audioCodec)
+        applyEmblem(audioChannelsBadgePill, item: resolved.audioChannels)
+        applyEmblem(codecSpecBadgePill, item: resolved.videoCodec)
+        applyEmblem(sourceSpecBadgePill, item: resolved.source)
+        applyEmblem(containerSpecBadgePill, item: resolved.container)
+        applyEmblem(fpsSpecBadgePill, item: resolved.fps)
 
-        // 4. Audio Spec Badge (Atmos / DTS:X / 7.1 / 5.1 / Codec)
-        let audioLabel: String?
-        if currentTrackSpec.isAtmos {
-            audioLabel = "杜比全景声 Atmos"
-        } else if currentTrackSpec.isDtsX {
-            audioLabel = "DTS:X"
-        } else if currentTrackSpec.audioChannels >= 8 {
-            if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
-                audioLabel = "\(ac) 7.1"
-            } else {
-                audioLabel = "7.1"
-            }
-        } else if currentTrackSpec.audioChannels >= 6 {
-            if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
-                audioLabel = "\(ac) 5.1"
-            } else {
-                audioLabel = "5.1"
-            }
-        } else if let ac = currentTrackSpec.audioCodec, !ac.isEmpty {
-            audioLabel = currentTrackSpec.audioChannels == 2 ? "\(ac) 2.0" : ac
-        } else {
-            audioLabel = nil
-        }
-        if let audioText = audioLabel {
-            audioSpecBadgePill.isHidden = false
-            if currentTrackSpec.isAtmos || currentTrackSpec.isDtsX {
-                audioSpecBadgePill.configure(
-                    text: audioText,
-                    textColor: UIColor(red: 0.78, green: 0.90, blue: 1.0, alpha: 1.0),
-                    fillColor: UIColor(red: 0.26, green: 0.56, blue: 0.98, alpha: 0.26),
-                    borderColor: UIColor(red: 0.54, green: 0.78, blue: 1.0, alpha: 0.58)
-                )
-            } else {
-                audioSpecBadgePill.configure(
-                    text: audioText,
-                    textColor: UIColor.white.withAlphaComponent(0.94),
-                    fillColor: UIColor.white.withAlphaComponent(0.14),
-                    borderColor: UIColor.white.withAlphaComponent(0.26)
-                )
-            }
-        } else {
-            audioSpecBadgePill.isHidden = true
-        }
-
-        // 5. Video Codec Badge (HEVC / AV1 / AVC / VP9)
-        if let vc = currentTrackSpec.videoCodec?.trimmingCharacters(in: .whitespacesAndNewlines), !vc.isEmpty {
-            codecSpecBadgePill.isHidden = false
-            codecSpecBadgePill.configure(
-                text: vc,
-                textColor: UIColor.white.withAlphaComponent(0.92),
-                fillColor: UIColor.white.withAlphaComponent(0.14),
-                borderColor: UIColor.white.withAlphaComponent(0.24)
-            )
-        } else {
-            codecSpecBadgePill.isHidden = true
-        }
-
-        // 6. Frame Rate Badge (60FPS / 120FPS / 24FPS)
-        if let fps = currentTrackSpec.fps, fps.isFinite && fps >= 10.0 {
-            let roundedFps = Int(fps.rounded())
-            fpsSpecBadgePill.isHidden = false
-            let isHighFps = roundedFps >= 50
-            fpsSpecBadgePill.configure(
-                text: "\(roundedFps)FPS",
-                textColor: isHighFps ? UIColor(red: 0.64, green: 0.95, blue: 0.80, alpha: 1.0) : UIColor.white.withAlphaComponent(0.92),
-                fillColor: isHighFps ? UIColor(red: 0.16, green: 0.76, blue: 0.50, alpha: 0.22) : UIColor.white.withAlphaComponent(0.14),
-                borderColor: isHighFps ? UIColor(red: 0.45, green: 0.90, blue: 0.70, alpha: 0.50) : UIColor.white.withAlphaComponent(0.24)
-            )
-        } else {
-            fpsSpecBadgePill.isHidden = true
-        }
-
-        // 7. 4-Tier Intelligent Decoder Strategy Pill (tap opens 4-tier manual selector menu)
+        // 3. Borderless 4-Tier Intelligent Decoder Strategy emblem (tap opens 4-tier manual selector menu)
         let isThermalDowngrade = activeAdaptivePlan?.thermalDowngradeActive ?? false
         let strategyText: String
         if let plan = activeAdaptivePlan, !plan.strategyBadge.isEmpty {
@@ -11323,14 +12014,12 @@ public final class CinemaPlayerViewController: UIViewController,
             isThermalWarning: isThermalDowngrade
         )
 
-        // 8. Live Mode Inline EPG Current Programme Pill
+        // 4. Live Mode Inline EPG Current Programme (borderless subtle white caption)
         if context.isLive, let prog = currentLiveEpgSchedule?.currentProgramme() {
             liveEpgInlinePill.isHidden = false
-            liveEpgInlinePill.configure(
-                text: "正在播出：\(prog.title)",
-                textColor: UIColor.white.withAlphaComponent(0.94),
-                fillColor: UIColor.white.withAlphaComponent(0.14),
-                borderColor: UIColor.white.withAlphaComponent(0.24)
+            liveEpgInlinePill.configureBorderlessText(
+                "正在播出：\(prog.title)",
+                textColor: UIColor.white.withAlphaComponent(0.88)
             )
         } else {
             liveEpgInlinePill.isHidden = true
@@ -11431,6 +12120,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 remainingTimeLabel.text = "--:--"
             }
         }
+        updateScrubberVisualTracks()
     }
 
     private static let clockFormatter: DateFormatter = {
@@ -11997,20 +12687,24 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private static func formatRate(_ rate: Float) -> String {
-        if abs(rate - Float(Int(rate))) < 0.01 {
-            return String(format: "%.1fx", rate)
-        }
-        return String(format: "%.2gx", rate)
+        PlayerSpeedGestureMath.formatSpeed(Double(rate))
     }
 
     private static func makeScrubberThumbImage(diameter: CGFloat) -> UIImage {
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: diameter, height: diameter))
+        let pad: CGFloat = 3.0
+        let canvasSide = diameter + pad * 2.0
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: canvasSide, height: canvasSide))
         return renderer.image { ctx in
-            let rect = CGRect(x: 1, y: 1, width: diameter - 2, height: diameter - 2)
+            let rect = CGRect(x: pad, y: pad, width: diameter, height: diameter)
             ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.45).cgColor)
             UIColor.white.setFill()
             UIBezierPath(ovalIn: rect).fill()
         }
+    }
+
+    private static func makeTransparentSliderTrackImage() -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        return renderer.image { _ in }.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
     }
 }
 
@@ -12282,18 +12976,20 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
     init() {
         super.init(frame: .zero)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor.white.withAlphaComponent(0.92)
-        tintColor = UIColor(red: 0.05, green: 0.06, blue: 0.08, alpha: 1.0)
+        backgroundColor = UIColor.black.withAlphaComponent(0.36)
+        tintColor = .white
         layer.cornerCurve = .continuous
+        layer.borderWidth = 0.75
+        layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
         clipsToBounds = false
         layer.shadowColor = UIColor.black.cgColor
         layer.shadowOpacity = 0.34
-        layer.shadowRadius = 14
-        layer.shadowOffset = CGSize(width: 0, height: 4)
+        layer.shadowRadius = 12
+        layer.shadowOffset = CGSize(width: 0, height: 3)
         setPlaying(false)
         NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 64),
-            heightAnchor.constraint(equalToConstant: 64),
+            widthAnchor.constraint(equalToConstant: 54),
+            heightAnchor.constraint(equalToConstant: 54),
         ])
         addInteraction(UIPointerInteraction(delegate: self))
     }
@@ -12307,7 +13003,7 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
         guard currentPlaying != playing else { return }
         currentPlaying = playing
         let symbol = playing ? "pause.fill" : "play.fill"
-        setImage(MarcoSymbols.image(symbol, pointSize: 26, weight: .bold), for: .normal)
+        setImage(MarcoSymbols.image(symbol, pointSize: 23, weight: .bold), for: .normal)
     }
 
     override func layoutSubviews() {
@@ -12319,7 +13015,8 @@ private final class CinemaCenterPlayButton: UIButton, UIPointerInteractionDelega
     override var isHighlighted: Bool {
         didSet {
             UIView.animate(withDuration: 0.14) {
-                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.93, y: 0.93) : .identity
+                self.transform = self.isHighlighted ? CGAffineTransform(scaleX: 0.92, y: 0.92) : .identity
+                self.backgroundColor = UIColor.black.withAlphaComponent(self.isHighlighted ? 0.52 : 0.36)
             }
         }
     }
@@ -12426,13 +13123,78 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
 
     private func rebuildAppearance() {
         let symbol = currentSymbolName.flatMap {
-            MarcoSymbols.image($0, pointSize: 12.5, weight: .semibold)
+            MarcoSymbols.image($0, pointSize: isEmbeddedInGlassSurface ? 13.0 : 12.5, weight: .semibold)
         }
-        let horizontalInset: CGFloat = isCompact ? 8 : 11
-        let imagePadding: CGFloat = isCompact ? 4 : 5
+        let horizontalInset: CGFloat = isEmbeddedInGlassSurface
+            ? (isCompact ? 5.5 : 7.5)
+            : (isCompact ? 8 : 11)
+        let verticalInset: CGFloat = isEmbeddedInGlassSurface ? 5 : 6
+        let imagePadding: CGFloat = isCompact ? 3.5 : 4.5
         let labelFont: UIFont = isCompact
-            ? MarcoTypography.badge
-            : UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+            ? UIFont.systemFont(ofSize: 11.5, weight: .semibold)
+            : UIFont.systemFont(ofSize: 12.5, weight: .semibold)
+
+        // Borderless 爱优腾 bottom toolbar items (`isEmbeddedInGlassSurface == true`):
+        // crisp pure-white text/icons with dark readability shadow, zero heavy pill boxes.
+        if isEmbeddedInGlassSurface {
+            let fgTint: UIColor = isAccent
+                ? MarcoColors.accentTint
+                : UIColor.white.withAlphaComponent(0.95)
+            let activeBg: UIColor = isAccent
+                ? MarcoColors.accentTint.withAlphaComponent(0.16)
+                : .clear
+
+            layer.borderWidth = 0
+            layer.borderColor = nil
+            layer.shadowColor = UIColor.black.cgColor
+            layer.shadowOpacity = 0.58
+            layer.shadowRadius = 2.5
+            layer.shadowOffset = CGSize(width: 0, height: 1)
+
+            if #available(iOS 15.0, *) {
+                var attr = AttributedString(currentTitleText)
+                attr.font = labelFont
+                var cfg = UIButton.Configuration.plain()
+                cfg.attributedTitle = attr
+                cfg.titleLineBreakMode = .byClipping
+                cfg.image = symbol
+                cfg.imagePadding = imagePadding
+                cfg.baseForegroundColor = fgTint
+                cfg.background.backgroundColor = activeBg
+                cfg.background.strokeWidth = 0
+                cfg.background.cornerRadius = 14
+                cfg.contentInsets = NSDirectionalEdgeInsets(
+                    top: verticalInset,
+                    leading: horizontalInset,
+                    bottom: verticalInset,
+                    trailing: horizontalInset
+                )
+                self.configuration = cfg
+            } else {
+                backgroundColor = activeBg
+                tintColor = fgTint
+                setTitleColor(fgTint, for: .normal)
+                setTitle(currentTitleText, for: .normal)
+                titleLabel?.font = labelFont
+                titleLabel?.numberOfLines = 1
+                titleLabel?.lineBreakMode = .byClipping
+                setImage(symbol, for: .normal)
+                contentEdgeInsets = UIEdgeInsets(
+                    top: verticalInset,
+                    left: horizontalInset,
+                    bottom: verticalInset,
+                    right: horizontalInset
+                )
+                if symbol != nil {
+                    imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+                    titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
+                }
+            }
+            return
+        }
+
+        // Standalone floating action capsules (e.g. `portraitToLandscapeButton`) retain sleek glass pill styling.
+        layer.shadowOpacity = 0
         let fillTint: UIColor = isAccent
             ? MarcoColors.accentTint.withAlphaComponent(0.32)
             : UIColor.white.withAlphaComponent(0.14)
@@ -12444,9 +13206,7 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             var attr = AttributedString(currentTitleText)
             attr.font = labelFont
             #if compiler(>=6.2)
-            // Never stack nested `.glass()` pills inside `bottomBarSurface` (`UIGlassEffect`),
-            // which would trigger 12+ live backdrop refraction passes over active 4K/HDR video.
-            if !isEmbeddedInGlassSurface, #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
+            if #available(iOS 26.0, *), !UIAccessibility.isReduceTransparencyEnabled {
                 layer.borderWidth = 0
                 layer.borderColor = nil
                 var cfg = UIButton.Configuration.glass()
@@ -12458,9 +13218,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
                 cfg.baseBackgroundColor = fillTint
                 cfg.cornerStyle = .capsule
                 cfg.contentInsets = NSDirectionalEdgeInsets(
-                    top: 6,
+                    top: verticalInset,
                     leading: horizontalInset,
-                    bottom: 6,
+                    bottom: verticalInset,
                     trailing: horizontalInset
                 )
                 self.configuration = cfg
@@ -12481,9 +13241,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             cfg.background.strokeWidth = 0.5
             cfg.cornerStyle = .capsule
             cfg.contentInsets = NSDirectionalEdgeInsets(
-                top: 6,
+                top: verticalInset,
                 leading: horizontalInset,
-                bottom: 6,
+                bottom: verticalInset,
                 trailing: horizontalInset
             )
             self.configuration = cfg
@@ -12499,9 +13259,9 @@ private final class CinemaHudPillButton: UIButton, UIPointerInteractionDelegate 
             titleLabel?.lineBreakMode = .byClipping
             setImage(symbol, for: .normal)
             contentEdgeInsets = UIEdgeInsets(
-                top: 6,
+                top: verticalInset,
                 left: horizontalInset,
-                bottom: 6,
+                bottom: verticalInset,
                 right: horizontalInset
             )
             if symbol != nil {
@@ -13261,34 +14021,73 @@ private final class CinemaDlnaCastSheetController: UIViewController, UITableView
     }
 }
 
-// MARK: - Modern Spec Badge Bar Components
+// MARK: - Borderless Monochrome Studio Spec Badge Bar Components
 
 private final class CinemaSpecBadgePill: UIView {
+    private static let emblemImageCache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 64
+        return cache
+    }()
+
+    private static let badgeRowHeight: CGFloat = 22.0
+    private static let emblemHeight: CGFloat = 16.5
+
+    private let emblemImageView = UIImageView()
     private let label = UILabel()
+
+    private var emblemConstraints: [NSLayoutConstraint] = []
+    private var emblemWidthConstraint: NSLayoutConstraint?
+    private var labelConstraints: [NSLayoutConstraint] = []
+    private var lastAppliedKey: String = ""
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = 7
-        layer.borderWidth = 0.75
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        clipsToBounds = false
         isUserInteractionEnabled = false
 
+        // Subtle dark readability drop shadow so pure-white borderless badges stay legible over bright scenes
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.62
+        layer.shadowRadius = 2.4
+        layer.shadowOffset = CGSize(width: 0, height: 1.0)
+
+        emblemImageView.translatesAutoresizingMaskIntoConstraints = false
+        emblemImageView.contentMode = .scaleAspectFit
+        emblemImageView.tintColor = UIColor.white.withAlphaComponent(0.96)
+        emblemImageView.isHidden = true
+        addSubview(emblemImageView)
+
         label.translatesAutoresizingMaskIntoConstraints = false
-        label.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
-        label.textColor = .white
+        label.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
+        label.textColor = UIColor.white.withAlphaComponent(0.94)
         label.numberOfLines = 1
         label.lineBreakMode = .byTruncatingTail
         label.setContentCompressionResistancePriority(.required, for: .horizontal)
         label.setContentHuggingPriority(.required, for: .horizontal)
+        label.isHidden = true
         addSubview(label)
 
-        NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
-            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+        let eWidth = emblemImageView.widthAnchor.constraint(equalToConstant: 28)
+        emblemWidthConstraint = eWidth
+        emblemConstraints = [
+            emblemImageView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            emblemImageView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            emblemImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            emblemImageView.heightAnchor.constraint(equalToConstant: Self.emblemHeight),
+            eWidth,
+        ]
+        labelConstraints = [
+            label.leadingAnchor.constraint(equalTo: leadingAnchor),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor),
             label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ]
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: Self.badgeRowHeight),
         ])
     }
 
@@ -13297,12 +14096,63 @@ private final class CinemaSpecBadgePill: UIView {
         fatalError("init(coder:) has not been implemented")
     }
 
-    func configure(text: String, textColor: UIColor, fillColor: UIColor, borderColor: UIColor) {
+    private static func loadMonoEmblem(relativePath: String) -> UIImage? {
+        let key = relativePath as NSString
+        if let cached = emblemImageCache.object(forKey: key) {
+            return cached
+        }
+        guard let url = CinemaMediaBadgeResolver.assetURL(forRelativePath: relativePath),
+              let raw = UIImage(contentsOfFile: url.path)
+        else {
+            return nil
+        }
+        let template = raw.withRenderingMode(.alwaysTemplate)
+        emblemImageCache.setObject(template, forKey: key)
+        return template
+    }
+
+    func configure(item: CinemaMediaBadgeItem) {
+        let cacheKey = "item|\(item.id)|\(item.label)|\(item.monoAssetRelativePath ?? "")"
+        guard cacheKey != lastAppliedKey else { return }
+        lastAppliedKey = cacheKey
+        accessibilityLabel = item.label
+
+        if let relPath = item.monoAssetRelativePath,
+           let img = Self.loadMonoEmblem(relativePath: relPath),
+           img.size.height > 0
+        {
+            let ratio = max(0.85, min(4.2, img.size.width / img.size.height))
+            let targetWidth = ceil(Self.emblemHeight * ratio)
+            emblemWidthConstraint?.constant = targetWidth
+            emblemImageView.image = img
+            emblemImageView.tintColor = UIColor.white.withAlphaComponent(0.96)
+            emblemImageView.isHidden = false
+            label.isHidden = true
+            NSLayoutConstraint.deactivate(labelConstraints)
+            NSLayoutConstraint.activate(emblemConstraints)
+        } else {
+            let tint: UIColor = item.isAccentHighlight
+                ? UIColor.white.withAlphaComponent(0.98)
+                : UIColor.white.withAlphaComponent(0.90)
+            applyTypographicLabel(text: item.label, textColor: tint)
+        }
+    }
+
+    func configureBorderlessText(_ text: String, textColor: UIColor) {
+        let cacheKey = "text|\(text)"
+        guard cacheKey != lastAppliedKey else { return }
+        lastAppliedKey = cacheKey
+        accessibilityLabel = text
+        applyTypographicLabel(text: text, textColor: textColor)
+    }
+
+    private func applyTypographicLabel(text: String, textColor: UIColor) {
+        emblemImageView.isHidden = true
+        label.isHidden = false
         label.text = text
         label.textColor = textColor
-        backgroundColor = fillColor
-        layer.borderColor = borderColor.cgColor
-        accessibilityLabel = text
+        NSLayoutConstraint.deactivate(emblemConstraints)
+        NSLayoutConstraint.activate(labelConstraints)
     }
 }
 
@@ -13314,36 +14164,42 @@ private final class CinemaLivePulseBadgeView: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        backgroundColor = UIColor(red: 0.94, green: 0.22, blue: 0.22, alpha: 0.30)
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = 7
-        layer.borderWidth = 0.75
-        layer.borderColor = UIColor(red: 1.0, green: 0.34, blue: 0.34, alpha: 0.64).cgColor
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        clipsToBounds = false
         isUserInteractionEnabled = false
         accessibilityLabel = "实时直播"
 
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.62
+        layer.shadowRadius = 2.4
+        layer.shadowOffset = CGSize(width: 0, height: 1.0)
+
         dotView.translatesAutoresizingMaskIntoConstraints = false
-        dotView.backgroundColor = UIColor(red: 1.0, green: 0.26, blue: 0.24, alpha: 1.0)
+        dotView.backgroundColor = UIColor(red: 1.0, green: 0.28, blue: 0.24, alpha: 1.0)
         dotView.layer.cornerRadius = 3.5
+        dotView.layer.shadowColor = UIColor(red: 1.0, green: 0.26, blue: 0.24, alpha: 1.0).cgColor
+        dotView.layer.shadowOpacity = 0.72
+        dotView.layer.shadowRadius = 4.0
+        dotView.layer.shadowOffset = .zero
         addSubview(dotView)
 
         textLabel.translatesAutoresizingMaskIntoConstraints = false
-        textLabel.font = UIFont.systemFont(ofSize: 12, weight: .bold)
-        textLabel.textColor = .white
+        textLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .heavy)
+        textLabel.textColor = UIColor.white.withAlphaComponent(0.96)
         textLabel.text = "LIVE"
         textLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         textLabel.setContentHuggingPriority(.required, for: .horizontal)
         addSubview(textLabel)
 
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
-            dotView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            heightAnchor.constraint(equalToConstant: 22),
+            dotView.leadingAnchor.constraint(equalTo: leadingAnchor),
             dotView.centerYAnchor.constraint(equalTo: centerYAnchor),
             dotView.widthAnchor.constraint(equalToConstant: 7),
             dotView.heightAnchor.constraint(equalToConstant: 7),
             textLabel.leadingAnchor.constraint(equalTo: dotView.trailingAnchor, constant: 5),
-            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            textLabel.trailingAnchor.constraint(equalTo: trailingAnchor),
             textLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
     }
@@ -13383,14 +14239,17 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
     override init(frame: CGRect) {
         super.init(frame: frame)
         translatesAutoresizingMaskIntoConstraints = false
-        layer.cornerCurve = .continuous
-        layer.cornerRadius = 7
-        layer.borderWidth = 0.75
-        clipsToBounds = true
+        backgroundColor = .clear
+        layer.borderWidth = 0
+        clipsToBounds = false
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.62
+        layer.shadowRadius = 2.4
+        layer.shadowOffset = CGSize(width: 0, height: 1.0)
         setContentCompressionResistancePriority(.required, for: .horizontal)
         setContentHuggingPriority(.required, for: .horizontal)
         NSLayoutConstraint.activate([
-            heightAnchor.constraint(equalToConstant: 24),
+            heightAnchor.constraint(equalToConstant: 22),
         ])
         addInteraction(UIPointerInteraction(delegate: self))
         applyAppearance()
@@ -13434,48 +14293,39 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
 
     override var isHighlighted: Bool {
         didSet {
-            alpha = isHighlighted ? 0.68 : 1.0
+            alpha = isHighlighted ? 0.62 : 1.0
         }
     }
 
     private func applyAppearance() {
-        let fg: UIColor
-        let bg: UIColor
-        let border: UIColor
-        if isThermalWarning {
-            fg = UIColor(red: 1.0, green: 0.88, blue: 0.50, alpha: 1.0)
-            bg = UIColor(red: 0.96, green: 0.60, blue: 0.14, alpha: 0.28)
-            border = UIColor(red: 1.0, green: 0.72, blue: 0.28, alpha: 0.64)
-        } else {
-            fg = UIColor(red: 0.72, green: 0.92, blue: 1.0, alpha: 1.0)
-            bg = UIColor(red: 0.16, green: 0.56, blue: 0.94, alpha: 0.26)
-            border = UIColor(red: 0.45, green: 0.78, blue: 1.0, alpha: 0.60)
-        }
-        let icon = MarcoSymbols.image(currentSymbolName, pointSize: 11, weight: .bold, hierarchicalColor: fg)
-        backgroundColor = bg
-        layer.borderColor = border.cgColor
+        let fg: UIColor = isThermalWarning
+            ? UIColor(red: 1.0, green: 0.86, blue: 0.46, alpha: 0.98)
+            : UIColor.white.withAlphaComponent(0.92)
+        let icon = MarcoSymbols.image(currentSymbolName, pointSize: 11.5, weight: .semibold, hierarchicalColor: fg)
+        backgroundColor = .clear
+        layer.borderWidth = 0
         tintColor = fg
         accessibilityLabel = "\(currentTitleText)，轻点切换解码内核"
 
         if #available(iOS 15.0, *) {
             var attr = AttributedString(currentTitleText)
-            attr.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            attr.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
             var cfg = UIButton.Configuration.plain()
             cfg.attributedTitle = attr
             cfg.titleLineBreakMode = .byClipping
             cfg.image = icon
             cfg.imagePadding = 4
             cfg.baseForegroundColor = fg
-            cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 8, bottom: 0, trailing: 8)
+            cfg.contentInsets = NSDirectionalEdgeInsets(top: 0, leading: 2, bottom: 0, trailing: 2)
             self.configuration = cfg
         } else {
             setTitle(currentTitleText, for: .normal)
             setTitleColor(fg, for: .normal)
-            titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+            titleLabel?.font = UIFont.monospacedDigitSystemFont(ofSize: 12.0, weight: .bold)
             titleLabel?.numberOfLines = 1
             titleLabel?.lineBreakMode = .byClipping
             setImage(icon, for: .normal)
-            contentEdgeInsets = UIEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+            contentEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: 2)
             imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
             titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         }
@@ -13488,9 +14338,9 @@ private final class CinemaStrategyBadgeButton: UIButton, UIPointerInteractionDel
         guard window != nil else { return nil }
         let params = UIPreviewParameters()
         params.backgroundColor = .clear
-        params.visiblePath = UIBezierPath(roundedRect: bounds, cornerRadius: 7)
+        params.visiblePath = UIBezierPath(roundedRect: bounds.insetBy(dx: -4, dy: -2), cornerRadius: 6)
         let preview = UITargetedPreview(view: self, parameters: params)
-        return UIPointerStyle(effect: .lift(preview))
+        return UIPointerStyle(effect: .highlight(preview))
     }
 }
 

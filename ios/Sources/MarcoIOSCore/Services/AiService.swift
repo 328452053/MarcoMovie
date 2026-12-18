@@ -734,6 +734,8 @@ public final class AiService: @unchecked Sendable {
     private let session: URLSession
     private let passcodeKeyBox = AiPasscodeKeyBox(AiLabPasscodeVerifier.defaultPublicKeyHex)
     public let oauthCoordinator: AiOAuthCoordinator
+    private let quotaCacheLock = NSLock()
+    private var quotaSnapshots: [String: AiSubscriptionQuotaSnapshot] = [:]
 
     public var labPasscodePublicKeyHex: String {
         get { passcodeKeyBox.get() }
@@ -1192,6 +1194,251 @@ public final class AiService: @unchecked Sendable {
         )
     }
 
+    // MARK: - Subscription Account Quota Query & Live Header Capture
+
+    public func cachedQuotaSnapshot(forInstanceId instanceId: String) -> AiSubscriptionQuotaSnapshot? {
+        quotaCacheLock.lock()
+        defer { quotaCacheLock.unlock() }
+        return quotaSnapshots[instanceId]
+    }
+
+    public func clearQuotaCache(forInstanceId instanceId: String? = nil) {
+        quotaCacheLock.lock()
+        defer { quotaCacheLock.unlock() }
+        if let id = instanceId {
+            quotaSnapshots.removeValue(forKey: id)
+        } else {
+            quotaSnapshots.removeAll()
+        }
+    }
+
+    private func storeQuotaSnapshot(_ snapshot: AiSubscriptionQuotaSnapshot) {
+        quotaCacheLock.lock()
+        quotaSnapshots[snapshot.instanceId] = snapshot
+        quotaCacheLock.unlock()
+    }
+
+    private func recordResponseQuotaHeaders(_ resp: URLResponse, for instance: AiProviderInstance) {
+        guard let http = resp as? HTTPURLResponse else { return }
+        let name = instance.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let providerLabel = name.isEmpty ? instance.authMode.displayLabelZh : name
+        let fallbackAccount = storage.aiOAuthTokenBundle(forInstanceId: instance.id)?.accountLabel ?? instance.accountLabel
+        if let snap = AiQuotaService.parseQuotaFromResponseHeaders(
+            http.allHeaderFields,
+            instanceId: instance.id,
+            providerName: providerLabel,
+            planLabel: instance.authMode.displayLabelZh,
+            accountLabel: fallbackAccount
+        ) {
+            storeQuotaSnapshot(snap)
+        }
+    }
+
+    /// Queries real-time subscription/balance quota for the given AI provider instance.
+    /// Supports ChatGPT/Codex OAuth, OpenRouter, GitHub Copilot, DeepSeek balance, and live response-header fallback.
+    public func fetchSubscriptionQuota(
+        for instance: AiProviderInstance? = nil,
+        isPrivateSpace: Bool = false
+    ) async throws -> AiSubscriptionQuotaSnapshot {
+        guard !isPrivateSpace else {
+            throw MarcoError.unsupported("隐私空间已自动禁用 AI 网络请求以保护隐私")
+        }
+        guard isLabUnlocked() else {
+            throw MarcoError.unsupported("AI 观影实验室需先输入有效的 Ed25519 口令解锁")
+        }
+
+        let target = instance ?? activeProviderInstance()
+        let displayName = target.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? target.authMode.displayLabelZh
+            : target.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bundle = storage.aiOAuthTokenBundle(forInstanceId: target.id)
+        let savedAccount = (bundle?.accountLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? (bundle?.accountLabel ?? "")
+            : target.accountLabel
+        let nowSec = Int64(Date().timeIntervalSince1970)
+
+        if target.authMode == .localNoAuth {
+            let localSnap = AiSubscriptionQuotaSnapshot(
+                instanceId: target.id,
+                providerName: displayName,
+                planLabel: "本地离线",
+                accountLabel: target.resolvedBaseUrlString(),
+                creditsSummary: "本机算力 · 无订阅额度限制",
+                sourceDescription: "本地推理服务",
+                statusNote: "数据仅在本机处理，零云端额度消耗",
+                fetchedAtUnix: nowSec
+            )
+            storeQuotaSnapshot(localSnap)
+            return localSnap
+        }
+
+        let lowerBase = target.resolvedBaseUrlString().lowercased()
+
+        // 1. ChatGPT / Codex OAuth Subscription Quota (via AiQuotaService.codexUsageEndpointUrl)
+        if target.authMode == .codexOAuth || target.oauthProviderId == AiOAuthProviderKind.codex.rawValue {
+            let resolved = try await oauthCoordinator.validBearerToken(
+                for: target,
+                forceRefresh: false,
+                isPrivateSpace: isPrivateSpace
+            )
+            let claims = AiOAuthCoordinator.extractCodexJwtClaims(accessToken: resolved.token)
+            let fallbackAccount = !claims.email.isEmpty ? claims.email : savedAccount
+            let fallbackPlan = AiQuotaService.formatPlanLabel(claims.planType)
+
+            if let usageUrl = AiQuotaService.codexUsageEndpointUrl {
+                var req = URLRequest(url: usageUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(resolved.token)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                req.setValue("codex_cli_rs", forHTTPHeaderField: "Originator")
+                req.setValue(AiOAuthCoordinator.codexClientVersion, forHTTPHeaderField: "Version")
+                req.setValue("codex_cli_rs/\(AiOAuthCoordinator.codexClientVersion)", forHTTPHeaderField: "User-Agent")
+                if !claims.accountId.isEmpty {
+                    req.setValue(claims.accountId, forHTTPHeaderField: "Chatgpt-Account-Id")
+                }
+                if let (data, resp) = try? await session.marcoData(for: req),
+                   let http = resp as? HTTPURLResponse,
+                   (200...299).contains(http.statusCode),
+                   let parsed = AiQuotaService.parseCodexUsagePayload(
+                       data,
+                       instanceId: target.id,
+                       providerName: displayName,
+                       fallbackAccountLabel: fallbackAccount,
+                       fallbackPlanLabel: fallbackPlan,
+                       nowUnix: nowSec
+                   )
+                {
+                    storeQuotaSnapshot(parsed)
+                    return parsed
+                }
+            }
+
+            if let existing = cachedQuotaSnapshot(forInstanceId: target.id), existing.hasVisualQuotaMetrics {
+                return existing
+            }
+            let jwtSnap = AiSubscriptionQuotaSnapshot(
+                instanceId: target.id,
+                providerName: displayName,
+                planLabel: fallbackPlan.isEmpty ? "ChatGPT 订阅" : fallbackPlan,
+                accountLabel: fallbackAccount,
+                sourceDescription: "订阅令牌信息",
+                statusNote: "未能直连额度接口，发送一次请求后将自动同步响应头剩余周期额度",
+                fetchedAtUnix: nowSec
+            )
+            storeQuotaSnapshot(jwtSnap)
+            return jwtSnap
+        }
+
+        // 2. OpenRouter Credit & Limit (`GET https://openrouter.ai/api/v1/key`)
+        if target.authMode == .openRouterOAuth || lowerBase.contains("openrouter.ai") {
+            let token: String
+            if target.authMode == .openRouterOAuth {
+                token = (try await oauthCoordinator.validBearerToken(
+                    for: target,
+                    forceRefresh: false,
+                    isPrivateSpace: isPrivateSpace
+                )).token
+            } else {
+                token = storage.aiSecret(forProfileId: target.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            guard !token.isEmpty else {
+                throw MarcoError.invalidFormat("请先完成 OpenRouter 授权或填写 API Key")
+            }
+            if let keyUrl = AiQuotaService.openRouterKeyEndpointUrl {
+                var req = URLRequest(url: keyUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await session.marcoData(for: req)
+                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let parsed = AiQuotaService.parseOpenRouterKeyPayload(
+                       data,
+                       instanceId: target.id,
+                       providerName: displayName,
+                       fallbackAccountLabel: savedAccount,
+                       nowUnix: nowSec
+                   )
+                {
+                    storeQuotaSnapshot(parsed)
+                    return parsed
+                }
+            }
+        }
+
+        // 3. GitHub Copilot Subscription Quota (`GET https://api.github.com/copilot_internal/user`)
+        if target.authMode == .githubCopilotDeviceFlow || target.oauthProviderId == AiOAuthProviderKind.githubCopilot.rawValue {
+            let ghToken = (bundle?.accessToken ?? storage.aiSecret(forProfileId: target.id))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !ghToken.isEmpty else {
+                throw MarcoError.invalidFormat("请先完成 GitHub Copilot 设备码登录")
+            }
+            if let userUrl = AiQuotaService.githubCopilotUserEndpointUrl {
+                var req = URLRequest(url: userUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+                req.httpMethod = "GET"
+                req.setValue("token \(ghToken)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                for (k, v) in AiOAuthCoordinator.copilotHeaders() {
+                    req.setValue(v, forHTTPHeaderField: k)
+                }
+                let (data, resp) = try await session.marcoData(for: req)
+                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let parsed = AiQuotaService.parseCopilotUserPayload(
+                       data,
+                       instanceId: target.id,
+                       providerName: displayName,
+                       fallbackAccountLabel: savedAccount,
+                       nowUnix: nowSec
+                   )
+                {
+                    storeQuotaSnapshot(parsed)
+                    return parsed
+                }
+            }
+        }
+
+        // 4. DeepSeek Official Balance (`GET https://api.deepseek.com/user/balance`)
+        if lowerBase.contains("api.deepseek.com") {
+            let apiKey = storage.aiSecret(forProfileId: target.id).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !apiKey.isEmpty, let balUrl = AiQuotaService.deepSeekBalanceEndpointUrl {
+                var req = URLRequest(url: balUrl, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 18)
+                req.httpMethod = "GET"
+                req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                let (data, resp) = try await session.marcoData(for: req)
+                if let http = resp as? HTTPURLResponse, (200...299).contains(http.statusCode),
+                   let parsed = AiQuotaService.parseDeepSeekBalancePayload(
+                       data,
+                       instanceId: target.id,
+                       providerName: displayName,
+                       fallbackAccountLabel: savedAccount,
+                       nowUnix: nowSec
+                   )
+                {
+                    storeQuotaSnapshot(parsed)
+                    return parsed
+                }
+            }
+        }
+
+        // 5. Fallback: return cached live rate-limit headers if captured, or local token summary
+        if let cached = cachedQuotaSnapshot(forInstanceId: target.id), cached.hasVisualQuotaMetrics {
+            return cached
+        }
+        let usage = storage.aiUsage()
+        let fallbackSnap = AiSubscriptionQuotaSnapshot(
+            instanceId: target.id,
+            providerName: displayName,
+            planLabel: target.authMode.displayLabelZh,
+            accountLabel: savedAccount,
+            creditsSummary: "本月本机已用 \(usage.totalTokens) Tokens（\(usage.requestCount) 次请求）",
+            sourceDescription: "本地用量统计",
+            statusNote: "当前服务商未公开独立余额接口；发起 AI 请求后若返回限流头将自动展示实时配额",
+            fetchedAtUnix: nowSec
+        )
+        storeQuotaSnapshot(fallbackSnap)
+        return fallbackSnap
+    }
+
     private func executeCompletion(
         instance: AiProviderInstance,
         systemPrompt: String,
@@ -1229,6 +1476,7 @@ public final class AiService: @unchecked Sendable {
             case .openaiCompatible:
                 if instance.authMode == .codexOAuth && Self.isCodexBackendBaseUrl(authCtx.baseUrl) {
                     return try await self.callCodexResponses(
+                        instance: instance,
                         baseUrl: authCtx.baseUrl,
                         model: model,
                         apiKey: authCtx.token,
@@ -1240,6 +1488,7 @@ public final class AiService: @unchecked Sendable {
                     )
                 }
                 return try await self.callOpenAi(
+                    instance: instance,
                     baseUrl: authCtx.baseUrl,
                     model: model,
                     apiKey: authCtx.token,
@@ -1251,6 +1500,7 @@ public final class AiService: @unchecked Sendable {
                 )
             case .anthropicMessages:
                 return try await self.callAnthropic(
+                    instance: instance,
                     baseUrl: authCtx.baseUrl,
                     model: model,
                     apiKey: authCtx.token,
@@ -1600,6 +1850,7 @@ public final class AiService: @unchecked Sendable {
     // MARK: - Wire Protocol Adapters
 
     private func callOpenAi(
+        instance: AiProviderInstance,
         baseUrl: String,
         model: String,
         apiKey: String,
@@ -1630,6 +1881,7 @@ public final class AiService: @unchecked Sendable {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.marcoData(for: req)
+        recordResponseQuotaHeaders(resp, for: instance)
         try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
 
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
@@ -1648,6 +1900,7 @@ public final class AiService: @unchecked Sendable {
     }
 
     private func callCodexResponses(
+        instance: AiProviderInstance,
         baseUrl: String,
         model: String,
         apiKey: String,
@@ -1718,6 +1971,7 @@ public final class AiService: @unchecked Sendable {
                 (data, resp) = try await session.marcoData(for: try makeRequest(includeOptionalFields: false))
             }
         }
+        recordResponseQuotaHeaders(resp, for: instance)
         try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
 
         let rawText = String(decoding: data, as: UTF8.self)
@@ -1853,6 +2107,7 @@ public final class AiService: @unchecked Sendable {
     }
 
     private func callAnthropic(
+        instance: AiProviderInstance,
         baseUrl: String,
         model: String,
         apiKey: String,
@@ -1897,6 +2152,7 @@ public final class AiService: @unchecked Sendable {
         ]
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.marcoData(for: req)
+        recordResponseQuotaHeaders(resp, for: instance)
         try validateHttpStatus(resp, data: data, allowUnauthorizedRetry: allowUnauthorizedRetry)
 
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],

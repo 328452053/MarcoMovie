@@ -4331,8 +4331,38 @@ public enum PlayerClearLogoVisibilityMode: String, Codable, CaseIterable, Hashab
     }
 }
 
+public struct UserProfileGreeting: Equatable, Hashable, Sendable {
+    public let title: String
+    public let subtitle: String
+    public let symbolName: String
+
+    public init(title: String, subtitle: String, symbolName: String) {
+        self.title = title
+        self.subtitle = subtitle
+        self.symbolName = symbolName
+    }
+}
+
 public struct UserProfile: Codable, Hashable, Sendable {
+    public static let defaultPresetAvatarId = "avatar_punk_1"
+    public static let defaultBio = "私人影院 · 原生沉浸体验"
+    public static let legacyDefaultNickname = "影迷用户"
+    public static let randomUserNumberRange: ClosedRange<Int> = 1000...30000
+
+    /// Built-in 8 Punk Little Monster avatar presets (matching Android Mobile gallery).
     public static let presetAvatarIds: [String] = [
+        "avatar_punk_1",
+        "avatar_punk_2",
+        "avatar_punk_3",
+        "avatar_punk_4",
+        "avatar_punk_5",
+        "avatar_punk_6",
+        "avatar_punk_7",
+        "avatar_punk_8",
+    ]
+
+    /// Legacy procedural avatar IDs retained for seamless decoding & migration compatibility.
+    public static let legacyPresetAvatarIds: [String] = [
         "cinema_prism",
         "film_reel",
         "neon_director",
@@ -4341,6 +4371,116 @@ public struct UserProfile: Codable, Hashable, Sendable {
         "midnight_owl",
     ]
 
+    public static func isSupportedPresetAvatarId(_ id: String) -> Bool {
+        presetAvatarIds.contains(id) || legacyPresetAvatarIds.contains(id)
+    }
+
+    public static func resolvedPunkPresetAvatarId(for rawId: String) -> String {
+        if presetAvatarIds.contains(rawId) {
+            return rawId
+        }
+        switch rawId {
+        case "cinema_prism": return "avatar_punk_1"
+        case "film_reel": return "avatar_punk_2"
+        case "neon_director": return "avatar_punk_3"
+        case "starlight_cat": return "avatar_punk_4"
+        case "retro_projector": return "avatar_punk_5"
+        case "midnight_owl": return "avatar_punk_8"
+        default: return defaultPresetAvatarId
+        }
+    }
+
+    public static func presetAvatarDisplayName(for rawId: String) -> String {
+        switch resolvedPunkPresetAvatarId(for: rawId) {
+        case "avatar_punk_1": return "莫西干"
+        case "avatar_punk_2": return "赛博目镜"
+        case "avatar_punk_3": return "铆钉耳麦"
+        case "avatar_punk_4": return "闪电红毛"
+        case "avatar_punk_5": return "星芒墨镜"
+        case "avatar_punk_6": return "棋盘幽灵"
+        case "avatar_punk_7": return "独眼伏特"
+        case "avatar_punk_8": return "暗夜小蝠"
+        default: return "莫西干"
+        }
+    }
+
+    public static func makeRandomUserNickname(number: Int? = nil) -> String {
+        let raw = number ?? Int.random(in: randomUserNumberRange)
+        let clamped = min(randomUserNumberRange.upperBound, max(randomUserNumberRange.lowerBound, raw))
+        return "第\(clamped)号用户"
+    }
+
+    public static func isPlaceholderDefaultNickname(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == legacyDefaultNickname || trimmed == "影友"
+    }
+
+    public static func isDefaultBio(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty || trimmed == defaultBio
+    }
+
+    public static func timeOfDayGreeting(
+        for date: Date = Date(),
+        calendar: Calendar = .current,
+        isPrivate: Bool = false
+    ) -> UserProfileGreeting {
+        let hour = calendar.component(.hour, from: date)
+        let base: UserProfileGreeting
+        switch hour {
+        case 5...8:
+            base = UserProfileGreeting(
+                title: "早上好",
+                subtitle: "清晨好时光，挑部好片开启一天",
+                symbolName: "sunrise.fill"
+            )
+        case 9...11:
+            base = UserProfileGreeting(
+                title: "上午好",
+                subtitle: "片刻闲暇，精彩随时开演",
+                symbolName: "sun.max.fill"
+            )
+        case 12...13:
+            base = UserProfileGreeting(
+                title: "中午好",
+                subtitle: "午休片刻，挑部好片放松一下",
+                symbolName: "sun.max.fill"
+            )
+        case 14...17:
+            base = UserProfileGreeting(
+                title: "下午好",
+                subtitle: "午后时光，给自己留一点观影时间",
+                symbolName: "sun.haze.fill"
+            )
+        case 18...19:
+            base = UserProfileGreeting(
+                title: "傍晚好",
+                subtitle: "日落时分，今晚想看点什么？",
+                symbolName: "sunset.fill"
+            )
+        case 20...22:
+            base = UserProfileGreeting(
+                title: "晚上好",
+                subtitle: "黄金观影时刻，上次的故事还等着你",
+                symbolName: "moon.stars.fill"
+            )
+        default:
+            base = UserProfileGreeting(
+                title: "夜深了",
+                subtitle: "静谧午夜，挑部好片慢慢看",
+                symbolName: "moon.stars.fill"
+            )
+        }
+        if isPrivate {
+            return UserProfileGreeting(
+                title: "隐私空间 · \(base.title)",
+                subtitle: base.subtitle,
+                symbolName: "lock.shield.fill"
+            )
+        }
+        return base
+    }
+
     public var nickname: String
     public var bio: String
     public var presetAvatarId: String
@@ -4348,20 +4488,53 @@ public struct UserProfile: Codable, Hashable, Sendable {
     public var updatedAtMs: Int64
 
     public init(
-        nickname: String = "影迷用户",
-        bio: String = "私人影院 · 原生沉浸体验",
-        presetAvatarId: String = "cinema_prism",
+        nickname: String? = nil,
+        bio: String = UserProfile.defaultBio,
+        presetAvatarId: String = UserProfile.defaultPresetAvatarId,
         customAvatarFileName: String? = nil,
         updatedAtMs: Int64 = 0
     ) {
-        let cleanNick = nickname.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.nickname = cleanNick.isEmpty ? "影迷用户" : cleanNick
+        let cleanNick = (nickname ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        self.nickname = cleanNick.isEmpty ? Self.makeRandomUserNickname() : cleanNick
         let cleanBio = bio.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.bio = cleanBio.isEmpty ? "私人影院 · 原生沉浸体验" : cleanBio
-        self.presetAvatarId = Self.presetAvatarIds.contains(presetAvatarId) ? presetAvatarId : "cinema_prism"
+        self.bio = cleanBio.isEmpty ? Self.defaultBio : cleanBio
+        self.presetAvatarId = Self.isSupportedPresetAvatarId(presetAvatarId) ? presetAvatarId : Self.defaultPresetAvatarId
         let cleanFile = customAvatarFileName?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.customAvatarFileName = (cleanFile?.isEmpty == false) ? cleanFile : nil
         self.updatedAtMs = updatedAtMs
+    }
+}
+
+/// Bottom floating navigation chrome style on iPhone & compact iPhone Duo postures.
+public enum IosBottomDockStyle: String, Codable, CaseIterable, Hashable, Sendable {
+    /// iOS 26/27 native Liquid Glass Dynamic Pill (swipeable 6-card glass deck + twin search/settings glass capsule).
+    case dynamicPill = "dynamic_pill"
+    /// Classic 4-tab Liquid Glass floating Dock + detached Search orb.
+    case classicDock = "classic_dock"
+
+    public static func fromId(_ raw: String?) -> IosBottomDockStyle {
+        switch (raw ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "classic", "classic_dock", "dock", "tabs":
+            return .classicDock
+        case "pill", "dynamic_pill", "liquid_pill":
+            return .dynamicPill
+        default:
+            return .dynamicPill
+        }
+    }
+
+    public var displayTitle: String {
+        switch self {
+        case .dynamicPill: return "灵动丸（iOS 液态玻璃）"
+        case .classicDock: return "经典底部栏（四键悬浮）"
+        }
+    }
+
+    public var shortLabel: String {
+        switch self {
+        case .dynamicPill: return "灵动丸"
+        case .classicDock: return "经典四键"
+        }
     }
 }
 
@@ -4461,6 +4634,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
     public var playerClearLogoOffsetY: Double
     public var subtitleFontSize: Double
     public var subtitleBottomOffsetPt: Double
+    public var iosBottomDockStyle: IosBottomDockStyle
 
     /// Aggregated visibility configuration for Home immersive Hero brand emblems & metadata tags.
     public var heroMetadataDisplayOptions: HeroMetadataDisplayOptions {
@@ -4552,7 +4726,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         case tmdbApiMirror, tmdbImageMirror, duoPosturePreviewMode
         case playerClearLogoPosition, playerClearLogoVisibilityMode
         case playerClearLogoScale, playerClearLogoOffsetX, playerClearLogoOffsetY
-        case subtitleFontSize, subtitleBottomOffsetPt
+        case subtitleFontSize, subtitleBottomOffsetPt, iosBottomDockStyle
     }
 
     public static func normalizeNetdiskQuality(_ raw: String) -> String {
@@ -4713,11 +4887,12 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         playerClearLogoOffsetX: Double = 0.0,
         playerClearLogoOffsetY: Double = 0.0,
         subtitleFontSize: Double = PlaybackPreferences.subtitleDefaultFontSize,
-        subtitleBottomOffsetPt: Double = 0.0
+        subtitleBottomOffsetPt: Double = 0.0,
+        iosBottomDockStyle: IosBottomDockStyle = .dynamicPill
     ) {
         self.skipIntroSec = min(max(skipIntroSec, 0), 600)
         self.skipOutroSec = min(max(skipOutroSec, 0), 600)
-        self.playSpeed = min(max(playSpeed, 0.5), 3.0)
+        self.playSpeed = min(max(playSpeed, 0.5), 5.0)
         self.autoNext = autoNext
         self.episodesDescending = episodesDescending
         self.repeatMode = ["off", "one", "all"].contains(repeatMode) ? repeatMode : "off"
@@ -4789,6 +4964,7 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         self.playerClearLogoOffsetY = Self.clampPlayerClearLogoOffset(playerClearLogoOffsetY)
         self.subtitleFontSize = Self.clampSubtitleFontSize(subtitleFontSize)
         self.subtitleBottomOffsetPt = Self.clampSubtitleBottomOffset(subtitleBottomOffsetPt)
+        self.iosBottomDockStyle = iosBottomDockStyle
     }
 
     public init(from decoder: Decoder) throws {
@@ -4812,6 +4988,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
         let decodedClearLogoOffsetY = (try? c.decodeIfPresent(Double.self, forKey: .playerClearLogoOffsetY)) ?? 0.0
         let decodedSubtitleFontSize = (try? c.decodeIfPresent(Double.self, forKey: .subtitleFontSize)) ?? Self.subtitleDefaultFontSize
         let decodedSubtitleBottomOffset = (try? c.decodeIfPresent(Double.self, forKey: .subtitleBottomOffsetPt)) ?? 0.0
+        let decodedDockStyleRaw = try? c.decodeIfPresent(String.self, forKey: .iosBottomDockStyle)
+        let decodedDockStyle = IosBottomDockStyle.fromId(decodedDockStyleRaw)
         self.init(
             skipIntroSec: try c.decodeIfPresent(Int.self, forKey: .skipIntroSec) ?? 0,
             skipOutroSec: try c.decodeIfPresent(Int.self, forKey: .skipOutroSec) ?? 0,
@@ -4873,7 +5051,8 @@ public struct PlaybackPreferences: Codable, Hashable, Sendable {
             playerClearLogoOffsetX: decodedClearLogoOffsetX,
             playerClearLogoOffsetY: decodedClearLogoOffsetY,
             subtitleFontSize: decodedSubtitleFontSize,
-            subtitleBottomOffsetPt: decodedSubtitleBottomOffset
+            subtitleBottomOffsetPt: decodedSubtitleBottomOffset,
+            iosBottomDockStyle: decodedDockStyle
         )
     }
 }

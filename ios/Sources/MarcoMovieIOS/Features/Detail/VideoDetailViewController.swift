@@ -5,10 +5,25 @@
 import MarcoIOSCore
 import UIKit
 
-private final class DetailCapsulePillButton: UIButton {
+internal final class DetailCapsulePillButton: UIButton {
     override var isHighlighted: Bool {
         didSet {
-            alpha = isHighlighted ? 0.65 : 1.0
+            guard oldValue != isHighlighted else { return }
+            let pressed = isHighlighted
+            if UIAccessibility.isReduceMotionEnabled {
+                alpha = pressed ? 0.72 : 1.0
+                return
+            }
+            UIView.animate(
+                withDuration: pressed ? 0.11 : 0.24,
+                delay: 0,
+                usingSpringWithDamping: 0.80,
+                initialSpringVelocity: 0.25,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.transform = pressed ? CGAffineTransform(scaleX: 0.94, y: 0.94) : .identity
+                self.alpha = pressed ? 0.82 : 1.0
+            }
         }
     }
 
@@ -38,6 +53,7 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
     }
 
     private let pillView = UIView()
+    private let sheenGradientLayer = CAGradientLayer()
     private let label = UILabel()
     private let watchedDot = UIView()
     private var lastIsFocused: Bool = false
@@ -54,11 +70,18 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
     }
 
     private func setup() {
+        clipsToBounds = false
+        contentView.clipsToBounds = false
+
         pillView.translatesAutoresizingMaskIntoConstraints = false
         pillView.clipsToBounds = true
         pillView.layer.cornerCurve = .continuous
         pillView.layer.cornerRadius = 17.0
         contentView.addSubview(pillView)
+
+        sheenGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        sheenGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        pillView.layer.insertSublayer(sheenGradientLayer, at: 0)
 
         label.translatesAutoresizingMaskIntoConstraints = false
         label.font = Self.titleFont
@@ -83,10 +106,30 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
             label.trailingAnchor.constraint(equalTo: pillView.trailingAnchor, constant: -10),
 
             watchedDot.topAnchor.constraint(equalTo: pillView.topAnchor, constant: 5),
-            watchedDot.trailingAnchor.constraint(equalTo: pillView.trailingAnchor, constant: -5),
+            watchedDot.trailingAnchor.constraint(equalTo: pillView.trailingAnchor, constant: -6),
             watchedDot.widthAnchor.constraint(equalToConstant: 5),
             watchedDot.heightAnchor.constraint(equalToConstant: 5),
         ])
+    }
+
+    override var isHighlighted: Bool {
+        didSet {
+            guard oldValue != isHighlighted else { return }
+            let pressed = isHighlighted
+            if UIAccessibility.isReduceMotionEnabled {
+                pillView.alpha = pressed ? 0.78 : 1.0
+                return
+            }
+            UIView.animate(
+                withDuration: pressed ? 0.11 : 0.26,
+                delay: 0,
+                usingSpringWithDamping: 0.78,
+                initialSpringVelocity: 0.3,
+                options: [.allowUserInteraction, .beginFromCurrentState]
+            ) {
+                self.pillView.transform = pressed ? CGAffineTransform(scaleX: 0.93, y: 0.93) : .identity
+            }
+        }
     }
 
     override func layoutSubviews() {
@@ -96,6 +139,13 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
         pillView.layer.cornerCurve = .continuous
         pillView.layer.cornerRadius = h * 0.5
         pillView.clipsToBounds = true
+
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        sheenGradientLayer.frame = pillView.bounds
+        sheenGradientLayer.cornerRadius = h * 0.5
+        layer.shadowPath = UIBezierPath(roundedRect: pillView.frame, cornerRadius: h * 0.5).cgPath
+        CATransaction.commit()
     }
 
     override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -115,18 +165,47 @@ internal final class EpisodeIndexPillCell: UICollectionViewCell {
 
     private func applyPillAppearance() {
         pillView.clipsToBounds = true
+        let dark = (traitCollection.userInterfaceStyle == .dark)
+        let accent = MarcoColors.accentTint.resolvedColor(with: traitCollection)
+        let scale = window?.screen.scale ?? UIScreen.main.scale
+        let pixel = 1.0 / max(scale, 1.0)
+
         if lastIsFocused {
-            pillView.backgroundColor = MarcoColors.accentTint
+            pillView.backgroundColor = accent
+            sheenGradientLayer.colors = [
+                UIColor.white.withAlphaComponent(0.24).cgColor,
+                UIColor.clear.cgColor,
+            ]
             label.textColor = .white
-            pillView.layer.borderWidth = 0
-            pillView.layer.borderColor = nil
+            pillView.layer.borderWidth = pixel
+            pillView.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
+            layer.shadowColor = accent.cgColor
+            layer.shadowOpacity = dark ? 0.36 : 0.24
+            layer.shadowRadius = 7.0
+            layer.shadowOffset = CGSize(width: 0, height: 3.0)
+        } else if lastIsWatched {
+            pillView.backgroundColor = accent.withAlphaComponent(dark ? 0.16 : 0.10)
+            sheenGradientLayer.colors = [
+                UIColor.white.withAlphaComponent(dark ? 0.08 : 0.35).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            label.textColor = dark ? accent.withAlphaComponent(0.98) : accent
+            pillView.layer.borderWidth = pixel
+            pillView.layer.borderColor = accent.withAlphaComponent(dark ? 0.36 : 0.26).cgColor
+            layer.shadowOpacity = 0
         } else {
-            pillView.backgroundColor = MarcoColors.cardSurface
-            label.textColor = lastIsWatched ? MarcoColors.accentTint : MarcoColors.primaryText
-            let borderColor = lastIsWatched
-                ? MarcoColors.accentTint.withAlphaComponent(0.42)
-                : MarcoColors.hairlineBorder
-            pillView.applyHairlineBorder(color: borderColor.resolvedColor(with: traitCollection))
+            pillView.backgroundColor = dark
+                ? UIColor.white.withAlphaComponent(0.095)
+                : UIColor.secondarySystemGroupedBackground
+            sheenGradientLayer.colors = [
+                UIColor.white.withAlphaComponent(dark ? 0.07 : 0.55).cgColor,
+                UIColor.clear.cgColor,
+            ]
+            label.textColor = dark ? UIColor.white.withAlphaComponent(0.92) : MarcoColors.primaryText
+            pillView.layer.borderWidth = pixel
+            pillView.layer.borderColor = (dark ? UIColor.white : UIColor.black)
+                .withAlphaComponent(dark ? 0.16 : 0.08).cgColor
+            layer.shadowOpacity = 0
         }
     }
 }
@@ -1082,12 +1161,6 @@ public final class VideoDetailViewController: UIViewController,
     private let floatingBackGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let floatingBackIconView = UIImageView()
     private let topRightGlassContainer = MarcoGlassContainerView(spacing: 8)
-    private lazy var floatingDownloadGlass = FloatingGlassActionCapsule(
-        title: "下载",
-        symbolName: "arrow.down.circle"
-    ) { [weak self] in
-        self?.handleOpenDownloadPicker()
-    }
     private lazy var floatingFavoriteGlass = FloatingGlassActionCapsule(
         title: "收藏",
         symbolName: "heart"
@@ -1140,6 +1213,9 @@ public final class VideoDetailViewController: UIViewController,
         appearance: .heroWhite,
         isPill: true
     )
+    private let heroActionRow = UIStackView()
+    private let heroDownloadButton = DetailCapsulePillButton(type: .custom)
+    private let heroDownloadBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemThinMaterialDark))
     private let matchedFileNameLabel = UILabel()
 
     // Tabletop Lower-Pane Synopsis Card (keeps Upper 455pt Showcase strictly clean above 455..495pt crease)
@@ -1395,7 +1471,7 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     public var headerDownloadButtonForTesting: UIView {
-        floatingDownloadGlass
+        heroDownloadButton
     }
 
     public var headerFavoriteButtonForTesting: UIView {
@@ -3224,7 +3300,6 @@ public final class VideoDetailViewController: UIViewController,
         if forceUpdate || !isHeroOverCinemaBackdrop {
             isHeroOverCinemaBackdrop = overCinemaBackdrop
             floatingBackGlass.overrideUserInterfaceStyle = .dark
-            floatingDownloadGlass.setOverDarkBackdrop(true)
             floatingFavoriteGlass.setOverDarkBackdrop(true)
             mediaBadgeRow.onDarkBackdrop = true
             primaryPlayButton.setAppearance(.heroWhite)
@@ -3478,11 +3553,49 @@ public final class VideoDetailViewController: UIViewController,
         let hintTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
         synopsisToggleHintLabel.addGestureRecognizer(hintTap)
 
-        // 5. Centered compact primary CTA button (height 44pt, compact pill width, ONLY "播放" or "继续播放")
+        // 5. Native iOS Apple TV+ Hero Action Row: Primary Play CTA + Relocated Translucent Glass Download CTA
         primaryPlayButton.accessibilityIdentifier = "marco.detail.stage1.play_button"
         primaryPlayButton.addTarget(self, action: #selector(handlePlayPrimary), for: .touchUpInside)
 
-        // 6. Centered 12pt matched filename directly beneath button
+        heroDownloadButton.translatesAutoresizingMaskIntoConstraints = false
+        heroDownloadButton.accessibilityIdentifier = "marco.detail.download_button"
+        heroDownloadButton.accessibilityLabel = "下载"
+        heroDownloadButton.clipsToBounds = true
+        heroDownloadButton.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        heroDownloadButton.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+        heroDownloadButton.setTitle("下载", for: .normal)
+        heroDownloadButton.setTitleColor(.white, for: .normal)
+        heroDownloadButton.titleLabel?.font = UIFont.systemFont(ofSize: 15.0, weight: .semibold)
+        heroDownloadButton.setImage(
+            MarcoSymbols.image("arrow.down.circle.fill", pointSize: 15.5, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        heroDownloadButton.tintColor = .white
+        heroDownloadButton.contentEdgeInsets = UIEdgeInsets(top: 0, left: 16, bottom: 0, right: 18)
+        heroDownloadButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -3, bottom: 0, right: 3)
+        heroDownloadButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 3, bottom: 0, right: -3)
+        heroDownloadButton.addTarget(self, action: #selector(handleOpenDownloadPicker), for: .touchUpInside)
+        heroDownloadButton.addInteraction(UIPointerInteraction(delegate: self))
+
+        heroDownloadBlurView.translatesAutoresizingMaskIntoConstraints = false
+        heroDownloadBlurView.isUserInteractionEnabled = false
+        heroDownloadButton.insertSubview(heroDownloadBlurView, at: 0)
+        if let iv = heroDownloadButton.imageView {
+            heroDownloadButton.bringSubviewToFront(iv)
+        }
+        if let tl = heroDownloadButton.titleLabel {
+            heroDownloadButton.bringSubviewToFront(tl)
+        }
+
+        heroActionRow.translatesAutoresizingMaskIntoConstraints = false
+        heroActionRow.axis = .horizontal
+        heroActionRow.alignment = .center
+        heroActionRow.spacing = 10
+        heroActionRow.addArrangedSubview(primaryPlayButton)
+        heroActionRow.addArrangedSubview(heroDownloadButton)
+
+        // 6. Centered 12pt matched filename directly beneath button row
         matchedFileNameLabel.translatesAutoresizingMaskIntoConstraints = false
         matchedFileNameLabel.accessibilityIdentifier = "marco.detail.matched_filename_label"
         matchedFileNameLabel.font = UIFont.systemFont(ofSize: 12.0, weight: .regular)
@@ -3497,7 +3610,7 @@ public final class VideoDetailViewController: UIViewController,
         heroContentStack.addArrangedSubview(heroMetaLabel)
         heroContentStack.addArrangedSubview(synopsisLabel)
         heroContentStack.addArrangedSubview(synopsisToggleHintLabel)
-        heroContentStack.addArrangedSubview(primaryPlayButton)
+        heroContentStack.addArrangedSubview(heroActionRow)
         heroContentStack.addArrangedSubview(matchedFileNameLabel)
 
         heroContentStack.setCustomSpacing(10, after: depthTitleView)
@@ -3505,7 +3618,7 @@ public final class VideoDetailViewController: UIViewController,
         heroContentStack.setCustomSpacing(8, after: heroMetaLabel)
         heroContentStack.setCustomSpacing(3, after: synopsisLabel)
         heroContentStack.setCustomSpacing(10, after: synopsisToggleHintLabel)
-        heroContentStack.setCustomSpacing(7, after: primaryPlayButton)
+        heroContentStack.setCustomSpacing(7, after: heroActionRow)
 
         let maxContentWidth = heroContentStack.widthAnchor.constraint(lessThanOrEqualToConstant: 560)
         maxContentWidth.priority = .required
@@ -3602,8 +3715,15 @@ public final class VideoDetailViewController: UIViewController,
             synopsisToggleHintLabel.heightAnchor.constraint(equalToConstant: 15),
 
             primaryPlayButton.heightAnchor.constraint(equalToConstant: 44),
-            primaryPlayButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 148),
-            primaryPlayButton.widthAnchor.constraint(lessThanOrEqualToConstant: 210),
+            primaryPlayButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 142),
+            primaryPlayButton.widthAnchor.constraint(lessThanOrEqualToConstant: 204),
+
+            heroDownloadButton.heightAnchor.constraint(equalToConstant: 44),
+            heroDownloadButton.widthAnchor.constraint(greaterThanOrEqualToConstant: 96),
+            heroDownloadBlurView.topAnchor.constraint(equalTo: heroDownloadButton.topAnchor),
+            heroDownloadBlurView.bottomAnchor.constraint(equalTo: heroDownloadButton.bottomAnchor),
+            heroDownloadBlurView.leadingAnchor.constraint(equalTo: heroDownloadButton.leadingAnchor),
+            heroDownloadBlurView.trailingAnchor.constraint(equalTo: heroDownloadButton.trailingAnchor),
 
             matchedFileNameLabel.widthAnchor.constraint(equalTo: heroContentStack.widthAnchor),
         ])
@@ -3672,14 +3792,13 @@ public final class VideoDetailViewController: UIViewController,
         floatingBackIconView.tintColor = .white
         floatingBackGlass.contentView.addSubview(floatingBackIconView)
 
-        // Top-right: floating glass capsules for Download & Favorite
+        // Top-right: floating glass Favorite capsule (Download moved down to Hero Action Row)
         topRightGlassContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(topRightGlassContainer)
 
-        floatingDownloadGlass.accessibilityIdentifier = "marco.detail.download_button"
         floatingFavoriteGlass.accessibilityIdentifier = "marco.detail.favorite_button"
 
-        let rightStack = UIStackView(arrangedSubviews: [floatingDownloadGlass, floatingFavoriteGlass])
+        let rightStack = UIStackView(arrangedSubviews: [floatingFavoriteGlass])
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         rightStack.axis = .horizontal
         rightStack.alignment = .center
@@ -4020,11 +4139,20 @@ public final class VideoDetailViewController: UIViewController,
         episodesCountLabel.font = MarcoTypography.caption
         episodesCountLabel.textColor = MarcoColors.tertiaryText
 
-        sortOrderButton.titleLabel?.font = MarcoTypography.caption
-        sortOrderButton.setTitleColor(MarcoColors.primaryText, for: .normal)
-        sortOrderButton.backgroundColor = MarcoColors.subtleFill
+        sortOrderButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
+        sortOrderButton.setTitleColor(UIColor.white.withAlphaComponent(0.92), for: .normal)
+        sortOrderButton.setImage(
+            MarcoSymbols.image("arrow.up.arrow.down", pointSize: 10.5, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        sortOrderButton.tintColor = UIColor.white.withAlphaComponent(0.86)
+        sortOrderButton.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+        sortOrderButton.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.18))
         sortOrderButton.clipsToBounds = true
-        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 11, bottom: 5, right: 11)
+        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
+        sortOrderButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        sortOrderButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         sortOrderButton.addTarget(self, action: #selector(handleToggleEpisodeSort), for: .touchUpInside)
 
         scrapeTriggerButton.setTitle("手动刮削", for: .normal)
@@ -4033,11 +4161,12 @@ public final class VideoDetailViewController: UIViewController,
             MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
             for: .normal
         )
-        scrapeTriggerButton.titleLabel?.font = MarcoTypography.caption
+        scrapeTriggerButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
         scrapeTriggerButton.tintColor = MarcoColors.accentTint
-        scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
+        scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.16)
+        scrapeTriggerButton.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.34))
         scrapeTriggerButton.clipsToBounds = true
-        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
         scrapeTriggerButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
         scrapeTriggerButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         scrapeTriggerButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
@@ -5996,14 +6125,20 @@ public final class VideoDetailViewController: UIViewController,
     }
 
     private func makeSeasonChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> UIButton {
-        let btn = DetailCapsulePillButton()
+        let btn = DetailCapsulePillButton(type: .custom)
         btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
-        btn.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
-        btn.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.cardSurface
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .medium)
         btn.clipsToBounds = true
-        if !isSelected { btn.applyHairlineBorder() }
-        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        if isSelected {
+            btn.setTitleColor(.white, for: .normal)
+            btn.backgroundColor = MarcoColors.accentTint
+            btn.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.28))
+        } else {
+            btn.setTitleColor(UIColor.white.withAlphaComponent(0.90), for: .normal)
+            btn.backgroundColor = UIColor.white.withAlphaComponent(0.10)
+            btn.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.18))
+        }
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 13, bottom: 6, right: 13)
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return btn
     }
@@ -6025,7 +6160,7 @@ public final class VideoDetailViewController: UIViewController,
         pillsCollectionView.isHidden = (totalCount == 0) || (currentSnapshot.isPad && totalCount == 1)
         stillsCollectionView.isHidden = (totalCount == 0)
         episodesCountLabel.text = totalCount > 0 ? "共 \(totalCount) 集" : (showPlaceholder ? "展开中…" : "")
-        sortOrderButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
+        sortOrderButton.setTitle(isDescending ? "倒序" : "正序", for: .normal)
 
         for sub in paginationStack.arrangedSubviews {
             paginationStack.removeArrangedSubview(sub)
@@ -6039,13 +6174,20 @@ public final class VideoDetailViewController: UIViewController,
                 let startNum = p * pageSize + 1
                 let endNum = min((p + 1) * pageSize, totalCount)
                 let isSelected = p == selectedPage
-                let chip = DetailCapsulePillButton()
-                chip.setTitle("\(startNum)·\(endNum)", for: .normal)
-                chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12, weight: isSelected ? .bold : .medium)
-                chip.setTitleColor(isSelected ? .white : MarcoColors.secondaryText, for: .normal)
-                chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.subtleFill
+                let chip = DetailCapsulePillButton(type: .custom)
+                chip.setTitle("\(startNum)–\(endNum)", for: .normal)
+                chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12, weight: isSelected ? .semibold : .medium)
                 chip.clipsToBounds = true
-                chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 11, bottom: 4, right: 11)
+                if isSelected {
+                    chip.setTitleColor(.white, for: .normal)
+                    chip.backgroundColor = MarcoColors.accentTint
+                    chip.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+                } else {
+                    chip.setTitleColor(UIColor.white.withAlphaComponent(0.76), for: .normal)
+                    chip.backgroundColor = UIColor.white.withAlphaComponent(0.09)
+                    chip.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.15))
+                }
+                chip.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
                 chip.addAction(UIAction { [weak self] _ in
                     guard let self = self else { return }
                     MarcoHaptics.selection()
@@ -6646,7 +6788,7 @@ public final class VideoDetailViewController: UIViewController,
         }
     }
 
-    private func handleOpenDownloadPicker() {
+    @objc private func handleOpenDownloadPicker() {
         MarcoHaptics.selection()
         if activeSite.isEffectivelyPrivate || store.isPrivacySpaceUnlocked {
             showAlert(title: "隐私保护", message: DownloadManager.privacyBlockedMessage)

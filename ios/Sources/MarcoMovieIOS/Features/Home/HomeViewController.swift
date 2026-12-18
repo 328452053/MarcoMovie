@@ -5488,6 +5488,17 @@ public final class HomeViewController: UIViewController,
     private let topEdgeFeatherView = UIView()
     private let topEdgeFeatherLayer = CAGradientLayer()
     private let floatingHeaderBar = UIView()
+    private var usesExternalEditorialTopBar: Bool = false
+
+    public func setEditorialTopBarMode(_ active: Bool) {
+        guard usesExternalEditorialTopBar != active else { return }
+        usesExternalEditorialTopBar = active
+        guard isViewLoaded else { return }
+        floatingHeaderBar.isHidden = active
+        topHeaderBlurShieldView.isHidden = active
+        topEdgeFeatherView.isHidden = active
+        updateFloatingHeaderInkForCurrentOffset()
+    }
     private let leftHeaderStack = UIStackView()
     private let brandHeaderView = MarcoBrandHeaderView()
     private let rightPillsContainer = MarcoGlassContainerView(spacing: 4)
@@ -5670,6 +5681,9 @@ public final class HomeViewController: UIViewController,
         lastAppliedGridDensity = initialPrefs.gridDensity
         lastAppliedCardSubtitleMode = initialPrefs.cardSubtitleMode
         setupHierarchy()
+        floatingHeaderBar.isHidden = usesExternalEditorialTopBar
+        topHeaderBlurShieldView.isHidden = usesExternalEditorialTopBar
+        topEdgeFeatherView.isHidden = usesExternalEditorialTopBar
         configureDataSource()
         observeStore()
         hydrateCuratedDiscovery(forceRefresh: false)
@@ -5689,6 +5703,7 @@ public final class HomeViewController: UIViewController,
         }
         reloadVisibleArtworkIfNeeded()
         updateBrandTitleVisibility()
+        updateFloatingHeaderInkForCurrentOffset()
         restartHeroAutoScrollTimer()
     }
 
@@ -7498,6 +7513,9 @@ public final class HomeViewController: UIViewController,
     private func updateFloatingHeaderInkForCurrentOffset() {
         guard collectionView != nil else { return }
         let effectiveOffsetY = collectionView.contentOffset.y + collectionView.contentInset.top
+        floatingHeaderBar.isHidden = usesExternalEditorialTopBar
+        topHeaderBlurShieldView.isHidden = usesExternalEditorialTopBar
+        topEdgeFeatherView.isHidden = usesExternalEditorialTopBar
         updateTopHeaderBlurShield(forEffectiveOffsetY: effectiveOffsetY)
         if hasActiveHero {
             let fadeProgress = ambientGlowView.currentBackdropFadeProgress
@@ -7512,6 +7530,11 @@ public final class HomeViewController: UIViewController,
             updateTopEdgeFeatherColors(fadeProgress: 1.0, force: false)
             applyBackdropFadeInk(1.0, force: false)
         }
+        marcoRootCoordinator?.updateHomeEditorialTopBarPolarity(
+            overDarkHero: hasActiveHero && currentBackdropFadeProgress < 0.65,
+            scrolled: effectiveOffsetY > 12.0,
+            backdropColor: hasActiveHero ? ambientGlowView.activeCinemaBackdropColor : nil
+        )
     }
 
     // MARK: - Header Quick Menus
@@ -9143,6 +9166,7 @@ public final class HomeViewController: UIViewController,
         if activeHeroSlideIndex < heroSlides.count && heroSlides[activeHeroSlideIndex].id == videoId {
             ambientGlowView.setDominantColor(color, animated: true)
             updateHeroPageIndicatorPolarity()
+            syncEditorialBackdropPolarity()
         }
     }
 
@@ -9162,7 +9186,17 @@ public final class HomeViewController: UIViewController,
         if let cached = dominantColorByVideoId[heroSlides[index].id] {
             ambientGlowView.setDominantColor(cached, animated: true)
             updateHeroPageIndicatorPolarity()
+            syncEditorialBackdropPolarity()
         }
+    }
+
+    private func syncEditorialBackdropPolarity() {
+        let effectiveOffsetY = collectionView != nil ? (collectionView.contentOffset.y + collectionView.contentInset.top) : 0
+        marcoRootCoordinator?.updateHomeEditorialTopBarPolarity(
+            overDarkHero: hasActiveHero && currentBackdropFadeProgress < 0.65,
+            scrolled: effectiveOffsetY > 12.0,
+            backdropColor: hasActiveHero ? ambientGlowView.activeCinemaBackdropColor : nil
+        )
     }
 
     private func updateHeroPageIndicatorPolarity() {
@@ -11290,6 +11324,10 @@ public final class HomeViewController: UIViewController,
             on: navigationController,
             from: { [weak sourceView] in sourceView }
         )
+    }
+
+    public func resumeWatchHistoryItem(_ item: WatchHistoryItem, autoResume: Bool = true) {
+        resumeHistory(item, autoResume: autoResume, sourceView: nil)
     }
 
     private func resumeHistory(_ item: WatchHistoryItem, autoResume: Bool, sourceView: UIView? = nil) {

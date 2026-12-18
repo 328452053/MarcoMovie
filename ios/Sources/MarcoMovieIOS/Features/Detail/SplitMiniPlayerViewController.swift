@@ -2555,7 +2555,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         favoriteButton.accessibilityIdentifier = "marco.stage2.favorite_button"
         favoriteButton.addTarget(self, action: #selector(handleToggleFavorite), for: .touchUpInside)
 
-        let rightActions = UIStackView(arrangedSubviews: [downloadButton, favoriteButton])
+        let rightActions = UIStackView(arrangedSubviews: [favoriteButton])
         rightActions.translatesAutoresizingMaskIntoConstraints = false
         rightActions.axis = .horizontal
         rightActions.spacing = 8
@@ -2591,13 +2591,23 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let hintTap = UITapGestureRecognizer(target: self, action: #selector(toggleSynopsisExpansion))
         synopsisToggleHintLabel.addGestureRecognizer(hintTap)
 
-        let headerOuterStack = UIStackView(arrangedSubviews: [headerRow, synopsisLabel, synopsisToggleHintLabel])
+        let lowerActionsSpacer = UIView()
+        lowerActionsSpacer.translatesAutoresizingMaskIntoConstraints = false
+        lowerActionsSpacer.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        let lowerActionsRow = UIStackView(arrangedSubviews: [downloadButton, lowerActionsSpacer])
+        lowerActionsRow.translatesAutoresizingMaskIntoConstraints = false
+        lowerActionsRow.axis = .horizontal
+        lowerActionsRow.alignment = .center
+        lowerActionsRow.spacing = 8
+
+        let headerOuterStack = UIStackView(arrangedSubviews: [headerRow, synopsisLabel, synopsisToggleHintLabel, lowerActionsRow])
         headerOuterStack.translatesAutoresizingMaskIntoConstraints = false
         headerOuterStack.axis = .vertical
         headerOuterStack.alignment = .fill
         headerOuterStack.spacing = 4
         headerOuterStack.setCustomSpacing(8, after: headerRow)
         headerOuterStack.setCustomSpacing(2, after: synopsisLabel)
+        headerOuterStack.setCustomSpacing(8, after: synopsisToggleHintLabel)
         compactHeaderSection.addSubview(headerOuterStack)
 
         let headerLeading = headerOuterStack.leadingAnchor.constraint(
@@ -2718,20 +2728,36 @@ public final class SplitMiniPlayerViewController: UIViewController,
         episodesCountLabel.font = MarcoTypography.caption
         episodesCountLabel.textColor = MarcoColors.tertiaryText
 
-        sortOrderButton.titleLabel?.font = MarcoTypography.caption
+        sortOrderButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
         sortOrderButton.setTitleColor(MarcoColors.primaryText, for: .normal)
+        sortOrderButton.setImage(
+            MarcoSymbols.image("arrow.up.arrow.down", pointSize: 10.5, weight: .semibold)?
+                .withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        sortOrderButton.tintColor = MarcoColors.secondaryText
         sortOrderButton.backgroundColor = MarcoColors.subtleFill
-        sortOrderButton.applyContinuousCorners(11)
-        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 10, bottom: 5, right: 10)
+        sortOrderButton.applyHairlineBorder()
+        sortOrderButton.applyContinuousCorners(14, clipsToBounds: true)
+        sortOrderButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
+        sortOrderButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        sortOrderButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         sortOrderButton.addTarget(self, action: #selector(handleToggleEpisodeSort), for: .touchUpInside)
 
         scrapeTriggerButton.setTitle("手动刮削", for: .normal)
-        scrapeTriggerButton.setImage(MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold), for: .normal)
-        scrapeTriggerButton.titleLabel?.font = MarcoTypography.caption
+        scrapeTriggerButton.setImage(
+            MarcoSymbols.image("sparkles", pointSize: 11, weight: .semibold)?.withRenderingMode(.alwaysTemplate),
+            for: .normal
+        )
+        scrapeTriggerButton.titleLabel?.font = UIFont.systemFont(ofSize: 12.0, weight: .semibold)
         scrapeTriggerButton.tintColor = MarcoColors.accentTint
-        scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.12)
-        scrapeTriggerButton.applyContinuousCorners(11)
-        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 5, left: 9, bottom: 5, right: 9)
+        scrapeTriggerButton.setTitleColor(MarcoColors.accentTint, for: .normal)
+        scrapeTriggerButton.backgroundColor = MarcoColors.accentTint.withAlphaComponent(0.14)
+        scrapeTriggerButton.applyHairlineBorder(color: MarcoColors.accentTint.withAlphaComponent(0.30))
+        scrapeTriggerButton.applyContinuousCorners(14, clipsToBounds: true)
+        scrapeTriggerButton.contentEdgeInsets = UIEdgeInsets(top: 6, left: 11, bottom: 6, right: 12)
+        scrapeTriggerButton.imageEdgeInsets = UIEdgeInsets(top: 0, left: -2, bottom: 0, right: 2)
+        scrapeTriggerButton.titleEdgeInsets = UIEdgeInsets(top: 0, left: 2, bottom: 0, right: -2)
         scrapeTriggerButton.addTarget(self, action: #selector(handleOpenScrapeSheet), for: .touchUpInside)
 
         let titleGroup = UIStackView(arrangedSubviews: [episodesHeaderLabel, episodesCountLabel])
@@ -5768,14 +5794,23 @@ public final class SplitMiniPlayerViewController: UIViewController,
     }
 
     private func makeSeasonChip(title: String, isSelected: Bool, action: @escaping () -> Void) -> UIButton {
-        let btn = UIButton(type: .system)
+        let btn = DetailCapsulePillButton(type: .custom)
         btn.setTitle(title, for: .normal)
-        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .bold : .medium)
-        btn.setTitleColor(isSelected ? .white : MarcoColors.primaryText, for: .normal)
-        btn.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.cardSurface
-        btn.applyContinuousCorners(15)
-        if !isSelected { btn.applyHairlineBorder() }
-        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+        btn.titleLabel?.font = UIFont.systemFont(ofSize: 12.5, weight: isSelected ? .semibold : .medium)
+        btn.clipsToBounds = true
+        let dark = (traitCollection.userInterfaceStyle == .dark)
+        if isSelected {
+            btn.setTitleColor(.white, for: .normal)
+            btn.backgroundColor = MarcoColors.accentTint
+            btn.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+        } else {
+            btn.setTitleColor(MarcoColors.primaryText, for: .normal)
+            btn.backgroundColor = dark
+                ? UIColor.white.withAlphaComponent(0.09)
+                : UIColor.secondarySystemGroupedBackground
+            btn.applyHairlineBorder(color: (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.16 : 0.08))
+        }
+        btn.contentEdgeInsets = UIEdgeInsets(top: 6, left: 13, bottom: 6, right: 13)
         btn.addAction(UIAction { _ in action() }, for: .touchUpInside)
         return btn
     }
@@ -5784,7 +5819,7 @@ public final class SplitMiniPlayerViewController: UIViewController,
         let totalCount = orderedEpisodeIndices.count
         episodesSection.isHidden = (currentActiveLine == nil || totalCount == 0)
         episodesCountLabel.text = "共 \(totalCount) 集"
-        sortOrderButton.setTitle(isDescending ? "倒序 ↓" : "正序 ↑", for: .normal)
+        sortOrderButton.setTitle(isDescending ? "倒序" : "正序", for: .normal)
 
         for sub in paginationStack.arrangedSubviews {
             paginationStack.removeArrangedSubview(sub)
@@ -5794,17 +5829,27 @@ public final class SplitMiniPlayerViewController: UIViewController,
             paginationScroll.isHidden = false
             let pageSize = effectivePageSize
             let pageCount = (totalCount + pageSize - 1) / pageSize
+            let dark = (traitCollection.userInterfaceStyle == .dark)
             for p in 0..<pageCount {
                 let startNum = p * pageSize + 1
                 let endNum = min((p + 1) * pageSize, totalCount)
                 let isSelected = p == selectedPage
-                let chip = UIButton(type: .system)
-                chip.setTitle("\(startNum)·\(endNum)", for: .normal)
-                chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12, weight: isSelected ? .bold : .medium)
-                chip.setTitleColor(isSelected ? .white : MarcoColors.secondaryText, for: .normal)
-                chip.backgroundColor = isSelected ? MarcoColors.accentTint : MarcoColors.subtleFill
-                chip.applyContinuousCorners(13)
-                chip.contentEdgeInsets = UIEdgeInsets(top: 4, left: 10, bottom: 4, right: 10)
+                let chip = DetailCapsulePillButton(type: .custom)
+                chip.setTitle("\(startNum)–\(endNum)", for: .normal)
+                chip.titleLabel?.font = MarcoTypography.monospacedDigits(size: 12, weight: isSelected ? .semibold : .medium)
+                chip.clipsToBounds = true
+                if isSelected {
+                    chip.setTitleColor(.white, for: .normal)
+                    chip.backgroundColor = MarcoColors.accentTint
+                    chip.applyHairlineBorder(color: UIColor.white.withAlphaComponent(0.26))
+                } else {
+                    chip.setTitleColor(MarcoColors.secondaryText, for: .normal)
+                    chip.backgroundColor = dark
+                        ? UIColor.white.withAlphaComponent(0.08)
+                        : UIColor.secondarySystemGroupedBackground
+                    chip.applyHairlineBorder(color: (dark ? UIColor.white : UIColor.black).withAlphaComponent(dark ? 0.14 : 0.08))
+                }
+                chip.contentEdgeInsets = UIEdgeInsets(top: 5, left: 12, bottom: 5, right: 12)
                 chip.addAction(UIAction { [weak self] _ in
                     guard let self = self else { return }
                     MarcoHaptics.selection()

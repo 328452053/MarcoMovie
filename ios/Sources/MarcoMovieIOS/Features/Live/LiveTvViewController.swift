@@ -917,6 +917,14 @@ public final class LiveTvViewController: UIViewController,
 
     // Clean Top Bar (Compact inline title + single glass source dropdown + search bar)
     private let inlineHeaderView = MarcoInlinePageHeaderView(title: "电视直播")
+    private var usesExternalEditorialTopBar: Bool = false
+
+    public func setEditorialTopBarMode(_ active: Bool) {
+        guard usesExternalEditorialTopBar != active else { return }
+        usesExternalEditorialTopBar = active
+        guard isViewLoaded else { return }
+        applyAdaptiveLayout(for: traitCollection)
+    }
     private let sourcePickerGlass = MarcoGlassSurfaceView(style: .capsule, isInteractive: true)
     private let sourcePickerButton = UIButton(type: .system)
     private let inlineSearchBar = UISearchBar()
@@ -2074,9 +2082,10 @@ public final class LiveTvViewController: UIViewController,
                 preferredDividerColor = MarcoColors.separator
             }
         } else {
+            let hideInlineTitle = isPadRegularNav || usesExternalEditorialTopBar
             NSLayoutConstraint.deactivate(duoHeaderConstraints)
-            NSLayoutConstraint.deactivate(isPadRegularNav ? compactHeaderConstraints : regularHeaderConstraints)
-            NSLayoutConstraint.activate(isPadRegularNav ? regularHeaderConstraints : compactHeaderConstraints)
+            NSLayoutConstraint.deactivate(hideInlineTitle ? compactHeaderConstraints : regularHeaderConstraints)
+            NSLayoutConstraint.activate(hideInlineTitle ? regularHeaderConstraints : compactHeaderConstraints)
 
             probeDuoLeadingConstraint?.isActive = false
             probeDuoTrailingConstraint?.isActive = false
@@ -2095,7 +2104,7 @@ public final class LiveTvViewController: UIViewController,
             dualColumnDuoTrailingConstraint?.isActive = false
             NSLayoutConstraint.activate(dualColumnSafeHorizontalConstraints)
 
-            inlineHeaderView.isHidden = isPadRegularNav
+            inlineHeaderView.isHidden = hideInlineTitle
             preferredGroupRailWidth = isPadRegularNav ? 184.0 : 86.0
             preferredDividerWidth = pixelW
             preferredDividerColor = MarcoColors.separator

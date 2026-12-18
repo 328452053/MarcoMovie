@@ -45,11 +45,11 @@ python3 ios/build_duo_ipa.py
 
 The package is written to `ios/dist/MarcoMovie-<version>-ios-duo-unsigned.ipa`. Run `python3 ios/build_duo_ipa.py --help` to specify runtime directories or an output path.
 
-The iOS verification and multiplatform workflows use this build to produce the main `MarcoMovie-iOS-iPadOS-IPA` artifact. CI runs the Duo posture and rotation suite on Xcode 27 and runs the full Swift suite on the Xcode 26 and simulator runners, which provide Vision OCR. The independent iOS release verifies the main executable's linked SDK again before publishing.
+The iOS verification and multiplatform workflows use this build to produce the main `MarcoMovie-iOS-iPadOS-IPA` artifact. CI runs the Duo posture and rotation suite on Xcode 27 and runs the full Swift suite on the simulator runner, which provides Vision OCR. The independent iOS release verifies the main executable's linked SDK again before publishing.
 
-#### Xcode 26 (`iOS 15.0+` & Native iOS 26 Liquid Glass SDK)
+#### Local Xcode 26 Fallback (`iOS 15.0+` manual build)
 
-CI uploads this build separately as `MarcoMovie-iOS26-IPA` with the `-ios26-unsigned.ipa` suffix.
+If building locally on a machine without Xcode 27, you can still build manually with Xcode 26:
 
 ```bash
 python3 ios/prepare_ios.py \
@@ -81,9 +81,9 @@ python3 ios/prepare_ios.py \
 python3 ios/patch_ios_ipa.py \
   ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app \
   --min-ios 15.0 \
-  --expected-version 0.8.15 \
-  --expected-build 122 \
-  --ipa MarcoMovie-0.8.15-ios-unsigned.ipa
+  --expected-version 0.8.16 \
+  --expected-build 123 \
+  --ipa MarcoMovie-0.8.16-ios-unsigned.ipa
 ```
 
 #### Xcode 16 (`iOS 14.0+` Compatibility Build)
@@ -101,9 +101,9 @@ python3 ios/prepare_ios.py \
 python3 ios/patch_ios_ipa.py \
   ios/DerivedData/Build/Products/Release-iphoneos/MarcoMovieIOS.app \
   --min-ios 14.0 \
-  --expected-version 0.8.15 \
-  --expected-build 122 \
-  --ipa MarcoMovie-0.8.15-ios14-unsigned.ipa
+  --expected-version 0.8.16 \
+  --expected-build 123 \
+  --ipa MarcoMovie-0.8.16-ios14-unsigned.ipa
 ```
 
 ## Apple Silicon Mac (M-Series) Installation Compatibility

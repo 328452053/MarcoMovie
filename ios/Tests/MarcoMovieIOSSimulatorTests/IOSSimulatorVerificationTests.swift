@@ -874,6 +874,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNotNil(playerVC.view.window, "CinemaPlayerViewController must be attached to active window")
         try await captureWindow(window, filename: "\(prefix)_07_player.png", settleSeconds: 0.55)
 
+        XCTAssertGreaterThan(
+            playerVC.progressSliderForTesting.bounds.width,
+            120.0,
+            "[\(prefix)] 07_player progressSlider must span full scrubber width (got \(playerVC.progressSliderForTesting.bounds.width))"
+        )
+        XCTAssertFalse(
+            playerVC.scrubberBaseTrackViewForTesting.isHidden,
+            "[\(prefix)] 07_player custom cinema progress track must remain visible"
+        )
+        XCTAssertGreaterThan(
+            playerVC.scrubberBaseTrackViewForTesting.bounds.width,
+            110.0,
+            "[\(prefix)] 07_player scrubberBaseTrackView must span full track width"
+        )
+        XCTAssertEqual(
+            playerVC.longPressPillForTesting.layer.borderWidth,
+            0.0,
+            "[\(prefix)] 07_player longPressPill outer host layer must never draw a rectangular border"
+        )
+
         let aiHud = playerVC.inspectAiFloatingHudForTesting()
         XCTAssertFalse(aiHud.aiButtonHidden, "[\(prefix)] 07_player floating AI button must be visible")
         XCTAssertLessThanOrEqual(
@@ -2991,6 +3011,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         let mineVC = try XCTUnwrap(findDescendant(ofType: LibraryViewController.self, in: coordinator))
         XCTAssertEqual(mineVC.tableViewForTesting.style, .insetGrouped)
         XCTAssertEqual(mineVC.profileNicknameForTesting, "V6 真机影迷")
+        let greetingLabel = try XCTUnwrap(
+            findView(accessibilityIdentifier: "marco.mine.greeting_label", in: mineVC.view) as? UILabel,
+            "Mine profile card must render time-of-day greeting label"
+        )
+        XCTAssertEqual(greetingLabel.text, mineVC.profileGreetingForTesting)
+        XCTAssertFalse((greetingLabel.text ?? "").isEmpty)
+        for presetId in UserProfile.presetAvatarIds {
+            XCTAssertNotNil(
+                UIImage(named: presetId),
+                "Built-in Android-parity Punk Monster avatar asset \(presetId) must be compiled into Assets.xcassets"
+            )
+        }
         try await captureWindow(window, filename: "\(prefix)_19_v6_mine_center.png", settleSeconds: 0.3)
 
         // 6. Settings 5 Clean Groups
@@ -7444,6 +7476,185 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             3,
             "Textless key-art cache keys must strictly isolate anime, motion-comic, and standard entries"
         )
+    }
+
+    func testSim20_DynamicPillLiquidGlassDock() async throws {
+        let env = simEnvironment()
+        guard !env.isPad else { return }
+
+        let scene = try activeWindowScene()
+        let window = activeSimulatorWindow(in: scene)
+        let originalRoot = window.rootViewController
+        let coordinator = RootNavigationCoordinator()
+        _ = await mountInWindow(
+            coordinator,
+            window: window,
+            scene: scene,
+            isPad: false,
+            wantLandscape: env.wantLandscape
+        )
+        defer {
+            coordinator.setBottomDockStyleOverrideForTesting(nil)
+            window.overrideUserInterfaceStyle = .unspecified
+            window.rootViewController = originalRoot
+        }
+
+        coordinator.setBottomDockStyleOverrideForTesting(.dynamicPill)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: 0.35)
+
+        let pill = try XCTUnwrap(
+            coordinator.dynamicPillDockViewForTesting,
+            "RootNavigationCoordinator must mount MarcoDynamicPillDockView"
+        )
+        let classicDock = try XCTUnwrap(
+            coordinator.floatingDockViewForTesting,
+            "RootNavigationCoordinator must retain MarcoFloatingDockView for classic mode"
+        )
+
+        XCTAssertFalse(pill.isHidden, "Dynamic Pill must be visible when .dynamicPill style is active")
+        XCTAssertGreaterThan(pill.alpha, 0.9, "Dynamic Pill alpha must be visible on iPhone Home")
+        XCTAssertTrue(pill.isUserInteractionEnabled, "Dynamic Pill must accept user interaction")
+        XCTAssertTrue(classicDock.isHidden || classicDock.alpha < 0.05, "Classic Dock must stay hidden when Dynamic Pill is active")
+
+        // Verify Android-aligned Persistent Editorial Top Bar mounts with `发现 · 直播 · 我的` + borderless Brand Wordmark
+        let editorialTopBar = try XCTUnwrap(
+            coordinator.editorialTopBarViewForTesting,
+            "RootNavigationCoordinator must mount MarcoEditorialTopBarView for Dynamic Pill mode"
+        )
+        XCTAssertFalse(editorialTopBar.isHidden, "Editorial Top Bar must be visible in Dynamic Pill mode on Home")
+        XCTAssertGreaterThan(editorialTopBar.alpha, 0.9)
+        XCTAssertEqual(editorialTopBar.tabButtonsForTesting.count, 3, "Editorial Top Bar must render 发现 · 直播 · 我的 tabs")
+        XCTAssertTrue(editorialTopBar.usesBorderlessBrandWordmarkForTesting, "Editorial Top Bar on Home must render borderless official Brand Wordmark")
+
+        // Verify >= 44pt HIG hit targets & accurate hitTest routing
+        for button in [
+            pill.deckActionButtonForTesting,
+            pill.searchActionButtonForTesting,
+            pill.settingsActionButtonForTesting,
+        ] {
+            XCTAssertGreaterThanOrEqual(button.bounds.width, 44.0, "Dynamic Pill control width must be >= 44pt")
+            XCTAssertGreaterThanOrEqual(button.bounds.height, 44.0, "Dynamic Pill control height must be >= 44pt")
+            let centerInPill = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: pill)
+            XCTAssertTrue(pill.hitTest(centerInPill, with: nil) === button, "Dynamic Pill hitTest must route directly to \(button.accessibilityIdentifier ?? "button")")
+        }
+
+        // Capture Dark Mode Home with Brand Tactile Dynamic Pill & Editorial Top Bar
+        window.overrideUserInterfaceStyle = .dark
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        _ = try await captureWindow(window, filename: "\(env.prefix)_25_dynamic_pill_dark.png", settleSeconds: 0.35)
+
+        // Verify multi-button long-press settings popup menu is mounted (including inline dock toggle)
+        XCTAssertNotNil(
+            pill.settingsActionButtonForTesting.menu,
+            "Dynamic Pill settings button must expose multi-button long-press UIMenu"
+        )
+        XCTAssertFalse(
+            pill.settingsActionButtonForTesting.showsMenuAsPrimaryAction,
+            "Tap on settings must open Settings directly while long-press shows multi-button menu"
+        )
+
+        // Verify upward curved tactile card fan showcase opens cleanly with the OTHER 5 cards (excluding held bottom card)
+        pill.presentArcFanForTesting(animated: false)
+        XCTAssertTrue(pill.isArcFanPresentedForTesting, "Long-press upward card fan overlay must present")
+        XCTAssertEqual(
+            pill.arcFanItemCountForTesting,
+            DynamicPillCardKind.allCases.count - 1,
+            "Upward card fan must show only the other 5 cards and never duplicate the currently held bottom card"
+        )
+        XCTAssertFalse(
+            pill.arcFanPresentedKindsForTesting.contains(pill.frontCard),
+            "Upward card fan must exclude the currently held front card"
+        )
+        XCTAssertEqual(
+            pill.arcFanCardSizeForTesting.width,
+            pill.deckCardSizeForTesting.width,
+            accuracy: 2.0,
+            "Upward fanned cards must match the Dynamic Pill card control width 1:1"
+        )
+        XCTAssertEqual(
+            pill.arcFanCardSizeForTesting.height,
+            pill.deckCardSizeForTesting.height,
+            accuracy: 2.0,
+            "Upward fanned cards must match the Dynamic Pill card control height 1:1"
+        )
+        _ = try await captureWindow(window, filename: "\(env.prefix)_25b_dynamic_pill_arc_fan.png", settleSeconds: 0.25)
+        pill.dismissArcFanForTesting(animated: false)
+        XCTAssertFalse(pill.isArcFanPresentedForTesting, "Upward card fan overlay must dismiss cleanly")
+
+        // Verify scroll-down hides Dynamic Pill into a subtle bottom-edge blur mist + borderless floating official Brand Wordmark,
+        // and scroll-stop blooms upward smoothly back into the full Dynamic Pill
+        let fullWidth = pill.outerCapsuleViewForTesting.bounds.width
+        pill.setScrollMinimized(true, animated: false)
+        window.layoutIfNeeded()
+        XCTAssertTrue(pill.isScrollMinimized)
+        XCTAssertLessThan(pill.outerCapsuleViewForTesting.bounds.width, fullWidth - 40.0, "Scrolled shell footprint must contract toward floating logo anchor")
+        XCTAssertLessThan(pill.outerCapsuleViewForTesting.alpha, 0.05, "Outer Dynamic Pill capsule must fade out into bottom mist while scrolling")
+        XCTAssertFalse(pill.bottomMistBlurViewForTesting.isHidden, "Bottom-edge blur mist band must appear while scrolling")
+        XCTAssertGreaterThan(pill.bottomMistBlurViewForTesting.alpha, 0.8)
+        XCTAssertFalse(pill.slimBrandButtonForTesting.isHidden, "Borderless official Brand Wordmark must float over bottom mist while scrolling")
+        XCTAssertGreaterThan(pill.slimBrandButtonForTesting.alpha, 0.9)
+        _ = try await captureWindow(window, filename: "\(env.prefix)_25c_dynamic_pill_bottom_mist.png", settleSeconds: 0.20)
+        pill.setScrollMinimized(false, animated: false)
+        window.layoutIfNeeded()
+        XCTAssertFalse(pill.isScrollMinimized)
+        XCTAssertGreaterThan(pill.outerCapsuleViewForTesting.alpha, 0.95)
+        XCTAssertTrue(pill.bottomMistBlurViewForTesting.isHidden, "Bottom mist band must hide when full Dynamic Pill expands")
+        XCTAssertEqual(pill.outerCapsuleViewForTesting.bounds.width, fullWidth, accuracy: 2.0)
+
+        // Verify full 6-card cyclic advance + playback-return Resume activation + Light Mode adaptive vs ceramic captures
+        XCTAssertEqual(pill.frontCard, .brand)
+        for expected in [DynamicPillCardKind.resume, .source, .live, .cloud, .favorites, .brand] {
+            pill.advanceCardForTesting(animated: false)
+            XCTAssertEqual(pill.frontCard, expected)
+        }
+        pill.setHasWatchHistory(true)
+        pill.updateCard(
+            .resume,
+            content: MarcoDynamicPillCardContent(
+                title: "沙丘2",
+                subtitle: "正片 · 18:42 / 2:46:00",
+                badge: "续播",
+                progress: 0.34
+            )
+        )
+        pill.markPlaybackReturned(animated: false)
+        XCTAssertEqual(pill.frontCard, .resume, "Playback return with watch history must activate .resume card")
+
+        window.overrideUserInterfaceStyle = .light
+        pill.setOverDarkBackdrop(true, tintColor: UIColor(red: 0.22, green: 0.16, blue: 0.11, alpha: 1.0), animated: false)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        XCTAssertTrue(pill.effectiveDarkAppearanceForTesting, "Light Mode over dark immersive Hero must adapt Dynamic Pill to harmonized smoked dark palette")
+        _ = try await captureWindow(window, filename: "\(env.prefix)_26_dynamic_pill_resume_light.png", settleSeconds: 0.30)
+
+        // Switch to a real Light-canvas tab (.live) so Home Hero async callbacks cannot race the Light Ceramic check
+        coordinator.selectSection(.live)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: 0.20)
+        XCTAssertFalse(pill.effectiveDarkAppearanceForTesting, "Light Mode on Light-canvas tabs must render crisp Light Ceramic pill with high-contrast icons")
+        _ = try await captureWindow(window, filename: "\(env.prefix)_26b_dynamic_pill_light_ceramic.png", settleSeconds: 0.25)
+        coordinator.selectSection(.home)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+
+        // Verify toggling back to Classic 4-Dock cleanly hides Editorial Top Bar and restores Classic Dock
+        coordinator.setBottomDockStyleOverrideForTesting(.classicDock)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        XCTAssertTrue(editorialTopBar.isHidden || editorialTopBar.alpha < 0.05, "Editorial Top Bar must hide in Classic 4-Dock mode")
+        XCTAssertFalse(classicDock.isHidden, "Classic 4-Dock must reappear when switched back")
+
+        // Verify AppearanceSettingsViewController exposes the bottom dock style selector cleanly
+        let appearanceVC = AppearanceSettingsViewController(store: AppStateStore.shared)
+        appearanceVC.loadViewIfNeeded()
+        appearanceVC.tableView.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+        appearanceVC.tableView.reloadData()
+        let dockRow = appearanceVC.tableView(appearanceVC.tableView, cellForRowAt: IndexPath(row: 5, section: 1))
+        XCTAssertEqual(dockRow.accessibilityIdentifier, "marco.settings.appearance.bottom_dock_style")
     }
 }
 #endif

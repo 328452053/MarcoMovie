@@ -93,6 +93,18 @@ private struct HlsMasterSelection {
     let audioLanguage: String
 }
 
+/// Resolved downloadable stream target returned by an injected stream resolver
+/// (e.g. `CmsClient.resolvePlayableStream` for spider IDs, web play pages, netdisks, or Emby/WebDAV).
+public struct DownloadResolvedStream: Equatable, Sendable {
+    public let url: String
+    public let headers: [String: String]
+
+    public init(url: String, headers: [String: String] = [:]) {
+        self.url = url
+        self.headers = headers
+    }
+}
+
 /// Offline HLS (`.m3u8` + `CommonCrypto` `AES-128-CBC` decryption + separate-audio
 /// `#EXT-X-MEDIA:TYPE=AUDIO` offline bundles) and resumable Range MP4/MKV download manager.
 ///
@@ -102,6 +114,8 @@ private struct HlsMasterSelection {
 /// - Rejects `SAMPLE-AES` / DRM-encrypted HLS streams cleanly.
 /// - Atomic `.part` -> final rename and atomic `marco_downloads.json` persistence.
 public actor DownloadManager {
+    public typealias StreamResolver = @Sendable (DownloadTask) async throws -> DownloadResolvedStream
+
     public static let privacyBlockedMessage = "隐私空间来源禁止离线下载到本地"
     public static let manifestFileName = "marco_downloads.json"
 
@@ -111,13 +125,15 @@ public actor DownloadManager {
     private let maxConcurrentTasks: Int
     private var activeTasks: [String: Task<Void, Never>] = [:]
     private var onProgress: (@Sendable (DownloadProgressEvent) -> Void)?
+    private var streamResolver: StreamResolver?
 
     public init(
         storage: IOSStorageManager,
         downloadsDirectory: URL? = nil,
         session: URLSession? = nil,
         maxConcurrentTasks: Int = 2,
-        onProgress: (@Sendable (DownloadProgressEvent) -> Void)? = nil
+        onProgress: (@Sendable (DownloadProgressEvent) -> Void)? = nil,
+        streamResolver: StreamResolver? = nil
     ) {
         self.storage = storage
         if let dir = downloadsDirectory {
@@ -138,6 +154,7 @@ public actor DownloadManager {
         }
         self.maxConcurrentTasks = max(1, min(maxConcurrentTasks, 4))
         self.onProgress = onProgress
+        self.streamResolver = streamResolver
         try? FileManager.default.createDirectory(at: self.downloadsDirectory, withIntermediateDirectories: true)
     }
 
@@ -145,6 +162,10 @@ public actor DownloadManager {
 
     public func setProgressHandler(_ handler: (@Sendable (DownloadProgressEvent) -> Void)?) {
         self.onProgress = handler
+    }
+
+    public func setStreamResolver(_ resolver: StreamResolver?) {
+        self.streamResolver = resolver
     }
 
     public static func isTaskPrivate(_ task: DownloadTask, site: CmsSite? = nil) -> Bool {
@@ -378,8 +399,77 @@ public actor DownloadManager {
                 let dir = taskDirectory(for: taskId)
                 try? FileManager.default.removeItem(at: dir)
             }
+            onProgress?(
+                DownloadProgressEvent(
+                    taskId: removed.id,
+                    status: .paused,
+                    progress: 0,
+                    receivedBytes: 0,
+                    totalBytes: 0,
+                    filePath: "",
+                    error: Self.deletedEventMarker
+                )
+            )
         }
         scheduleNext()
+    }
+
+    public static let deletedEventMarker = "__marco_deleted__"
+
+    /// Safely normalizes and parses an HTTP(S) download URL, tolerating protocol-relative `//host/...`
+    /// URLs, whitespace, and unescaped Unicode / spaces in query or path components.
+    public static func parseDownloadURL(_ raw: String) -> URL? {
+        var trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.hasPrefix("//") {
+            trimmed = "https:" + trimmed
+        }
+        let normalized = CmsParser.normalizeUrl(trimmed)
+        if let direct = URL(string: normalized),
+           let scheme = direct.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           direct.host?.isEmpty == false
+        {
+            return direct
+        }
+        var allowed = CharacterSet.urlFragmentAllowed
+        allowed.insert(charactersIn: "#%[]")
+        if let encoded = normalized.addingPercentEncoding(withAllowedCharacters: allowed),
+           let parsed = URL(string: encoded),
+           let scheme = parsed.scheme?.lowercased(),
+           scheme == "http" || scheme == "https",
+           parsed.host?.isEmpty == false
+        {
+            return parsed
+        }
+        return nil
+    }
+
+    /// Determines whether a download task should invoke `streamResolver` before fetching bytes
+    /// (always true for spider play IDs, non-HTTP schemes, netdisk/external library sites, or web wrapper pages).
+    public static func shouldResolveBeforeDirectDownload(task: DownloadTask) -> Bool {
+        guard let directUrl = parseDownloadURL(task.sourceUrl) else {
+            return true
+        }
+        if let site = task.sourceSite {
+            if site.isExternalMediaLibrary || site.type == 3 || site.type == 4 {
+                return true
+            }
+            if !site.playUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+        }
+        let lowerPath = directUrl.path.lowercased()
+        let lowerAbs = directUrl.absoluteString.lowercased()
+        let directMediaExts = [".m3u8", ".mp4", ".mkv", ".ts", ".m4v", ".mov", ".flv", ".webm", ".avi"]
+        if directMediaExts.contains(where: { lowerPath.hasSuffix($0) || lowerAbs.contains("\($0)?") || lowerAbs.contains("\($0)&") }) {
+            return false
+        }
+        let webWrapperExts = [".html", ".htm", ".shtml", ".php", ".aspx", ".jsp"]
+        if webWrapperExts.contains(where: { lowerPath.hasSuffix($0) }) {
+            return true
+        }
+        return task.sourceSite != nil
     }
 
     public func cancelAll() {
@@ -520,23 +610,48 @@ public actor DownloadManager {
             failTask(id: taskId, message: Self.privacyBlockedMessage)
             return
         }
-        guard let sourceUrl = URL(string: CmsParser.normalizeUrl(task.sourceUrl)),
-              let scheme = sourceUrl.scheme?.lowercased(),
-              scheme == "http" || scheme == "https"
-        else {
+
+        var effectiveTask = task
+        var resolvedUrl = Self.parseDownloadURL(task.sourceUrl)
+
+        if let resolver = streamResolver, Self.shouldResolveBeforeDirectDownload(task: task) {
+            do {
+                let resolved = try await resolver(task)
+                try Task.checkCancellation()
+                if let candidate = Self.parseDownloadURL(resolved.url) {
+                    resolvedUrl = candidate
+                    var mergedHeaders = task.headers
+                    for (k, v) in resolved.headers {
+                        mergedHeaders[k] = v
+                    }
+                    effectiveTask.headers = mergedHeaders
+                }
+            } catch is CancellationError {
+                updateTask(id: taskId) { t in
+                    if t.status == .downloading { t.status = .paused }
+                }
+                return
+            } catch {
+                if resolvedUrl == nil {
+                    failTask(id: taskId, message: "解析下载地址失败：\(error.localizedDescription)")
+                    return
+                }
+            }
+        }
+
+        guard let sourceUrl = resolvedUrl else {
             failTask(id: taskId, message: "无效的下载地址")
             return
         }
 
         do {
             try FileManager.default.createDirectory(at: downloadsDirectory, withIntermediateDirectories: true)
-            let isHls = sourceUrl.path.lowercased().hasSuffix(".m3u8")
-                || task.sourceUrl.lowercased().contains(".m3u8")
+            let isHls = await detectHlsStream(url: sourceUrl, headers: effectiveTask.headers)
 
             if isHls {
-                try await downloadHls(task: task, manifestUrl: sourceUrl)
+                try await downloadHls(task: effectiveTask, manifestUrl: sourceUrl)
             } else {
-                try await downloadDirectFile(task: task, mediaUrl: sourceUrl)
+                try await downloadDirectFile(task: effectiveTask, mediaUrl: sourceUrl)
             }
         } catch is CancellationError {
             updateTask(id: taskId) { t in
@@ -545,6 +660,31 @@ public actor DownloadManager {
         } catch {
             failTask(id: taskId, message: error.localizedDescription)
         }
+    }
+
+    private func detectHlsStream(url: URL, headers: [String: String]) async -> Bool {
+        let lowerAbs = url.absoluteString.lowercased()
+        if url.pathExtension.lowercased() == "m3u8" || lowerAbs.contains(".m3u8") {
+            return true
+        }
+        let lowerExt = url.pathExtension.lowercased()
+        if ["mp4", "mkv", "mov", "m4v", "flv", "webm", "avi", "ts"].contains(lowerExt) {
+            return false
+        }
+        // Lightweight HEAD probe for tokenized/extensionless CDN URLs that return HLS playlists.
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
+        req.httpMethod = "HEAD"
+        req.setValue(CmsClient.defaultSafariUserAgent, forHTTPHeaderField: "User-Agent")
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if let (_, resp) = try? await session.marcoData(for: req),
+           let http = resp as? HTTPURLResponse,
+           let ct = http.value(forHTTPHeaderField: "Content-Type")?.lowercased()
+        {
+            if ct.contains("mpegurl") || ct.contains("m3u8") {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Direct File Resumable Range Streaming Download (`.part` -> Atomic Rename, O(1) RAM)

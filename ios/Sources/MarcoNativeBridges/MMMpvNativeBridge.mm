@@ -556,9 +556,11 @@ static void MMMpvRenderUpdateCallback(void *cbCtx) {
     }
 
     int slot = _bufferIndex;
-    if (_fbos[slot] == 0 || !_pixelBuffers[slot]) {
-        int healW = (_width >= 2) ? _width : _desiredWidth;
-        int healH = (_height >= 2) ? _height : _desiredHeight;
+    BOOL sizeMismatch = (_desiredWidth >= 2 && _desiredHeight >= 2
+        && (_width != _desiredWidth || _height != _desiredHeight));
+    if (_fbos[slot] == 0 || !_pixelBuffers[slot] || sizeMismatch) {
+        int healW = (_desiredWidth >= 2) ? _desiredWidth : _width;
+        int healH = (_desiredHeight >= 2) ? _desiredHeight : _height;
         if (healW >= 2 && healH >= 2) {
             if (![self rebuildFramebuffersOnRenderQueueWidth:healW height:healH]) {
                 return;

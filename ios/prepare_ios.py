@@ -40,6 +40,7 @@ IOS_JS_HOST_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "js-h
 IOS_CATPAW_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "catpaw"
 IOS_SHADERS_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "shaders" / "anime4k"
 IOS_UI_SPEC_DST_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "ui-spec"
+IOS_MEDIA_BADGES_DIR = IOS_DIR / "Sources" / "MarcoIOSCore" / "Resources" / "media_badges"
 
 REQUIRED_SHARED_JS_HOST_FILES = (
     "crypto-js.js",
@@ -101,6 +102,9 @@ BRAND_HORIZONTAL_DARK_CANDIDATES = (
 BRAND_HORIZONTAL_LIGHT_CANDIDATES = (
     REPO_ROOT / "docs" / "images" / "brand-horizontal-light.png",
 )
+
+IOS_AVATAR_PRESETS_DIR = IOS_DIR / "Sources" / "MarcoMovieIOS" / "Resources" / "avatars"
+AVATAR_PRESET_NAMES: tuple[str, ...] = tuple(f"avatar_punk_{i}" for i in range(1, 9))
 
 RUNNER_DIR = IOS_DIR / "RunnerProject"
 XCODEPROJ_DIR = RUNNER_DIR / "MarcoMovieIOS.xcodeproj"
@@ -189,8 +193,8 @@ def parse_version_tuple(version_str: str) -> tuple[int, int, int]:
 
 
 def read_ios_edition_version(path: Path = EDITION_VERSIONS_PATH) -> tuple[str, str]:
-    version = "0.8.15"
-    build = "122"
+    version = "0.8.16"
+    build = "123"
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8")).get("ios", {})
         version = str(data.get("versionName") or version)
@@ -6157,6 +6161,24 @@ def generate_ios_xcassets(assets_dir: Path = ASSETS_DIR) -> None:
         {"images": launch_images, "info": {"author": "xcode", "version": 1}},
     )
 
+    # 7. Built-in Punk Little Monster Avatar Presets (avatar_punk_1..8.imageset)
+    for preset_name in AVATAR_PRESET_NAMES:
+        src_png = IOS_AVATAR_PRESETS_DIR / f"{preset_name}.png"
+        if not src_png.is_file():
+            raise FileNotFoundError(f"Missing iOS preset avatar asset: {src_png}")
+        raw_bytes = src_png.read_bytes()
+        avatar_set_dir = assets_dir / f"{preset_name}.imageset"
+        avatar_set_dir.mkdir(parents=True, exist_ok=True)
+        avatar_images: list[dict[str, str]] = []
+        for scale in (1, 2, 3):
+            fname = f"{preset_name}_{scale}x.png"
+            (avatar_set_dir / fname).write_bytes(raw_bytes)
+            avatar_images.append({"filename": fname, "idiom": "universal", "scale": f"{scale}x"})
+        _write_json(
+            avatar_set_dir / "Contents.json",
+            {"images": avatar_images, "info": {"author": "xcode", "version": 1}},
+        )
+
 
 def generate_launch_storyboard(runner_dir: Path = RUNNER_DIR) -> Path:
     runner_dir.mkdir(parents=True, exist_ok=True)
@@ -6474,6 +6496,17 @@ def generate_xcodeproj(
             "sourceTree": "<group>",
         },
     )
+    media_badges_root = IOS_MEDIA_BADGES_DIR
+    media_badges_fref = put(
+        _pbx_id("fref:media_badges"),
+        {
+            "isa": "PBXFileReference",
+            "lastKnownFileType": "folder",
+            "name": "media_badges",
+            "path": rel_to_runner(media_badges_root),
+            "sourceTree": "<group>",
+        },
+    )
 
     assets_bfile = put(_pbx_id("bfile:Assets.xcassets"), {"isa": "PBXBuildFile", "fileRef": assets_fref})
     launch_bfile = put(_pbx_id("bfile:LaunchScreen.storyboard"), {"isa": "PBXBuildFile", "fileRef": launch_fref})
@@ -6481,12 +6514,15 @@ def generate_xcodeproj(
     catpaw_bfile = put(_pbx_id("bfile:catpaw"), {"isa": "PBXBuildFile", "fileRef": catpaw_fref})
     shaders_bfile = put(_pbx_id("bfile:shaders"), {"isa": "PBXBuildFile", "fileRef": shaders_fref})
     ui_spec_bfile = put(_pbx_id("bfile:ui-spec"), {"isa": "PBXBuildFile", "fileRef": ui_spec_fref})
+    media_badges_bfile = put(_pbx_id("bfile:media_badges"), {"isa": "PBXBuildFile", "fileRef": media_badges_fref})
 
     app_resource_bfiles = [assets_bfile, launch_bfile, jshost_bfile, catpaw_bfile]
     if shaders_root.is_dir():
         app_resource_bfiles.append(shaders_bfile)
     if ui_spec_root.is_dir():
         app_resource_bfiles.append(ui_spec_bfile)
+    if media_badges_root.is_dir():
+        app_resource_bfiles.append(media_badges_bfile)
 
     # Product references
     cquickjs_prod_ref = put(
@@ -6622,7 +6658,7 @@ def generate_xcodeproj(
         _pbx_id("grp:MarcoMovieIOS"),
         {
             "isa": "PBXGroup",
-            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, info_fref],
+            "children": app_frefs + [assets_fref, launch_fref, jshost_fref, catpaw_fref, shaders_fref, ui_spec_fref, media_badges_fref, info_fref],
             "name": "MarcoMovieIOS",
             "sourceTree": "<group>",
         },

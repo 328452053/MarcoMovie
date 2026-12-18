@@ -183,13 +183,11 @@ private final class PinCompletionBox {
     }
 }
 
-// MARK: - Metallic Sheen Vector Padlock Badge
+// MARK: - Native Apple Lock Screen Minimal Padlock Glyph
 
 private final class VaultPadlockBadgeView: UIView {
-    private let orbBackdrop = UIView()
-    private let metallicGradient = CAGradientLayer()
-    private let padlockMaskLayer = CAShapeLayer()
-    private let shimmerLayer = CAGradientLayer()
+    private let iconImageView = UIImageView()
+    private var isUnlockedVisual = false
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -204,191 +202,197 @@ private final class VaultPadlockBadgeView: UIView {
     private func setup() {
         backgroundColor = .clear
         clipsToBounds = false
+        isUserInteractionEnabled = false
 
-        orbBackdrop.translatesAutoresizingMaskIntoConstraints = false
-        orbBackdrop.backgroundColor = UIColor(red: 0.11, green: 0.10, blue: 0.19, alpha: 0.72)
-        orbBackdrop.layer.borderWidth = 0.75
-        orbBackdrop.layer.borderColor = UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 0.30).cgColor
-        orbBackdrop.layer.shadowColor = UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 1.0).cgColor
-        orbBackdrop.layer.shadowOpacity = 0.45
-        orbBackdrop.layer.shadowRadius = 18
-        orbBackdrop.layer.shadowOffset = CGSize(width: 0, height: 4)
-        addSubview(orbBackdrop)
+        iconImageView.translatesAutoresizingMaskIntoConstraints = false
+        iconImageView.contentMode = .scaleAspectFit
+        iconImageView.tintColor = UIColor.white.withAlphaComponent(0.96)
+        addSubview(iconImageView)
 
         NSLayoutConstraint.activate([
-            orbBackdrop.topAnchor.constraint(equalTo: topAnchor),
-            orbBackdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
-            orbBackdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
-            orbBackdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+            iconImageView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconImageView.centerYAnchor.constraint(equalTo: centerYAnchor),
+            iconImageView.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor),
+            iconImageView.heightAnchor.constraint(lessThanOrEqualTo: heightAnchor),
         ])
+        applyLockSymbol(unlocked: false, pointSize: 26)
+    }
 
-        metallicGradient.colors = [
-            UIColor(red: 0.961, green: 0.953, blue: 1.000, alpha: 1.0).cgColor,
-            UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 1.0).cgColor,
-            UIColor(red: 0.620, green: 0.659, blue: 0.769, alpha: 1.0).cgColor,
-            UIColor(red: 0.929, green: 0.914, blue: 0.996, alpha: 1.0).cgColor,
-        ]
-        metallicGradient.startPoint = CGPoint(x: 0.05, y: 0.0)
-        metallicGradient.endPoint = CGPoint(x: 0.95, y: 1.0)
-        metallicGradient.mask = padlockMaskLayer
-        orbBackdrop.layer.addSublayer(metallicGradient)
+    private var lastAppliedPointSize: CGFloat = 0
 
-        shimmerLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.white.withAlphaComponent(0.45).cgColor,
-            UIColor.clear.cgColor,
-        ]
-        shimmerLayer.startPoint = CGPoint(x: 0.0, y: 0.2)
-        shimmerLayer.endPoint = CGPoint(x: 1.0, y: 0.8)
-        shimmerLayer.locations = [-0.6, -0.3, 0.0]
-        metallicGradient.addSublayer(shimmerLayer)
+    private func applyLockSymbol(unlocked: Bool, pointSize: CGFloat) {
+        if isUnlockedVisual == unlocked,
+           abs(lastAppliedPointSize - pointSize) < 0.25,
+           iconImageView.image != nil
+        {
+            return
+        }
+        isUnlockedVisual = unlocked
+        lastAppliedPointSize = pointSize
+        let name = unlocked ? "lock.open.fill" : "lock.fill"
+        iconImageView.image = MarcoSymbols.image(
+            name,
+            pointSize: pointSize,
+            weight: .medium,
+            hierarchicalColor: UIColor.white.withAlphaComponent(0.96)
+        )
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        orbBackdrop.layer.cornerRadius = min(bounds.width, bounds.height) * 0.5
-        metallicGradient.frame = orbBackdrop.bounds
-        shimmerLayer.frame = orbBackdrop.bounds
-        padlockMaskLayer.frame = orbBackdrop.bounds
-        padlockMaskLayer.path = Self.makePadlockSilhouettePath(in: orbBackdrop.bounds).cgPath
-        padlockMaskLayer.fillRule = .evenOdd
+        let side = min(bounds.width, bounds.height)
+        if side > 0 {
+            let pt = max(20.0, min(28.0, side * 0.68))
+            applyLockSymbol(unlocked: isUnlockedVisual, pointSize: pt)
+        }
     }
 
     func startShimmerIfAllowed() {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        guard shimmerLayer.animation(forKey: "vaultShimmer") == nil else { return }
-        let anim = CABasicAnimation(keyPath: "locations")
-        anim.fromValue = [-0.6, -0.3, 0.0]
-        anim.toValue = [1.0, 1.3, 1.6]
-        anim.duration = 2.8
-        anim.repeatCount = .infinity
-        anim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-        shimmerLayer.add(anim, forKey: "vaultShimmer")
+        // Apple Lock Screen padlock stays calm and restrained without glowing orb shimmer.
     }
 
     func pulseSuccess() {
+        let side = min(bounds.width, bounds.height)
+        let pt = side > 0 ? max(20.0, min(28.0, side * 0.68)) : 26.0
+        applyLockSymbol(unlocked: true, pointSize: pt)
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         UIView.animate(
             withDuration: 0.14,
             delay: 0,
             options: [.curveEaseOut],
             animations: {
-                self.transform = CGAffineTransform(scaleX: 1.14, y: 1.14)
-                self.orbBackdrop.layer.shadowOpacity = 0.85
+                self.iconImageView.transform = CGAffineTransform(translationX: 0, y: -3).scaledBy(x: 1.12, y: 1.12)
             },
             completion: { _ in
                 UIView.animate(
                     withDuration: 0.24,
                     delay: 0,
-                    usingSpringWithDamping: 0.65,
+                    usingSpringWithDamping: 0.72,
                     initialSpringVelocity: 0.4,
                     options: [],
                     animations: {
-                        self.transform = .identity
-                        self.orbBackdrop.layer.shadowOpacity = 0.45
+                        self.iconImageView.transform = .identity
                     }
                 )
             }
         )
     }
-
-    private static func makePadlockSilhouettePath(in rect: CGRect) -> UIBezierPath {
-        let cx = rect.midX
-        let cy = rect.midY
-        let path = UIBezierPath()
-
-        // Shackle outer & inner arch (stroke converted to outline via thick path)
-        let shackleArcCenter = CGPoint(x: cx, y: cy - 5.5)
-        let outerR: CGFloat = 10.0
-        let innerR: CGFloat = 6.2
-        let legBottomY = cy - 0.5
-
-        let shackle = UIBezierPath()
-        shackle.move(to: CGPoint(x: cx - outerR, y: legBottomY))
-        shackle.addLine(to: CGPoint(x: cx - outerR, y: shackleArcCenter.y))
-        shackle.addArc(
-            withCenter: shackleArcCenter,
-            radius: outerR,
-            startAngle: .pi,
-            endAngle: 0,
-            clockwise: true
-        )
-        shackle.addLine(to: CGPoint(x: cx + outerR, y: legBottomY))
-        shackle.addLine(to: CGPoint(x: cx + innerR, y: legBottomY))
-        shackle.addLine(to: CGPoint(x: cx + innerR, y: shackleArcCenter.y))
-        shackle.addArc(
-            withCenter: shackleArcCenter,
-            radius: innerR,
-            startAngle: 0,
-            endAngle: .pi,
-            clockwise: false
-        )
-        shackle.addLine(to: CGPoint(x: cx - innerR, y: legBottomY))
-        shackle.close()
-        path.append(shackle)
-
-        // Padlock body
-        let bodyW: CGFloat = 27.0
-        let bodyH: CGFloat = 20.5
-        let bodyRect = CGRect(x: cx - bodyW * 0.5, y: cy - 2.0, width: bodyW, height: bodyH)
-        let body = UIBezierPath(roundedRect: bodyRect, cornerRadius: 5.5)
-        path.append(body)
-
-        // Keyhole cutout (evenOdd punches clean dark keyhole)
-        let holeCenter = CGPoint(x: cx, y: bodyRect.midY - 1.5)
-        let keyholeCircle = UIBezierPath(
-            arcCenter: holeCenter,
-            radius: 2.6,
-            startAngle: 0,
-            endAngle: .pi * 2,
-            clockwise: true
-        )
-        path.append(keyholeCircle)
-        let keyholeSlot = UIBezierPath(
-            roundedRect: CGRect(x: cx - 1.35, y: holeCenter.y + 1.0, width: 2.7, height: 5.2),
-            cornerRadius: 1.2
-        )
-        path.append(keyholeSlot)
-
-        return path
-    }
 }
 
-// MARK: - Circular Frosted Liquid-Glass Keypad Button
+// MARK: - Native Apple iOS Lock Screen Circular Translucent Keypad Button
 
 private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate {
-    private let isSymbolOnly: Bool
+    private static let letterSubtitles: [String: String] = [
+        "2": "A B C",
+        "3": "D E F",
+        "4": "G H I",
+        "5": "J K L",
+        "6": "M N O",
+        "7": "P Q R S",
+        "8": "T U V",
+        "9": "W X Y Z",
+    ]
+
+    private let isDigitKey: Bool
+    private let hasLetters: Bool
     private let frostBlurView: UIVisualEffectView?
     private let glassTintOverlay: UIView
+    private let digitStack: UIStackView?
+    private let digitLabel: UILabel?
+    private let lettersLabel: UILabel?
 
     init(digit: String) {
-        self.isSymbolOnly = false
-        let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-        self.frostBlurView = blur
+        self.isDigitKey = true
+        let letters = Self.letterSubtitles[digit] ?? ""
+        self.hasLetters = !letters.isEmpty
+        self.frostBlurView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
         self.glassTintOverlay = UIView()
+
+        let stack = UIStackView()
+        let numLbl = UILabel()
+        let subLbl = UILabel()
+        self.digitStack = stack
+        self.digitLabel = numLbl
+        self.lettersLabel = subLbl
+
         super.init(frame: .zero)
         setupBase()
-        setTitle(digit, for: .normal)
-        titleLabel?.font = MarcoTypography.monospacedDigits(size: 30, weight: .regular, textStyle: .title1)
-        setTitleColor(UIColor(red: 0.97, green: 0.975, blue: 1.0, alpha: 0.98), for: .normal)
-        setTitleColor(UIColor.white, for: .highlighted)
+        accessibilityLabel = digit
+
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = -1.5
+        stack.isUserInteractionEnabled = false
+
+        numLbl.text = digit
+        numLbl.textAlignment = .center
+        numLbl.textColor = .white
+        numLbl.isUserInteractionEnabled = false
+
+        subLbl.textAlignment = .center
+        subLbl.isUserInteractionEnabled = false
+        if !letters.isEmpty {
+            subLbl.attributedText = NSAttributedString(
+                string: letters,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: 9.5, weight: .bold),
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.92),
+                    .kern: 1.5,
+                ]
+            )
+        } else {
+            subLbl.isHidden = true
+        }
+
+        stack.addArrangedSubview(numLbl)
+        stack.addArrangedSubview(subLbl)
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor, constant: hasLetters ? -0.5 : 0.0),
+        ])
+
+        updateFontScale(compact: false)
     }
 
     init(symbolName: String, accessibilityLabel: String) {
-        self.isSymbolOnly = true
+        self.isDigitKey = false
+        self.hasLetters = false
         self.frostBlurView = nil
         self.glassTintOverlay = UIView()
+        self.digitStack = nil
+        self.digitLabel = nil
+        self.lettersLabel = nil
         super.init(frame: .zero)
         setupBase()
         self.accessibilityLabel = accessibilityLabel
         let icon = MarcoSymbols.image(
             symbolName,
-            pointSize: 23,
-            weight: .medium,
-            hierarchicalColor: UIColor(red: 0.94, green: 0.95, blue: 1.0, alpha: 0.92)
+            pointSize: 25,
+            weight: .light,
+            hierarchicalColor: UIColor.white.withAlphaComponent(0.94)
         )
         setImage(icon, for: .normal)
-        tintColor = UIColor(red: 0.94, green: 0.95, blue: 1.0, alpha: 0.92)
+        tintColor = UIColor.white.withAlphaComponent(0.94)
+    }
+
+    init(actionTitle: String, accessibilityLabel: String) {
+        self.isDigitKey = false
+        self.hasLetters = false
+        self.frostBlurView = nil
+        self.glassTintOverlay = UIView()
+        self.digitStack = nil
+        self.digitLabel = nil
+        self.lettersLabel = nil
+        super.init(frame: .zero)
+        setupBase()
+        self.accessibilityLabel = accessibilityLabel
+        setTitle(actionTitle, for: .normal)
+        titleLabel?.font = UIFont.systemFont(ofSize: 16.5, weight: .regular)
+        setTitleColor(UIColor.white.withAlphaComponent(0.94), for: .normal)
+        setTitleColor(UIColor.white.withAlphaComponent(0.50), for: .highlighted)
     }
 
     @available(*, unavailable)
@@ -417,9 +421,10 @@ private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate 
 
         glassTintOverlay.translatesAutoresizingMaskIntoConstraints = false
         glassTintOverlay.isUserInteractionEnabled = false
-        glassTintOverlay.backgroundColor = isSymbolOnly
-            ? .clear
-            : UIColor.white.withAlphaComponent(0.085)
+        // Authentic iOS Lock Screen borderless translucent white wash (no outer outline stroke)
+        glassTintOverlay.backgroundColor = isDigitKey
+            ? UIColor.white.withAlphaComponent(0.13)
+            : .clear
         if let blur = frostBlurView {
             insertSubview(glassTintOverlay, aboveSubview: blur)
         } else {
@@ -431,20 +436,26 @@ private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate 
             glassTintOverlay.trailingAnchor.constraint(equalTo: trailingAnchor),
             glassTintOverlay.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
-
-        if !isSymbolOnly {
-            layer.borderWidth = 0.5
-            layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
-        }
     }
 
     func updateFontScale(compact: Bool) {
-        guard !isSymbolOnly else { return }
-        titleLabel?.font = MarcoTypography.monospacedDigits(
-            size: compact ? 25 : 30,
-            weight: .regular,
-            textStyle: .title1
+        guard isDigitKey, let numLbl = digitLabel else { return }
+        numLbl.font = MarcoTypography.monospacedDigits(
+            size: compact ? 27 : 34,
+            weight: .light,
+            textStyle: .largeTitle
         )
+        if hasLetters, let letters = lettersLabel?.attributedText?.string {
+            lettersLabel?.attributedText = NSAttributedString(
+                string: letters,
+                attributes: [
+                    .font: UIFont.systemFont(ofSize: compact ? 8.0 : 9.5, weight: .bold),
+                    .foregroundColor: UIColor.white.withAlphaComponent(0.92),
+                    .kern: compact ? 1.1 : 1.5,
+                ]
+            )
+        }
+        digitStack?.spacing = compact ? -2.0 : -1.5
     }
 
     override func layoutSubviews() {
@@ -458,30 +469,45 @@ private final class PrivacyKeypadButton: UIButton, UIPointerInteractionDelegate 
 
     override var isHighlighted: Bool {
         didSet {
-            let activeTint = isSymbolOnly
-                ? UIColor.white.withAlphaComponent(0.14)
-                : UIColor.white.withAlphaComponent(0.24)
-            let restingTint = isSymbolOnly
-                ? UIColor.clear
-                : UIColor.white.withAlphaComponent(0.085)
-            guard !UIAccessibility.isReduceMotionEnabled else {
+            guard isHighlighted != oldValue else { return }
+            let activeTint = isDigitKey
+                ? UIColor.white.withAlphaComponent(0.46)
+                : UIColor.white.withAlphaComponent(0.14)
+            let restingTint = isDigitKey
+                ? UIColor.white.withAlphaComponent(0.13)
+                : UIColor.clear
+
+            if UIAccessibility.isReduceMotionEnabled {
                 glassTintOverlay.backgroundColor = isHighlighted ? activeTint : restingTint
-                alpha = isHighlighted ? 0.78 : 1.0
+                alpha = (!isDigitKey && isHighlighted) ? 0.60 : 1.0
                 return
             }
-            UIView.animate(
-                withDuration: isHighlighted ? 0.08 : 0.24,
-                delay: 0,
-                usingSpringWithDamping: 0.74,
-                initialSpringVelocity: 0.35,
-                options: [.allowUserInteraction, .beginFromCurrentState],
-                animations: {
-                    self.transform = self.isHighlighted
-                        ? CGAffineTransform(scaleX: 0.91, y: 0.91)
-                        : .identity
-                    self.glassTintOverlay.backgroundColor = self.isHighlighted ? activeTint : restingTint
-                }
-            )
+
+            if isHighlighted {
+                // Instant luminous Apple Lock Screen press-in illumination
+                UIView.animate(
+                    withDuration: 0.045,
+                    delay: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut],
+                    animations: {
+                        self.glassTintOverlay.backgroundColor = activeTint
+                        self.transform = self.isDigitKey
+                            ? CGAffineTransform(scaleX: 0.975, y: 0.975)
+                            : CGAffineTransform(scaleX: 0.94, y: 0.94)
+                    }
+                )
+            } else {
+                // Iconic smooth trailing afterglow fade-out on finger lift
+                UIView.animate(
+                    withDuration: 0.38,
+                    delay: 0,
+                    options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseOut],
+                    animations: {
+                        self.glassTintOverlay.backgroundColor = restingTint
+                        self.transform = .identity
+                    }
+                )
+            }
         }
     }
 
@@ -566,12 +592,11 @@ public final class PrivacyPinViewController: UIViewController,
     private var isProcessingTransition = false
     private var didAutoPromptBiometrics = false
 
+    private let blurBackdropView = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
     private let obsidianBaseView = UIView()
-    private let blurBackdropView = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterialDark))
-    private let auroraGlowView = UIView()
-    private let auroraGradientLayer = CAGradientLayer()
+    private let vignetteLayer = CAGradientLayer()
 
-    private let closeGlassView = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 19, isInteractive: true)
+    private let closeGlassView = MarcoGlassSurfaceView(style: .capsule, cornerRadius: 18, isInteractive: true)
     private let closeButton = UIButton(type: .system)
 
     private let contentStack = UIStackView()
@@ -589,13 +614,11 @@ public final class PrivacyPinViewController: UIViewController,
     private var keypadSizeConstraints: [NSLayoutConstraint] = []
     private var biometricButton: PrivacyKeypadButton?
     private var backspaceButton: PrivacyKeypadButton?
-    private var currentKeypadButtonSize: CGFloat = 72
-    private var currentKeypadRowSpacing: CGFloat = 14
-    private var currentKeypadColSpacing: CGFloat = 22
+    private var currentKeypadButtonSize: CGFloat = 76
+    private var currentKeypadRowSpacing: CGFloat = 15
+    private var currentKeypadColSpacing: CGFloat = 24
 
     // Posture-aware container constraints (iPhone / iPad / Duo Book / Duo Tabletop)
-    private var auroraCenterXConstraint: NSLayoutConstraint?
-    private var auroraCenterYConstraint: NSLayoutConstraint?
     private var contentStackCenterXConstraint: NSLayoutConstraint?
     private var contentStackLeadingConstraint: NSLayoutConstraint?
     private var contentStackTrailingConstraint: NSLayoutConstraint?
@@ -647,7 +670,7 @@ public final class PrivacyPinViewController: UIViewController,
         completionBox.fireOnce(.cancelled)
     }
 
-    /// Presents the fullscreen obsidian liquid-glass privacy vault directly via `.overFullScreen` cross-dissolve.
+    /// Presents the fullscreen Apple Lock Screen privacy passcode overlay directly via `.overFullScreen` cross-dissolve.
     public static func present(
         from host: UIViewController,
         mode: PrivacyPinMode,
@@ -702,7 +725,10 @@ public final class PrivacyPinViewController: UIViewController,
 
     public override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        auroraGradientLayer.frame = auroraGlowView.bounds
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        vignetteLayer.frame = view.bounds
+        CATransaction.commit()
         applyPostureLayout(for: nil)
     }
 
@@ -734,8 +760,6 @@ public final class PrivacyPinViewController: UIViewController,
     public override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         becomeFirstResponder()
-        startAuroraBreathingIfAllowed()
-        padlockBadge.startShimmerIfAllowed()
         if allowsBiometrics && autoPromptBiometrics && !didAutoPromptBiometrics {
             didAutoPromptBiometrics = true
             triggerBiometricAuthentication()
@@ -786,85 +810,44 @@ public final class PrivacyPinViewController: UIViewController,
     // MARK: - Layout Construction
 
     private func setupBackdrop() {
-        obsidianBaseView.translatesAutoresizingMaskIntoConstraints = false
-        obsidianBaseView.backgroundColor = UIColor(red: 0.03, green: 0.03, blue: 0.055, alpha: 0.90)
-        view.addSubview(obsidianBaseView)
-
+        // Authentic Apple iOS Lock Screen frosted blur revealing blurred ambient content beneath
         blurBackdropView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(blurBackdropView)
 
-        auroraGlowView.translatesAutoresizingMaskIntoConstraints = false
-        auroraGlowView.isUserInteractionEnabled = false
-        auroraGlowView.alpha = 0.34
-        auroraGradientLayer.type = .radial
-        auroraGradientLayer.colors = [
-            UIColor(red: 0.486, green: 0.227, blue: 0.929, alpha: 0.72).cgColor, // #7C3AED
-            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 0.38).cgColor, // #4F46E5
-            UIColor(red: 0.310, green: 0.275, blue: 0.898, alpha: 0.0).cgColor,
-        ]
-        auroraGradientLayer.locations = [0.0, 0.48, 1.0]
-        auroraGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.5)
-        auroraGradientLayer.endPoint = CGPoint(x: 1.0, y: 1.0)
-        auroraGlowView.layer.addSublayer(auroraGradientLayer)
-        view.addSubview(auroraGlowView)
+        // Neutral dark vibrancy scrim + subtle vertical luminance vignette (zero purple neon aura)
+        obsidianBaseView.translatesAutoresizingMaskIntoConstraints = false
+        obsidianBaseView.isUserInteractionEnabled = false
+        obsidianBaseView.backgroundColor = UIColor(white: 0.03, alpha: 0.36)
+        view.addSubview(obsidianBaseView)
 
-        let auroraCenterX = auroraGlowView.centerXAnchor.constraint(equalTo: view.leadingAnchor, constant: 195)
-        auroraCenterX.priority = .defaultHigh
-        let auroraCenterY = auroraGlowView.centerYAnchor.constraint(equalTo: view.topAnchor, constant: 240)
-        auroraCenterY.priority = .defaultHigh
-        auroraCenterXConstraint = auroraCenterX
-        auroraCenterYConstraint = auroraCenterY
+        vignetteLayer.colors = [
+            UIColor.black.withAlphaComponent(0.24).cgColor,
+            UIColor.black.withAlphaComponent(0.04).cgColor,
+            UIColor.black.withAlphaComponent(0.28).cgColor,
+        ]
+        vignetteLayer.locations = [0.0, 0.48, 1.0]
+        vignetteLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
+        vignetteLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
+        obsidianBaseView.layer.addSublayer(vignetteLayer)
 
         NSLayoutConstraint.activate([
-            obsidianBaseView.topAnchor.constraint(equalTo: view.topAnchor),
-            obsidianBaseView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            obsidianBaseView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            obsidianBaseView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-
             blurBackdropView.topAnchor.constraint(equalTo: view.topAnchor),
             blurBackdropView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             blurBackdropView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             blurBackdropView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
-            auroraCenterX,
-            auroraCenterY,
-            auroraGlowView.widthAnchor.constraint(equalToConstant: 440),
-            auroraGlowView.heightAnchor.constraint(equalToConstant: 440),
+            obsidianBaseView.topAnchor.constraint(equalTo: view.topAnchor),
+            obsidianBaseView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            obsidianBaseView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            obsidianBaseView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
-    }
-
-    private func startAuroraBreathingIfAllowed() {
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
-        guard auroraGlowView.layer.animation(forKey: "vaultAuroraBreath") == nil else { return }
-
-        let scaleAnim = CABasicAnimation(keyPath: "transform.scale")
-        scaleAnim.fromValue = 0.92
-        scaleAnim.toValue = 1.10
-        scaleAnim.duration = 4.6
-        scaleAnim.autoreverses = true
-        scaleAnim.repeatCount = .infinity
-        scaleAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-
-        let opacityAnim = CABasicAnimation(keyPath: "opacity")
-        opacityAnim.fromValue = 0.24
-        opacityAnim.toValue = 0.44
-        opacityAnim.duration = 4.6
-        opacityAnim.autoreverses = true
-        opacityAnim.repeatCount = .infinity
-        opacityAnim.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-
-        let group = CAAnimationGroup()
-        group.animations = [scaleAnim, opacityAnim]
-        group.duration = 9.2
-        group.repeatCount = .infinity
-        auroraGlowView.layer.add(group, forKey: "vaultAuroraBreath")
     }
 
     private func setupCloseButton() {
         closeGlassView.translatesAutoresizingMaskIntoConstraints = false
-        closeGlassView.layer.borderWidth = 0.5
-        closeGlassView.layer.borderColor = UIColor.white.withAlphaComponent(0.24).cgColor
-        closeGlassView.layer.cornerRadius = 19
+        closeGlassView.layer.borderWidth = 0
+        closeGlassView.backgroundColor = UIColor.white.withAlphaComponent(0.12)
+        closeGlassView.layer.cornerRadius = 18
         closeGlassView.clipsToBounds = true
         view.addSubview(closeGlassView)
 
@@ -873,12 +856,12 @@ public final class PrivacyPinViewController: UIViewController,
         closeButton.accessibilityLabel = "关闭"
         let xIcon = MarcoSymbols.image(
             "xmark",
-            pointSize: 14.5,
-            weight: .semibold,
-            hierarchicalColor: UIColor.white.withAlphaComponent(0.92)
+            pointSize: 13.5,
+            weight: .medium,
+            hierarchicalColor: UIColor.white.withAlphaComponent(0.88)
         )
         closeButton.setImage(xIcon, for: .normal)
-        closeButton.tintColor = UIColor.white.withAlphaComponent(0.92)
+        closeButton.tintColor = UIColor.white.withAlphaComponent(0.88)
         closeButton.addTarget(self, action: #selector(cancelTapped), for: .touchUpInside)
         closeGlassView.contentView.addSubview(closeButton)
 
@@ -886,8 +869,8 @@ public final class PrivacyPinViewController: UIViewController,
         NSLayoutConstraint.activate([
             closeGlassView.topAnchor.constraint(equalTo: guide.topAnchor, constant: 12),
             closeGlassView.leadingAnchor.constraint(equalTo: guide.leadingAnchor, constant: 18),
-            closeGlassView.widthAnchor.constraint(equalToConstant: 38),
-            closeGlassView.heightAnchor.constraint(equalToConstant: 38),
+            closeGlassView.widthAnchor.constraint(equalToConstant: 36),
+            closeGlassView.heightAnchor.constraint(equalToConstant: 36),
 
             closeButton.topAnchor.constraint(equalTo: closeGlassView.contentView.topAnchor),
             closeButton.leadingAnchor.constraint(equalTo: closeGlassView.contentView.leadingAnchor),
@@ -904,27 +887,27 @@ public final class PrivacyPinViewController: UIViewController,
         view.addSubview(contentStack)
 
         padlockBadge.translatesAutoresizingMaskIntoConstraints = false
-        let padW = padlockBadge.widthAnchor.constraint(equalToConstant: 66)
-        let padH = padlockBadge.heightAnchor.constraint(equalToConstant: 66)
+        let padW = padlockBadge.widthAnchor.constraint(equalToConstant: 36)
+        let padH = padlockBadge.heightAnchor.constraint(equalToConstant: 36)
         padlockWidthConstraint = padW
         padlockHeightConstraint = padH
         NSLayoutConstraint.activate([padW, padH])
 
         titleLabel.translatesAutoresizingMaskIntoConstraints = false
-        let baseTitleFont = UIFont.systemFont(ofSize: 23, weight: .semibold)
-        titleLabel.font = UIFontMetrics(forTextStyle: .title2).scaledFont(for: baseTitleFont, maximumPointSize: 28)
-        titleLabel.textColor = UIColor(red: 0.969, green: 0.973, blue: 1.000, alpha: 1.0)
+        let baseTitleFont = UIFont.systemFont(ofSize: 20, weight: .regular)
+        titleLabel.font = UIFontMetrics(forTextStyle: .title3).scaledFont(for: baseTitleFont, maximumPointSize: 24)
+        titleLabel.textColor = UIColor.white.withAlphaComponent(0.96)
         titleLabel.textAlignment = .center
 
         subtitleLabel.translatesAutoresizingMaskIntoConstraints = false
-        subtitleLabel.font = MarcoTypography.cardSubtitle
-        subtitleLabel.textColor = UIColor(red: 0.80, green: 0.82, blue: 0.92, alpha: 0.72)
+        subtitleLabel.font = UIFont.systemFont(ofSize: 13.0, weight: .regular)
+        subtitleLabel.textColor = UIColor.white.withAlphaComponent(0.58)
         subtitleLabel.textAlignment = .center
         subtitleLabel.numberOfLines = 2
 
         dotsStack.translatesAutoresizingMaskIntoConstraints = false
         dotsStack.axis = .horizontal
-        dotsStack.spacing = 20
+        dotsStack.spacing = 22
         dotsStack.alignment = .center
         dotsStack.distribution = .equalSpacing
         dotsStack.clipsToBounds = false
@@ -932,26 +915,22 @@ public final class PrivacyPinViewController: UIViewController,
         for _ in 0..<pinLength {
             let dot = UIView()
             dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.layer.cornerRadius = 7
+            dot.layer.cornerRadius = 6.5
             dot.clipsToBounds = false
-            dot.backgroundColor = UIColor.white.withAlphaComponent(0.06)
-            dot.layer.borderWidth = 1.5
-            dot.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
-            dot.layer.shadowColor = UIColor(red: 0.655, green: 0.545, blue: 0.980, alpha: 1.0).cgColor // #A78BFA
-            dot.layer.shadowOffset = .zero
-            dot.layer.shadowRadius = 8
-            dot.layer.shadowOpacity = 0
+            dot.backgroundColor = .clear
+            dot.layer.borderWidth = 1.35
+            dot.layer.borderColor = UIColor.white.withAlphaComponent(0.86).cgColor
             NSLayoutConstraint.activate([
-                dot.widthAnchor.constraint(equalToConstant: 14),
-                dot.heightAnchor.constraint(equalToConstant: 14),
+                dot.widthAnchor.constraint(equalToConstant: 13),
+                dot.heightAnchor.constraint(equalToConstant: 13),
             ])
             dotsStack.addArrangedSubview(dot)
             dotViews.append(dot)
         }
 
         errorLabel.translatesAutoresizingMaskIntoConstraints = false
-        errorLabel.font = MarcoTypography.caption
-        errorLabel.textColor = UIColor(red: 1.0, green: 0.36, blue: 0.42, alpha: 1.0)
+        errorLabel.font = UIFont.systemFont(ofSize: 13.0, weight: .regular)
+        errorLabel.textColor = UIColor(red: 1.0, green: 0.42, blue: 0.42, alpha: 0.96)
         errorLabel.textAlignment = .center
         errorLabel.text = " "
         errorLabel.alpha = 0
@@ -965,11 +944,11 @@ public final class PrivacyPinViewController: UIViewController,
         contentStack.addArrangedSubview(errorLabel)
         contentStack.addArrangedSubview(keypadRowsStack)
 
-        contentStack.setCustomSpacing(14, after: padlockBadge)
-        contentStack.setCustomSpacing(5, after: titleLabel)
-        contentStack.setCustomSpacing(20, after: subtitleLabel)
-        contentStack.setCustomSpacing(8, after: dotsStack)
-        contentStack.setCustomSpacing(16, after: errorLabel)
+        contentStack.setCustomSpacing(12, after: padlockBadge)
+        contentStack.setCustomSpacing(4, after: titleLabel)
+        contentStack.setCustomSpacing(22, after: subtitleLabel)
+        contentStack.setCustomSpacing(10, after: dotsStack)
+        contentStack.setCustomSpacing(24, after: errorLabel)
 
         let guide = view.safeAreaLayoutGuide
         let centerXConstraint = contentStack.centerXAnchor.constraint(equalTo: view.leadingAnchor, constant: 195)
@@ -1001,14 +980,14 @@ public final class PrivacyPinViewController: UIViewController,
             leadingC,
             trailingC,
             maxW,
-            dotsStack.heightAnchor.constraint(equalToConstant: 20),
+            dotsStack.heightAnchor.constraint(equalToConstant: 18),
         ])
     }
 
     private func buildKeypadGrid() {
         keypadRowsStack.translatesAutoresizingMaskIntoConstraints = false
         keypadRowsStack.axis = .vertical
-        keypadRowsStack.spacing = 14
+        keypadRowsStack.spacing = currentKeypadRowSpacing
         keypadRowsStack.alignment = .center
         keypadRowsStack.distribution = .fillEqually
 
@@ -1028,7 +1007,7 @@ public final class PrivacyPinViewController: UIViewController,
         for rowDigits in digitRows {
             let row = UIStackView()
             row.axis = .horizontal
-            row.spacing = 22
+            row.spacing = currentKeypadColSpacing
             row.distribution = .fillEqually
             for digit in rowDigits {
                 let button = PrivacyKeypadButton(digit: digit)
@@ -1042,10 +1021,10 @@ public final class PrivacyPinViewController: UIViewController,
             keypadRowsStack.addArrangedSubview(row)
         }
 
-        // Bottom row: [Biometric / Spacer] [0] [Backspace]
+        // Bottom row: [Biometric / Spacer] [0] [Cancel / Delete]
         let bottomRow = UIStackView()
         bottomRow.axis = .horizontal
-        bottomRow.spacing = 22
+        bottomRow.spacing = currentKeypadColSpacing
         bottomRow.distribution = .fillEqually
 
         if allowsBiometrics {
@@ -1072,8 +1051,8 @@ public final class PrivacyPinViewController: UIViewController,
         keypadButtons.append(zeroBtn)
         bottomRow.addArrangedSubview(zeroBtn)
 
-        let delBtn = PrivacyKeypadButton(symbolName: "delete.left", accessibilityLabel: "删除")
-        delBtn.addTarget(self, action: #selector(backspaceTapped), for: .touchUpInside)
+        let delBtn = PrivacyKeypadButton(actionTitle: "取消", accessibilityLabel: "取消")
+        delBtn.addTarget(self, action: #selector(bottomRightActionTapped), for: .touchUpInside)
         backspaceButton = delBtn
         registerSizedView(delBtn)
         keypadButtons.append(delBtn)
@@ -1165,10 +1144,8 @@ public final class PrivacyPinViewController: UIViewController,
             contentStackMaxWidthConstraint?.constant = maxPaneW
             contentStackCenterYConstraint?.constant = safeMidY + 6.0
             contentStackBottomConstraint?.constant = -(safeBottom + 10.0)
-            auroraCenterXConstraint?.constant = trailing.midX
-            auroraCenterYConstraint?.constant = boundsH * 0.5 - 90.0
-            padlockWidthConstraint?.constant = 60.0
-            padlockHeightConstraint?.constant = 60.0
+            padlockWidthConstraint?.constant = 32.0
+            padlockHeightConstraint?.constant = 32.0
         } else if snapshot.isDuoTabletop,
                   snapshot.topCinemaPaneRect.height > 100,
                   snapshot.bottomDeckPaneRect.height > 120
@@ -1187,13 +1164,11 @@ public final class PrivacyPinViewController: UIViewController,
             contentStackMaxWidthConstraint?.constant = max(240.0, boundsW - 32.0)
             contentStackCenterYConstraint?.constant = topUsableMidY
             contentStackBottomConstraint?.constant = -(boundsH - topPane.maxY + 10.0)
-            auroraCenterXConstraint?.constant = boundsW * 0.5
-            auroraCenterYConstraint?.constant = topPane.midY
-            let compactPad: CGFloat = topPane.height < 340 ? 50.0 : 62.0
+            let compactPad: CGFloat = topPane.height < 340 ? 28.0 : 34.0
             padlockWidthConstraint?.constant = compactPad
             padlockHeightConstraint?.constant = compactPad
         } else {
-            // Standard iPhone & iPad: centered fullscreen obsidian layout.
+            // Standard iPhone & iPad: centered fullscreen Apple Lock Screen layout.
             reattachKeypadIntoContentStackIfNeeded()
             let safeMidY = safeTop + max(0.0, boundsH - safeTop - safeBottom) * 0.5
             let leftPad = max(16.0, view.safeAreaInsets.left + 16.0)
@@ -1205,12 +1180,10 @@ public final class PrivacyPinViewController: UIViewController,
             contentStackLeadingConstraint?.constant = leftPad
             contentStackTrailingConstraint?.constant = -rightPad
             contentStackMaxWidthConstraint?.constant = max(280.0, boundsW - leftPad - rightPad)
-            contentStackCenterYConstraint?.constant = safeMidY + 6.0
+            contentStackCenterYConstraint?.constant = safeMidY + 4.0
             contentStackBottomConstraint?.constant = -(safeBottom + 10.0)
-            auroraCenterXConstraint?.constant = boundsW * 0.5
-            auroraCenterYConstraint?.constant = boundsH * 0.5 - 90.0
-            padlockWidthConstraint?.constant = 66.0
-            padlockHeightConstraint?.constant = 66.0
+            padlockWidthConstraint?.constant = 36.0
+            padlockHeightConstraint?.constant = 36.0
         }
 
         adaptKeypadMetricsIfNeeded(for: snapshot, boundsSize: CGSize(width: boundsW, height: boundsH))
@@ -1234,9 +1207,9 @@ public final class PrivacyPinViewController: UIViewController,
             let availH = max(140.0, snapshot.bottomDeckPaneRect.height - view.safeAreaInsets.bottom - 24.0)
             rowSpacing = availH >= 280 ? 10.0 : 6.0
             colSpacing = availH >= 280 ? 20.0 : 16.0
-            targetButtonSize = min(64.0, max(36.0, floor((availH - rowSpacing * 3.0) / 4.0)))
+            targetButtonSize = min(66.0, max(36.0, floor((availH - rowSpacing * 3.0) / 4.0)))
         } else if snapshot.isDuoBook, snapshot.trailingPaneRect.width > 120 {
-            let heightSize: CGFloat = safeHeight >= 630 ? 70.0 : (safeHeight >= 520 ? 60.0 : 48.0)
+            let heightSize: CGFloat = safeHeight >= 630 ? 72.0 : (safeHeight >= 520 ? 62.0 : 48.0)
             let pad: CGFloat = snapshot.trailingPaneRect.width >= 300 ? 16.0 : 10.0
             let availW = max(140.0, snapshot.trailingPaneRect.width - pad * 2.0)
             colSpacing = availW >= 280 ? 20.0 : 12.0
@@ -1244,16 +1217,16 @@ public final class PrivacyPinViewController: UIViewController,
             targetButtonSize = max(38.0, min(heightSize, maxByWidth))
             rowSpacing = targetButtonSize >= 64 ? 14.0 : (targetButtonSize >= 56 ? 10.0 : 7.0)
         } else if safeHeight >= 630 {
-            targetButtonSize = 72
-            rowSpacing = 14
-            colSpacing = 22
+            targetButtonSize = 76
+            rowSpacing = 15
+            colSpacing = 24
         } else if safeHeight >= 520 {
-            targetButtonSize = 62
-            rowSpacing = 10
-            colSpacing = 18
+            targetButtonSize = 64
+            rowSpacing = 11
+            colSpacing = 20
         } else {
-            targetButtonSize = 50
-            rowSpacing = 7
+            targetButtonSize = 52
+            rowSpacing = 8
             colSpacing = 16
         }
 
@@ -1272,13 +1245,13 @@ public final class PrivacyPinViewController: UIViewController,
         for row in keypadRowStacks {
             row.spacing = colSpacing
         }
-        let isCompact = targetButtonSize < 66
+        let isCompact = targetButtonSize < 68
         for btn in keypadButtons {
             btn.updateFontScale(compact: isCompact)
         }
-        contentStack.setCustomSpacing(isCompact ? 10 : 14, after: padlockBadge)
-        contentStack.setCustomSpacing(isCompact ? 12 : 20, after: subtitleLabel)
-        contentStack.setCustomSpacing(isCompact ? 8 : 16, after: errorLabel)
+        contentStack.setCustomSpacing(isCompact ? 8 : 12, after: padlockBadge)
+        contentStack.setCustomSpacing(isCompact ? 14 : 22, after: subtitleLabel)
+        contentStack.setCustomSpacing(isCompact ? 12 : 24, after: errorLabel)
     }
 
     // MARK: - State & Animations
@@ -1287,43 +1260,52 @@ public final class PrivacyPinViewController: UIViewController,
         switch mode {
         case .setup:
             if firstStepPin == nil {
-                titleLabel.text = "设置私密空间密码"
-                subtitleLabel.text = "请输入 \(pinLength) 位数字 PIN 码以保护隐私内容"
+                titleLabel.text = "设置密码"
+                subtitleLabel.text = "输入 \(pinLength) 位数字以保护私密空间"
             } else {
                 titleLabel.text = "请再次输入密码"
-                subtitleLabel.text = "确认您刚刚设置的 \(pinLength) 位 PIN 码"
+                subtitleLabel.text = "确认您刚刚设置的 \(pinLength) 位密码"
             }
         case .verify:
-            titleLabel.text = "解锁私密空间"
+            titleLabel.text = "输入密码"
             subtitleLabel.text = allowsBiometrics
-                ? "输入 \(pinLength) 位 PIN 码或轻点\(availableBiometry.displayName)解锁"
-                : "请输入 \(pinLength) 位数字 PIN 码"
+                ? "私密空间 · 可轻点\(availableBiometry.displayName)解锁"
+                : "私密空间已锁定"
         }
     }
 
     private func refreshDots(animatedIndex: Int?) {
         let filledCount = enteredDigits.count
-        backspaceButton?.isEnabled = filledCount > 0
-        backspaceButton?.alpha = filledCount > 0 ? 1.0 : 0.32
+        let hasInput = filledCount > 0
+        if let actionBtn = backspaceButton {
+            actionBtn.isEnabled = true
+            actionBtn.alpha = 1.0
+            let nextTitle = hasInput ? "删除" : "取消"
+            if actionBtn.title(for: .normal) != nextTitle {
+                UIView.performWithoutAnimation {
+                    actionBtn.setTitle(nextTitle, for: .normal)
+                    actionBtn.accessibilityLabel = nextTitle
+                    actionBtn.layoutIfNeeded()
+                }
+            }
+        }
 
         for (index, dot) in dotViews.enumerated() {
             let isFilled = index < filledCount
             if isFilled {
-                dot.backgroundColor = UIColor(red: 0.945, green: 0.925, blue: 1.000, alpha: 1.0)
-                dot.layer.borderColor = UIColor(red: 0.769, green: 0.710, blue: 0.992, alpha: 1.0).cgColor
-                dot.layer.shadowOpacity = 0.88
+                dot.backgroundColor = .white
+                dot.layer.borderColor = UIColor.white.cgColor
             } else {
-                dot.backgroundColor = UIColor.white.withAlphaComponent(0.06)
-                dot.layer.borderColor = UIColor.white.withAlphaComponent(0.28).cgColor
-                dot.layer.shadowOpacity = 0.0
+                dot.backgroundColor = .clear
+                dot.layer.borderColor = UIColor.white.withAlphaComponent(0.86).cgColor
             }
             if let target = animatedIndex, target == index, !UIAccessibility.isReduceMotionEnabled {
-                dot.transform = CGAffineTransform(scaleX: 1.32, y: 1.32)
+                dot.transform = CGAffineTransform(scaleX: 1.18, y: 1.18)
                 UIView.animate(
-                    withDuration: 0.24,
+                    withDuration: 0.18,
                     delay: 0,
-                    usingSpringWithDamping: 0.55,
-                    initialSpringVelocity: 0.55,
+                    usingSpringWithDamping: 0.68,
+                    initialSpringVelocity: 0.45,
                     options: [.allowUserInteraction],
                     animations: {
                         dot.transform = .identity
@@ -1353,8 +1335,8 @@ public final class PrivacyPinViewController: UIViewController,
         guard !UIAccessibility.isReduceMotionEnabled else { return }
         let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")
         shake.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        shake.duration = 0.42
-        shake.values = [-13, 13, -10, 10, -6, 6, -2.5, 2.5, 0]
+        shake.duration = 0.44
+        shake.values = [-16, 16, -12, 12, -7, 7, -3, 3, 0]
         dotsStack.layer.add(shake, forKey: "marcoPinShake")
     }
 
@@ -1380,6 +1362,14 @@ public final class PrivacyPinViewController: UIViewController,
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.14) { [weak self] in
                 self?.evaluateCompletedPin(completedPin)
             }
+        }
+    }
+
+    @objc private func bottomRightActionTapped() {
+        if enteredDigits.isEmpty {
+            cancelTapped()
+        } else {
+            backspaceTapped()
         }
     }
 

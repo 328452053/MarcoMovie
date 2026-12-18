@@ -824,7 +824,7 @@ public final class MarcoAvPlayerEngine: NSObject,
     public func setRate(_ rate: Float) {
         performOnMain { [weak self] in
             guard let self = self else { return }
-            let clamped = max(0.25, min(rate, 4.0))
+            let clamped = max(0.25, min(rate, 5.0))
             self.requestedRate = clamped
             self.state.rate = clamped
             if let player = self.queuePlayer, !self.isLiveStream,
