@@ -1871,7 +1871,7 @@ final class QuarkAndCloudShareUrlUnwrapTests: XCTestCase {
         for (api, expectedAdapter) in expectedAdapters {
             let site = CmsSite(key: api.lowercased(), name: api, type: 3, api: api)
             XCTAssertEqual(
-                site.quickJsAdapterName,
+                site.guardAdapterKey,
                 expectedAdapter,
                 "Expected \(api) to map to QuickJS Guard adapter \(expectedAdapter)"
             )
@@ -1991,8 +1991,8 @@ final class QuarkAndCloudShareUrlUnwrapTests: XCTestCase {
         let signedM3u8Url = "https://cdn.marco.test/hls/signed_master.m3u8?sig=a%2Bb%26c%3Dd"
         let poisonParse = CmsParse(
             name: "不应被调用的JSON解析",
-            type: 1,
-            url: "http://127.0.0.1:9/unreachable_jx?url="
+            url: "http://127.0.0.1:9/unreachable_jx?url=",
+            type: 1
         )
         let signedResolved = try await cmsClient.resolvePlayableStream(
             site: drpyStyleSite,
