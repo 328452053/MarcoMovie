@@ -2852,7 +2852,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             title: "网盘配置中心",
             image: MarcoSymbols.image("cloud.fill", pointSize: 15)
         ) { [weak self] _ in
-            self?.onMenuAction?(.settingsConfigCenter)
+            self?.onMenuAction?(.openConfigCenter)
         }
         let sources = UIAction(
             title: "片源与订阅管理",
