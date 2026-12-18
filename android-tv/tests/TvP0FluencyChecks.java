@@ -77,7 +77,7 @@ public final class TvP0FluencyChecks {
                         && xiaomiTv.artworkPoolCap == 8
                         && xiaomiTv.homeWideMaxWidth == 1280
                         && xiaomiTv.detailWideMaxWidth == 1920
-                        && xiaomiTv.wideMemCacheBytes == 5 * 1024 * 1024
+                        && xiaomiTv.wideMemCacheBytes == 8 * 1024 * 1024
                         && xiaomiTv.portraitMemCacheBytes == 4 * 1024 * 1024,
                 "Xiaomi MiTV-ASTP0 constrained profile uses 1280 home hero cap while keeping 1920 detail and 8-thread pool");
 

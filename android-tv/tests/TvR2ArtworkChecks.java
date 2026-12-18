@@ -473,7 +473,7 @@ public final class TvR2ArtworkChecks {
         String budgetSrc = readTvSrc("TvMemoryBudget.java");
         check(
                 posterSrc.contains("applyMemoryBudget(")
-                        && budgetSrc.contains("5 * 1024 * 1024")
+                        && budgetSrc.contains("8 * 1024 * 1024")
                         && posterSrc.contains("ImageLoader.readDiskCachedPoster("),
                 "ImmersivePoster preserves calibrated cache budget via TvMemoryBudget and explicit landscape disk check");
 

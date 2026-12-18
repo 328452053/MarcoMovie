@@ -112,7 +112,10 @@ final class TvMemoryBudget {
             homeWideMaxW = SEVERE_WIDE_MAX_W;
             detailWideMaxW = SEVERE_WIDE_MAX_W;
         } else if (tier == TIER_CONSTRAINED) {
-            wideCacheBytes = 5 * 1024 * 1024;
+            // A 1280-wide ARGB_8888 hero bitmap occupies ~3.52-3.74 MiB; 8 MiB fits a 2-slot
+            // active working set (e.g., current + previous hero/card) without self-thrashing
+            // HWUI TextureCache, while staying strictly below the 10 MiB standard TV tier.
+            wideCacheBytes = 8 * 1024 * 1024;
             portraitCacheBytes = 4 * 1024 * 1024;
             homeWideMaxW = CONSTRAINED_HOME_WIDE_MAX_W;
             detailWideMaxW = STANDARD_WIDE_MAX_W;

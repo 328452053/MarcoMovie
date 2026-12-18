@@ -4266,12 +4266,18 @@ final class HomeScreen {
                                 : Math.max(
                                         0, Math.min(activeHeroList.size() - 1, curatedHeroIndex));
                 updateHeroDots(activeDotIdx, activeHeroList.size());
-                heroDotsRow.setAlpha(1f);
+                if (Math.abs(heroDotsRow.getAlpha() - 1f) > 0.005f) heroDotsRow.setAlpha(1f);
             }
-            if (heroSwipeHint != null) heroSwipeHint.setAlpha(1f);
+            if (heroSwipeHint != null && Math.abs(heroSwipeHint.getAlpha() - 1f) > 0.005f) {
+                heroSwipeHint.setAlpha(1f);
+            }
         } else {
-            if (heroDotsRow != null) heroDotsRow.setAlpha(0.42f);
-            if (heroSwipeHint != null) heroSwipeHint.setAlpha(0.45f);
+            if (heroDotsRow != null && Math.abs(heroDotsRow.getAlpha() - 0.42f) > 0.005f) {
+                heroDotsRow.setAlpha(0.42f);
+            }
+            if (heroSwipeHint != null && Math.abs(heroSwipeHint.getAlpha() - 0.45f) > 0.005f) {
+                heroSwipeHint.setAlpha(0.45f);
+            }
         }
 
         if (animateText
@@ -4289,14 +4295,20 @@ final class HomeScreen {
             for (View tv : textViews) {
                 if (tv == null) continue;
                 tv.animate().cancel();
-                tv.setAlpha(isPreview ? 0.35f : 1f);
+                if (isPreview) {
+                    tv.setAlpha(0.35f);
+                } else if (tv.getAlpha() != 1f) {
+                    tv.setAlpha(1f);
+                }
                 tv.setTranslationX(offsetPx);
                 android.view.ViewPropertyAnimator vpa =
                         tv.animate()
-                                .alpha(1f)
                                 .translationX(0f)
                                 .setDuration(isPreview ? 190L : 120L)
                                 .setInterpolator(MotionTokens.createDecelerateInterpolator());
+                if (isPreview) {
+                    vpa.alpha(1f);
+                }
                 if (tv == lastAnimated) {
                     vpa.withEndAction(
                             () -> {
@@ -4694,8 +4706,15 @@ final class HomeScreen {
         dotsLp.leftMargin = a.dp(18);
         actionRow.addView(dotsRow, dotsLp);
 
-        final TextView swipeHint = a.text("◀ ▶ 切换热门", 11.5f, 0xaaebebf5);
-        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(-2, -2);
+        final FixedBoundsTextView swipeHint = new FixedBoundsTextView(a);
+        swipeHint.setText("◀ ▶ 切换热门");
+        swipeHint.setTextSize(11.5f);
+        swipeHint.setTextColor(0xaaebebf5);
+        swipeHint.setFontFeatureSettings("kern");
+        swipeHint.setSingleLine(true);
+        swipeHint.setEllipsize(TextUtils.TruncateAt.END);
+        swipeHint.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+        LinearLayout.LayoutParams shLp = new LinearLayout.LayoutParams(a.dp(170), a.dp(20));
         shLp.leftMargin = a.dp(14);
         actionRow.addView(swipeHint, shLp);
 
@@ -4707,11 +4726,17 @@ final class HomeScreen {
                     boolean tvLeftDock = a.homeDock != null && a.homeDock.tvLeft;
                     if (tvLeftDock && curatedHeroIndex <= 0) {
                         a.homeDock.leftEdge(playBtn, false);
-                    } else {
+                    } else if (playBtn.getNextFocusLeftId() != View.NO_ID) {
                         playBtn.setNextFocusLeftId(View.NO_ID);
                     }
-                    swipeHint.setText(
-                            tvLeftDock && curatedHeroIndex <= 0 ? "◀ 导航  ·  ▶ 切换热门" : "◀ ▶ 切换热门");
+                    String nextHint =
+                            tvLeftDock && curatedHeroIndex <= 0
+                                    ? "◀ 导航  ·  ▶ 切换热门"
+                                    : "◀ ▶ 切换热门";
+                    if (!TextUtils.equals(swipeHint.getText(), nextHint)) {
+                        swipeHint.setText(nextHint);
+                        swipeHint.flushLocalRelayout();
+                    }
                 };
 
         heroEyebrowView = eyebrow;

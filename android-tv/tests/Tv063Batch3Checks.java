@@ -374,7 +374,8 @@ public final class Tv063Batch3Checks {
         check(
                 "ImmersivePoster.applyMemoryBudget scales down caches for 192 MB TVs too",
                 posterSrc.contains("applyMemoryBudget(")
-                        && tv192.wideMemCacheBytes == 5 * 1024 * 1024
+                        && tv192.wideMemCacheBytes == 8 * 1024 * 1024
+                        && tv192.wideMemCacheBytes < ImmersivePoster.WIDE_MEM_CACHE_MAX_BYTES
                         && tv192.isLowRamTv());
     }
 
