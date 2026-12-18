@@ -20,6 +20,8 @@ import org.json.*;
 public final class CspEngine implements SourceEngine {
     static final int MAX_PLUGIN_BYTES = 64 * 1024 * 1024;
     private static final long MAX_NATIVE_EXTRACT_BYTES = 128L * 1024 * 1024;
+    private static final int MAX_CACHED_PURE_DEX_LOADERS = 6;
+    private static final Deque<String> LOADER_ORDER = new ArrayDeque<>();
     static final Map<String, DexClassLoader> LOADERS =
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final Set<String> NATIVE_LIB_SHAS =
@@ -30,13 +32,15 @@ public final class CspEngine implements SourceEngine {
                     new java.util.concurrent.ConcurrentHashMap<String, Boolean>());
     private static final Object LOADER_LOCK = new Object();
     static final Set<ClassLoader> ALL_PLUGIN_LOADERS =
-            Collections.synchronizedSet(new LinkedHashSet<>());
+            Collections.synchronizedSet(
+                    Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>()));
     static final Map<ClassLoader, Set<ClassLoader>> OWNED_CHILD_LOADERS =
             Collections.synchronizedMap(new WeakHashMap<>());
     static final Set<ClassLoader> UNREADY_LOADERS =
             Collections.synchronizedSet(Collections.newSetFromMap(new WeakHashMap<>()));
     static final Set<ClassLoader> INITIALIZED_PROXY_LOADERS =
-            Collections.synchronizedSet(new LinkedHashSet<>());
+            Collections.synchronizedSet(
+                    Collections.newSetFromMap(new WeakHashMap<ClassLoader, Boolean>()));
     private static final java.util.concurrent.atomic.AtomicInteger READY_LOADER_GEN =
             new java.util.concurrent.atomic.AtomicInteger();
     private static volatile int lastSyncedActivityHash;
@@ -47,6 +51,88 @@ public final class CspEngine implements SourceEngine {
     static volatile String pendingPluginDanmaku = "";
     static volatile long pendingPluginDanmakuAtMs = 0L;
     static volatile PluginApplication pluginAppWrapper;
+    private static final ThreadLocal<Boolean> ALLOW_HOST_SYSTEM_TOAST = new ThreadLocal<>();
+    private static final java.util.concurrent.atomic.AtomicBoolean TOAST_GUARD_INSTALLED =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private static volatile long lastSuppressedToastLogAtMs;
+
+    private static final Object TOAST_GUARD_LOCK = new Object();
+
+    private static Object defaultPrimitiveReturn(Class<?> returnType) {
+        if (returnType == boolean.class) return Boolean.FALSE;
+        if (returnType == int.class) return 0;
+        if (returnType == long.class) return 0L;
+        if (returnType == short.class) return (short) 0;
+        if (returnType == byte.class) return (byte) 0;
+        if (returnType == char.class) return '\0';
+        if (returnType == float.class) return 0f;
+        if (returnType == double.class) return 0d;
+        return null;
+    }
+
+    static void installBackgroundPluginToastGuard() {
+        if (TOAST_GUARD_INSTALLED.get()) return;
+        synchronized (TOAST_GUARD_LOCK) {
+            if (TOAST_GUARD_INSTALLED.get()) return;
+            try {
+                Method getService = Toast.class.getDeclaredMethod("getService");
+                getService.setAccessible(true);
+                final Object realService = getService.invoke(null);
+                if (realService == null) return;
+                if (java.lang.reflect.Proxy.isProxyClass(realService.getClass())) {
+                    TOAST_GUARD_INSTALLED.set(true);
+                    return;
+                }
+                Field sServiceField = Toast.class.getDeclaredField("sService");
+                sServiceField.setAccessible(true);
+                Class<?> serviceType = sServiceField.getType();
+                if (!serviceType.isInterface()) return;
+                Object guarded =
+                        java.lang.reflect.Proxy.newProxyInstance(
+                                serviceType.getClassLoader(),
+                                new Class<?>[] {serviceType},
+                                (proxy, method, args) -> {
+                                    String mName = method.getName();
+                                    if (mName != null
+                                            && (mName.startsWith("enqueueToast")
+                                                    || mName.startsWith("enqueueTextToast"))) {
+                                        boolean hostAllowed =
+                                                Boolean.TRUE.equals(ALLOW_HOST_SYSTEM_TOAST.get());
+                                        boolean interactiveAllowed = false;
+                                        if (!hostAllowed) {
+                                            try {
+                                                interactiveAllowed =
+                                                        PluginDialogStyler
+                                                                .isInteractivePluginUiAllowed(
+                                                                        MainActivity
+                                                                                .activeActivity);
+                                            } catch (Throwable ignored) {
+                                                interactiveAllowed = false;
+                                            }
+                                        }
+                                        if (!hostAllowed && !interactiveAllowed) {
+                                            long now = System.currentTimeMillis();
+                                            if (now - lastSuppressedToastLogAtMs > 3000L) {
+                                                lastSuppressedToastLogAtMs = now;
+                                                AppLog.i(
+                                                        "PluginGuard",
+                                                        "suppressed unsolicited plugin Toast");
+                                            }
+                                            return defaultPrimitiveReturn(method.getReturnType());
+                                        }
+                                    }
+                                    try {
+                                        return method.invoke(realService, args);
+                                    } catch (InvocationTargetException ite) {
+                                        throw ite.getTargetException();
+                                    }
+                                });
+                sServiceField.set(null, guarded);
+                TOAST_GUARD_INSTALLED.set(true);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
 
     static boolean hasGrantedAllFilesAccess() {
         if (android.os.Build.VERSION.SDK_INT >= 30) {
@@ -442,9 +528,17 @@ public final class CspEngine implements SourceEngine {
     }
 
     final Application app;
+    final Cms.Config ownerConfig;
     final Cms.Site site;
     final Spider spider;
-    final Object pluginLock;
+    final java.util.concurrent.locks.ReentrantLock pluginLock =
+            new java.util.concurrent.locks.ReentrantLock();
+    private final Object leaseLock = new Object();
+    private volatile boolean closed;
+    private final java.util.concurrent.atomic.AtomicBoolean pendingDestroy =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicBoolean destroyed =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     final List<String> vipFlags;
     final String accountScope;
     private final File pluginArtifact;
@@ -453,6 +547,7 @@ public final class CspEngine implements SourceEngine {
     private String warmedQuarkGrant = "";
     private long warmedQuarkAt;
     private String warmedQuarkCookie = "";
+    private String lastSyncedPanAuthDigest = "";
     public final String pluginSha256;
     private volatile boolean homeWarmed = false;
 
@@ -463,7 +558,9 @@ public final class CspEngine implements SourceEngine {
 
     CspEngine(Application application, Cms.Config config, Cms.Site selected, Cms.Site declaration)
             throws Exception {
+        installBackgroundPluginToastGuard();
         app = wrapPluginApplication(application);
+        ownerConfig = config;
         site = selected;
         vipFlags =
                 config != null && config.flags != null
@@ -513,7 +610,6 @@ public final class CspEngine implements SourceEngine {
             pluginSha256 = resolvedSha;
             pluginArtifact = artifact;
             activeProxyLoader = loader;
-            pluginLock = new Object();
             String className = "com.github.catvod.spider." + site.api.substring(4);
             Class<?> spiderType = loader.loadClass(className);
             if (requestedArtifact) FtyBaiduSession.restore(application, config, site, spiderType);
@@ -525,7 +621,8 @@ public final class CspEngine implements SourceEngine {
                     new ScopedPluginApplication(unwrapApplication(app), loader);
             List<Object> beforeSpiderInit = lifecycleCallbacks(app);
             try {
-                synchronized (pluginLock) {
+                pluginLock.lock();
+                try {
                     try {
                         spider.initApi(new com.github.catvod.crawler.SpiderApi());
                     } catch (Throwable ignored) {
@@ -555,21 +652,27 @@ public final class CspEngine implements SourceEngine {
                                             application, accountScope);
                             if (!authMap.isEmpty()) {
                                 Class<?> panClass = FtyQuarkSession.findPanClass(spider);
+                                boolean panAlreadyInitializedWithBaidu =
+                                        panClass != null
+                                                && spiderType == panClass
+                                                && initExt instanceof JSONObject
+                                                && ((JSONObject) initExt).has("baidu");
                                 if (panClass != null
                                         && !Modifier.isAbstract(panClass.getModifiers())
-                                        && !(initExt instanceof JSONObject)) {
+                                        && !panAlreadyInitializedWithBaidu) {
                                     JSONObject panOnlyExt =
                                             NetdiskCookieSync.panAuthorizedExt(
                                                     accountScope, authMap, ProxyAddress.port);
                                     if (panOnlyExt != null) {
                                         try {
+                                            String panPayload = panOnlyExt.toString();
                                             Object panHelper =
                                                     panClass.getDeclaredConstructor().newInstance();
                                             if (panHelper instanceof Spider) {
                                                 ((Spider) panHelper)
-                                                        .init(
-                                                                spiderScopedApp,
-                                                                panOnlyExt.toString());
+                                                        .init(spiderScopedApp, panPayload);
+                                                lastSyncedPanAuthDigest =
+                                                        NetdiskStore.sha256Hex(panPayload);
                                             }
                                         } catch (Throwable ignored) {
                                         }
@@ -580,6 +683,8 @@ public final class CspEngine implements SourceEngine {
                     }
                     FtyQuarkSession.restore(
                             application, accountScope, site, spider, artifact, resolvedSha);
+                } finally {
+                    pluginLock.unlock();
                 }
                 publishSpiderInitLoaders(loader, spider, spiderScopedApp, app, beforeSpiderInit);
             } finally {
@@ -614,8 +719,11 @@ public final class CspEngine implements SourceEngine {
             Application app, String declaration, File artifact, String sha) {
         try {
             if (sha != null && !sha.isEmpty()) {
-                LOADERS.remove(sha);
+                DexClassLoader stale = LOADERS.remove(sha);
                 VERIFIED_CACHE.remove(sha);
+                if (stale != null) {
+                    evictLoaderAndDescendants(stale);
+                }
             }
             if (artifact != null && artifact.exists()) {
                 artifact.setWritable(true);
@@ -690,7 +798,10 @@ public final class CspEngine implements SourceEngine {
         synchronized (OWNED_CHILD_LOADERS) {
             Set<ClassLoader> owned = OWNED_CHILD_LOADERS.get(owner);
             if (owned == null) {
-                owned = new LinkedHashSet<>();
+                owned =
+                        Collections.synchronizedSet(
+                                Collections.newSetFromMap(
+                                        new WeakHashMap<ClassLoader, Boolean>()));
                 OWNED_CHILD_LOADERS.put(owner, owned);
             }
             for (ClassLoader child : children) {
@@ -883,16 +994,7 @@ public final class CspEngine implements SourceEngine {
                 succeeded = true;
             } finally {
                 if (!succeeded && publishLoader != null) {
-                    Set<ClassLoader> discardedChildren;
-                    synchronized (OWNED_CHILD_LOADERS) {
-                        discardedChildren = OWNED_CHILD_LOADERS.remove(publishLoader);
-                    }
-                    synchronized (ALL_PLUGIN_LOADERS) {
-                        ALL_PLUGIN_LOADERS.remove(publishLoader);
-                        if (discardedChildren != null) {
-                            ALL_PLUGIN_LOADERS.removeAll(discardedChildren);
-                        }
-                    }
+                    evictLoaderAndDescendants(publishLoader);
                     if (sha != null) {
                         LOADERS.remove(sha);
                     }
@@ -970,6 +1072,23 @@ public final class CspEngine implements SourceEngine {
                         });
             } finally {
                 initScopedApp.finishTracking();
+            }
+            LOADER_ORDER.remove(sha);
+            LOADER_ORDER.addLast(sha);
+            while (LOADERS.size() > MAX_CACHED_PURE_DEX_LOADERS && !LOADER_ORDER.isEmpty()) {
+                String victimSha = null;
+                for (String candSha : LOADER_ORDER) {
+                    if (candSha == null || candSha.equals(sha) || NATIVE_LIB_SHAS.contains(candSha)) {
+                        continue;
+                    }
+                    DexClassLoader candLoader = LOADERS.get(candSha);
+                    if (candLoader != null && candLoader == activeProxyLoader) continue;
+                    victimSha = candSha;
+                    break;
+                }
+                if (victimSha == null) break;
+                LOADER_ORDER.remove(victimSha);
+                LOADERS.remove(victimSha);
             }
             return loader;
         }
@@ -1455,6 +1574,55 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private static boolean isDescendantOrSameLoader(ClassLoader cand, ClassLoader ancestor) {
+        if (cand == null || ancestor == null) return false;
+        int depth = 0;
+        for (ClassLoader cur = cand; cur != null && depth < 16; cur = cur.getParent(), depth++) {
+            if (cur == ancestor) return true;
+        }
+        return false;
+    }
+
+    private static void evictLoaderAndDescendants(ClassLoader root) {
+        if (root == null) return;
+        List<ClassLoader> ownedSnap = null;
+        synchronized (OWNED_CHILD_LOADERS) {
+            Set<ClassLoader> owned = OWNED_CHILD_LOADERS.remove(root);
+            if (owned != null) {
+                synchronized (owned) {
+                    ownedSnap = new ArrayList<>(owned);
+                }
+            }
+        }
+        synchronized (ALL_PLUGIN_LOADERS) {
+            ALL_PLUGIN_LOADERS.remove(root);
+            if (ownedSnap != null) {
+                ALL_PLUGIN_LOADERS.removeAll(ownedSnap);
+            }
+            Iterator<ClassLoader> allIt = ALL_PLUGIN_LOADERS.iterator();
+            while (allIt.hasNext()) {
+                if (isDescendantOrSameLoader(allIt.next(), root)) {
+                    allIt.remove();
+                }
+            }
+        }
+        synchronized (INITIALIZED_PROXY_LOADERS) {
+            INITIALIZED_PROXY_LOADERS.remove(root);
+            if (ownedSnap != null) {
+                INITIALIZED_PROXY_LOADERS.removeAll(ownedSnap);
+            }
+            Iterator<ClassLoader> proxyIt = INITIALIZED_PROXY_LOADERS.iterator();
+            while (proxyIt.hasNext()) {
+                if (isDescendantOrSameLoader(proxyIt.next(), root)) {
+                    proxyIt.remove();
+                }
+            }
+        }
+        if (activeProxyLoader == root) {
+            activeProxyLoader = null;
+        }
+    }
+
     /**
      * Extensions written for TVBox-style hosts expect the usual private folders and a "tv"
      * database directory to exist. Missing ones made the extension's own setup stop half way.
@@ -1476,16 +1644,7 @@ public final class CspEngine implements SourceEngine {
                 DexClassLoader cl = entry.getValue();
                 it.remove();
                 if (cl != null) {
-                    Set<ClassLoader> children;
-                    synchronized (OWNED_CHILD_LOADERS) {
-                        children = OWNED_CHILD_LOADERS.remove(cl);
-                    }
-                    synchronized (ALL_PLUGIN_LOADERS) {
-                        ALL_PLUGIN_LOADERS.remove(cl);
-                        if (children != null) ALL_PLUGIN_LOADERS.removeAll(children);
-                    }
-                    INITIALIZED_PROXY_LOADERS.remove(cl);
-                    if (activeProxyLoader == cl) activeProxyLoader = null;
+                    evictLoaderAndDescendants(cl);
                 }
                 evicted++;
             }
@@ -1738,10 +1897,21 @@ public final class CspEngine implements SourceEngine {
                             } catch (Throwable peekErr) {
                                 nonEmptyStream = false;
                                 last = peekErr;
+                                try {
+                                    is.close();
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
-                        if (nonEmptyStream && isUsableProxyResult(arr)) return arr;
-                        if (fallbackResult == null) fallbackResult = arr;
+                        if (nonEmptyStream && isUsableProxyResult(arr)) {
+                            closeProxyPayloadQuietly(fallbackResult);
+                            return arr;
+                        }
+                        if (fallbackResult == null) {
+                            fallbackResult = arr;
+                        } else {
+                            closeProxyPayloadQuietly(arr);
+                        }
                     }
                 } catch (ClassNotFoundException | NoSuchMethodException ignored) {
                 } catch (InvocationTargetException ite) {
@@ -1754,6 +1924,15 @@ public final class CspEngine implements SourceEngine {
         if (fallbackResult != null) return fallbackResult;
         if (last != null) throw last;
         return null;
+    }
+
+    private static void closeProxyPayloadQuietly(Object[] arr) {
+        if (arr != null && arr.length > 2 && arr[2] instanceof Closeable) {
+            try {
+                ((Closeable) arr[2]).close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public static Object[] proxy(Application app, Cms.Config config, Map<String, String> params)
@@ -1794,8 +1973,15 @@ public final class CspEngine implements SourceEngine {
             syncPluginActivity(candidate, MainActivity.activeActivity);
             try {
                 Object[] res = invokeProxyOnLoader(candidate, params);
-                if (isUsableProxyResult(res)) return res;
-                if (fallbackResult == null && res != null) fallbackResult = res;
+                if (isUsableProxyResult(res)) {
+                    closeProxyPayloadQuietly(fallbackResult);
+                    return res;
+                }
+                if (fallbackResult == null && res != null) {
+                    fallbackResult = res;
+                } else {
+                    closeProxyPayloadQuietly(res);
+                }
             } catch (Throwable t) {
                 lastError = t;
             }
@@ -1820,7 +2006,9 @@ public final class CspEngine implements SourceEngine {
     }
 
     private String call(String operation, Call c, boolean cmsObject) throws Exception {
-        synchronized (pluginLock) {
+        pluginLock.lock();
+        try {
+            if (closed) throw new IOException("扩展来源已关闭");
             try {
                 ensurePluginActivitiesSynced(MainActivity.activeActivity);
                 String result = c.run();
@@ -1839,6 +2027,8 @@ public final class CspEngine implements SourceEngine {
                                 + "。请检查来源或稍后重试。",
                         error);
             }
+        } finally {
+            unlockPluginAndDrainDeferredDestroy();
         }
     }
 
@@ -2117,8 +2307,36 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private static final int MAX_RETAINED_SHARE_LEASES = 6;
     private CloudMediaProxy.Lease ucShareLease;
     private CloudMediaProxy.Lease quarkShareLease;
+    private final Deque<CloudMediaProxy.Lease> ucShareLeases = new ArrayDeque<>();
+    private final Deque<CloudMediaProxy.Lease> quarkShareLeases = new ArrayDeque<>();
+
+    private void retainShareLease(
+            CloudMediaProxy proxy,
+            Deque<CloudMediaProxy.Lease> ring,
+            CloudMediaProxy.Lease next) {
+        if (next == null) return;
+        CloudMediaProxy.Lease evicted = null;
+        boolean alreadyClosed;
+        synchronized (leaseLock) {
+            alreadyClosed = closed;
+            if (!alreadyClosed) {
+                ring.addLast(next);
+                if (ring.size() > MAX_RETAINED_SHARE_LEASES) {
+                    evicted = ring.removeFirst();
+                }
+            }
+        }
+        if (alreadyClosed) {
+            if (proxy != null) proxy.releaseLease(next);
+            return;
+        }
+        if (evicted != null && evicted != next && proxy != null) {
+            proxy.releaseLease(evicted);
+        }
+    }
 
     interface LocalProxyProbe {
         boolean delivers(String url, Map<String, String> headers);
@@ -2184,14 +2402,35 @@ public final class CspEngine implements SourceEngine {
     }
 
     static int probeUrlHttpStatus(String url, Map<String, String> headers) {
+        return probeUrlHttpStatus(url, headers, null);
+    }
+
+    /**
+     * Probes upstream HTTP status via {@code Range: bytes=0-15}. When {@code isoSuspectedOut} is
+     * provided ({@code length >= 2}): {@code [0]} is set true if response headers explicitly
+     * declare an {@code .iso} file; {@code [1]} is set true if the first 16 payload bytes are all
+     * zero (classic ISO-9660/UDF system-area lead-in warranting a 1-shot sector-16 probe).
+     */
+    static int probeUrlHttpStatus(
+            String url, Map<String, String> headers, boolean[] isoSuspectedOut) {
         if (url == null || url.trim().isEmpty()) return -1;
-        String current = url.trim();
+        String current = ProxyAddress.normalizeMediaHttpUrl(url.trim());
         URI originUri;
         try {
             originUri = new URL(current).toURI();
         } catch (Exception invalid) {
             return -1;
         }
+        String originScheme =
+                originUri.getScheme() == null ? "" : originUri.getScheme().toLowerCase(Locale.ROOT);
+        if ((!"http".equals(originScheme) && !"https".equals(originScheme))
+                || originUri.getHost() == null
+                || originUri.getHost().isEmpty()
+                || originUri.getUserInfo() != null) {
+            return -1;
+        }
+        boolean allowPrivateOrigin =
+                BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(originUri.getHost());
         boolean crossedOrigin = false;
         boolean leftVendorCloud = false;
         for (int hop = 0; hop < 4; hop++) {
@@ -2248,8 +2487,57 @@ public final class CspEngine implements SourceEngine {
                         || status == 308) {
                     String loc = connection.getHeaderField("Location");
                     if (loc == null || loc.trim().isEmpty()) return status;
-                    current = new URL(target, loc.trim()).toString();
+                    String nextStr =
+                            ProxyAddress.normalizeMediaHttpUrl(
+                                    new URL(target, loc.trim()).toString());
+                    URI nextUri = URI.create(nextStr);
+                    String nextScheme =
+                            nextUri.getScheme() == null
+                                    ? ""
+                                    : nextUri.getScheme().toLowerCase(Locale.ROOT);
+                    if ((!"http".equals(nextScheme) && !"https".equals(nextScheme))
+                            || nextUri.getHost() == null
+                            || nextUri.getHost().isEmpty()
+                            || nextUri.getUserInfo() != null) {
+                        return -1;
+                    }
+                    if (BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(nextUri.getHost())
+                            && !(allowPrivateOrigin
+                                    && BlurayIsoProxy.HttpRangeIsoReader.isPrivateOrLoopbackHost(
+                                            hopUri.getHost()))) {
+                        return -1;
+                    }
+                    current = nextStr;
                     continue;
+                }
+                if ((status == 200 || status == 206)
+                        && isoSuspectedOut != null
+                        && isoSuspectedOut.length >= 2) {
+                    if (BlurayIsoProxy.isIsoContentDisposition(
+                            connection.getHeaderField("Content-Disposition"))) {
+                        isoSuspectedOut[0] = true;
+                    } else {
+                        try (InputStream in = connection.getInputStream()) {
+                            byte[] head = new byte[16];
+                            int got = 0;
+                            while (got < head.length) {
+                                int n = in.read(head, got, head.length - got);
+                                if (n < 0) break;
+                                got += n;
+                            }
+                            if (got == 16) {
+                                boolean allZero = true;
+                                for (int i = 0; i < 16; i++) {
+                                    if (head[i] != 0) {
+                                        allZero = false;
+                                        break;
+                                    }
+                                }
+                                if (allZero) isoSuspectedOut[1] = true;
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
                 }
                 return status;
             } catch (Exception unavailable) {
@@ -2262,31 +2550,110 @@ public final class CspEngine implements SourceEngine {
     }
 
     static boolean deliversLocalProxyBytes(String url, Map<String, String> headers) {
+        return deliversLocalProxyBytes(url, headers, null);
+    }
+
+    static boolean deliversLocalProxyBytes(
+            String url, Map<String, String> headers, boolean[] isoSuspectedOut) {
         HttpURLConnection connection = null;
         try {
-            connection = ProxyAddress.openHttpConnection(new URL(url));
+            String rewritten = ProxyAddress.normalizeMediaHttpUrl(LocalProxy.rewrite(url));
+            URL targetUrl = new URL(rewritten);
+            connection = ProxyAddress.openHttpConnection(targetUrl);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(1600);
             connection.setReadTimeout(3000);
-            if (headers != null) {
-                for (Map.Entry<String, String> entry : headers.entrySet()) {
-                    String k = entry.getKey();
-                    String v = entry.getValue();
-                    if (k == null || v == null || k.isEmpty() || v.isEmpty()) continue;
-                    if ("range".equalsIgnoreCase(k)
-                            || "host".equalsIgnoreCase(k)
-                            || "connection".equalsIgnoreCase(k)
-                            || "content-length".equalsIgnoreCase(k)) {
-                        continue;
-                    }
-                    connection.setRequestProperty(k, v);
+            Map<String, String> safeHeaders =
+                    ProxyAddress.sanitizeLoopbackHeaders(targetUrl.getHost(), headers);
+            for (Map.Entry<String, String> entry : safeHeaders.entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k == null || v == null || k.isEmpty() || v.isEmpty()) continue;
+                if ("range".equalsIgnoreCase(k)
+                        || "host".equalsIgnoreCase(k)
+                        || "connection".equalsIgnoreCase(k)
+                        || "content-length".equalsIgnoreCase(k)) {
+                    continue;
                 }
+                connection.setRequestProperty(k, v);
             }
             connection.setRequestProperty("Range", "bytes=0-15");
             int status = connection.getResponseCode();
+            if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                String loc = connection.getHeaderField("Location");
+                if (loc == null || loc.trim().isEmpty()) return false;
+                String resolvedLoc = loc.trim();
+                try {
+                    resolvedLoc = new URL(targetUrl, resolvedLoc).toString();
+                } catch (Throwable ignored) {
+                }
+                String normalizedLoc = ProxyAddress.normalizeMediaHttpUrl(resolvedLoc);
+                if (isoSuspectedOut != null
+                        && isoSuspectedOut.length >= 1
+                        && BlurayIsoProxy.isIsoTarget(normalizedLoc)) {
+                    isoSuspectedOut[0] = true;
+                }
+                if (isDirectQuarkDownloadUrl(normalizedLoc)) {
+                    Map<String, String> redirectHeaders = new LinkedHashMap<>();
+                    URI locUri = null;
+                    try {
+                        locUri = URI.create(normalizedLoc);
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                    if (headers != null) {
+                        for (Map.Entry<String, String> entry : headers.entrySet()) {
+                            String k = entry.getKey();
+                            String v = entry.getValue();
+                            if (k == null || v == null || k.isEmpty() || v.isEmpty()) continue;
+                            if (CloudMediaProxy.isSensitiveHeader(k)) {
+                                if ("cookie".equalsIgnoreCase(k) && locUri != null) {
+                                    String scoped =
+                                            CloudMediaProxy.filterVendorRedirectCookie(locUri, v);
+                                    if (!scoped.isEmpty()) {
+                                        redirectHeaders.put(k, scoped);
+                                    }
+                                }
+                                continue;
+                            }
+                            redirectHeaders.put(k, v);
+                        }
+                    }
+                    int upstream =
+                            probeUrlHttpStatus(normalizedLoc, redirectHeaders, isoSuspectedOut);
+                    return upstream != 401
+                            && upstream != 403
+                            && upstream != 404
+                            && upstream != 412;
+                }
+                return true;
+            }
             if (status != 200 && status != 206) return false;
+            if (isoSuspectedOut != null
+                    && isoSuspectedOut.length >= 1
+                    && BlurayIsoProxy.isIsoContentDisposition(
+                            connection.getHeaderField("Content-Disposition"))) {
+                isoSuspectedOut[0] = true;
+            }
             try (InputStream input = connection.getInputStream()) {
-                return input.read() >= 0;
+                byte[] head = new byte[16];
+                int got = 0;
+                while (got < head.length) {
+                    int n = input.read(head, got, head.length - got);
+                    if (n < 0) break;
+                    got += n;
+                }
+                if (got <= 0) return false;
+                if (got == 16 && isoSuspectedOut != null && isoSuspectedOut.length >= 2) {
+                    boolean allZero = true;
+                    for (int i = 0; i < 16; i++) {
+                        if (head[i] != 0) {
+                            allZero = false;
+                            break;
+                        }
+                    }
+                    if (allZero) isoSuspectedOut[1] = true;
+                }
+                return true;
             }
         } catch (IOException unavailable) {
             return false;
@@ -2398,6 +2765,43 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    /**
+     * Detects transient Quark spider empty-URL download failures (e.g. {@code [quark](download)
+     * 夸克接口异常：HTTP 404} or code {@code 21001} after an abrupt crash leaves a stale/evicted temp
+     * {@code fid}) that warrant a brief retry before surfacing an error.
+     */
+    static boolean isRetryableQuarkTransientError(String raw) {
+        if (raw == null) return false;
+        String trimmed = raw.trim();
+        if (!trimmed.startsWith("{")) return false;
+        try {
+            JSONObject obj = new JSONObject(trimmed);
+            JSONArray quals = new JSONArray();
+            String selected = MediaOptions.extractPlayUrl(obj.opt("url"), quals);
+            if ((selected != null && !selected.trim().isEmpty())
+                    || !obj.optString("playUrl", "").trim().isEmpty()) {
+                return false;
+            }
+            if (PlaybackController.netdiskLoginRequired(obj)) return false;
+            String msg = "";
+            for (String field : new String[] {"msg", "message", "tip"}) {
+                if (!obj.isNull(field) && obj.opt(field) instanceof String) {
+                    msg = obj.optString(field).trim();
+                    if (!msg.isEmpty()) break;
+                }
+            }
+            if (msg.isEmpty()) return false;
+            String lower = msg.toLowerCase(Locale.ROOT);
+            return lower.contains("404")
+                    || lower.contains("21001")
+                    || lower.contains("文件不存在")
+                    || (lower.contains("quark") && lower.contains("download"))
+                    || (lower.contains("夸克") && lower.contains("接口异常"));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private String recoverQuarkShare(String flag, String id, String raw) {
         Application context = unwrapApplication(app);
         MainActivity activity = MainActivity.activeActivity;
@@ -2410,31 +2814,66 @@ public final class CspEngine implements SourceEngine {
             String selectedRaw = MediaOptions.extractPlayUrl(result.opt("url"), qualities);
             Map<String, String> probeHeaders = extractResultHeaders(result);
             String selected = MediaOptions.stripInlineHeaders(selectedRaw, probeHeaders);
+            PersonalNetdiskLibrary.QuarkShareSpec parsedSpec =
+                    PersonalNetdiskLibrary.parseQuarkShareSpec(id);
+            boolean looksQuarkContext =
+                    isFtyLocalProxyUrl(selected)
+                            || parsedSpec != null
+                            || "quark".equals(NetdiskStore.detectDriveKeyFromLineName(flag))
+                            || "quark".equals(NetdiskStore.detectDriveKeyFromEpisodeUrl(id))
+                            || (selected != null
+                                    && selected.toLowerCase(Locale.ROOT).contains("quark"));
+            String normalizedSelected =
+                    selected == null || selected.isEmpty()
+                            ? ""
+                            : ProxyAddress.normalizeMediaHttpUrl(selected);
+            boolean[] isoSuspected = new boolean[2];
             boolean deadLocalProxy =
-                    isProbeableLocalQuarkProxyUrl(selected)
+                    looksQuarkContext
+                            && isProbeableLocalQuarkProxyUrl(normalizedSelected)
                             && !deliversLocalProxyBytes(
-                                    ProxyAddress.normalizeMediaHttpUrl(selected), probeHeaders);
+                                    normalizedSelected, probeHeaders, isoSuspected);
             int directQuarkStatus =
-                    !deadLocalProxy && isDirectQuarkDownloadUrl(selected)
-                            ? probeUrlHttpStatus(
-                                    ProxyAddress.normalizeMediaHttpUrl(selected), probeHeaders)
+                    !deadLocalProxy && isDirectQuarkDownloadUrl(normalizedSelected)
+                            ? probeUrlHttpStatus(normalizedSelected, probeHeaders, isoSuspected)
                             : -1;
             boolean deadDirectQuark =
                     directQuarkStatus == 412
                             || directQuarkStatus == 403
-                            || directQuarkStatus == 401;
+                            || directQuarkStatus == 401
+                            || directQuarkStatus == 404;
             boolean isGuardSite =
                     site != null
                             && site.api != null
                             && site.api.toLowerCase(Locale.ROOT).endsWith("guard");
-            PersonalNetdiskLibrary.QuarkShareSpec parsedSpec =
-                    PersonalNetdiskLibrary.parseQuarkShareSpec(id);
             boolean emptyQuarkResult =
                     selected.isEmpty()
                             && result.optString("playUrl").isEmpty()
                             && !PlaybackController.netdiskLoginRequired(result)
-                            && (isGuardSite || parsedSpec != null);
+                            && (parsedSpec != null
+                                    || (isGuardSite
+                                            && ("quark"
+                                                            .equals(
+                                                                    NetdiskStore
+                                                                            .detectDriveKeyFromLineName(
+                                                                                    flag))
+                                                    || "quark"
+                                                            .equals(
+                                                                    NetdiskStore
+                                                                            .detectDriveKeyFromEpisodeUrl(
+                                                                                    id)))));
             if (!deadLocalProxy && !deadDirectQuark && !emptyQuarkResult) {
+                if (!selected.isEmpty()
+                        && !result.optBoolean("_isoHint", false)
+                        && (isoSuspected[0]
+                                || (isoSuspected[1]
+                                        && BlurayIsoProxy.probeIsIsoStream(
+                                                ProxyAddress.normalizeMediaHttpUrl(
+                                                        LocalProxy.rewrite(selected)),
+                                                probeHeaders)))) {
+                    result.put("_isoHint", true);
+                    return result.toString();
+                }
                 return raw;
             }
             if (deadDirectQuark) {
@@ -2470,8 +2909,27 @@ public final class CspEngine implements SourceEngine {
                                             .openQuarkShare(parsedSpec, grant, guard);
                             if (next != null) {
                                 CloudMediaProxy proxy = CloudMediaProxy.shared();
-                                proxy.releaseLease(quarkShareLease);
+                                if (!guard.isCurrent()) {
+                                    proxy.releaseLease(next);
+                                    return new JSONObject().put("url", "").toString();
+                                }
+                                if (HlsStreamProxy.looksLikeHls(next.upstreamUrl, "")) {
+                                    proxy.releaseLease(next);
+                                    JSONObject recovered =
+                                            new JSONObject()
+                                                    .put("url", next.upstreamUrl)
+                                                    .put("parse", 0)
+                                                    .put("mimeType", "application/x-mpegURL");
+                                    if (next.upstreamHeaders != null
+                                            && !next.upstreamHeaders.isEmpty()) {
+                                        recovered.put(
+                                                "header", new JSONObject(next.upstreamHeaders));
+                                    }
+                                    copyAuxMediaFields(result, recovered);
+                                    return recovered.toString();
+                                }
                                 quarkShareLease = next;
+                                retainShareLease(proxy, quarkShareLeases, next);
                                 JSONObject recovered =
                                         new JSONObject()
                                                 .put("url", proxy.leaseUrl(next))
@@ -2576,9 +3034,13 @@ public final class CspEngine implements SourceEngine {
                             .openUcShare(new JSONObject(id), grant, guard);
             if (next == null) return raw;
             CloudMediaProxy proxy = CloudMediaProxy.shared();
-            proxy.releaseLease(ucShareLease);
             ucShareLease = next;
-            return new JSONObject().put("url", proxy.leaseUrl(next)).put("parse", 0).toString();
+            retainShareLease(proxy, ucShareLeases, next);
+            JSONObject ucOut = new JSONObject().put("url", proxy.leaseUrl(next)).put("parse", 0);
+            if (next.discImageHint) {
+                ucOut.put("_isoHint", true);
+            }
+            return ucOut.toString();
         } catch (PersonalNetdiskLibrary.PersonalCloudException error) {
             if ("uc_share_placeholder".equals(error.code)) {
                 AppLog.i("CloudPlayback", "UC share rejected: placeholder file");
@@ -2595,6 +3057,42 @@ public final class CspEngine implements SourceEngine {
         }
     }
 
+    private void prepareBaiduDrive() {
+        Application context = unwrapApplication(app);
+        MainActivity activity = MainActivity.activeActivity;
+        if (context == null || activity == null || activity.privateMode) return;
+        FtyBaiduSession.restore(context, ownerConfig, site, spider.getClass());
+        if (accountScope.isEmpty()) return;
+        Map<String, String> authMap =
+                NetdiskCookieSync.authorizedSiteAccounts(context, accountScope);
+        if (authMap.isEmpty() || !authMap.containsKey("baidu")) return;
+        Class<?> panClass;
+        try {
+            panClass = FtyQuarkSession.findPanClass(spider);
+        } catch (Throwable ignored) {
+            return;
+        }
+        if (panClass == null || Modifier.isAbstract(panClass.getModifiers())) return;
+        JSONObject panOnlyExt =
+                NetdiskCookieSync.panAuthorizedExt(accountScope, authMap, ProxyAddress.port);
+        if (panOnlyExt == null) return;
+        String payload = panOnlyExt.toString();
+        String digest = NetdiskStore.sha256Hex(payload);
+        if (digest.equals(lastSyncedPanAuthDigest)) return;
+        ScopedPluginApplication scopedApp =
+                new ScopedPluginApplication(context, panClass.getClassLoader());
+        try {
+            Object panHelper = panClass.getDeclaredConstructor().newInstance();
+            if (panHelper instanceof Spider) {
+                ((Spider) panHelper).init(scopedApp, payload);
+                lastSyncedPanAuthDigest = digest;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            scopedApp.finishTracking();
+        }
+    }
+
     public String player(String flag, String id) throws Exception {
         return call(
                 "player",
@@ -2604,12 +3102,31 @@ public final class CspEngine implements SourceEngine {
                             "uc".equals(NetdiskStore.detectDriveKeyFromLineName(flag))
                                     || "uc".equals(NetdiskStore.detectDriveKeyFromEpisodeUrl(id));
                     if (isUcLine) prepareUcDrive();
+                    boolean isBaiduLine =
+                            !Cms.isDirectStreamUrl(id)
+                                    && ("baidu"
+                                                    .equals(
+                                                            NetdiskStore.detectDriveKeyFromLineName(
+                                                                    flag))
+                                            || "baidu"
+                                                    .equals(
+                                                            NetdiskStore
+                                                                    .detectDriveKeyFromEpisodeUrl(
+                                                                            id)));
+                    if (isBaiduLine) prepareBaiduDrive();
                     // Guard delegates can replace their drive account after initialization or a
                     // line switch.
                     boolean isQuarkLine =
-                            "quark".equals(NetdiskStore.detectDriveKeyFromLineName(flag))
-                                    || "quark"
-                                            .equals(NetdiskStore.detectDriveKeyFromEpisodeUrl(id));
+                            !Cms.isDirectStreamUrl(id)
+                                    && ("quark"
+                                                    .equals(
+                                                            NetdiskStore.detectDriveKeyFromLineName(
+                                                                    flag))
+                                            || "quark"
+                                                    .equals(
+                                                            NetdiskStore
+                                                                    .detectDriveKeyFromEpisodeUrl(
+                                                                            id)));
                     if (isQuarkLine) {
                         String refreshedQuark = prepareQuarkCookie();
                         FtyQuarkSession.restore(
@@ -2627,6 +3144,21 @@ public final class CspEngine implements SourceEngine {
                         try {
                             raw = spider.playerContent(flag, id, mutableFlags(vipFlags));
                             if (raw != null && !raw.trim().isEmpty()) {
+                                if (isQuarkLine
+                                        && attempt == 0
+                                        && isRetryableQuarkTransientError(raw)) {
+                                    AppLog.i(
+                                            "CloudPlayback",
+                                            "Quark spider returned transient 404/download error;"
+                                                    + " retrying playerContent once");
+                                    try {
+                                        Thread.sleep(400);
+                                    } catch (InterruptedException ie) {
+                                        Thread.currentThread().interrupt();
+                                        break;
+                                    }
+                                    continue;
+                                }
                                 break;
                             }
                         } catch (Throwable t) {
@@ -2651,6 +3183,35 @@ public final class CspEngine implements SourceEngine {
                         String trimmed = raw.trim();
                         if (!trimmed.isEmpty()) {
                             if (trimmed.startsWith("{")) {
+                                if (isBaiduLine || isUcLine) {
+                                    try {
+                                        JSONObject parsed = new JSONObject(trimmed);
+                                        JSONArray quals = new JSONArray();
+                                        String primaryRaw =
+                                                MediaOptions.extractPlayUrl(
+                                                        parsed.opt("url"), quals);
+                                        Map<String, String> pHeaders =
+                                                extractResultHeaders(parsed);
+                                        String primaryClean =
+                                                MediaOptions.stripInlineHeaders(
+                                                        primaryRaw, pHeaders);
+                                        if (quals.length() > 1
+                                                && isProbeableLocalQuarkProxyUrl(primaryClean)
+                                                && !deliversLocalProxyBytes(
+                                                        ProxyAddress.normalizeMediaHttpUrl(
+                                                                primaryClean),
+                                                        pHeaders)) {
+                                            JSONObject promoted =
+                                                    promoteWorkingQualityFromResult(
+                                                            parsed,
+                                                            CspEngine::deliversLocalProxyBytes);
+                                            if (promoted != null) {
+                                                trimmed = promoted.toString();
+                                            }
+                                        }
+                                    } catch (Throwable ignored) {
+                                    }
+                                }
                                 return FtyBaiduStream.route(this, flag, trimmed);
                             }
                             if (Cms.isHttp(trimmed)
@@ -2677,8 +3238,11 @@ public final class CspEngine implements SourceEngine {
     }
 
     public String action(String value) throws Exception {
-        synchronized (pluginLock) {
+        pluginLock.lock();
+        try {
+            if (closed) throw new IOException("扩展来源已关闭");
             try {
+                PluginDialogStyler.allowInteractivePluginUi();
                 syncAllPluginActivities(MainActivity.activeActivity);
                 ensureConfigHomeWarmed();
                 String res = spider.action(value);
@@ -2687,6 +3251,8 @@ public final class CspEngine implements SourceEngine {
                 throw new EngineException(
                         "来源交互失败：" + unwrap(error).getClass().getSimpleName(), unwrap(error));
             }
+        } finally {
+            unlockPluginAndDrainDeferredDestroy();
         }
     }
 
@@ -2748,8 +3314,11 @@ public final class CspEngine implements SourceEngine {
 
     @Override
     public String detailAction(String id) throws Exception {
-        synchronized (pluginLock) {
+        pluginLock.lock();
+        try {
+            if (closed) throw new IOException("扩展来源已关闭");
             try {
+                PluginDialogStyler.allowInteractivePluginUi();
                 syncAllPluginActivities(MainActivity.activeActivity);
                 ensureConfigHomeWarmed();
                 if (!declaresCustomDetailContent(unwrapSpiderDelegate(spider))
@@ -2772,6 +3341,8 @@ public final class CspEngine implements SourceEngine {
                 diagnostic("detail_action_failed", site.api, cause);
                 throw new EngineException("来源交互失败：" + cause.getClass().getSimpleName(), cause);
             }
+        } finally {
+            unlockPluginAndDrainDeferredDestroy();
         }
     }
 
@@ -2779,20 +3350,92 @@ public final class CspEngine implements SourceEngine {
         return true;
     }
 
-    public void close() {
-        synchronized (pluginLock) {
+    @Override
+    public boolean isClosed() {
+        return closed;
+    }
+
+    private void runDeferredDestroyIfLocked() {
+        if (pluginLock.getHoldCount() == 1
+                && pendingDestroy.get()
+                && destroyed.compareAndSet(false, true)) {
             try {
-                if (ucShareLease != null) {
-                    CloudMediaProxy.shared().releaseLease(ucShareLease);
-                    ucShareLease = null;
-                }
-                if (quarkShareLease != null) {
-                    CloudMediaProxy.shared().releaseLease(quarkShareLease);
-                    quarkShareLease = null;
-                }
                 spider.destroy();
             } catch (Throwable e) {
                 AppLog.w("CspEngine", "destroy failed: " + site.api, e);
+            }
+        }
+    }
+
+    private void unlockPluginAndDrainDeferredDestroy() {
+        boolean lastHold = pluginLock.getHoldCount() == 1;
+        if (lastHold) {
+            runDeferredDestroyIfLocked();
+        }
+        pluginLock.unlock();
+        if (lastHold && pendingDestroy.get() && !destroyed.get() && pluginLock.tryLock()) {
+            try {
+                runDeferredDestroyIfLocked();
+            } finally {
+                pluginLock.unlock();
+            }
+        }
+    }
+
+    public void close() {
+        closed = true;
+        List<CloudMediaProxy.Lease> leasesToRelease = new ArrayList<>();
+        synchronized (leaseLock) {
+            while (!ucShareLeases.isEmpty()) {
+                leasesToRelease.add(ucShareLeases.removeFirst());
+            }
+            while (!quarkShareLeases.isEmpty()) {
+                leasesToRelease.add(quarkShareLeases.removeFirst());
+            }
+            ucShareLease = null;
+            quarkShareLease = null;
+        }
+        if (!leasesToRelease.isEmpty()) {
+            try {
+                CloudMediaProxy proxy = CloudMediaProxy.shared();
+                for (CloudMediaProxy.Lease lease : leasesToRelease) {
+                    try {
+                        proxy.releaseLease(lease);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            } catch (Throwable e) {
+                AppLog.w("CspEngine", "lease cleanup failed: " + site.api, e);
+            }
+        }
+        boolean acquired = false;
+        try {
+            acquired = pluginLock.tryLock(200L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ie) {
+            Thread.currentThread().interrupt();
+        }
+        if (acquired) {
+            try {
+                if (destroyed.compareAndSet(false, true)) {
+                    try {
+                        spider.destroy();
+                    } catch (Throwable e) {
+                        AppLog.w("CspEngine", "destroy failed: " + site.api, e);
+                    }
+                }
+            } finally {
+                pluginLock.unlock();
+            }
+            return;
+        }
+        // A wedged spider call currently holds pluginLock: mark deferred destroy and return
+        // immediately so ENGINE_CLOSE_EXECUTOR threads can never starve or deadlock.
+        pendingDestroy.set(true);
+        if (pluginLock.tryLock()) {
+            try {
+                runDeferredDestroyIfLocked();
+            } finally {
+                pluginLock.unlock();
             }
         }
     }
@@ -2944,12 +3587,15 @@ public final class CspEngine implements SourceEngine {
                     .post(
                             () -> {
                                 try {
+                                    ALLOW_HOST_SYSTEM_TOAST.set(Boolean.TRUE);
                                     Toast.makeText(
                                                     app,
                                                     "安全提示：正在从明文 HTTP 地址加载未校验的插件 (" + address + ")",
                                                     Toast.LENGTH_LONG)
                                             .show();
                                 } catch (Throwable ignored) {
+                                } finally {
+                                    ALLOW_HOST_SYSTEM_TOAST.remove();
                                 }
                             });
         }

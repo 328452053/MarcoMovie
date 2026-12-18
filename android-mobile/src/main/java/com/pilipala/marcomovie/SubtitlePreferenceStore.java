@@ -641,6 +641,11 @@ final class SubtitlePreferenceStore {
         }
     }
 
+    static synchronized void removePrivate(String siteKey, String videoKey) {
+        String key = recordKey(siteKey, videoKey);
+        if (!key.isEmpty()) PRIVATE_RECORDS.remove(key);
+    }
+
     static synchronized Selection getPrivateAudio(String siteKey, String videoKey) {
         String key = recordKey(siteKey, videoKey);
         return key.isEmpty() ? null : PRIVATE_AUDIO_RECORDS.get(key);

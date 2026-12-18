@@ -7,7 +7,7 @@ stubs={
 'android/os/Environment.java':'''package android.os; public final class Environment {public static final String DIRECTORY_MOVIES="Movies";}''',
 'android/os/SystemClock.java':'''package android.os; public final class SystemClock {public static long elapsedRealtime(){return System.nanoTime()/1000000;}}''',
 'com/pilipala/marcomovie/MainActivity.java':'''package com.pilipala.marcomovie; final class MainActivity {static MainActivity activeActivity;Cms.Config config;SourceEngine engine(Cms.Site site){throw new UnsupportedOperationException("unused plugin resolver");}}''',
-'com/pilipala/marcomovie/SourceController.java':'''package com.pilipala.marcomovie; final class SourceController {static String message(Exception e){return e.toString();}}''',
+'com/pilipala/marcomovie/SourceController.java':'''package com.pilipala.marcomovie; final class SourceController {static String message(Exception e){return e.toString();}static Cms.Site findSiteForDownload(MainActivity a,String key,String origin,Cms.Site cached){if(cached!=null)return cached;if(a!=null&&a.config!=null)for(Cms.Site s:a.config.sites)if(s.key.equals(key))return s;return null;}static String resolvePlayerForDownload(MainActivity a,Cms.Site s,String line,String src)throws Exception{return a.engine(s).player(line,src);}}''',
 'com/pilipala/marcomovie/LocalProxy.java':'''package com.pilipala.marcomovie; final class LocalProxy {static String rewrite(String value){return ProxyAddress.rewrite(value,ProxyAddress.port,ProxyAddress.token);}}'''
 }
 for name,content in stubs.items():

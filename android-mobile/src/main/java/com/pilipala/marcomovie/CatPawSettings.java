@@ -2,10 +2,12 @@ package com.pilipala.marcomovie;
 
 import android.app.Dialog;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.view.Window;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
@@ -148,18 +150,7 @@ final class CatPawSettings {
                                         web.getSettings().setDomStorageEnabled(true);
                                         web.getSettings().setAllowFileAccess(false);
                                         web.getSettings().setAllowContentAccess(false);
-                                        web.setWebViewClient(
-                                                new WebViewClient() {
-                                                    @Override
-                                                    public boolean shouldOverrideUrlLoading(
-                                                            WebView view, String url) {
-                                                        String scheme =
-                                                                android.net.Uri.parse(url)
-                                                                        .getScheme();
-                                                        return !"https".equals(scheme)
-                                                                && !"http".equals(scheme);
-                                                    }
-                                                });
+                                        web.setWebViewClient(createWebViewClient(dialog));
                                     } catch (Throwable unavailable) {
                                         AppLog.w(
                                                 "CatPawSettings",
@@ -172,8 +163,15 @@ final class CatPawSettings {
                                     dialog.setContentView(page);
                                     dialog.setOnDismissListener(
                                             d -> {
-                                                web.stopLoading();
-                                                web.destroy();
+                                                try {
+                                                    web.stopLoading();
+                                                    web.loadUrl("about:blank");
+                                                    if (web.getParent() instanceof ViewGroup) {
+                                                        ((ViewGroup) web.getParent()).removeView(web);
+                                                    }
+                                                    web.destroy();
+                                                } catch (Throwable ignored) {
+                                                }
                                             });
                                     dialog.show();
                                     if (dialog.getWindow() != null) {
@@ -188,5 +186,39 @@ final class CatPawSettings {
                         a.ui.post(() -> a.notice("无法打开本机配置，请确认 CatPaw 订阅已成功导入"));
                     }
                 });
+    }
+
+    private static WebViewClient createWebViewClient(Dialog dialog) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            return new Api26CatPawClient(dialog);
+        }
+        return new BaseCatPawClient();
+    }
+
+    private static class BaseCatPawClient extends WebViewClient {
+        @Override
+        public boolean shouldOverrideUrlLoading(WebView view, String url) {
+            String scheme = android.net.Uri.parse(url).getScheme();
+            return !"https".equals(scheme) && !"http".equals(scheme);
+        }
+    }
+
+    private static final class Api26CatPawClient extends BaseCatPawClient {
+        private final Dialog dialog;
+
+        Api26CatPawClient(Dialog dialog) {
+            this.dialog = dialog;
+        }
+
+        @Override
+        public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+            try {
+                if (dialog != null && dialog.isShowing()) {
+                    dialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+            return true;
+        }
     }
 }

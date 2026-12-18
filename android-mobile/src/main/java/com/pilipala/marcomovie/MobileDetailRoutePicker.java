@@ -98,20 +98,21 @@ final class MobileDetailRoutePicker {
         final DepotOption option;
         final List<Cms.Site> searchableSites = new ArrayList<>();
         final List<CuratedSourceRace.Match> matchedSources = new ArrayList<>();
-        final Map<String, Integer> siteStatus = new LinkedHashMap<>();
-        boolean configLoaded;
-        boolean configLoading;
-        boolean searching;
-        boolean finished;
-        int completedCount;
-        int totalCount;
-        CuratedSourceRace.StreamHandle activeHandle;
+        final Map<String, Integer> siteStatus = new java.util.concurrent.ConcurrentHashMap<>();
+        volatile boolean configLoaded;
+        volatile boolean configLoading;
+        volatile boolean searching;
+        volatile boolean finished;
+        volatile int completedCount;
+        volatile int totalCount;
+        volatile CuratedSourceRace.StreamHandle activeHandle;
+        volatile Runnable activeRaceCleanup;
 
         DepotState(DepotOption option) {
             this.option = option;
         }
 
-        CuratedSourceRace.Match findMatchBySiteKey(String siteKey) {
+        synchronized CuratedSourceRace.Match findMatchBySiteKey(String siteKey) {
             if (siteKey == null || siteKey.isEmpty()) return null;
             for (CuratedSourceRace.Match m : matchedSources) {
                 if (m != null && m.site != null && siteKey.equals(m.site.key)) return m;
@@ -119,7 +120,19 @@ final class MobileDetailRoutePicker {
             return null;
         }
 
-        int totalMatchedLineCount() {
+        synchronized int matchedSourceCount() {
+            return matchedSources.size();
+        }
+
+        synchronized int searchableSiteCount() {
+            return searchableSites.size();
+        }
+
+        synchronized List<CuratedSourceRace.Match> snapshotMatchedSources() {
+            return new ArrayList<>(matchedSources);
+        }
+
+        synchronized int totalMatchedLineCount() {
             int count = 0;
             for (CuratedSourceRace.Match m : matchedSources) {
                 if (m != null && m.video != null && m.video.lines != null) {
@@ -127,6 +140,19 @@ final class MobileDetailRoutePicker {
                 }
             }
             return count;
+        }
+
+        synchronized void cancelActiveWave() {
+            CuratedSourceRace.StreamHandle h = activeHandle;
+            activeHandle = null;
+            Runnable cleanup = activeRaceCleanup;
+            activeRaceCleanup = null;
+            if (h != null) {
+                h.cancel();
+            }
+            if (cleanup != null) {
+                cleanup.run();
+            }
         }
     }
 
@@ -178,6 +204,7 @@ final class MobileDetailRoutePicker {
             if (cand == null
                     || !cand.searchable
                     || MobileCuratedDiscovery.isCuratedSite(cand)
+                    || MobileSearchPage.isNonMediaUtilitySite(cand)
                     || (excludeSiteKey != null && excludeSiteKey.equals(cand.key))) {
                 continue;
             }
@@ -207,6 +234,151 @@ final class MobileDetailRoutePicker {
         combined.addAll(CuratedSourceRace.prioritizeHealthy(orderedPrimary));
         combined.addAll(CuratedSourceRace.prioritizeHealthy(orderedSecondary));
         return combined;
+    }
+
+    /**
+     * Pure-JVM classifier identifying cloud-drive / pan-aggregator spiders whose {@code
+     * detailContent} fetches Quark/UC/Baidu/Ali share links (and frequently emits unsolicited
+     * third-party Toast/Dialog prompts when no drive cookie is configured).
+     */
+    static boolean isLikelyNetdiskSource(Cms.Site s) {
+        if (s == null) return false;
+        if (s.isNetdiskSite()) return true;
+        String api = s.api == null ? "" : s.api.toLowerCase(java.util.Locale.ROOT);
+        String name = s.name == null ? "" : s.name.toLowerCase(java.util.Locale.ROOT);
+        if (NetdiskCookieSync.isGuardCloudDriveSite(s.api)) return true;
+        if (name.contains("秒播") || name.contains("直连") || name.contains("采集")) {
+            return false;
+        }
+        String merged =
+                api
+                        + " "
+                        + name
+                        + " "
+                        + (s.key == null ? "" : s.key.toLowerCase(java.util.Locale.ROOT));
+        return merged.contains("wogg")
+                || merged.contains("玩偶")
+                || merged.contains("mogg")
+                || merged.contains("muou")
+                || merged.contains("木偶")
+                || merged.contains("labi")
+                || merged.contains("蜡笔")
+                || merged.contains("duoduo")
+                || merged.contains("多多")
+                || merged.contains("zhizhen")
+                || merged.contains("至臻")
+                || merged.contains("mihdr")
+                || merged.contains("小米")
+                || merged.contains("erxiao")
+                || merged.contains("二小")
+                || merged.contains("ouge")
+                || merged.contains("讴歌")
+                || merged.contains("欧歌")
+                || merged.contains("huban")
+                || merged.contains("虎斑")
+                || merged.contains("leijing")
+                || merged.contains("雷鲸")
+                || merged.contains("haijing")
+                || merged.contains("海鲸")
+                || merged.contains("panta")
+                || merged.contains("pansou")
+                || merged.contains("pansearch")
+                || merged.contains("盘搜")
+                || merged.contains("搜盘")
+                || merged.contains("quark")
+                || merged.contains("夸克")
+                || merged.contains("夸父")
+                || merged.contains("yunpan")
+                || merged.contains("网盘")
+                || merged.contains("云盘");
+    }
+
+    static boolean isLinePlayableWithoutUnconfiguredNetdisk(
+            MainActivity a, Cms.Site site, Cms.Line line) {
+        if (line == null || line.episodes == null || line.episodes.isEmpty()) return false;
+        if (NetdiskStore.hasExplicitDirectMediaUrl(line)) return true;
+        String drive = NetdiskStore.detectLineDriveKey(line);
+        if (drive.isEmpty() && line.episodes.get(0) != null) {
+            drive = NetdiskStore.detectDriveKeyFromEpisodeUrl(line.episodes.get(0).url);
+        }
+        if (drive.isEmpty() && NetdiskStore.isExtendedNetdiskLine(line)) {
+            drive = NetdiskStore.detectExtendedLineDriveKey(line);
+        }
+        if (drive.isEmpty() && site != null && site.isNetdiskSite()) {
+            drive = NetdiskStore.detectDriveKeyFromLineName(site.name);
+        }
+        if (drive.isEmpty() && !NetdiskStore.isExtendedNetdiskLine(line)) {
+            return true;
+        }
+        return !drive.isEmpty() && isDriveReadySafe(a, drive);
+    }
+
+    static boolean isPlayableWithoutUnconfiguredNetdisk(
+            MainActivity a, Cms.Site site, Cms.Video video) {
+        if (video == null || video.lines == null || video.lines.isEmpty()) return false;
+        for (Cms.Line line : video.lines) {
+            if (isLinePlayableWithoutUnconfiguredNetdisk(a, site, line)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static Cms.Video filterPlayableLinesView(MainActivity a, Cms.Site site, Cms.Video video) {
+        if (video == null) return null;
+        Cms.Video filtered = new Cms.Video();
+        filtered.id = video.id;
+        filtered.title = video.title;
+        filtered.poster = video.poster;
+        filtered.remarks = video.remarks;
+        filtered.year = video.year;
+        filtered.area = video.area;
+        filtered.genre = video.genre;
+        filtered.actor = video.actor;
+        filtered.director = video.director;
+        filtered.description = video.description;
+        filtered.tag = video.tag;
+        filtered.action = video.action;
+        filtered.doubanScore = video.doubanScore;
+        filtered.doubanId = video.doubanId;
+        if (video.lines != null) {
+            for (Cms.Line line : video.lines) {
+                if (isLinePlayableWithoutUnconfiguredNetdisk(a, site, line)) {
+                    filtered.lines.add(line);
+                }
+            }
+        }
+        return filtered;
+    }
+
+    static boolean isDriveReadySafe(MainActivity a, String drive) {
+        if (a == null || drive == null || drive.isEmpty()) return false;
+        try {
+            return AccountPanel.isDriveLoggedIn(a, drive);
+        } catch (Throwable ignored) {
+            return NetdiskStore.isLoggedIn(a, drive);
+        }
+    }
+
+    private static final String[] REAL_CLOUD_DRIVE_KEYS = {
+        "quark", "uc", "baidu", "ali", "115", "189", "139", "123", "thunder", "pikpak", "guangya"
+    };
+
+    private static boolean hasAnyConfiguredNetdiskSafe(MainActivity a) {
+        if (a == null) return false;
+        try {
+            if (NetdiskStore.loggedInCount(a) > 0 || NetdiskStore.hasUcTvCredential(a)) {
+                return true;
+            }
+            for (String dk : REAL_CLOUD_DRIVE_KEYS) {
+                if (AccountPanel.isDriveLoggedIn(a, dk)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     /**
@@ -397,8 +569,7 @@ final class MobileDetailRoutePicker {
 
         boolean isAlive() {
             return !cancelled
-                    && !a.isFinishing()
-                    && !a.isDestroyed()
+                    && !a.isTerminating()
                     && ticket == a.generation
                     && context.matches(a.config, a.privateMode, a.engineEpoch);
         }
@@ -415,7 +586,7 @@ final class MobileDetailRoutePicker {
         int totalMatchedSourcesAllDepots() {
             int n = 0;
             for (DepotState st : states.values()) {
-                n += st.matchedSources.size();
+                n += st.matchedSourceCount();
             }
             return n;
         }
@@ -469,6 +640,31 @@ final class MobileDetailRoutePicker {
             }
         }
 
+        void hydrateCachedOnly(final String depotId) {
+            if (!isAlive()) return;
+            final DepotState st = stateFor(depotId);
+            if (st == null) return;
+            List<CuratedSourceRace.Match> cachedMatches =
+                    CuratedSourceRace.getAllCached(
+                            context.engineEpoch, st.option.id, targetVideo.title);
+            if (cachedMatches.isEmpty()) return;
+            boolean added = false;
+            for (CuratedSourceRace.Match cm : cachedMatches) {
+                if (cm == null
+                        || cm.site == null
+                        || cm.video == null
+                        || !MobileDetailScreen.hasPlayableLines(cm.video)
+                        || (st.option.isCurrent && !a.available(cm.site))) {
+                    continue;
+                }
+                recordMatch(st, cm, null);
+                added = true;
+            }
+            if (added) {
+                notifyUi();
+            }
+        }
+
         void startStreamingDepot(
                 final String depotId,
                 final boolean autoApplyFirst,
@@ -504,8 +700,19 @@ final class MobileDetailRoutePicker {
                     if (st.option.isCurrent && !a.available(cm.site)) continue;
                     recordMatch(st, cm, null);
                 }
-                if (autoApplyFirst && !st.matchedSources.isEmpty()) {
-                    CuratedSourceRace.Match first = st.matchedSources.get(0);
+                List<CuratedSourceRace.Match> cachedSnap = st.snapshotMatchedSources();
+                if (autoApplyFirst && !cachedSnap.isEmpty()) {
+                    CuratedSourceRace.Match chosen = null;
+                    for (CuratedSourceRace.Match candMatch : cachedSnap) {
+                        if (candMatch != null
+                                && isPlayableWithoutUnconfiguredNetdisk(
+                                        a, candMatch.site, candMatch.video)) {
+                            chosen = candMatch;
+                            break;
+                        }
+                    }
+                    if (chosen == null) chosen = cachedSnap.get(0);
+                    final CuratedSourceRace.Match first = chosen;
                     hasPresentedPlayable = true;
                     a.ui.post(
                             () -> {
@@ -522,6 +729,9 @@ final class MobileDetailRoutePicker {
             }
 
             if (!st.configLoaded) {
+                if (a.isTerminating() || a.worker.isShutdown()) {
+                    return;
+                }
                 st.configLoading = true;
                 notifyUi();
                 a.worker.execute(
@@ -584,15 +794,62 @@ final class MobileDetailRoutePicker {
                 final boolean forceReplaceExisting,
                 final boolean cascadeIfEmpty,
                 final String excludeSiteKey) {
+            launchDepotStreamWave(
+                    st, autoApplyFirst, forceReplaceExisting, cascadeIfEmpty, excludeSiteKey, false);
+        }
+
+        private void launchDepotStreamWave(
+                final DepotState st,
+                final boolean autoApplyFirst,
+                final boolean forceReplaceExisting,
+                final boolean cascadeIfEmpty,
+                final String excludeSiteKey,
+                final boolean includeDeferredNetdiskSites) {
             if (!isAlive()) return;
-            List<Cms.Site> toProbe = new ArrayList<>();
+            final boolean quarkReady = isDriveReadySafe(a, NetdiskStore.DRIVE_QUARK);
+            final boolean anyNetdiskReady = quarkReady || hasAnyConfiguredNetdiskSafe(a);
+            List<Cms.Site> directSites = new ArrayList<>();
+            List<Cms.Site> netdiskSites = new ArrayList<>();
             synchronized (st) {
                 for (Cms.Site s : st.searchableSites) {
                     if (s == null || (excludeSiteKey != null && excludeSiteKey.equals(s.key))) {
                         continue;
                     }
                     if (st.findMatchBySiteKey(s.key) != null) continue;
-                    toProbe.add(s);
+                    Integer curStatus = st.siteStatus.get(s.key);
+                    if (curStatus != null && curStatus == SITE_EMPTY) continue;
+                    if (!quarkReady && isLikelyNetdiskSource(s)) {
+                        netdiskSites.add(s);
+                    } else {
+                        directSites.add(s);
+                    }
+                }
+            }
+
+            final List<Cms.Site> toProbe = new ArrayList<>();
+            final boolean deferNetdiskFallbackWave;
+            if (includeDeferredNetdiskSites) {
+                toProbe.addAll(netdiskSites);
+                deferNetdiskFallbackWave = false;
+            } else if (!autoApplyFirst && !anyNetdiskReady) {
+                // Route popover list discovery when user has configured zero netdisks: probe
+                // direct VOD sites automatically; leave netdisk spiders clickable on demand so
+                // background detailContent never spams third-party cookie prompts.
+                toProbe.addAll(directSites);
+                deferNetdiskFallbackWave = false;
+            } else if (autoApplyFirst && !quarkReady && !directSites.isEmpty() && !netdiskSites.isEmpty()) {
+                // Curated card resolution without Quark configured: race direct VOD sources first;
+                // only fall back to netdisk sources if direct sources yield 0 matches.
+                toProbe.addAll(directSites);
+                deferNetdiskFallbackWave = true;
+            } else {
+                toProbe.addAll(directSites);
+                toProbe.addAll(netdiskSites);
+                deferNetdiskFallbackWave = false;
+            }
+
+            synchronized (st) {
+                for (Cms.Site s : toProbe) {
                     st.siteStatus.put(s.key, SITE_LOADING);
                 }
             }
@@ -611,91 +868,199 @@ final class MobileDetailRoutePicker {
             notifyUi();
 
             final boolean[] appliedFromThisStream = {false};
-            if (st.activeHandle != null) {
-                st.activeHandle.cancel();
+            final CuratedSourceRace.Match[] deferredUnconfiguredMatch = {null};
+            final long[] lastProgressUiPostAtMs = {0L};
+            st.cancelActiveWave();
+            if (!isAlive()
+                    || a.raceCoord.isShutdown()
+                    || a.details.isShutdown()) {
+                st.searching = false;
+                return;
             }
+            final java.util.concurrent.atomic.AtomicBoolean raceEnded =
+                    new java.util.concurrent.atomic.AtomicBoolean(false);
+            final Runnable endRaceOnce =
+                    () -> {
+                        if (raceEnded.compareAndSet(false, true)) {
+                            a.endBackgroundRace();
+                        }
+                    };
             a.beginBackgroundRace();
-            st.activeHandle =
-                    CuratedSourceRace.streamFind(
-                            toProbe,
-                            a.raceCoord,
-                            a.details,
-                            cand ->
-                                    MobileDetailScreen.probeSiteForDetail(
-                                            a, context, cand, queries, targetVideo),
-                            PER_PROBE_TIMEOUT_MS,
-                            DEPOT_STREAM_TIMEOUT_MS,
-                            new CuratedSourceRace.StreamListener() {
-                                @Override
-                                public void onMatch(
-                                        CuratedSourceRace.Match match, boolean isFirst) {
-                                    if (!isAlive()) return;
-                                    recordMatch(st, match, null);
-                                    CuratedSourceRace.putMultiCached(
-                                            context.engineEpoch,
-                                            st.option.id,
-                                            targetVideo.title,
-                                            match);
-                                    if (st.option.isCurrent && isFirst) {
-                                        CuratedSourceRace.putCached(
-                                                context.engineEpoch, targetVideo.title, match);
-                                    }
-                                    boolean shouldApplyNow =
-                                            autoApplyFirst
-                                                    && !appliedFromThisStream[0]
-                                                    && (!hasPresentedPlayable
-                                                            || forceReplaceExisting);
-                                    if (shouldApplyNow) {
-                                        appliedFromThisStream[0] = true;
-                                        hasPresentedPlayable = true;
-                                    }
-                                    final boolean doApply = shouldApplyNow;
-                                    a.ui.post(
-                                            () -> {
-                                                if (!isAlive()) return;
-                                                if (doApply) {
-                                                    applier.apply(
-                                                            match.site, match.video, -1, false);
-                                                }
-                                                notifyUi();
-                                            });
-                                }
-
-                                @Override
-                                public void onProgress(int completed, int total, int matchedCount) {
-                                    st.completedCount = completed;
-                                    st.totalCount = total;
-                                    a.ui.post(
-                                            () -> {
-                                                if (isAlive()) notifyUi();
-                                            });
-                                }
-
-                                @Override
-                                public void onComplete(List<CuratedSourceRace.Match> allMatches) {
-                                    a.endBackgroundRace();
-                                    synchronized (st) {
-                                        st.searching = false;
-                                        st.finished = true;
-                                        st.completedCount = st.totalCount;
-                                        for (Cms.Site s : toProbe) {
-                                            if (s != null && st.findMatchBySiteKey(s.key) == null) {
-                                                st.siteStatus.put(s.key, SITE_EMPTY);
+            synchronized (st) {
+                st.activeRaceCleanup = endRaceOnce;
+            }
+            final CuratedSourceRace.StreamHandle launchedHandle;
+            try {
+                launchedHandle =
+                        CuratedSourceRace.streamFind(
+                                toProbe,
+                                a.raceCoord,
+                                a.details,
+                                cand ->
+                                        MobileDetailScreen.probeSiteForDetail(
+                                                a, context, cand, queries, targetVideo),
+                                PER_PROBE_TIMEOUT_MS,
+                                DEPOT_STREAM_TIMEOUT_MS,
+                                new CuratedSourceRace.StreamListener() {
+                                    @Override
+                                    public void onMatch(
+                                            CuratedSourceRace.Match match, boolean isFirst) {
+                                        if (!isAlive()) return;
+                                        recordMatch(st, match, null);
+                                        CuratedSourceRace.putMultiCached(
+                                                context.engineEpoch,
+                                                st.option.id,
+                                                targetVideo.title,
+                                                match);
+                                        boolean readyDirectOrAuth =
+                                                isPlayableWithoutUnconfiguredNetdisk(
+                                                        a, match.site, match.video);
+                                        if (st.option.isCurrent && (isFirst || readyDirectOrAuth)) {
+                                            if (readyDirectOrAuth
+                                                    || CuratedSourceRace.getCached(
+                                                                    context.engineEpoch,
+                                                                    targetVideo.title,
+                                                                    a.config)
+                                                            == null) {
+                                                CuratedSourceRace.putCached(
+                                                        context.engineEpoch,
+                                                        targetVideo.title,
+                                                        match);
                                             }
                                         }
+                                        boolean eligibleToApply =
+                                                autoApplyFirst
+                                                        && !appliedFromThisStream[0]
+                                                        && (!hasPresentedPlayable
+                                                                || forceReplaceExisting);
+                                        if (eligibleToApply && !readyDirectOrAuth) {
+                                            if (deferredUnconfiguredMatch[0] == null) {
+                                                deferredUnconfiguredMatch[0] = match;
+                                            }
+                                            eligibleToApply = false;
+                                        }
+                                        if (eligibleToApply) {
+                                            appliedFromThisStream[0] = true;
+                                            hasPresentedPlayable = true;
+                                        }
+                                        final boolean doApply = eligibleToApply;
+                                        a.ui.post(
+                                                () -> {
+                                                    if (!isAlive()) return;
+                                                    if (doApply) {
+                                                        applier.apply(
+                                                                match.site, match.video, -1, false);
+                                                    }
+                                                    notifyUi();
+                                                });
                                     }
-                                    a.ui.post(
-                                            () -> {
-                                                if (!isAlive()) return;
-                                                notifyUi();
-                                                maybeCascadeNextDepot(
-                                                        st,
-                                                        autoApplyFirst,
-                                                        cascadeIfEmpty,
-                                                        excludeSiteKey);
-                                            });
-                                }
-                            });
+
+                                    @Override
+                                    public void onProgress(
+                                            int completed, int total, int matchedCount) {
+                                        st.completedCount = completed;
+                                        st.totalCount = total;
+                                        long now = android.os.SystemClock.uptimeMillis();
+                                        if (completed < total
+                                                && now - lastProgressUiPostAtMs[0] < 180L) {
+                                            return;
+                                        }
+                                        lastProgressUiPostAtMs[0] = now;
+                                        a.ui.post(
+                                                () -> {
+                                                    if (isAlive()) notifyUi();
+                                                });
+                                    }
+
+                                    @Override
+                                    public void onComplete(
+                                            List<CuratedSourceRace.Match> allMatches) {
+                                        endRaceOnce.run();
+                                        synchronized (st) {
+                                            if (st.activeRaceCleanup == endRaceOnce) {
+                                                st.activeRaceCleanup = null;
+                                            }
+                                            for (Cms.Site s : toProbe) {
+                                                if (s != null
+                                                        && st.findMatchBySiteKey(s.key) == null) {
+                                                    st.siteStatus.put(s.key, SITE_EMPTY);
+                                                }
+                                            }
+                                        }
+                                        if (deferNetdiskFallbackWave
+                                                && !appliedFromThisStream[0]
+                                                && !hasPresentedPlayable
+                                                && st.matchedSourceCount() == 0) {
+                                            a.ui.post(
+                                                    () -> {
+                                                        if (!isAlive()) return;
+                                                        launchDepotStreamWave(
+                                                                st,
+                                                                autoApplyFirst,
+                                                                forceReplaceExisting,
+                                                                cascadeIfEmpty,
+                                                                excludeSiteKey,
+                                                                true);
+                                                    });
+                                            return;
+                                        }
+                                        synchronized (st) {
+                                            st.searching = false;
+                                            st.finished = true;
+                                            st.completedCount = st.totalCount;
+                                        }
+                                        final CuratedSourceRace.Match fallbackMatch =
+                                                (autoApplyFirst
+                                                                && !appliedFromThisStream[0]
+                                                                && (!hasPresentedPlayable
+                                                                        || forceReplaceExisting))
+                                                        ? deferredUnconfiguredMatch[0]
+                                                        : null;
+                                        if (fallbackMatch != null) {
+                                            appliedFromThisStream[0] = true;
+                                            hasPresentedPlayable = true;
+                                        }
+                                        a.ui.post(
+                                                () -> {
+                                                    if (!isAlive()) return;
+                                                    if (fallbackMatch != null) {
+                                                        applier.apply(
+                                                                fallbackMatch.site,
+                                                                fallbackMatch.video,
+                                                                -1,
+                                                                false);
+                                                    }
+                                                    notifyUi();
+                                                    maybeCascadeNextDepot(
+                                                            st,
+                                                            autoApplyFirst,
+                                                            cascadeIfEmpty,
+                                                            excludeSiteKey);
+                                                });
+                                    }
+                                });
+            } catch (Throwable t) {
+                endRaceOnce.run();
+                synchronized (st) {
+                    if (st.activeRaceCleanup == endRaceOnce) {
+                        st.activeRaceCleanup = null;
+                    }
+                    st.searching = false;
+                }
+                if (t instanceof RuntimeException) throw (RuntimeException) t;
+                return;
+            }
+            synchronized (st) {
+                if (cancelled) {
+                    launchedHandle.cancel();
+                    endRaceOnce.run();
+                    if (st.activeRaceCleanup == endRaceOnce) {
+                        st.activeRaceCleanup = null;
+                    }
+                } else {
+                    st.activeHandle = launchedHandle;
+                }
+            }
         }
 
         private void maybeCascadeNextDepot(
@@ -743,6 +1108,9 @@ final class MobileDetailRoutePicker {
                 if (curSt != null && curSt == SITE_LOADING && !autoApplyOnReady) {
                     return;
                 }
+                if (a.isTerminating() || a.details.isShutdown()) {
+                    return;
+                }
                 st.siteStatus.put(site.key, SITE_LOADING);
             }
             notifyUi();
@@ -752,6 +1120,7 @@ final class MobileDetailRoutePicker {
                         RequestScope scope = new RequestScope();
                         scope.configureSearchBudget(8000L);
                         CuratedSourceRace.Match hit = null;
+                        a.beginBackgroundRace();
                         try {
                             hit =
                                     scope.call(
@@ -763,6 +1132,8 @@ final class MobileDetailRoutePicker {
                                                             queries,
                                                             targetVideo));
                         } catch (Exception ignored) {
+                        } finally {
+                            a.endBackgroundRace();
                         }
                         final CuratedSourceRace.Match finalHit = hit;
                         if (finalHit != null) {
@@ -808,10 +1179,7 @@ final class MobileDetailRoutePicker {
         void cancelAll() {
             cancelled = true;
             for (DepotState st : states.values()) {
-                if (st.activeHandle != null) {
-                    st.activeHandle.cancel();
-                    st.activeHandle = null;
-                }
+                st.cancelActiveWave();
             }
             uiListeners.clear();
         }
@@ -1019,7 +1387,7 @@ final class MobileDetailRoutePicker {
                     if (st == null) return;
 
                     // 0. Subtitle live telemetry
-                    int matchedSrc = st.matchedSources.size();
+                    int matchedSrc = st.matchedSourceCount();
                     int matchedLines = st.totalMatchedLineCount();
                     if (st.configLoading) {
                         subtitleTv.setText("正在加载「" + st.option.name + "」子仓配置…");
@@ -1039,7 +1407,11 @@ final class MobileDetailRoutePicker {
                                 "已拉取 " + matchedSrc + " 个可用源 · 共 " + matchedLines + " 条线路");
                     } else {
                         subtitleTv.setText(
-                                "「" + st.option.name + "」共 " + st.searchableSites.size() + " 个可搜源");
+                                "「"
+                                        + st.option.name
+                                        + "」共 "
+                                        + st.searchableSiteCount()
+                                        + " 个可搜源");
                     }
 
                     // 1. Render Tier 1: Sub-depots
@@ -1048,7 +1420,7 @@ final class MobileDetailRoutePicker {
                         final DepotOption opt = session.depots.get(i);
                         final DepotState ds = session.stateFor(opt.id);
                         boolean sel = opt.id.equals(st.option.id);
-                        int hitCnt = ds == null ? 0 : ds.matchedSources.size();
+                        int hitCnt = ds == null ? 0 : ds.matchedSourceCount();
                         String label = opt.name + (hitCnt > 0 ? (" · " + hitCnt) : "");
                         TextView pill =
                                 a.text(
@@ -1346,7 +1718,17 @@ final class MobileDetailRoutePicker {
 
                     // Bottom CTA when a sub-depot is selected without a specific source/line
                     if (!snapMatches.isEmpty()) {
-                        CuratedSourceRace.Match best = snapMatches.get(0);
+                        CuratedSourceRace.Match preferred = null;
+                        for (CuratedSourceRace.Match cand : snapMatches) {
+                            if (cand != null
+                                    && isPlayableWithoutUnconfiguredNetdisk(
+                                            a, cand.site, cand.video)) {
+                                preferred = cand;
+                                break;
+                            }
+                        }
+                        final CuratedSourceRace.Match best =
+                                preferred != null ? preferred : snapMatches.get(0);
                         primaryCta.setText(
                                 "应用「" + st.option.name + "」匹配线路（共 " + matchedLines + " 条）");
                         primaryCta.setOnClickListener(

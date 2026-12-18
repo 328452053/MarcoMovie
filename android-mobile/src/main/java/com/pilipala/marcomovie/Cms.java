@@ -1181,6 +1181,12 @@ public final class Cms {
         out.origin = origin == null ? "" : origin;
         out.warehouse = optSafeString(root, Warehouse.ROOT, "").trim();
         JSONArray directory = root.optJSONArray(Warehouse.DEPOTS);
+        if (directory == null || directory.length() == 0) {
+            try {
+                directory = Warehouse.depots(root, out.origin);
+            } catch (Exception ignored) {
+            }
+        }
         if (directory != null) out.depots = directory;
         String rawSpider = optSafeString(root, "spider", "").trim();
         if (rawSpider.isEmpty()) rawSpider = optSafeString(root, "jar", "").trim();
@@ -1927,6 +1933,20 @@ public final class Cms {
         SniOverrideSocketFactory(SSLSocketFactory delegate, String sniHost) {
             this.delegate = delegate;
             this.sniHost = sniHost;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof SniOverrideSocketFactory)) return false;
+            SniOverrideSocketFactory other = (SniOverrideSocketFactory) o;
+            return Objects.equals(delegate, other.delegate)
+                    && Objects.equals(sniHost, other.sniHost);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(delegate, sniHost);
         }
 
         @Override
@@ -3325,10 +3345,7 @@ public final class Cms {
             https.setSSLSocketFactory(
                     new SniOverrideSocketFactory(
                             HttpsURLConnection.getDefaultSSLSocketFactory(), originalHost));
-            https.setHostnameVerifier(
-                    (h, session) ->
-                            HttpsURLConnection.getDefaultHostnameVerifier()
-                                    .verify(originalHost, session));
+            https.setHostnameVerifier(new SniHostnameVerifier(originalHost));
             https.setRequestProperty("Host", hostHeader);
             return https;
         }
@@ -3336,6 +3353,31 @@ public final class Cms {
         HttpURLConnection http = openHttpConnection(rewritten, forceDirect);
         http.setRequestProperty("Host", hostHeader);
         return http;
+    }
+
+    private static final class SniHostnameVerifier implements HostnameVerifier {
+        private final String expectedHost;
+
+        SniHostnameVerifier(String expectedHost) {
+            this.expectedHost = expectedHost;
+        }
+
+        @Override
+        public boolean verify(String hostname, SSLSession session) {
+            return HttpsURLConnection.getDefaultHostnameVerifier().verify(expectedHost, session);
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof SniHostnameVerifier)) return false;
+            return Objects.equals(expectedHost, ((SniHostnameVerifier) o).expectedHost);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hashCode(expectedHost);
+        }
     }
 
     /**

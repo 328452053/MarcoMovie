@@ -707,10 +707,18 @@ final class MobileHomePage {
             final MobileRootShell shell, final FrameLayout container, final String skippedSiteKey) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
-        shell.setTopBarBrandHub(
-                shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
-        shell.updateTopBarOverHero(false);
-        shell.updateTopBarScrolled(false);
+        final boolean classicStyle = shell.isClassicChromeStyle();
+        shell.updateTopBarOverHero(MobileRootShell.TAB_HOME, false);
+        if (classicStyle) {
+            if (shell.isHomeTabActive()) {
+                shell.setStatusBarVeilAlpha(1f);
+                a.updateMobileStatusBarIconPolarity(false);
+            }
+        } else {
+            shell.setTopBarBrandHub(
+                    shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+            shell.updateTopBarScrolled(MobileRootShell.TAB_HOME, false);
+        }
         ScrollView sv = new ScrollView(a);
         sv.setVerticalScrollBarEnabled(false);
         sv.setFillViewport(true);
@@ -718,9 +726,13 @@ final class MobileHomePage {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(
                 a.dp(24),
-                shell.getPersistentTopBarHeightPx() + a.dp(32),
+                classicStyle
+                        ? (shell.getTopDockClearancePx() + a.dp(32))
+                        : (shell.getPersistentTopBarHeightPx() + a.dp(32)),
                 a.dp(24),
-                a.navigationBarHeight() + a.dp(116));
+                classicStyle
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(116)));
 
         ImageView recoveryBrand = buildBrandWordmark(a, p.isDark, null);
         box.addView(recoveryBrand, new LinearLayout.LayoutParams(a.dp(152), a.dp(38)));
@@ -897,11 +909,13 @@ final class MobileHomePage {
         float targetS;
         float targetL;
         if (isDark) {
-            targetS = hasChroma ? Math.max(0.16f, Math.min(0.50f, s * 1.12f)) : 0.06f;
-            targetL = Math.max(0.11f, Math.min(0.20f, l * 0.62f));
+            targetS = hasChroma ? Math.max(0.10f, Math.min(0.28f, s * 0.65f)) : 0.04f;
+            targetL = Math.max(0.08f, Math.min(0.13f, l * 0.42f));
         } else {
-            targetS = hasChroma ? Math.max(0.12f, Math.min(0.46f, s * 1.02f)) : 0.06f;
-            targetL = Math.max(0.24f, Math.min(0.62f, l));
+            // Daylight Alabaster (#F3F5F9): harmonize to an airy, high-key tinted wash instead of
+            // a dark opaque color slab so posters never leave a muddy brown/dark block on Home.
+            targetS = hasChroma ? Math.max(0.06f, Math.min(0.18f, s * 0.34f)) : 0.03f;
+            targetL = Math.max(0.90f, Math.min(0.95f, 0.90f + l * 0.05f));
         }
         return hslToOpaqueArgb(h, targetS, targetL);
     }
@@ -1059,14 +1073,6 @@ final class MobileHomePage {
         return new BrandHeaderViews(logo);
     }
 
-    private static int computeBrandLogoWidthPx(MainActivity a) {
-        if (MobileRootShell.isTabletOrFoldable(a)) {
-            return a.dp(193);
-        }
-        int avail = a.windowWidth() - a.dp(222);
-        return Math.min(a.dp(168), Math.max(a.dp(132), avail));
-    }
-
     private static HeaderActionPill buildHeaderActionPill(
             MainActivity a,
             String rootTag,
@@ -1113,6 +1119,230 @@ final class MobileHomePage {
         view.setBackground(bg);
     }
 
+    /**
+     * Classic 0.7.20 floating iOS-style Home top bar: left horizontal Marco Movie wordmark (5-tap
+     * Privacy Space trigger) + right 3 compact frosted pills ({@code 多仓 / 换源 / 配置}) that ride
+     * upward smoothly with the immersive Hero billboard.
+     */
+    private static final class ClassicHomeTopBar {
+        final LinearLayout root;
+        final BrandHeaderViews brandHeader;
+        final HeaderActionPill depotPill;
+        final HeaderActionPill sourcePill;
+        final HeaderActionPill configPill;
+
+        ClassicHomeTopBar(
+                LinearLayout root,
+                BrandHeaderViews brandHeader,
+                HeaderActionPill depotPill,
+                HeaderActionPill sourcePill,
+                HeaderActionPill configPill) {
+            this.root = root;
+            this.brandHeader = brandHeader;
+            this.depotPill = depotPill;
+            this.sourcePill = sourcePill;
+            this.configPill = configPill;
+        }
+
+        void applyPolarity(MainActivity a, boolean overHero, MobileTheme.Palette p) {
+            brandHeader.applyLightInk(overHero || p.isDark);
+            depotPill.applyPolarity(a, overHero, p);
+            sourcePill.applyPolarity(a, overHero, p);
+            configPill.applyPolarity(a, overHero, p);
+        }
+
+        void updateScrollState(
+                MobileRootShell shell,
+                MainActivity a,
+                MobileTheme.Palette p,
+                View page,
+                ViewGroup container,
+                View ownerShellRoot,
+                int scrollY,
+                boolean hasHero,
+                int curHeroH,
+                int fallbackTravelPx,
+                Boolean[] lastOverHeroState) {
+            if (page.getParent() != container
+                    || shell.shellRoot != ownerShellRoot
+                    || a.mobileShell != shell) {
+                return;
+            }
+            boolean topDock = shell.activeDockPosition == MobileRootShell.DOCK_POS_TOP;
+            int headerTravel = root.getHeight() > 0 ? root.getHeight() : fallbackTravelPx;
+            float headerTy =
+                    computeFloatingHeaderTranslationY(scrollY, hasHero, curHeroH, headerTravel);
+            root.setTranslationY(headerTy);
+            root.setBackground(null);
+            boolean homeLive = shell.isHomeTabActive();
+            if (!hasHero) {
+                if (topDock) {
+                    float alpha =
+                            Math.max(
+                                    0f,
+                                    Math.min(1f, 1f - Math.max(0, scrollY) / (float) a.dp(36)));
+                    root.setAlpha(alpha);
+                    root.setVisibility(alpha <= 0.01f ? View.INVISIBLE : View.VISIBLE);
+                } else {
+                    root.setAlpha(1f);
+                    root.setVisibility(
+                            Math.abs(headerTy) >= headerTravel ? View.INVISIBLE : View.VISIBLE);
+                }
+                if (homeLive) {
+                    shell.setStatusBarVeilAlpha(1f);
+                }
+                if (lastOverHeroState[0] == null || lastOverHeroState[0]) {
+                    lastOverHeroState[0] = false;
+                    applyPolarity(a, false, p);
+                    shell.updateTopBarOverHero(MobileRootShell.TAB_HOME, false);
+                    if (homeLive) {
+                        a.updateMobileStatusBarIconPolarity(false);
+                    }
+                }
+                return;
+            }
+            if (topDock) {
+                float alpha =
+                        Math.max(0f, Math.min(1f, 1f - Math.max(0, scrollY) / (float) a.dp(36)));
+                root.setAlpha(alpha);
+                root.setVisibility(alpha <= 0.01f ? View.INVISIBLE : View.VISIBLE);
+            } else {
+                root.setAlpha(1f);
+                root.setVisibility(View.VISIBLE);
+            }
+            float veilAlpha =
+                    Math.max(
+                            0f,
+                            Math.min(
+                                    1f,
+                                    (scrollY - curHeroH * 0.25f)
+                                            / Math.max(1f, curHeroH * 0.24f)));
+            if (homeLive) {
+                shell.setStatusBarVeilAlpha(veilAlpha);
+            }
+            boolean overHero =
+                    computeHeroHeaderOverState(scrollY, curHeroH, lastOverHeroState[0]);
+            if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) {
+                return;
+            }
+            lastOverHeroState[0] = overHero;
+            applyPolarity(a, overHero, p);
+            shell.updateTopBarOverHero(MobileRootShell.TAB_HOME, overHero);
+            if (homeLive) {
+                a.updateMobileStatusBarIconPolarity(overHero);
+            }
+        }
+    }
+
+    private static ClassicHomeTopBar mountClassicFloatingTopBar(
+            final MobileRootShell shell,
+            final FrameLayout page,
+            final MobileTheme.Palette p,
+            final boolean hasConfig) {
+        final MainActivity a = shell.a;
+        LinearLayout floatingTopBar = a.vertical();
+        floatingTopBar.setTag("home-classic-floating-topbar");
+        floatingTopBar.setPadding(
+                a.dp(16), shell.getTopDockClearancePx() + a.dp(6), a.dp(16), a.dp(10));
+        page.addView(floatingTopBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        LinearLayout topRow = a.row();
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        BrandHeaderViews brandHeader = buildIosBrandHeader(a, p.isDark);
+        int stageW = shell.getContentStageWidthPx();
+        int logoH = a.dp(stageW >= a.dp(600) ? 42 : 38);
+        FrameLayout brandSlot = new FrameLayout(a);
+        brandHeader.logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        brandHeader.logo.setAdjustViewBounds(true);
+        brandHeader.logo.setMaxHeight(logoH);
+        brandHeader.logo.setMaxWidth(a.dp(stageW >= a.dp(600) ? 193 : 168));
+        brandSlot.addView(
+                brandHeader.logo,
+                new FrameLayout.LayoutParams(-2, -2, Gravity.LEFT | Gravity.CENTER_VERTICAL));
+        LinearLayout.LayoutParams brandLp = new LinearLayout.LayoutParams(0, logoH, 1f);
+        brandLp.rightMargin = a.dp(6);
+        topRow.addView(brandSlot, brandLp);
+
+        if (a.privateMode) {
+            TextView exitPriv = a.text("退出隐私", 11f, 0xFFFF8A80);
+            exitPriv.setTypeface(null, Typeface.BOLD);
+            exitPriv.setSingleLine(true);
+            exitPriv.setPadding(a.dp(7), a.dp(4), a.dp(7), a.dp(4));
+            exitPriv.setBackground(a.bg(0x33FF3B30, 999));
+            MobileMotion.bindPress(exitPriv, 0.94f);
+            exitPriv.setOnClickListener(v -> PrivacySpace.openOrExit(a));
+            LinearLayout.LayoutParams epLp = new LinearLayout.LayoutParams(-2, -2);
+            epLp.rightMargin = a.dp(5);
+            topRow.addView(exitPriv, epLp);
+        }
+
+        final boolean hasMultiDepots =
+                a.config != null && a.config.depots != null && a.config.depots.length() > 1;
+        final boolean hasDriveLoggedIn = NetdiskStore.loggedInCount(a) > 0;
+        final int heroAccent = 0xFF5AC8FA;
+
+        HeaderActionPill depotPill =
+                buildHeaderActionPill(
+                        a,
+                        "home-depot-btn",
+                        null,
+                        "多仓与订阅管理",
+                        MobileIcons.IC_FOLDER,
+                        "多仓",
+                        p.textSecondary,
+                        heroAccent,
+                        false,
+                        p,
+                        () ->
+                                SourcePicker.showMobileDepotCardsSheet(
+                                        a, hasConfig && hasMultiDepots ? 0 : 1));
+        LinearLayout.LayoutParams dpLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+        dpLp.rightMargin = a.dp(5);
+        topRow.addView(depotPill.root, dpLp);
+
+        HeaderActionPill sourcePill =
+                buildHeaderActionPill(
+                        a,
+                        null,
+                        "source-switcher",
+                        hasConfig ? "切换片源" : "导入片源",
+                        hasConfig
+                                ? (a.privateMode
+                                        ? MobileIcons.IC_PRIVACY
+                                        : MobileIcons.IC_SWITCH_SOURCE)
+                                : MobileIcons.IC_PLUS,
+                        "换源",
+                        a.privateMode ? 0xFFFF8A80 : p.accent,
+                        a.privateMode ? 0xFFFF8A80 : heroAccent,
+                        false,
+                        p,
+                        hasConfig
+                                ? (Runnable) shell::showQuickSourceAndModeSheet
+                                : () -> UiWidgets.showMobileImportDialog(a));
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(-2, a.dp(34));
+        spLp.rightMargin = a.dp(5);
+        topRow.addView(sourcePill.root, spLp);
+
+        HeaderActionPill configPill =
+                buildHeaderActionPill(
+                        a,
+                        "home-config-center-btn",
+                        null,
+                        "云盘与配置中心",
+                        MobileIcons.IC_NETDISK,
+                        "配置",
+                        hasDriveLoggedIn ? p.success : p.textSecondary,
+                        hasDriveLoggedIn ? 0xFF34D399 : heroAccent,
+                        false,
+                        p,
+                        () -> AccountPanel.show(a));
+        topRow.addView(configPill.root, new LinearLayout.LayoutParams(-2, a.dp(34)));
+
+        floatingTopBar.addView(topRow, new LinearLayout.LayoutParams(-1, -2));
+        return new ClassicHomeTopBar(floatingTopBar, brandHeader, depotPill, sourcePill, configPill);
+    }
+
     private static void renderSourceHome(
             final MobileRootShell shell, final FrameLayout container, final Cms.Site site) {
         final MainActivity a = shell.a;
@@ -1133,6 +1363,7 @@ final class MobileHomePage {
                     : defaultHeroHeightPx
         };
 
+        final View ownerShellRoot = shell.shellRoot;
         // Full-bleed edge-to-edge stage: Hero billboard starts at physical screen y = 0 right
         // underneath the transparent status bar & floating iOS-style brand header.
         FrameLayout page = new FrameLayout(a);
@@ -1153,10 +1384,17 @@ final class MobileHomePage {
                 heroAtmosphereView,
                 new FrameLayout.LayoutParams(-1, heroHeightRef[0] + a.dp(192), Gravity.TOP));
 
+        final boolean classicStyle = shell.isClassicChromeStyle();
         final LinearLayout body = a.vertical();
         body.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        final int standardTopPad = shell.getPersistentTopBarHeightPx() + a.dp(6);
-        final int bottomPad = a.navigationBarHeight() + a.dp(116);
+        final int standardTopPad =
+                classicStyle
+                        ? (shell.getTopDockClearancePx() + a.dp(56))
+                        : (shell.getPersistentTopBarHeightPx() + a.dp(6));
+        final int bottomPad =
+                classicStyle
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(116));
         body.setPadding(0, standardTopPad, 0, bottomPad);
         scrollContentHost.addView(body, new FrameLayout.LayoutParams(-1, -2));
         sv.addView(scrollContentHost, new ScrollView.LayoutParams(-1, -2));
@@ -1244,18 +1482,41 @@ final class MobileHomePage {
         categoryBarWrap.addView(filterBtn, new LinearLayout.LayoutParams(-2, -2));
         body.addView(categoryBarWrap, new LinearLayout.LayoutParams(-1, -2));
 
-        // 2. Always-pinned Scheme 3 Persistent Top Bar: right Brand Hub pill (Marco Movie ▾) opens
-        // consolidated Source / Multi-Depot / Config drawer; adapts seamlessly over vs below Hero.
-        shell.setTopBarBrandHub(
-                shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+        // 2. Dual Top Header: Classic floating Brand + 3 compact pills OR Editorial PersistentTopBar
+        final ClassicHomeTopBar classicTopBar =
+                classicStyle ? mountClassicFloatingTopBar(shell, page, p, true) : null;
+        if (!classicStyle) {
+            shell.setTopBarBrandHub(
+                    shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+        }
         final boolean[] heroVisibleFlag = {false};
         final Boolean[] lastOverHeroState = {null};
         final Runnable syncHeroHeaderPolarity =
                 () -> {
+                    if (page.getParent() != container
+                            || shell.shellRoot != ownerShellRoot
+                            || a.mobileShell != shell) {
+                        return;
+                    }
                     int scrollY = sv.getScrollY();
                     boolean hasHero = heroVisibleFlag[0];
                     int curHeroH = Math.max(a.dp(200), heroHeightRef[0]);
-                    shell.updateTopBarScrolled(scrollY > a.dp(8));
+                    if (classicTopBar != null) {
+                        classicTopBar.updateScrollState(
+                                shell,
+                                a,
+                                p,
+                                page,
+                                container,
+                                ownerShellRoot,
+                                scrollY,
+                                hasHero,
+                                curHeroH,
+                                standardTopPad,
+                                lastOverHeroState);
+                        return;
+                    }
+                    shell.updateTopBarScrolled(MobileRootShell.TAB_HOME, scrollY > a.dp(8));
                     boolean overHero =
                             hasHero
                                     && computeHeroHeaderOverState(
@@ -1264,8 +1525,10 @@ final class MobileHomePage {
                         return;
                     }
                     lastOverHeroState[0] = overHero;
-                    shell.updateTopBarOverHero(overHero);
-                    a.updateMobileStatusBarIconPolarity(overHero);
+                    shell.updateTopBarOverHero(MobileRootShell.TAB_HOME, overHero);
+                    if (shell.isHomeTabActive()) {
+                        a.updateMobileStatusBarIconPolarity(overHero);
+                    }
                 };
         syncHeroHeaderPolarity.run();
         final Runnable[] maybeAutoLoadNextPageRef = {null};
@@ -1301,8 +1564,8 @@ final class MobileHomePage {
                 boolean hasShelfBelowHero =
                         historyWrap.getVisibility() == View.VISIBLE
                                 || curatedWrap.getVisibility() == View.VISIBLE;
-                int solidPast = hasShelfBelowHero ? a.dp(26) : a.dp(8);
-                int dissolveLen = hasShelfBelowHero ? a.dp(148) : a.dp(116);
+                int solidPast = 0;
+                int dissolveLen = hasShelfBelowHero ? a.dp(136) : a.dp(92);
                 heroAtmosphereView.setDissolveRange(curHeroH + solidPast, dissolveLen);
                 ViewGroup.LayoutParams atmoLp = heroAtmosphereView.getLayoutParams();
                 int desiredAtmoH = curHeroH + solidPast + dissolveLen;
@@ -1639,6 +1902,12 @@ final class MobileHomePage {
         final Runnable[] refreshCuratedRef = {null};
         final Runnable debouncedCuratedRefresh =
                 () -> {
+                    if (a.isFinishing()
+                            || page.getParent() != container
+                            || shell.shellRoot != ownerShellRoot
+                            || a.mobileShell != shell) {
+                        return;
+                    }
                     syncCuratedHero.run();
                     if (curatedWrap.getVisibility() == View.VISIBLE) {
                         final int savedScrollY = sv.getScrollY();
@@ -1905,6 +2174,7 @@ final class MobileHomePage {
                     }
 
                     final int ticket = a.generation;
+                    final String snapScope = HomeScreen.currentSnapshotScope(a);
                     final String effectiveRequestCatId =
                             catId.isEmpty() ? homePagingCatId[0] : catId;
                     final String targetCatForDefs =
@@ -1976,7 +2246,8 @@ final class MobileHomePage {
                                                 && !displayList.isEmpty()
                                                 && (site.api == null
                                                         || !site.api.contains("fixture.test"))) {
-                                            HomeScreen.writeDiskSnapshot(a, site.key, preparedSnap);
+                                            HomeScreen.writeDiskSnapshot(
+                                                    a, site.key, preparedSnap, ticket, snapScope);
                                         }
                                     }
                                     final HomeScreen.Snapshot freshSnap = preparedSnap;
@@ -1984,7 +2255,12 @@ final class MobileHomePage {
                                             () -> {
                                                 if (a.isFinishing()
                                                         || ticket != a.generation
-                                                        || myReq != reqId[0]) return;
+                                                        || myReq != reqId[0]
+                                                        || page.getParent() != container
+                                                        || shell.shellRoot != ownerShellRoot
+                                                        || a.mobileShell != shell) {
+                                                    return;
+                                                }
                                                 loadingMore[0] = false;
                                                 failedNextPage[0] = false;
                                                 if (catId.isEmpty()
@@ -2192,7 +2468,12 @@ final class MobileHomePage {
                                             () -> {
                                                 if (a.isFinishing()
                                                         || ticket != a.generation
-                                                        || myReq != reqId[0]) return;
+                                                        || myReq != reqId[0]
+                                                        || page.getParent() != container
+                                                        || shell.shellRoot != ownerShellRoot
+                                                        || a.mobileShell != shell) {
+                                                    return;
+                                                }
                                                 loadingMore[0] = false;
                                                 if (pageToLoad > 1) {
                                                     if (catId.isEmpty()
@@ -2344,6 +2625,10 @@ final class MobileHomePage {
         LinearLayout row = a.row();
         hsv.addView(row);
 
+        final int storedCleanMode = a.mobilePrefs().getInt(Prefs.EPISODE_CLEAN_MODE, 1);
+        final int effectiveCleanMode =
+                MobileDetailScreen.effectiveEpisodeCleanMode(
+                        storedCleanMode, AiBetaGate.isUnlocked(a));
         int limit = Math.min(24, items.size());
         for (int i = 0; i < limit; i++) {
             final WatchHistory.Entry e = items.get(i);
@@ -2398,7 +2683,13 @@ final class MobileHomePage {
             t.setEllipsize(TextUtils.TruncateAt.END);
             col.addView(t);
 
-            TextView sub = a.text(formatCleanHistorySubtitle(a, e), 11.5f, p.textSecondary);
+            String rawSub = a.historyLabel(e);
+            TextView sub =
+                    a.text(
+                            formatCleanHistoryLabel(
+                                    rawSub, e.episode, e.title, e.index, effectiveCleanMode),
+                            11.5f,
+                            p.textSecondary);
             sub.setSingleLine(true);
             sub.setEllipsize(TextUtils.TruncateAt.END);
             sub.setPadding(0, a.dp(3), 0, a.dp(6));
@@ -2435,6 +2726,14 @@ final class MobileHomePage {
         return formatCleanHistoryLabel(raw, e.episode, e.title, e.index, cleanMode);
     }
 
+    private static final java.util.regex.Pattern HISTORY_FILE_EXT_PATTERN =
+            java.util.regex.Pattern.compile(
+                    "(?i).*\\.(?:mkv|mp4|ts|flv|avi|mov|m3u8|webm|iso|rmvb)$");
+    private static final java.util.regex.Pattern HISTORY_SXXEXX_PATTERN =
+            java.util.regex.Pattern.compile("(?i)^S\\d{2}E\\d{2}.*");
+    private static final java.util.regex.Pattern HISTORY_ASCII_TOKEN_PATTERN =
+            java.util.regex.Pattern.compile("^[A-Za-z0-9._\\-\\s]+$");
+
     /**
      * Pure-JVM helper cleaning raw netdisk/CMS filenames (e.g. {@code [3.63GB] M- 4K.mkv}) inside
      * watch-history subtitles while preserving playback progress ({@code 00:42 / 1:30:48}).
@@ -2453,13 +2752,11 @@ final class MobileHomePage {
                         ? cleaned.shortLabel.trim()
                         : epTrim;
         boolean lookedLikeFile =
-                epTrim.startsWith("[")
-                        || epTrim.matches(
-                                "(?i).*\\.(?:mkv|mp4|ts|flv|avi|mov|m3u8|webm|iso|rmvb)$");
+                epTrim.startsWith("[") || HISTORY_FILE_EXT_PATTERN.matcher(epTrim).matches();
         if (lookedLikeFile
                 && !epLabel.startsWith("第 ")
-                && !epLabel.matches("(?i)^S\\d{2}E\\d{2}.*")) {
-            if (epLabel.length() <= 2 || epLabel.matches("^[A-Za-z0-9._\\-\\s]+$")) {
+                && !HISTORY_SXXEXX_PATTERN.matcher(epLabel).matches()) {
+            if (epLabel.length() <= 2 || HISTORY_ASCII_TOKEN_PATTERN.matcher(epLabel).matches()) {
                 epLabel = index <= 0 ? "正片" : ("第 " + (index + 1) + " 集");
             }
         }
@@ -2562,7 +2859,7 @@ final class MobileHomePage {
                 shaderHeight = h;
                 shaderColor = atmoColor;
                 float total = Math.max(1f, solidBottomPx + dissolvePx);
-                float solidStop = Math.max(0.45f, Math.min(0.88f, solidBottomPx / total));
+                float solidStop = Math.max(0.25f, Math.min(0.92f, solidBottomPx / total));
                 float tail = 1f - solidStop;
                 int[] colors = {
                     atmoColor,
@@ -2892,6 +3189,78 @@ final class MobileHomePage {
         }
     }
 
+    /**
+     * Live-synchronized horizontal atmospheric feather used in two-column split postures (right
+     * edge of {@code artPane} melting to {@code 100% liveAtmo} at {@code x = leftW - 1} with zero
+     * vertical cutoff seam) and Light-Mode left-narrative tablet postures (soft left-to-right
+     * high-key wash keeping dark editorial copy legible over dark 16:9 artwork).
+     */
+    static final class HeroHorizontalDissolveView extends View {
+        private static final float[] RIGHT_EDGE_STOPS = {
+            0.00f, 0.16f, 0.34f, 0.54f, 0.72f, 0.88f, 1.00f
+        };
+        private static final float[] LEFT_WASH_STOPS = {
+            0.00f, 0.34f, 0.62f, 0.84f, 1.00f
+        };
+        private final boolean dissolveToRightEdge;
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private int atmoColor = 0xFF1C2331;
+        private int shaderColor = 0;
+        private int shaderWidth = -1;
+
+        HeroHorizontalDissolveView(MainActivity a, boolean dissolveToRightEdge) {
+            super(a);
+            this.dissolveToRightEdge = dissolveToRightEdge;
+            setClickable(false);
+            setFocusable(false);
+        }
+
+        void setAtmosphereColor(int color) {
+            if (this.atmoColor != color) {
+                this.atmoColor = color;
+                this.shaderColor = 0;
+                invalidate();
+            }
+        }
+
+        @Override
+        protected void onDraw(Canvas canvas) {
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0) return;
+            if (shaderWidth != w || shaderColor != atmoColor) {
+                shaderWidth = w;
+                shaderColor = atmoColor;
+                if (dissolveToRightEdge) {
+                    int[] colors = {
+                        MobileTheme.withAlpha(atmoColor, 0x00),
+                        MobileTheme.withAlpha(atmoColor, 0x18),
+                        MobileTheme.withAlpha(atmoColor, 0x4D),
+                        MobileTheme.withAlpha(atmoColor, 0x96),
+                        MobileTheme.withAlpha(atmoColor, 0xD6),
+                        MobileTheme.withAlpha(atmoColor, 0xF5),
+                        atmoColor
+                    };
+                    paint.setShader(
+                            new LinearGradient(
+                                    0f, 0f, w, 0f, colors, RIGHT_EDGE_STOPS, Shader.TileMode.CLAMP));
+                } else {
+                    int[] colors = {
+                        MobileTheme.withAlpha(atmoColor, 0xEB),
+                        MobileTheme.withAlpha(atmoColor, 0xC8),
+                        MobileTheme.withAlpha(atmoColor, 0x7A),
+                        MobileTheme.withAlpha(atmoColor, 0x24),
+                        MobileTheme.withAlpha(atmoColor, 0x00)
+                    };
+                    paint.setShader(
+                            new LinearGradient(
+                                    0f, 0f, w, 0f, colors, LEFT_WASH_STOPS, Shader.TileMode.CLAMP));
+                }
+            }
+            canvas.drawRect(0f, 0f, w, h, paint);
+        }
+    }
+
     /** Extracts the natural lower-band tone (y in [60%, 94%]) matching iOS Rex Hero sampling. */
     static int extractHeroLowerBandColor(android.graphics.Bitmap bmp, int fallback) {
         if (bmp == null || bmp.isRecycled() || bmp.getWidth() < 4 || bmp.getHeight() < 4) {
@@ -3065,6 +3434,8 @@ final class MobileHomePage {
 
         final int[] slideAtmos = new int[count];
         final HeroBottomDissolveView[] slideDissolves = new HeroBottomDissolveView[count];
+        final HeroHorizontalDissolveView[] slideSideDissolves =
+                new HeroHorizontalDissolveView[count];
         final Runnable[] slideInkUpdaters = new Runnable[count];
         final MobileArtisticTitleView[] slideTitles = new MobileArtisticTitleView[count];
         final MobileImmersiveBackdropView[] slideBackdrops = new MobileImmersiveBackdropView[count];
@@ -3114,11 +3485,17 @@ final class MobileHomePage {
                     if (heroAtmosphereView != null) {
                         heroAtmosphereView.setAtmosphereColor(liveAtmo);
                     }
-                    // Update EVERY slide's bottom dissolve to identical liveAtmo -> zero seam
-                    // mid-swipe!
+                    // Update EVERY slide's backdrop canvas & bottom dissolve to identical liveAtmo
+                    // -> zero seam mid-swipe!
                     for (int i = 0; i < count; i++) {
+                        if (slideBackdrops[i] != null) {
+                            slideBackdrops[i].setCanvasColor(liveAtmo);
+                        }
                         if (slideDissolves[i] != null) {
                             slideDissolves[i].setAtmosphereColor(liveAtmo);
+                        }
+                        if (slideSideDissolves[i] != null) {
+                            slideSideDissolves[i].setAtmosphereColor(liveAtmo);
                         }
                         if (slideInkUpdaters[i] != null) {
                             slideInkUpdaters[i].run();
@@ -3414,7 +3791,10 @@ final class MobileHomePage {
                                                     faved
                                                             ? MobileIcons.IC_HEART_FILLED
                                                             : MobileIcons.IC_HEART);
-                                            favIc.setTint(faved ? 0xFFFF453A : Color.WHITE);
+                                            favIc.setTint(
+                                                    faved
+                                                            ? 0xFFFF453A
+                                                            : favLbl.getCurrentTextColor());
                                             favLbl.setText(faved ? "已收藏" : "收藏");
                                             MobileMotion.popBounce(favIc);
                                         }));
@@ -3545,10 +3925,6 @@ final class MobileHomePage {
                                 activeTitleMaxW[0],
                                 Math.max(a.dp(120), rightW - baseLeftPad - baseRightPad));
 
-                slide.addView(
-                        bottomScrim,
-                        new FrameLayout.LayoutParams(-1, bottomDissolveH, Gravity.BOTTOM));
-
                 LinearLayout splitRow = a.row();
                 FrameLayout artPane = new FrameLayout(a);
                 artPane.addView(backdropView, new FrameLayout.LayoutParams(-1, -1));
@@ -3556,9 +3932,23 @@ final class MobileHomePage {
                 topScrim.setBackground(
                         new GradientDrawable(
                                 GradientDrawable.Orientation.TOP_BOTTOM,
-                                new int[] {0x75000000, 0x29000000, Color.TRANSPARENT}));
+                                new int[] {
+                                    p.isDark ? 0x75000000 : 0x42000000,
+                                    p.isDark ? 0x29000000 : 0x16000000,
+                                    Color.TRANSPARENT
+                                }));
                 artPane.addView(
                         topScrim, new FrameLayout.LayoutParams(-1, topVignetteH, Gravity.TOP));
+                artPane.addView(
+                        bottomScrim,
+                        new FrameLayout.LayoutParams(-1, bottomDissolveH, Gravity.BOTTOM));
+                HeroHorizontalDissolveView rightFeather = new HeroHorizontalDissolveView(a, true);
+                rightFeather.setAtmosphereColor(liveAtmoRef[0]);
+                slideSideDissolves[idx] = rightFeather;
+                int rightFeatherW = Math.max(a.dp(44), Math.round(leftW * 0.32f));
+                artPane.addView(
+                        rightFeather,
+                        new FrameLayout.LayoutParams(rightFeatherW, -1, Gravity.RIGHT));
                 splitRow.addView(artPane, new LinearLayout.LayoutParams(leftW, -1));
 
                 View hingeSpacer = new View(a);
@@ -3577,21 +3967,20 @@ final class MobileHomePage {
                 splitRow.addView(rightDeckHost, new LinearLayout.LayoutParams(rightW, -1));
                 slide.addView(splitRow, new FrameLayout.LayoutParams(-1, -1));
             } else {
-                final boolean extendPortraitPosterStage = titleCentered && !preferLandscapeArt;
-                final int posterStageH =
-                        extendPortraitPosterStage
-                                ? Math.round(effectiveHeroH * 0.78f)
-                                : effectiveHeroH;
                 artSlotW = effectiveHeroW;
-                artSlotH = posterStageH;
+                artSlotH = effectiveHeroH;
                 initDisplayMode =
                         preferLandscapeArt
                                 ? MobileImmersiveBackdropView.MODE_WIDE_LANDSCAPE_16_9
                                 : MobileImmersiveBackdropView.MODE_FULL_BLEED_PORTRAIT;
+                // In Light Mode, avoid dark SCRIM_BOTTOM_CENTER and dark SCRIM_LEFT_NARRATIVE
+                // overlays (which either create dark blocks or force white-on-white copy over the
+                // Daylight Alabaster bottom dissolve). Dark Mode keeps SCRIM_LEFT_NARRATIVE for
+                // left-aligned wide tablet copy, while Light Mode uses a high-key left wash.
                 initScrimMode =
-                        titleCentered
-                                ? MobileImmersiveBackdropView.SCRIM_BOTTOM_CENTER
-                                : MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE;
+                        (!titleCentered && p.isDark)
+                                ? MobileImmersiveBackdropView.SCRIM_LEFT_NARRATIVE
+                                : MobileImmersiveBackdropView.SCRIM_NONE;
                 baseLeftPad = horizMarginPx + safeInsetL;
                 baseRightPad = horizMarginPx + safeInsetR;
                 activeTitleMaxW[0] =
@@ -3601,10 +3990,18 @@ final class MobileHomePage {
 
                 slide.addView(
                         backdropView,
-                        new FrameLayout.LayoutParams(
-                                -1,
-                                extendPortraitPosterStage ? posterStageH : -1,
-                                Gravity.TOP));
+                        new FrameLayout.LayoutParams(-1, -1, Gravity.TOP));
+
+                if (!titleCentered && !p.isDark) {
+                    HeroHorizontalDissolveView leftLightWash =
+                            new HeroHorizontalDissolveView(a, false);
+                    leftLightWash.setAtmosphereColor(liveAtmoRef[0]);
+                    slideSideDissolves[idx] = leftLightWash;
+                    int washW = Math.max(a.dp(220), Math.round(effectiveHeroW * 0.68f));
+                    slide.addView(
+                            leftLightWash,
+                            new FrameLayout.LayoutParams(washW, -1, Gravity.LEFT));
+                }
 
                 // Top cinema vignette keeping status bar & floating Marco Movie header crisp even
                 // over bright posters
@@ -3616,9 +4013,13 @@ final class MobileHomePage {
                 slide.addView(
                         topScrim, new FrameLayout.LayoutParams(-1, topVignetteH, Gravity.TOP));
 
+                int effectiveBottomDissolveH =
+                        (!titleCentered && !p.isDark)
+                                ? Math.round(effectiveHeroH * 0.66f)
+                                : bottomDissolveH;
                 slide.addView(
                         bottomScrim,
-                        new FrameLayout.LayoutParams(-1, bottomDissolveH, Gravity.BOTTOM));
+                        new FrameLayout.LayoutParams(-1, effectiveBottomDissolveH, Gravity.BOTTOM));
 
                 copy.setPadding(baseLeftPad, 0, baseRightPad, 0);
                 FrameLayout.LayoutParams copyLp =
@@ -3634,7 +4035,7 @@ final class MobileHomePage {
             }
 
             backdropView.configureAppearance(
-                    initDisplayMode, initScrimMode, p.isDark, p.bgCanvas, reducedMotion);
+                    initDisplayMode, initScrimMode, p.isDark, liveAtmoRef[0], reducedMotion);
 
             final int[] currentTitleMaxW = {activeTitleMaxW[0]};
             final Runnable syncAmbientRightClearance =
@@ -3692,9 +4093,9 @@ final class MobileHomePage {
                         lastSlideLight[0] = useLight;
                         int primaryInk = useLight ? Color.WHITE : 0xFF141821;
                         int secondaryInk = useLight ? 0xE6FFFFFF : 0xCC141821;
-                        GradientDrawable eyeBg = a.bg(useLight ? 0x2BFFFFFF : 0x18000000, 999);
+                        GradientDrawable eyeBg = a.bg(useLight ? 0x2BFFFFFF : 0xD8FFFFFF, 999);
                         eyeBg.setStroke(
-                                MobileTheme.hairlinePx(a), useLight ? 0x42FFFFFF : 0x26000000);
+                                MobileTheme.hairlinePx(a), useLight ? 0x42FFFFFF : 0x22000000);
                         eyebrow.setBackground(eyeBg);
                         sp.setTint(useLight ? 0xFF5AC8FA : p.accent);
                         eyeText.setTextColor(primaryInk);
@@ -3715,9 +4116,9 @@ final class MobileHomePage {
                                     useLight ? 0x80000000 : 0x38FFFFFF);
                         }
                         if (favCta != null && favLbl != null && favIc != null) {
-                            GradientDrawable favBg = a.bg(useLight ? 0x380E121C : 0x1C000000, 999);
+                            GradientDrawable favBg = a.bg(useLight ? 0x380E121C : 0xD8FFFFFF, 999);
                             favBg.setStroke(
-                                    MobileTheme.hairlinePx(a), useLight ? 0x4DFFFFFF : 0x2E000000);
+                                    MobileTheme.hairlinePx(a), useLight ? 0x4DFFFFFF : 0x22000000);
                             favCta.setBackground(favBg);
                             favLbl.setTextColor(primaryInk);
                             boolean faved =
@@ -3789,7 +4190,7 @@ final class MobileHomePage {
                                                 nextMode,
                                                 initScrimMode,
                                                 p.isDark,
-                                                p.bgCanvas,
+                                                liveAtmoRef[0],
                                                 reducedMotion);
                                         backdropView.setArtwork(
                                                 artGen, bmp, isLand, extracted, extracted,
@@ -3828,7 +4229,7 @@ final class MobileHomePage {
                                     nextMode,
                                     initScrimMode,
                                     p.isDark,
-                                    p.bgCanvas,
+                                    liveAtmoRef[0],
                                     reducedMotion);
                             backdropView.setArtwork(
                                     artGen,
@@ -4166,6 +4567,7 @@ final class MobileHomePage {
             final MobileRootShell shell, final FrameLayout container) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final View ownerShellRoot = shell.shellRoot;
         final Cms.Site curatedSite = MobileCuratedDiscovery.curatedSiteSentinel();
 
         FrameLayout page = new FrameLayout(a);
@@ -4199,11 +4601,18 @@ final class MobileHomePage {
         final List<String> enabledCurated = MobileHomeSections.visibleCuratedIds(a);
         final boolean allHidden = MobileHomeSections.areAllHidden(a, false);
 
-        final int standardTopPad = shell.getPersistentTopBarHeightPx() + a.dp(6);
+        final boolean classicStyle = shell.isClassicChromeStyle();
+        final int standardTopPad =
+                classicStyle
+                        ? (shell.getTopDockClearancePx() + a.dp(56))
+                        : (shell.getPersistentTopBarHeightPx() + a.dp(6));
         final LinearLayout body = a.vertical();
         body.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
-        final int bottomPad = a.navigationBarHeight() + a.dp(116);
-        body.setPadding(0, showHero ? 0 : standardTopPad, 0, bottomPad);
+        final int bottomPad =
+                classicStyle
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(116));
+        body.setPadding(0, standardTopPad, 0, bottomPad);
         scrollContentHost.addView(body, new FrameLayout.LayoutParams(-1, -2));
         sv.addView(scrollContentHost, new ScrollView.LayoutParams(-1, -2));
         page.addView(sv, new FrameLayout.LayoutParams(-1, -1));
@@ -4211,8 +4620,8 @@ final class MobileHomePage {
         final FrameLayout heroHolder = new FrameLayout(a);
         heroHolder.setClipChildren(true);
         heroHolder.setClipToPadding(true);
-        heroHolder.setVisibility(showHero ? View.VISIBLE : View.GONE);
-        heroAtmosphereView.setVisibility(showHero ? View.VISIBLE : View.GONE);
+        heroHolder.setVisibility(View.GONE);
+        heroAtmosphereView.setVisibility(View.GONE);
         body.addView(heroHolder, new LinearLayout.LayoutParams(-1, -2));
 
         // Optional 1-tap clipboard import banner when user copied a source URL
@@ -4255,29 +4664,61 @@ final class MobileHomePage {
             body.addView(buildAllSectionsHiddenCard(shell), new LinearLayout.LayoutParams(-1, -2));
         }
 
-        // Always-pinned Scheme 3 Persistent Top Bar: Brand Hub pill (Marco Movie ▾)
-        shell.setTopBarBrandHub(
-                shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+        // Dual Top Header: Classic floating Brand + 3 compact pills OR Editorial PersistentTopBar
+        final ClassicHomeTopBar classicTopBar =
+                classicStyle ? mountClassicFloatingTopBar(shell, page, p, false) : null;
+        if (!classicStyle) {
+            shell.setTopBarBrandHub(
+                    shell::showUnifiedSourceHubSheet, () -> PrivacySpace.openOrExit(a));
+        }
+        final boolean[] heroVisibleFlag = {false};
         final Boolean[] lastOverHeroState = {null};
         final Runnable syncPolarity =
                 () -> {
+                    if (page.getParent() != container
+                            || shell.shellRoot != ownerShellRoot
+                            || a.mobileShell != shell) {
+                        return;
+                    }
                     int scrollY = sv.getScrollY();
+                    boolean hasHero = heroVisibleFlag[0];
                     int curHeroH = Math.max(a.dp(200), heroHeightRef[0]);
-                    shell.updateTopBarScrolled(scrollY > a.dp(8));
+                    if (classicTopBar != null) {
+                        classicTopBar.updateScrollState(
+                                shell,
+                                a,
+                                p,
+                                page,
+                                container,
+                                ownerShellRoot,
+                                scrollY,
+                                hasHero,
+                                curHeroH,
+                                standardTopPad,
+                                lastOverHeroState);
+                        return;
+                    }
+                    shell.updateTopBarScrolled(MobileRootShell.TAB_HOME, scrollY > a.dp(8));
                     boolean overHero =
-                            showHero
+                            hasHero
                                     && computeHeroHeaderOverState(
                                             scrollY, curHeroH, lastOverHeroState[0]);
                     if (lastOverHeroState[0] != null && lastOverHeroState[0] == overHero) return;
                     lastOverHeroState[0] = overHero;
-                    shell.updateTopBarOverHero(overHero);
-                    a.updateMobileStatusBarIconPolarity(overHero);
+                    shell.updateTopBarOverHero(MobileRootShell.TAB_HOME, overHero);
+                    if (shell.isHomeTabActive()) {
+                        a.updateMobileStatusBarIconPolarity(overHero);
+                    }
                 };
         syncPolarity.run();
         shell.bindReturnToTop(page, sv, syncPolarity);
 
         final Runnable onCuratedHeroHeightUpdated =
                 () -> {
+                    boolean hasHero = showHero && heroHolder.getChildCount() > 0;
+                    heroVisibleFlag[0] = hasHero;
+                    heroHolder.setVisibility(hasHero ? View.VISIBLE : View.GONE);
+                    heroAtmosphereView.setVisibility(hasHero ? View.VISIBLE : View.GONE);
                     MobilePostureLayout.Spec liveSpec = computeHomePostureSpec(shell);
                     if (liveSpec != null) {
                         heroHeightRef[0] = resolveHeroBillboardHeightPx(a, liveSpec);
@@ -4292,6 +4733,10 @@ final class MobileHomePage {
                         atmoLp.height = desiredAtmoH;
                         heroAtmosphereView.setLayoutParams(atmoLp);
                     }
+                    int topPad = hasHero ? 0 : standardTopPad;
+                    if (body.getPaddingTop() != topPad) {
+                        body.setPadding(0, topPad, 0, bottomPad);
+                    }
                     lastOverHeroState[0] = null;
                     syncPolarity.run();
                 };
@@ -4301,20 +4746,62 @@ final class MobileHomePage {
 
         final Runnable renderAll =
                 () -> {
+                    if (a.isFinishing()
+                            || page.getParent() != container
+                            || shell.shellRoot != ownerShellRoot
+                            || a.mobileShell != shell) {
+                        return;
+                    }
                     final int savedScrollY = sv.getScrollY();
                     boolean curatedIsFirst = historyWrap.getVisibility() != View.VISIBLE;
+                    if (!showHero) {
+                        onCuratedHeroHeightUpdated.run();
+                    } else {
+                        List<Cms.Video> heroPool =
+                                MobileCuratedDiscovery.buildMultiCategoryHeroItems();
+                        boolean hasLiveHero = false;
+                        for (Cms.Video v : heroPool) {
+                            if (v != null && v.poster != null && !v.poster.trim().isEmpty()) {
+                                hasLiveHero = true;
+                                break;
+                            }
+                        }
+                        if (!heroPool.isEmpty()
+                                && (heroHolder.getChildCount() == 0
+                                        || (hasLiveHero && !heroBuiltWithLivePosters[0]))) {
+                            ImageLoader.detachImageViews(heroHolder);
+                            heroHolder.removeAllViews();
+                            buildImmersiveHeroBillboard(
+                                    shell,
+                                    curatedSite,
+                                    heroPool,
+                                    heroHolder,
+                                    heroAtmosphereView,
+                                    historyWrap,
+                                    curatedWrap,
+                                    contentPx,
+                                    heroHeightRef[0],
+                                    onCuratedHeroHeightUpdated);
+                            onCuratedHeroHeightUpdated.run();
+                            if (hasLiveHero) heroBuiltWithLivePosters[0] = true;
+                        } else if (heroHolder.getChildCount() == 0) {
+                            onCuratedHeroHeightUpdated.run();
+                        }
+                    }
+
+                    boolean hasMountedHero = heroVisibleFlag[0];
                     if (!enabledCurated.isEmpty()) {
                         MobileCuratedSection.renderInto(
                                 a,
                                 curatedWrap,
                                 false,
-                                showHero && curatedIsFirst,
+                                hasMountedHero && curatedIsFirst,
                                 enabledCurated,
                                 shell.getContentStageWidthPx());
                     }
-                    if (!showHero) {
+                    if (!hasMountedHero) {
                         MobileCuratedSection.applyFirstHeaderInk(curatedWrap, p, false, false);
-                        if (savedScrollY > 0) {
+                        if (!showHero && savedScrollY > 0) {
                             sv.post(
                                     () -> {
                                         if (sv.getScrollY() == 0) {
@@ -4322,35 +4809,6 @@ final class MobileHomePage {
                                         }
                                     });
                         }
-                        return;
-                    }
-                    List<Cms.Video> heroPool = MobileCuratedDiscovery.buildMultiCategoryHeroItems();
-                    boolean hasLiveHero = false;
-                    for (Cms.Video v : heroPool) {
-                        if (v != null && v.poster != null && !v.poster.trim().isEmpty()) {
-                            hasLiveHero = true;
-                            break;
-                        }
-                    }
-
-                    if (!heroPool.isEmpty()
-                            && (heroHolder.getChildCount() == 0
-                                    || (hasLiveHero && !heroBuiltWithLivePosters[0]))) {
-                        ImageLoader.detachImageViews(heroHolder);
-                        heroHolder.removeAllViews();
-                        buildImmersiveHeroBillboard(
-                                shell,
-                                curatedSite,
-                                heroPool,
-                                heroHolder,
-                                heroAtmosphereView,
-                                historyWrap,
-                                curatedWrap,
-                                contentPx,
-                                heroHeightRef[0],
-                                onCuratedHeroHeightUpdated);
-                        onCuratedHeroHeightUpdated.run();
-                        if (hasLiveHero) heroBuiltWithLivePosters[0] = true;
                     } else if (curatedIsFirst && heroHolder.getTag() instanceof Integer) {
                         boolean lightInk =
                                 useLightInkForHeroAtmo((Integer) heroHolder.getTag(), p.isDark);
@@ -4382,6 +4840,7 @@ final class MobileHomePage {
             final List<Cms.Video> videos) {
         final MainActivity a = shell.a;
         final MobileTheme.Palette p = MobileTheme.of(a);
+        final View ownerShellRoot = shell.shellRoot;
         final MobilePostureLayout.Spec initSpec = computeHomePostureSpec(shell);
         final int[] heroHeightRef = {resolveHeroBillboardHeightPx(a, initSpec)};
 
@@ -4451,7 +4910,30 @@ final class MobileHomePage {
                 heroHeightRef[0],
                 onHeightUpdated);
         onHeightUpdated.run();
-        shell.bindReturnToTop(page, sv, null);
+        final boolean classicStyle = shell.isClassicChromeStyle();
+        final ClassicHomeTopBar classicTopBar =
+                classicStyle ? mountClassicFloatingTopBar(shell, page, p, true) : null;
+        final Boolean[] fixtureOverHeroState = {null};
+        final Runnable syncFixturePolarity =
+                classicTopBar == null
+                        ? null
+                        : () ->
+                                classicTopBar.updateScrollState(
+                                        shell,
+                                        a,
+                                        p,
+                                        page,
+                                        container,
+                                        ownerShellRoot,
+                                        sv.getScrollY(),
+                                        true,
+                                        Math.max(a.dp(200), heroHeightRef[0]),
+                                        shell.getTopDockClearancePx() + a.dp(56),
+                                        fixtureOverHeroState);
+        if (syncFixturePolarity != null) {
+            syncFixturePolarity.run();
+        }
+        shell.bindReturnToTop(page, sv, syncFixturePolarity);
     }
 
     private static LinearLayout buildAllSectionsHiddenCard(final MobileRootShell shell) {

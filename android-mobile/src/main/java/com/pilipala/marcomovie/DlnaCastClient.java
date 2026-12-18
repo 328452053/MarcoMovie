@@ -884,13 +884,6 @@ final class DlnaCastClient {
                         .setWide(true)
                         .setView(box)
                         .setNegativeButton("关闭", null);
-        if (mediaUrl == null || mediaUrl.trim().isEmpty()) {
-            b.setPositiveButton(
-                    "查看本机接收设置",
-                    (d, w) -> {
-                        if (a.activeCastScreen != null) a.activeCastScreen.show();
-                    });
-        }
         AppDialog dlg = b.create();
         dlgRef[0] = dlg;
         dlg.show();

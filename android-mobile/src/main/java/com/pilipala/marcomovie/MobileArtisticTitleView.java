@@ -492,9 +492,17 @@ final class MobileArtisticTitleView extends FrameLayout {
             }
             int shadowColor;
             if (darkBackdrop) {
+                drawPaint.setColorFilter(null);
                 shadowColor = 0x84000000;
+            } else if (resolvedLogo.avgLuma > 0.88f) {
+                // Pure-white ClearLogos on a light atmospheric fade invert cleanly to obsidian
+                // editorial ink while colorful logos (e.g. gold/red calligraphy) stay untouched.
+                drawPaint.setColorFilter(
+                        new PorterDuffColorFilter(0xFF141821, PorterDuff.Mode.SRC_IN));
+                shadowColor = 0x22000000;
             } else {
-                shadowColor = resolvedLogo.avgLuma > 0.72f ? 0x70000000 : 0x26000000;
+                drawPaint.setColorFilter(null);
+                shadowColor = resolvedLogo.avgLuma > 0.72f ? 0x70000000 : 0x2A000000;
             }
             shadowPaint.setColorFilter(
                     new PorterDuffColorFilter(shadowColor, PorterDuff.Mode.SRC_IN));

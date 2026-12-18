@@ -102,6 +102,7 @@ final class PlayerChrome {
     private boolean mobileTopLongProgressSlot = false;
     private boolean mobileStatusDockedNarrow = false;
     final Rect windowInsets = new Rect();
+    int cutoutTopInset;
     boolean layoutPending;
     String lastBadgeSignature = "";
     String lastMobileSpecSignature = "";
@@ -522,7 +523,7 @@ final class PlayerChrome {
         overlay = new FrameLayout(a);
         overlay.setTag("player-chrome");
         overlay.setMotionEventSplittingEnabled(false);
-        overlay.setClipChildren(true);
+        overlay.setClipChildren(a.isTvDevice());
         overlay.setClipToPadding(a.isTvDevice());
         overlay.addOnLayoutChangeListener(
                 (view, l, t, r, b, ol, ot, or, ob) -> {
@@ -791,12 +792,28 @@ final class PlayerChrome {
                             MobileIcons.IC_PIP,
                             18f,
                             "player-pip",
-                            "画中画小窗",
+                            "画中画（长按应用内悬浮小窗）",
                             () -> {
+                                if (!a.prepared) {
+                                    a.toast("视频正在加载，画面就绪后即可开启画中画");
+                                    return;
+                                }
                                 if (!a.enterAppPip()) {
-                                    a.toast("当前设备或安卓版本不支持画中画小窗");
+                                    if (!PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                                        a.toast("当前设备或安卓版本不支持画中画小窗");
+                                    }
                                 }
                             });
+            mobilePipBtn.setOnLongClickListener(
+                    v -> {
+                        if (!PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                            a.toast(
+                                    a.prepared
+                                            ? "当前播放模式暂不支持应用内悬浮小窗"
+                                            : "视频正在加载，画面就绪后即可切换悬浮小窗");
+                        }
+                        return true;
+                    });
             LinearLayout.LayoutParams pipLp = new LinearLayout.LayoutParams(a.dp(34), a.dp(34));
             pipLp.rightMargin = a.dp(6);
             topActions.addView(mobilePipBtn, pipLp);
@@ -1279,12 +1296,16 @@ final class PlayerChrome {
             centerRow = a.row();
             centerRow.setMotionEventSplittingEnabled(false);
             centerRow.setGravity(Gravity.CENTER);
+            centerRow.setClipChildren(false);
+            centerRow.setClipToPadding(false);
+            int centerPad = a.dp(12);
+            centerRow.setPadding(centerPad, centerPad, centerPad, centerPad);
             rewindBtn = buildMobileSeekCircle(MobileIcons.IC_REWIND_15, "快退 15 秒", -15000);
             forwardBtn = buildMobileSeekCircle(MobileIcons.IC_FORWARD_15, "快进 15 秒", 15000);
             LinearLayout.LayoutParams sideLp = new LinearLayout.LayoutParams(a.dp(50), a.dp(50));
-            LinearLayout.LayoutParams centerLp = new LinearLayout.LayoutParams(a.dp(64), a.dp(64));
-            centerLp.leftMargin = a.dp(28);
-            centerLp.rightMargin = a.dp(28);
+            LinearLayout.LayoutParams centerLp = new LinearLayout.LayoutParams(a.dp(66), a.dp(66));
+            centerLp.leftMargin = a.dp(27);
+            centerLp.rightMargin = a.dp(27);
             boolean liveStream = episode != null && episode.media.optBoolean("live");
             if (liveStream) {
                 rewindBtn.setVisibility(View.GONE);
@@ -1755,9 +1776,8 @@ final class PlayerChrome {
                         && overlay.getWidth() < a.dp(440);
         if (mobilePipBtn != null) {
             mobilePipBtn.setVisibility(
-                    !narrowPortrait
-                                    && MobilePlayerHudButtons.isToggleEnabled(
-                                            toggles, MobilePlayerHudButtons.TOGGLE_TOP_PIP)
+                    MobilePlayerHudButtons.isToggleEnabled(
+                                    toggles, MobilePlayerHudButtons.TOGGLE_TOP_PIP)
                             ? View.VISIBLE
                             : View.GONE);
         }
@@ -2053,6 +2073,9 @@ final class PlayerChrome {
     void safeInsets(int left, int top, int right, int bottom) {
         windowInsets.set(left, top, right, bottom);
         relayout();
+        if (a.mobilePlayerOverlay != null) {
+            a.mobilePlayerOverlay.refreshSafeInsets();
+        }
     }
 
     void relayout() {
@@ -2145,6 +2168,9 @@ final class PlayerChrome {
         }
         if (a.playbackControls != null) {
             a.playbackControls.updateSafeTop(safe.top);
+        }
+        if (a.mobilePlayerOverlay != null) {
+            a.mobilePlayerOverlay.refreshSafeInsets();
         }
         int width = safe.width(), height = safe.height();
         boolean mobileLandscape = !a.isTvDevice() && !portrait;
@@ -3443,13 +3469,16 @@ final class PlayerChrome {
             float cx = w / 2f, cy = h / 2f;
             float radius = Math.min(w, h) / 2f;
             if (!a.isTvDevice()) {
+                float strokeW = Math.max(1f, (float) MobileTheme.hairlinePx(a));
+                float safeInset = Math.max(a.dp(1.5f), strokeW * 0.5f + 1.5f);
+                float circleRadius = Math.max(1f, radius - safeInset);
                 paint.setStyle(Paint.Style.FILL);
                 paint.setColor(a.isReducedTransparency() ? 0xDC141720 : 0x99141720);
-                canvas.drawCircle(cx, cy, radius - a.dp(0.5f), paint);
+                canvas.drawCircle(cx, cy, circleRadius, paint);
                 paint.setStyle(Paint.Style.STROKE);
-                paint.setStrokeWidth(MobileTheme.hairlinePx(a));
+                paint.setStrokeWidth(strokeW);
                 paint.setColor(0x36FFFFFF);
-                canvas.drawCircle(cx, cy, radius - a.dp(0.5f), paint);
+                canvas.drawCircle(cx, cy, circleRadius, paint);
                 paint.setStyle(Paint.Style.FILL);
                 if (!a.prepared) {
                     strokePaint.setColor(MainActivity.WHITE);

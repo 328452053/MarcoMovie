@@ -125,6 +125,32 @@ public final class UpdateEditionChecks {
         check(
                 UpdatePolicy.mobileEdition("mobile") && !UpdatePolicy.mobileEdition("tv"),
                 "explicit installed edition");
+        for (String legacyUrl :
+                new String[] {
+                    UpdatePolicy.MIRROR + "updates/preview.json",
+                    UpdatePolicy.FEED + "preview.json",
+                    UpdatePolicy.MIRROR + "updates/stable.json",
+                    UpdatePolicy.FEED + "stable.json"
+                }) {
+            check(UpdatePolicy.isLegacyFeedUrl(legacyUrl), "detect legacy feed " + legacyUrl);
+            check(
+                    UpdatePolicy.shouldSkipLegacyFeed(legacyUrl, 131)
+                            && UpdatePolicy.shouldSkipLegacyFeed(legacyUrl, 51)
+                            && !UpdatePolicy.shouldSkipLegacyFeed(legacyUrl, 50),
+                    "modern client skips frozen 0.5.0 legacy feed");
+        }
+        for (String dedicatedUrl :
+                new String[] {
+                    UpdatePolicy.MIRROR + "updates/android-mobile-preview.json",
+                    UpdatePolicy.FEED + "android-mobile-preview.json",
+                    UpdatePolicy.MIRROR + "updates/android-mobile.json",
+                    UpdatePolicy.FEED + "android-tv-preview.json"
+                }) {
+            check(!UpdatePolicy.isLegacyFeedUrl(dedicatedUrl), "dedicated feed not legacy");
+            check(
+                    !UpdatePolicy.shouldSkipLegacyFeed(dedicatedUrl, 131),
+                    "dedicated feed never skipped");
+        }
         String noisyNotes =
                 "# Marco Movie Android 电视 / 盒子 0.5.22\n\n"
                         + "发布日期：2026-11-12。版本代码：`81`。本次更新带来独立片头片尾记忆与首页自动加载体验。\n\n"

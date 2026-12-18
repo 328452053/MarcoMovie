@@ -142,8 +142,15 @@ final class MobileSettingsScreen {
             int extraSide = Math.max(0, (stageW - maxW) / 2);
             padH = Math.max(padH, extraSide);
         }
-        body.setPadding(
-                padH, a.statusBarHeight() + a.dp(12), padH, a.navigationBarHeight() + a.dp(116));
+        int topPad =
+                shell.isClassicChromeStyle()
+                        ? (shell.getTopDockClearancePx() + a.dp(12))
+                        : (a.statusBarHeight() + a.dp(12));
+        int bottomPad =
+                shell.isClassicChromeStyle()
+                        ? (shell.getBottomDockClearancePx() + a.dp(24))
+                        : (a.navigationBarHeight() + a.dp(116));
+        body.setPadding(padH, topPad, padH, bottomPad);
         sv.addView(body, new ScrollView.LayoutParams(-1, -2));
         container.addView(sv, new FrameLayout.LayoutParams(-1, -1));
 
@@ -159,7 +166,29 @@ final class MobileSettingsScreen {
     }
 
     private static void reloadPreservingScroll(MobileRootShell shell, ScrollView sv) {
+        if (shell == null
+                || shell.a == null
+                || shell.a.isFinishing()
+                || (android.os.Build.VERSION.SDK_INT >= 17 && shell.a.isDestroyed())
+                || shell.a.mobileShell != shell
+                || shell.a.root != shell.shellRoot
+                || MobileRootShell.activeTab != MobileRootShell.TAB_SETTINGS) {
+            return;
+        }
         if (sv != null) {
+            if (!UiCompat.isAttached(sv)) {
+                return;
+            }
+            if (sv.getChildCount() > 0 && sv.getChildAt(0) instanceof LinearLayout) {
+                // Repopulate the existing settings ScrollView in-place instead of tearing down and
+                // rebuilding the whole tab container, eliminating the 1-frame scrollY=0 flash and
+                // page-swap twitch when dismissing settings bottom sheets.
+                final int savedY = Math.max(0, sv.getScrollY());
+                final LinearLayout body = (LinearLayout) sv.getChildAt(0);
+                shell.a.pendingSettingsScrollY = savedY;
+                populate(shell, body, sv);
+                return;
+            }
             shell.a.pendingSettingsScrollY = sv.getScrollY();
         }
         shell.switchTab(MobileRootShell.TAB_SETTINGS);
@@ -273,10 +302,45 @@ final class MobileSettingsScreen {
 
     private static void restorePendingScrollIfNeeded(
             MainActivity a, LinearLayout body, final ScrollView sv) {
-        if (a.pendingSettingsScrollY < 0) return;
-        final int targetY = a.pendingSettingsScrollY;
+        if (a.pendingSettingsScrollY < 0 || sv == null) return;
+        final int targetY = Math.max(0, a.pendingSettingsScrollY);
         a.pendingSettingsScrollY = -1;
-        body.post(() -> sv.scrollTo(0, targetY));
+        final android.view.ViewTreeObserver vto = sv.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            vto.addOnPreDrawListener(
+                    new android.view.ViewTreeObserver.OnPreDrawListener() {
+                        @Override
+                        public boolean onPreDraw() {
+                            if (vto.isAlive()) {
+                                vto.removeOnPreDrawListener(this);
+                            }
+                            android.view.ViewTreeObserver cur = sv.getViewTreeObserver();
+                            if (cur != null && cur != vto && cur.isAlive()) {
+                                cur.removeOnPreDrawListener(this);
+                            }
+                            if (!UiCompat.isAttached(sv)) {
+                                return true;
+                            }
+                            int maxScroll =
+                                    sv.getChildCount() > 0
+                                            ? Math.max(
+                                                    0,
+                                                    sv.getChildAt(0).getHeight()
+                                                            - sv.getHeight())
+                                            : targetY;
+                            int clamped = Math.min(targetY, maxScroll);
+                            if (sv.getScrollY() != clamped) {
+                                sv.scrollTo(0, clamped);
+                            }
+                            return true;
+                        }
+                    });
+        } else {
+            body.post(
+                    () -> {
+                        if (UiCompat.isAttached(sv)) sv.scrollTo(0, targetY);
+                    });
+        }
     }
 
     // =========================================================================
@@ -290,19 +354,22 @@ final class MobileSettingsScreen {
 
         LinearLayout headerRow = a.row();
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
-        FrameLayout backBtn = new FrameLayout(a);
-        backBtn.setTag("settings-back-btn");
-        backBtn.setContentDescription("返回");
-        backBtn.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
-        MobileIcons.IconView backIc =
-                MobileIcons.create(a, MobileIcons.IC_BACK, 17f, p.textPrimary);
-        backIc.setStrokeWidthUnits(2.1f);
-        backBtn.addView(backIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
-        MobileMotion.bindPress(backBtn, 0.90f);
-        backBtn.setOnClickListener(v -> shell.returnFromOverlayTab());
-        LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
-        bkLp.rightMargin = a.dp(12);
-        headerRow.addView(backBtn, bkLp);
+        if (!shell.isClassicChromeStyle()) {
+            FrameLayout backBtn = new FrameLayout(a);
+            backBtn.setTag("settings-back-btn");
+            backBtn.setContentDescription("返回");
+            backBtn.setBackground(MobileTheme.unifiedChromeBg(a, false, 999f));
+            MobileIcons.IconView backIc =
+                    MobileIcons.create(a, MobileIcons.IC_BACK, 17f, p.textPrimary);
+            backIc.setStrokeWidthUnits(2.1f);
+            backBtn.addView(
+                    backIc, new FrameLayout.LayoutParams(a.dp(17), a.dp(17), Gravity.CENTER));
+            MobileMotion.bindPress(backBtn, 0.90f);
+            backBtn.setOnClickListener(v -> shell.returnFromOverlayTab());
+            LinearLayout.LayoutParams bkLp = new LinearLayout.LayoutParams(a.dp(36), a.dp(36));
+            bkLp.rightMargin = a.dp(12);
+            headerRow.addView(backBtn, bkLp);
+        }
 
         TextView heading = a.text("设置", 24f, p.textPrimary);
         heading.setTypeface(null, Typeface.BOLD);
@@ -461,13 +528,16 @@ final class MobileSettingsScreen {
             case MobileSettingsIndex.SUB_APPEARANCE:
                 {
                     String themeLabel = MobileTheme.themeModeLabel(MobileTheme.themeMode(a));
+                    String styleLabel =
+                            MobileRootShell.shellChromeStyleLabel(
+                                    MobileRootShell.resolveShellChromeStyle(a));
                     return tagged(
                             MobileSectionGroup.navRow(
                                     a,
                                     MobileIcons.IC_PALETTE,
                                     p.accent,
                                     "外观与导航",
-                                    themeLabel,
+                                    themeLabel + " · " + styleLabel,
                                     () ->
                                             openSubPage(
                                                     shell, MobileSettingsIndex.SUB_APPEARANCE, "")),
@@ -539,7 +609,7 @@ final class MobileSettingsScreen {
             case MobileSettingsIndex.SUB_STORAGE:
             default:
                 {
-                    String verVal = "v" + UpdateManager.installedVersion(a);
+                    String verVal = formatUpdateBadge(a);
                     return tagged(
                             MobileSectionGroup.navRow(
                                     a,
@@ -550,6 +620,45 @@ final class MobileSettingsScreen {
                                     () -> openSubPage(shell, MobileSettingsIndex.SUB_STORAGE, "")),
                             "ms-grp-7");
                 }
+        }
+    }
+
+    static String formatUpdateBadge(MainActivity a) {
+        UpdateManager.Release pendingUpdate = UpdateManager.get(a).available;
+        return pendingUpdate != null
+                ? ("新版 v" + pendingUpdate.version)
+                : ("v" + UpdateManager.installedVersion(a));
+    }
+
+    static void refreshUpdateBadges(MainActivity a) {
+        if (a == null
+                || a.isTvDevice()
+                || a.updateScreen != null
+                || MobileRootShell.activeTab != MobileRootShell.TAB_SETTINGS) {
+            return;
+        }
+        String badge = formatUpdateBadge(a);
+        refreshUpdateBadgesInRoot(a.root, badge);
+        if (a.mobileShell != null
+                && a.mobileShell.shellRoot != null
+                && a.mobileShell.shellRoot != a.root) {
+            refreshUpdateBadgesInRoot(a.mobileShell.shellRoot, badge);
+        }
+    }
+
+    private static void refreshUpdateBadgesInRoot(View root, String badge) {
+        if (root == null) return;
+        for (String rowTag : new String[] {"ms-updates", "ms-grp-7"}) {
+            View row = root.findViewWithTag(rowTag);
+            if (row != null) {
+                View valView = row.findViewWithTag("nav-row-value");
+                if (valView instanceof TextView) {
+                    TextView tv = (TextView) valView;
+                    if (!badge.equals(String.valueOf(tv.getText()))) {
+                        tv.setText(badge);
+                    }
+                }
+            }
         }
     }
 
@@ -675,6 +784,28 @@ final class MobileSettingsScreen {
 
         // Section ②: 首页与布局
         List<View> homeNavRows = new ArrayList<>();
+        int curChromeStyle = MobileRootShell.resolveShellChromeStyle(a);
+        LinearLayout chromeStyleRow = a.vertical();
+        chromeStyleRow.setTag("ms-shell-chrome-style");
+        chromeStyleRow.setPadding(a.dp(14), a.dp(12), a.dp(14), a.dp(12));
+        chromeStyleRow.addView(
+                buildInlineControlHeader(
+                        a,
+                        p,
+                        MobileIcons.IC_SLIDERS,
+                        TINT_BLUE,
+                        "首页顶栏与底部导航样式",
+                        MobileRootShell.shellChromeStyleLabel(curChromeStyle)),
+                new LinearLayout.LayoutParams(-1, -2));
+        a.gap(chromeStyleRow, 10);
+        LinearLayout chromeStyleSeg =
+                MobileSectionGroup.segmentedControl(
+                        a,
+                        new String[] {"灵动胶囊", "经典悬浮"},
+                        curChromeStyle,
+                        idx -> shell.applyShellChromeStyle(idx, sv));
+        chromeStyleRow.addView(chromeStyleSeg, new LinearLayout.LayoutParams(-1, -2));
+        homeNavRows.add(chromeStyleRow);
         homeNavRows.add(
                 tagged(
                         MobileSectionGroup.navRow(
@@ -718,7 +849,12 @@ final class MobileSettingsScreen {
                         new int[] {0, 1, 2},
                         0,
                         false));
-        addSection(a, body, "首页与布局", null, homeNavRows);
+        addSection(
+                a,
+                body,
+                "首页与布局",
+                "灵动胶囊：顶部常驻标签栏 + 底部灵动胶囊；经典悬浮：首页顶部三键（多仓 / 换源 / 配置）+ 经典悬浮底栏。长按底部「设置」图标也可随时快捷切换。",
+                homeNavRows);
     }
 
     // =========================================================================
@@ -857,6 +993,19 @@ final class MobileSettingsScreen {
 
         // Section ③: 聚合搜索
         List<View> searchRows = new ArrayList<>();
+        int searchGroupCount = MobileSearchPage.activeSearchGroupCount(a);
+        searchRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_FOLDER,
+                                TINT_AMBER,
+                                "搜索片源分组",
+                                searchGroupCount > 0 ? (searchGroupCount + " 个分组") : "自定义",
+                                () ->
+                                        MobileSearchPage.showSearchGroupManagerSheet(
+                                                a, () -> reloadPreservingScroll(shell, sv))),
+                        "ms-search-groups"));
         searchRows.add(
                 mobileToggleRow(
                         a,
@@ -1203,7 +1352,7 @@ final class MobileSettingsScreen {
                         TINT_GREEN,
                         "播放时返回桌面自动画中画",
                         Prefs.AUTO_PIP,
-                        false,
+                        true,
                         () -> a.syncAutoPip()));
         addSection(a, body, "触控手势与状态栏", null, hudGestureRows);
 
@@ -2332,6 +2481,7 @@ final class MobileSettingsScreen {
                                                         true,
                                                         () -> {
                                                             a.mobilePrefs().edit().clear().apply();
+                                                            MobileSearchPage.resetScopeMemory();
                                                             a.recreate();
                                                         })),
                                 "ms-reset-mobile")));
@@ -2388,6 +2538,7 @@ final class MobileSettingsScreen {
 
         // Section ④: 诊断与关于
         int crashCount = CrashReportStore.loadReports(a.getFilesDir()).size();
+        String updateBadge = formatUpdateBadge(a);
         addSection(
                 a,
                 body,
@@ -2400,7 +2551,7 @@ final class MobileSettingsScreen {
                                         MobileIcons.IC_CLOUD_SYNC,
                                         TINT_BLUE,
                                         "检查软件更新",
-                                        "v" + UpdateManager.installedVersion(a),
+                                        updateBadge,
                                         () ->
                                                 a.open(
                                                         new MainActivity.Screen(
@@ -3816,7 +3967,7 @@ final class MobileSettingsScreen {
         LinearLayout content = a.vertical();
         TextView desc =
                 a.text(
-                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD 隐藏后保持显示」可在播放栏收起后自动隐藏。",
+                        "悬浮信息随播放栏 (HUD) 一起显示，各项采用独立固定空间位置，网速或参数波动不影响其他项；关闭「HUD 隐藏后保持显示」即可随播放控件显示或隐藏。",
                         12.5f,
                         p.textSecondary);
         desc.setPadding(a.dp(4), 0, a.dp(4), a.dp(10));

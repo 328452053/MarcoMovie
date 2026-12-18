@@ -79,8 +79,10 @@ final class PlaybackLineRules {
 
     static JSONObject loadAll(Context context) {
         if (context == null) return new JSONObject();
-        SharedPreferences prefs = context.getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE);
         try {
+            SharedPreferences prefs =
+                    context.getSharedPreferences(Prefs.FILE, Context.MODE_PRIVATE);
+            if (prefs == null) return new JSONObject();
             String raw = prefs.getString(PREF_KEY, "{}");
             return raw == null || raw.trim().isEmpty() ? new JSONObject() : new JSONObject(raw);
         } catch (Exception ignored) {

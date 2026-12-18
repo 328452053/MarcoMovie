@@ -844,7 +844,7 @@ final class PlaybackControls {
                         if (wasDragging && a.prepared && a.player != null) {
                             int target = b.getProgress();
                             recordUserSeek(target);
-                            a.player.seekTo(target);
+                            a.player.seekToFast(target);
                             if (a.playClock != null && a.player.getDuration() > 0) {
                                 a.playClock.setText(
                                         PlaybackController.formatTime(target)
@@ -1911,14 +1911,34 @@ final class PlaybackControls {
                         }
                     });
         } else if ("pip-tool".equals(key)) {
-            return buildMobileDeckPill(
-                    key,
-                    "小窗",
-                    MobileIcons.IC_PIP,
-                    null,
-                    () -> {
-                        if (!a.enterAppPip()) a.toast("当前设备或安卓版本不支持画中画小窗");
+            LinearLayout pipPill =
+                    buildMobileDeckPill(
+                            key,
+                            "小窗",
+                            MobileIcons.IC_PIP,
+                            null,
+                            () -> {
+                                if (!a.prepared) {
+                                    a.toast("视频正在加载，画面就绪后即可开启画中画");
+                                    return;
+                                }
+                                if (!a.enterAppPip()) {
+                                    if (!PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                                        a.toast("当前设备或安卓版本不支持画中画小窗");
+                                    }
+                                }
+                            });
+            pipPill.setOnLongClickListener(
+                    v -> {
+                        if (!PlaybackController.shrinkToFloatingMiniPlayer(a)) {
+                            a.toast(
+                                    a.prepared
+                                            ? "当前播放模式暂不支持应用内悬浮小窗"
+                                            : "视频正在加载，画面就绪后即可切换悬浮小窗");
+                        }
+                        return true;
                     });
+            return pipPill;
         } else if ("cast-tool".equals(key)) {
             return buildMobileDeckPill(
                     key, "投屏", MobileIcons.IC_CAST, null, this::chooseCastDevice);
@@ -2997,14 +3017,12 @@ final class PlaybackControls {
         LinearLayout.LayoutParams flp = new LinearLayout.LayoutParams(a.dp(17), a.dp(17));
         flp.rightMargin = a.dp(10);
         importRow.addView(folderIc, flp);
-        TextView importTxt = a.text("导入本地外挂字幕 (.srt / .ass / .vtt)", 13.5f, MainActivity.WHITE);
+        TextView importTxt =
+                a.text("导入本地外挂字幕 (.srt / .ass / .vtt / .zip)", 13.5f, MainActivity.WHITE);
         importRow.addView(importTxt, new LinearLayout.LayoutParams(0, -2, 1f));
         importRow.setOnClickListener(
                 v -> {
                     if (dlgRef[0] != null) dlgRef[0].dismiss();
-                    AiSubtitleTranslator.cancelActiveTranslation();
-                    clearLiveAiSubtitles();
-                    if (a.player != null) a.player.cancelPendingSubtitleMount();
                     a.pickSubtitle();
                 });
         LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, -2);
@@ -4547,7 +4565,7 @@ final class PlaybackControls {
 
         List<View> rows = new ArrayList<>();
         if (android.os.Build.VERSION.SDK_INT >= 26) {
-            boolean autoPipOn = a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, false);
+            boolean autoPipOn = a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, true);
             rows.add(
                     buildMobileMoreToggleRow(
                             MobileIcons.IC_PIP,
@@ -4632,7 +4650,7 @@ final class PlaybackControls {
 
         List<View> rows = new ArrayList<>();
         if (android.os.Build.VERSION.SDK_INT >= 26) {
-            boolean autoPipOn = a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, false);
+            boolean autoPipOn = a.mobilePrefs().getBoolean(Prefs.AUTO_PIP, true);
             rows.add(
                     buildMobileMoreToggleRow(
                             MobileIcons.IC_PIP,
@@ -4917,10 +4935,18 @@ final class PlaybackControls {
                                                 + (sw.startPaused ? "（暂停）" : "");
                                 markSleepTimerInPlaceSwitch();
                                 if (LiveQualityPolicy.isEmbyLiveUrl(nextUrl)) {
+                                    if (isLiveMode) {
+                                        PlaybackController.syncLiveSessionStream(
+                                                a, nextUrl, nextUrl);
+                                    }
                                     LiveController.playEmbyLiveAsync(
                                             a, site, video, resolved, nextUrl);
                                 } else {
                                     resolved.url = LocalProxy.rewrite(nextUrl);
+                                    if (isLiveMode) {
+                                        PlaybackController.syncLiveSessionStream(
+                                                a, nextUrl, resolved.url);
+                                    }
                                     a.playerPage(site, video, resolved);
                                 }
                             }
@@ -5426,10 +5452,18 @@ final class PlaybackControls {
                                                 + (sw.startPaused ? "（暂停）" : "");
                                 markSleepTimerInPlaceSwitch();
                                 if (LiveQualityPolicy.isEmbyLiveUrl(nextUrl)) {
+                                    if (isLiveMode) {
+                                        PlaybackController.syncLiveSessionStream(
+                                                a, nextUrl, nextUrl);
+                                    }
                                     LiveController.playEmbyLiveAsync(
                                             a, site, video, resolved, nextUrl);
                                 } else {
                                     resolved.url = LocalProxy.rewrite(nextUrl);
+                                    if (isLiveMode) {
+                                        PlaybackController.syncLiveSessionStream(
+                                                a, nextUrl, resolved.url);
+                                    }
                                     a.playerPage(site, video, resolved);
                                 }
                             }
@@ -8788,6 +8822,35 @@ final class PlaybackControls {
         return trackIndex >= 0
                 && a.player != null
                 && a.player.isAppGeneratedAiSubtitleTrack(trackIndex);
+    }
+
+    void onBeforeExternalSubtitleImport(java.io.File stagedFile, String displayName) {
+        AiSubtitleTranslator.cancelActiveTranslation();
+        clearLiveAiSubtitles();
+        if (a.player != null) {
+            a.player.cancelPendingSubtitleMount();
+        }
+        subtitlePrefAppliedForEpisode = true;
+        if (stagedFile != null) {
+            setActiveSubtitleFile(stagedFile);
+        }
+        applySubtitleStyle();
+        SubtitlePreferenceStore.Selection saved = readSeriesSubtitlePreference();
+        if (saved != null && saved.disabled && site != null && !"live".equals(site.key)) {
+            String videoKey = VideoSkipStore.videoKeyFrom(video, a.activeEpisode);
+            if (!videoKey.isEmpty()) {
+                if (a.privateMode) {
+                    SubtitlePreferenceStore.removePrivate(site.key, videoKey);
+                } else if (a.prefs != null) {
+                    String updated =
+                            SubtitlePreferenceStore.remove(
+                                    a.prefs.getString(Prefs.VIDEO_SUBTITLE_RECORDS, "[]"),
+                                    site.key,
+                                    videoKey);
+                    a.prefs.edit().putString(Prefs.VIDEO_SUBTITLE_RECORDS, updated).apply();
+                }
+            }
+        }
     }
 
     void selectAndRememberSubtitle(int trackIndex, String rawLabel) {

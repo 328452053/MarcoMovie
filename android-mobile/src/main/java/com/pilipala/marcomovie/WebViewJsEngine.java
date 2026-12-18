@@ -161,9 +161,11 @@ public final class WebViewJsEngine implements SourceEngine {
             awaitFuture(callId, future, DEFAULT_TIMEOUT_MS);
             LocalProxy.webViewJsProxy = WebViewJsEngine::proxyFor;
             ACTIVE.put(proxyKey, this);
-        } catch (Exception error) {
+        } catch (Throwable error) {
             close();
-            throw error;
+            if (error instanceof Exception) throw (Exception) error;
+            if (error instanceof Error) throw (Error) error;
+            throw new IOException("WebView JS 初始化失败", error);
         }
     }
 
@@ -184,8 +186,13 @@ public final class WebViewJsEngine implements SourceEngine {
         final PendingSlot ready = new PendingSlot();
         main.post(
                 () -> {
+                    if (closed) {
+                        ready.completeExceptionally(new IOException("WebView JS 引擎已关闭"));
+                        return;
+                    }
+                    WebView wv = null;
                     try {
-                        WebView wv = new WebView(app);
+                        wv = new WebView(app);
                         WebSettings settings = wv.getSettings();
                         settings.setJavaScriptEnabled(true);
                         settings.setDomStorageEnabled(true);
@@ -196,6 +203,15 @@ public final class WebViewJsEngine implements SourceEngine {
                         }
                         wv.addJavascriptInterface(new HostBridge(), "__mmBridge");
                         wv.setWebViewClient(createWebViewClient(ready, cryptoJs, hostJs));
+                        if (closed) {
+                            try {
+                                wv.removeJavascriptInterface("__mmBridge");
+                                wv.destroy();
+                            } catch (Throwable ignored) {
+                            }
+                            ready.completeExceptionally(new IOException("WebView JS 引擎已关闭"));
+                            return;
+                        }
                         webView = wv;
                         wv.loadDataWithBaseURL(
                                 "https://localhost/",
@@ -204,6 +220,13 @@ public final class WebViewJsEngine implements SourceEngine {
                                 "utf-8",
                                 null);
                     } catch (Throwable error) {
+                        if (wv != null && webView != wv) {
+                            try {
+                                wv.removeJavascriptInterface("__mmBridge");
+                                wv.destroy();
+                            } catch (Throwable ignored) {
+                            }
+                        }
                         ready.completeExceptionally(error);
                     }
                 });
@@ -554,6 +577,7 @@ public final class WebViewJsEngine implements SourceEngine {
                     webView = null;
                     if (wv != null) {
                         try {
+                            wv.removeJavascriptInterface("__mmBridge");
                             wv.stopLoading();
                             wv.loadUrl("about:blank");
                             wv.destroy();

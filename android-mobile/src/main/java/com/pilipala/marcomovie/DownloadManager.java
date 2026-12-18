@@ -64,6 +64,13 @@ final class DownloadManager {
     static final int PAUSED = 2;
     static final int DONE = 3;
     static final int FAILED = 4;
+    static final int MAX_AUTO_RETRIES = 3;
+
+    interface EventListener {
+        void onDownloadCompleted(Task task);
+
+        void onDownloadFailed(Task task, String error, int retriesAttempted);
+    }
 
     static final int PARALLEL = 2;
     static final int SEGMENT_THREADS = 3;
@@ -79,6 +86,24 @@ final class DownloadManager {
     private static DownloadManager instance;
     private static int counter;
 
+    /** One alternative quality stream extracted from a multi-quality source response. */
+    static final class QualityCandidate {
+        final String name;
+        final String url;
+        final Map<String, String> headers;
+        final String mime;
+
+        QualityCandidate(String name, String url, Map<String, String> headers, String mime) {
+            this.name = text(name);
+            this.url = text(url);
+            this.headers =
+                    headers == null
+                            ? Collections.<String, String>emptyMap()
+                            : new LinkedHashMap<>(headers);
+            this.mime = text(mime);
+        }
+    }
+
     /** One download job; display fields are volatile because workers update them. */
     static final class Task {
         String id = "";
@@ -88,18 +113,23 @@ final class DownloadManager {
         String line = "";
         String poster = "";
         String site = "";
+        String sourceOrigin = "";
         String videoId = "";
         String sourceScope = "";
         String source = "";
         boolean resolve;
         volatile String url = "";
+        volatile String resolveError = "";
         final Map<String, String> headers = new LinkedHashMap<>();
+        final List<QualityCandidate> fallbackCandidates = new ArrayList<>();
         volatile String mime = "";
         volatile String base = "";
         volatile String ext = "";
         volatile String path = "";
         volatile int state = WAITING;
         volatile String error = "";
+        volatile int retryCount;
+        volatile boolean retrying;
         volatile long bytes;
         volatile long total = -1;
         volatile int segments;
@@ -130,6 +160,25 @@ final class DownloadManager {
                 case WAITING:
                     return "等待中";
                 case RUNNING:
+                    if (retrying) {
+                        return "连接中断，正在重连 ("
+                                + retryCount
+                                + "/"
+                                + MAX_AUTO_RETRIES
+                                + ")…"
+                                + (percent >= 0 ? " · " + percent + "%" : "");
+                    }
+                    if (retryCount > 0) {
+                        return "下载中（重连 "
+                                + retryCount
+                                + "/"
+                                + MAX_AUTO_RETRIES
+                                + "） "
+                                + progressText(percent)
+                                + " · "
+                                + size(currentSpeed())
+                                + "/s";
+                    }
                     return "下载中 " + progressText(percent) + " · " + size(currentSpeed()) + "/s";
                 case PAUSED:
                     return percent >= 0 ? "已暂停 · " + percent + "%" : "已暂停";
@@ -155,6 +204,7 @@ final class DownloadManager {
             o.put("line", line);
             o.put("poster", poster);
             o.put("site", site);
+            o.put("sourceOrigin", sourceOrigin);
             o.put("videoId", videoId);
             o.put("sourceScope", sourceScope);
             o.put("source", source);
@@ -185,6 +235,7 @@ final class DownloadManager {
             t.line = o.optString("line");
             t.poster = o.optString("poster");
             t.site = o.optString("site");
+            t.sourceOrigin = o.optString("sourceOrigin");
             t.videoId = o.optString("videoId");
             t.sourceScope = o.optString("sourceScope");
             t.source = o.optString("source");
@@ -225,6 +276,7 @@ final class DownloadManager {
         final Map<String, String> headers = new LinkedHashMap<>();
         final Map<String, byte[]> keys = new HashMap<>();
         final Set<HttpURLConnection> connections = new HashSet<>();
+        final Set<String> zeroRangeProbeRejected = new HashSet<>();
         volatile boolean stop;
         boolean started;
         boolean finished;
@@ -344,15 +396,51 @@ final class DownloadManager {
 
         @Override
         boolean retry() {
-            return status >= 500 || status == 408 || status == 429;
+            return status >= 500 || status == 408 || status == 429 || status == 412;
+        }
+    }
+
+    static final class IncompleteTransferException extends DownloadException {
+        IncompleteTransferException(String message) {
+            super(message);
+        }
+
+        @Override
+        boolean retry() {
+            return true;
+        }
+    }
+
+    static final class TransientResolveException extends DownloadException {
+        TransientResolveException(String message) {
+            super(message);
+        }
+
+        @Override
+        boolean retry() {
+            return true;
         }
     }
 
     final Context app;
+    private final File explicitExternalDir;
     final File store;
     final List<Task> tasks = new ArrayList<>();
+    private final Map<String, Cms.Site> liveSites =
+            new java.util.concurrent.ConcurrentHashMap<>();
     final ThreadPoolExecutor pool;
     final ExecutorService saver;
+    volatile long retryBaseDelayMs = 2000L;
+    private volatile EventListener eventListener;
+    private volatile boolean privateSpaceActive;
+
+    void setEventListener(EventListener listener) {
+        this.eventListener = listener;
+    }
+
+    void setPrivateSpaceActive(boolean active) {
+        this.privateSpaceActive = active;
+    }
 
     static synchronized DownloadManager get(Context context) {
         if (instance == null) instance = new DownloadManager(context.getApplicationContext());
@@ -361,7 +449,19 @@ final class DownloadManager {
 
     private DownloadManager(Context context) {
         app = context;
+        explicitExternalDir = null;
         store = new File(context.getFilesDir(), STORE);
+        LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
+        pool = new ThreadPoolExecutor(PARALLEL, PARALLEL, 30, TimeUnit.SECONDS, queue, THREADS);
+        pool.allowCoreThreadTimeOut(true);
+        saver = Executors.newSingleThreadExecutor(THREADS);
+        load();
+    }
+
+    DownloadManager(File filesDir, File externalMoviesDir) {
+        app = null;
+        explicitExternalDir = externalMoviesDir;
+        store = new File(filesDir, STORE);
         LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
         pool = new ThreadPoolExecutor(PARALLEL, PARALLEL, 30, TimeUnit.SECONDS, queue, THREADS);
         pool.allowCoreThreadTimeOut(true);
@@ -416,7 +516,8 @@ final class DownloadManager {
 
     private static boolean isVolatileQueryParam(String keyLower) {
         if (keyLower == null || keyLower.isEmpty()) return true;
-        return "token".equals(keyLower)
+        return "_mm_token".equals(keyLower)
+                || "token".equals(keyLower)
                 || "sign".equals(keyLower)
                 || "sig".equals(keyLower)
                 || "signature".equals(keyLower)
@@ -477,13 +578,22 @@ final class DownloadManager {
                 String proto = u.getProtocol().toLowerCase(Locale.ROOT);
                 String host = u.getHost() == null ? "" : u.getHost().toLowerCase(Locale.ROOT);
                 int port = u.getPort();
+                String path = u.getPath() == null ? "" : u.getPath();
+                if ("http".equals(proto)
+                        && ProxyAddress.isLoopbackHost(host)
+                        && "/proxy".equals(path)
+                        && (port == ProxyAddress.port
+                                || port == 0
+                                || (port >= 9978 && port <= 9999))) {
+                    host = "127.0.0.1";
+                    port = 9978;
+                }
                 String portPart =
                         (port > 0
                                         && !(("http".equals(proto) && port == 80)
                                                 || ("https".equals(proto) && port == 443)))
                                 ? (":" + port)
                                 : "";
-                String path = u.getPath() == null ? "" : u.getPath();
                 canonicalBase = proto + "://" + host + portPart + path;
             } catch (Exception ignored) {
             }
@@ -569,6 +679,7 @@ final class DownloadManager {
                                     .put(text(site.api))
                                     .put(lineKey)
                                     .toString());
+            rememberLiveSite(site, sourceScope);
             for (Cms.Episode ep : episodes) {
                 if (ep == null) continue;
                 String mediaId = mediaIdentity(ep.url);
@@ -583,6 +694,7 @@ final class DownloadManager {
                 t.line = text(rawLineName);
                 t.poster = text(video.poster);
                 t.site = text(site.key);
+                t.sourceOrigin = text(site.sourceOrigin);
                 t.videoId = text(video.id);
                 t.sourceScope = sourceScope;
                 t.source = text(ep.url);
@@ -590,6 +702,10 @@ final class DownloadManager {
                 if (!t.resolve) {
                     t.url = text(ep.url);
                     t.headers.putAll(MediaRequestHeaders.forTarget(site.headers, site.api, ep.url));
+                    if (ep.media != null) {
+                        t.fallbackCandidates.addAll(
+                                extractFallbackQualities(site, ep, null, ep.media, t.url));
+                    }
                 }
                 t.headers.putAll(ep.headers);
                 String mime = ep.media == null ? null : MediaOptions.mime(ep.media);
@@ -610,6 +726,7 @@ final class DownloadManager {
             Task t = find(id);
             if (t == null || (t.state != WAITING && t.state != RUNNING)) return;
             t.state = PAUSED;
+            t.retrying = false;
             t.speed = 0;
             t.pendingResume = false;
             run = t.run;
@@ -627,6 +744,8 @@ final class DownloadManager {
             Task t = find(id);
             if (t == null || (t.state != PAUSED && t.state != FAILED)) return;
             t.error = "";
+            t.retryCount = 0;
+            t.retrying = false;
             if (t.run != null && !t.run.finished) {
                 t.state = WAITING;
                 t.pendingResume = true;
@@ -666,6 +785,107 @@ final class DownloadManager {
             new Thread(() -> cleanup(gone), "movie-download-clean").start();
         }
         save();
+    }
+
+    /** Atomically pauses all matching waiting/running tasks with a single persistence flush. */
+    int pauseBatch(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> targetIds = new java.util.HashSet<>(ids);
+        List<Run> toStop = new ArrayList<>();
+        int paused = 0;
+        synchronized (this) {
+            for (Task t : tasks) {
+                if (t == null || !targetIds.contains(t.id)) continue;
+                if (t.state != WAITING && t.state != RUNNING) continue;
+                t.state = PAUSED;
+                t.retrying = false;
+                t.speed = 0;
+                t.pendingResume = false;
+                Run run = t.run;
+                if (run != null) {
+                    run.stop = true;
+                    if (!run.started) run.finished = true;
+                    toStop.add(run);
+                }
+                paused++;
+            }
+        }
+        for (Run run : toStop) {
+            stop(run);
+        }
+        if (paused > 0) save();
+        return paused;
+    }
+
+    /** Atomically resumes/retries all matching paused/failed tasks with a single persistence flush. */
+    int resumeBatch(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> targetIds = new java.util.HashSet<>(ids);
+        int resumed = 0;
+        synchronized (this) {
+            for (Task t : tasks) {
+                if (t == null || !targetIds.contains(t.id)) continue;
+                if (t.state != PAUSED && t.state != FAILED) continue;
+                t.error = "";
+                t.retryCount = 0;
+                t.retrying = false;
+                if (t.run != null && !t.run.finished) {
+                    t.state = WAITING;
+                    t.pendingResume = true;
+                } else {
+                    schedule(t);
+                }
+                resumed++;
+            }
+        }
+        if (resumed > 0) save();
+        return resumed;
+    }
+
+    /**
+     * Atomically removes all matching download tasks, stops active transfers, cleans up inactive
+     * local media files on one background worker thread, and persists the queue once.
+     */
+    int deleteBatch(java.util.Collection<String> ids) {
+        if (ids == null || ids.isEmpty()) return 0;
+        java.util.Set<String> targetIds = new java.util.HashSet<>(ids);
+        List<Task> removedTasks = new ArrayList<>();
+        List<Run> toStop = new ArrayList<>();
+        List<Task> inactiveToClean = new ArrayList<>();
+        synchronized (this) {
+            for (int i = tasks.size() - 1; i >= 0; i--) {
+                Task t = tasks.get(i);
+                if (t == null || !targetIds.contains(t.id)) continue;
+                tasks.remove(i);
+                t.removed = true;
+                removedTasks.add(t);
+                Run run = t.run;
+                boolean active = run != null && run.started && !run.finished;
+                if (run != null) {
+                    run.stop = true;
+                    toStop.add(run);
+                }
+                if (!active) {
+                    inactiveToClean.add(t);
+                }
+            }
+        }
+        for (Run run : toStop) {
+            stop(run);
+        }
+        if (!inactiveToClean.isEmpty()) {
+            final List<Task> cleanList = inactiveToClean;
+            new Thread(
+                            () -> {
+                                for (Task gone : cleanList) {
+                                    cleanup(gone);
+                                }
+                            },
+                            "movie-download-batch-clean")
+                    .start();
+        }
+        if (!removedTasks.isEmpty()) save();
+        return removedTasks.size();
     }
 
     String folderPath() {
@@ -749,30 +969,73 @@ final class DownloadManager {
             }
             run.started = true;
             t.state = RUNNING;
+            t.retrying = false;
             t.error = "";
         }
         save();
         boolean completed = false;
         String error = "";
-        try {
-            work(run);
-            completed = true;
-        } catch (Throwable e) {
-            error = reason(e);
-            if (!stopped(run)) AppLog.w(TAG, "download failed: " + t.key, e);
+        int attemptsUsed = 0;
+        while (true) {
+            try {
+                work(run);
+                completed = true;
+                error = "";
+                break;
+            } catch (Throwable rawErr) {
+                Throwable e = unwrapFailure(rawErr);
+                error = reason(e);
+                if (stopped(run)
+                        || attemptsUsed >= MAX_AUTO_RETRIES
+                        || !shouldAutoRetryTask(e, t)) {
+                    if (!stopped(run)) {
+                        if (attemptsUsed >= MAX_AUTO_RETRIES && attemptsUsed > 0) {
+                            error = "重连 " + MAX_AUTO_RETRIES + " 次仍失败：" + error;
+                        }
+                        AppLog.w(TAG, "download failed: " + t.key, e);
+                    }
+                    break;
+                }
+                attemptsUsed++;
+                synchronized (this) {
+                    if (stopped(run) || t.run != run || t.removed) break;
+                    t.retryCount = attemptsUsed;
+                    t.retrying = true;
+                    t.speed = 0;
+                    if (t.resolve && shouldReResolveBeforeRetry(e, t)) {
+                        t.url = "";
+                        t.resolveError = "";
+                        t.fallbackCandidates.clear();
+                    }
+                }
+                long delayMs = Math.max(0L, retryBaseDelayMs) * (1L << (attemptsUsed - 1));
+                if (!sleepInterruptibly(run, delayMs)) {
+                    break;
+                }
+                synchronized (this) {
+                    if (stopped(run) || t.run != run || t.removed) break;
+                    t.retrying = false;
+                }
+            }
         }
         boolean again = false;
+        boolean notifyDone = false;
+        boolean notifyFailed = false;
         synchronized (this) {
             run.finished = true;
+            t.retrying = false;
             if (!t.removed && t.run == run) {
                 if (completed) {
                     t.state = DONE;
                     t.error = "";
+                    t.retryCount = 0;
+                    notifyDone = true;
                 } else if (run.stop) {
                     again = t.pendingResume;
                 } else {
                     t.state = FAILED;
                     t.error = error;
+                    notifyFailed = true;
                 }
                 t.speed = 0;
             }
@@ -780,6 +1043,93 @@ final class DownloadManager {
         if (t.removed) cleanup(t);
         if (again) schedule(t);
         save();
+        EventListener listener = this.eventListener;
+        if (listener != null) {
+            try {
+                if (notifyDone) {
+                    listener.onDownloadCompleted(t);
+                } else if (notifyFailed) {
+                    listener.onDownloadFailed(t, error, attemptsUsed);
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static Throwable unwrapFailure(Throwable e) {
+        Throwable cur = e;
+        int depth = 0;
+        while (cur instanceof ExecutionException && cur.getCause() != null && depth < 6) {
+            cur = cur.getCause();
+            depth++;
+        }
+        return cur;
+    }
+
+    private static boolean isExpiredLinkFailure(Throwable e) {
+        if (e instanceof HttpStatusException) {
+            int st = ((HttpStatusException) e).status;
+            return st == 401 || st == 403 || st == 410 || st == 412;
+        }
+        return false;
+    }
+
+    private static boolean shouldReResolveBeforeRetry(Throwable e, Task t) {
+        if (isExpiredLinkFailure(e)) return true;
+        if (t == null) return false;
+        boolean noCommittedProgress = t.bytes <= 0 && t.segments <= 0;
+        if (noCommittedProgress) {
+            if (e instanceof HttpStatusException || e instanceof ConnectException) {
+                return true;
+            }
+            try {
+                String u = t.url;
+                if (u != null && !u.isEmpty()) {
+                    URL parsed = new URL(normalizeDownloadHttpUrl(u));
+                    if (ProxyAddress.isLoopbackHost(parsed.getHost())) return true;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
+    }
+
+    static boolean shouldAutoRetryTask(Throwable error, Task t) {
+        Throwable root = unwrapFailure(error);
+        if (root == null
+                || root instanceof InterruptedException
+                || root instanceof InterruptedIOException
+                || root instanceof OutOfMemoryError) {
+            return false;
+        }
+        if (root instanceof HttpStatusException) {
+            HttpStatusException hse = (HttpStatusException) root;
+            if (hse.retry()) return true;
+            return (hse.status == 401 || hse.status == 403 || hse.status == 410)
+                    && t != null
+                    && t.resolve;
+        }
+        if (root instanceof DownloadException) {
+            return ((DownloadException) root).retry();
+        }
+        return root instanceof IOException;
+    }
+
+    private static boolean sleepInterruptibly(Run run, long totalMs) {
+        if (totalMs <= 0L) return !stopped(run);
+        long remaining = totalMs;
+        while (remaining > 0L) {
+            if (stopped(run)) return false;
+            long slice = Math.min(remaining, 100L);
+            try {
+                Thread.sleep(slice);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+            remaining -= slice;
+        }
+        return !stopped(run);
     }
 
     private static boolean stopped(Run run) {
@@ -803,14 +1153,208 @@ final class DownloadManager {
         return "下载失败（" + e.getClass().getSimpleName() + "）";
     }
 
+    private void rememberLiveSite(Cms.Site site, String sourceScope) {
+        if (site == null) return;
+        if (liveSites.size() > 256) {
+            liveSites.clear();
+        }
+        if (sourceScope != null && !sourceScope.isEmpty()) {
+            liveSites.put("scope:" + sourceScope, site);
+        }
+        String siteKey = text(site.key);
+        if (!siteKey.isEmpty()) {
+            liveSites.put("key:" + siteKey, site);
+        }
+    }
+
+    private Cms.Site lookupLiveSite(Task t) {
+        if (t == null) return null;
+        if (!t.sourceScope.isEmpty()) {
+            Cms.Site byScope = liveSites.get("scope:" + t.sourceScope);
+            if (byScope != null) return byScope;
+        }
+        if (!t.site.isEmpty()) {
+            return liveSites.get("key:" + t.site);
+        }
+        return null;
+    }
+
+    static List<QualityCandidate> extractFallbackQualities(
+            Cms.Site site,
+            Cms.Episode original,
+            JSONObject result,
+            JSONObject media,
+            String primaryUrl) {
+        if (media == null) return Collections.emptyList();
+        JSONArray qualities = media.optJSONArray("qualities");
+        if (qualities == null || qualities.length() <= 1) return Collections.emptyList();
+        Map<String, String> resultLevelHeaders = new LinkedHashMap<>();
+        if (result != null) {
+            for (String hKey : new String[] {"header", "headers"}) {
+                Object value = result.opt(hKey);
+                if (value instanceof String) {
+                    try {
+                        value = new JSONObject((String) value);
+                    } catch (JSONException ignored) {
+                    }
+                }
+                if (value instanceof JSONObject) {
+                    JSONObject obj = (JSONObject) value;
+                    Iterator<String> keys = obj.keys();
+                    while (keys.hasNext()) {
+                        String k = keys.next();
+                        String v = obj.optString(k, "").trim();
+                        if (!k.trim().isEmpty() && !v.isEmpty()) {
+                            putHeaderReplacingCase(resultLevelHeaders, k.trim(), v);
+                        }
+                    }
+                }
+            }
+            for (String key : new String[] {"User-Agent", "UA", "ua"}) {
+                String ua = result.optString(key, "").trim();
+                if (!ua.isEmpty()) putHeaderReplacingCase(resultLevelHeaders, "User-Agent", ua);
+            }
+            for (String key : new String[] {"Referer", "referer"}) {
+                String ref = result.optString(key, "").trim();
+                if (!ref.isEmpty()) putHeaderReplacingCase(resultLevelHeaders, "Referer", ref);
+            }
+        }
+        String normPrimary = text(primaryUrl).trim();
+        String rewrittenPrimary = normPrimary.isEmpty() ? "" : LocalProxy.rewrite(normPrimary);
+        List<QualityCandidate> list = new ArrayList<>();
+        Set<String> seenUrls = new HashSet<>();
+        if (!normPrimary.isEmpty()) seenUrls.add(normPrimary);
+        if (!rewrittenPrimary.isEmpty()) seenUrls.add(rewrittenPrimary);
+        for (int i = 0; i < qualities.length(); i++) {
+            JSONObject q = qualities.optJSONObject(i);
+            if (q == null) continue;
+            String rawUrl = q.optString("url", "").trim();
+            if (rawUrl.isEmpty()) continue;
+            Map<String, String> inlineHeaders = new LinkedHashMap<>();
+            String cleanUrl = MediaOptions.stripInlineHeaders(rawUrl, inlineHeaders).trim();
+            if (cleanUrl.isEmpty() || !seenUrls.add(cleanUrl)) continue;
+            Map<String, String> candHeaders = new LinkedHashMap<>();
+            if (site != null) {
+                candHeaders.putAll(Cms.inheritedHeaders(site.api, cleanUrl, site.headers));
+            }
+            if (original != null) {
+                Cms.mergeHeaders(
+                        candHeaders,
+                        Cms.inheritedHeaders(original.url, cleanUrl, original.headers));
+            }
+            for (Map.Entry<String, String> e : resultLevelHeaders.entrySet()) {
+                putHeaderReplacingCase(candHeaders, e.getKey(), e.getValue());
+            }
+            JSONObject qh = q.optJSONObject("headers");
+            if (qh != null) {
+                Iterator<String> keys = qh.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    String v = qh.optString(k, "").trim();
+                    if (!k.trim().isEmpty() && !v.isEmpty()) {
+                        putHeaderReplacingCase(candHeaders, k.trim(), v);
+                    }
+                }
+            }
+            for (Map.Entry<String, String> e : inlineHeaders.entrySet()) {
+                putHeaderReplacingCase(candHeaders, e.getKey(), e.getValue());
+            }
+            String qMime = q.optString("mimeType", "").trim();
+            list.add(
+                    new QualityCandidate(
+                            q.optString("name", "备用线路 " + (list.size() + 1)),
+                            cleanUrl,
+                            candHeaders,
+                            qMime));
+        }
+        return list;
+    }
+
+    private static void putHeaderReplacingCase(
+            Map<String, String> map, String key, String value) {
+        if (map == null || key == null || value == null) return;
+        Iterator<String> it = map.keySet().iterator();
+        while (it.hasNext()) {
+            if (key.equalsIgnoreCase(it.next())) {
+                it.remove();
+            }
+        }
+        map.put(key, value);
+    }
+
     private void work(Run run) throws Exception {
         Task t = run.task;
         resolve(run);
-        String address;
+        String primaryUrl;
+        String primaryMime;
+        String emptyReason;
+        Map<String, String> primaryHeaders = new LinkedHashMap<>();
+        List<QualityCandidate> fallbacks = new ArrayList<>();
         synchronized (this) {
-            address = t.url;
-            run.headers.clear();
-            run.headers.putAll(t.headers);
+            primaryUrl = t.url;
+            primaryMime = t.mime;
+            emptyReason = t.resolveError;
+            primaryHeaders.putAll(t.headers);
+            fallbacks.addAll(t.fallbackCandidates);
+        }
+        if (primaryUrl.isEmpty()) {
+            throw new DownloadException(
+                    emptyReason != null && !emptyReason.isEmpty() ? emptyReason : "来源没有返回播放地址");
+        }
+        try {
+            transferCandidate(run, primaryUrl, primaryHeaders, primaryMime);
+        } catch (Exception primaryErr) {
+            if (stopped(run) || fallbacks.isEmpty() || !canFallbackToNextQuality(t, primaryErr)) {
+                throw primaryErr;
+            }
+            for (int i = 0; i < fallbacks.size(); i++) {
+                check(run);
+                QualityCandidate alt = fallbacks.get(i);
+                resetBeforeQualityFallback(run, t);
+                try {
+                    String altMime = alt.mime.isEmpty() ? primaryMime : alt.mime;
+                    transferCandidate(run, alt.url, alt.headers, altMime);
+                    synchronized (this) {
+                        t.url = alt.url;
+                        t.headers.clear();
+                        t.headers.putAll(alt.headers);
+                        t.mime = altMime;
+                        t.fallbackCandidates.clear();
+                        for (int rem = i + 1; rem < fallbacks.size(); rem++) {
+                            t.fallbackCandidates.add(fallbacks.get(rem));
+                        }
+                    }
+                    return;
+                } catch (Exception altErr) {
+                    if (stopped(run)) throw altErr;
+                    if (hasCommittedPartialProgress(t)) {
+                        String altMime = alt.mime.isEmpty() ? primaryMime : alt.mime;
+                        synchronized (this) {
+                            t.url = alt.url;
+                            t.headers.clear();
+                            t.headers.putAll(alt.headers);
+                            t.mime = altMime;
+                            t.fallbackCandidates.clear();
+                            for (int rem = i + 1; rem < fallbacks.size(); rem++) {
+                                t.fallbackCandidates.add(fallbacks.get(rem));
+                            }
+                        }
+                        throw altErr;
+                    }
+                }
+            }
+            throw primaryErr;
+        }
+    }
+
+    private void transferCandidate(
+            Run run, String rawAddress, Map<String, String> candidateHeaders, String candidateMime)
+            throws Exception {
+        Task t = run.task;
+        String address = text(rawAddress).trim();
+        run.headers.clear();
+        if (candidateHeaders != null) {
+            run.headers.putAll(candidateHeaders);
         }
         if (address.isEmpty()) throw new DownloadException("来源没有返回播放地址");
         if (address.startsWith("magnet:")) throw new DownloadException("磁力链接暂不支持下载");
@@ -822,10 +1366,78 @@ final class DownloadManager {
         address = LocalProxy.rewrite(address);
         run.credentialOrigin = address;
         if (!Cms.isHttp(address)) throw new DownloadException("该剧集不是 HTTP(S) 直链，暂不支持下载");
-        if (HLS_MIME.equals(t.mime) || address.toLowerCase(Locale.ROOT).contains(".m3u8")) {
+        String effectiveMime = text(candidateMime);
+        if (HLS_MIME.equals(effectiveMime) || address.toLowerCase(Locale.ROOT).contains(".m3u8")) {
             downloadHls(run, address);
         } else {
             downloadDirect(run, address);
+        }
+    }
+
+    private boolean hasCommittedPartialProgress(Task t) {
+        if (t == null) return false;
+        if (t.segments > 0) return true;
+        try {
+            File part = workFile(t, ".part");
+            if (part.isFile() && part.length() > 0) return true;
+            File partsDir = workFile(t, ".parts");
+            File[] children = partsDir.isDirectory() ? partsDir.listFiles() : null;
+            if (children != null) {
+                for (File child : children) {
+                    if (child == null || !child.isFile() || child.length() <= 0L) continue;
+                    String name = child.getName().toLowerCase(Locale.ROOT);
+                    if (name.endsWith(".tmp")) continue;
+                    if (name.equals("init.mp4")
+                            || name.endsWith("_init.mp4")
+                            || name.matches("[va]_init_[0-9]+\\.mp4")) continue;
+                    return true;
+                }
+            }
+            return false;
+        } catch (Exception ignored) {
+            return t.bytes > 0;
+        }
+    }
+
+    private boolean canFallbackToNextQuality(Task t, Throwable err) {
+        if (hasCommittedPartialProgress(t)) return false;
+        if (err instanceof OutOfMemoryError) return false;
+        if (err instanceof DownloadException
+                && "存储空间不足，请清理后重试".equals(err.getMessage())) {
+            return false;
+        }
+        return true;
+    }
+
+    private void resetBeforeQualityFallback(Run run, Task t) {
+        try {
+            File part = workFile(t, ".part");
+            if (part.isFile() && part.length() == 0L) {
+                part.delete();
+            }
+            File meta = workFile(t, ".part.meta");
+            if (meta.exists()) meta.delete();
+            File metaTmp = workFile(t, ".part.meta.tmp");
+            if (metaTmp.exists()) metaTmp.delete();
+            File partsDir = workFile(t, ".parts");
+            if (partsDir.exists()) deleteTree(partsDir);
+            File hlsTmp = workFile(t, ".hls.tmp");
+            if (hlsTmp.exists()) deleteTree(hlsTmp);
+        } catch (Exception ignored) {
+        }
+        if (run != null) {
+            synchronized (run.keys) {
+                run.keys.clear();
+            }
+        }
+        if (t != null) {
+            synchronized (t) {
+                t.ext = "";
+                t.bytes = 0L;
+                t.total = -1L;
+                t.segments = 0;
+                t.segmentCount = 0;
+            }
         }
     }
 
@@ -833,18 +1445,20 @@ final class DownloadManager {
     private void resolve(Run run) throws Exception {
         Task t = run.task;
         if (!t.resolve) return;
-        MainActivity a = MainActivity.activeActivity;
-        Cms.Config config = a == null ? null : a.config;
-        Cms.Site site = null;
-        if (config != null) {
-            for (Cms.Site candidate : config.sites) {
-                if (candidate.key.equals(t.site)) site = candidate;
-            }
+        String existingUrl;
+        synchronized (this) {
+            existingUrl = t.url;
         }
+        if (!existingUrl.isEmpty()) return;
+        MainActivity a = privateSpaceActive ? null : MainActivity.activeActivity;
+        Cms.Site site =
+                SourceController.findSiteForDownload(
+                        a, t.site, t.sourceOrigin, lookupLiveSite(t));
         if (a == null || site == null) {
             if (!t.url.isEmpty()) return;
             throw new DownloadException("无法解析播放地址：请打开应用并确认片源仍在配置中");
         }
+        rememberLiveSite(site, t.sourceScope);
         Cms.Episode original = new Cms.Episode();
         original.name = t.episode;
         original.url = t.source;
@@ -853,13 +1467,17 @@ final class DownloadManager {
         }
         String json;
         try {
-            final SourceEngine engine = a.engine(site);
+            final Cms.Site resolvedSite = site;
             RequestScope scope = new RequestScope();
             run.scope = scope;
-            json = scope.call(() -> engine.player(t.line, t.source));
+            json =
+                    scope.call(
+                            () ->
+                                    SourceController.resolvePlayerForDownload(
+                                            a, resolvedSite, t.line, t.source));
         } catch (Exception e) {
             if (stopped(run)) throw e;
-            throw new DownloadException("解析播放地址失败：" + SourceController.message(e));
+            throw new TransientResolveException("解析播放地址失败：" + SourceController.message(e));
         } finally {
             run.scope = null;
         }
@@ -869,11 +1487,17 @@ final class DownloadManager {
         }
         Cms.Episode resolved = MediaOptions.episode(site, original, result);
         String mime = MediaOptions.mime(resolved.media);
+        List<QualityCandidate> fallbacks =
+                extractFallbackQualities(site, original, result, resolved.media, resolved.url);
+        String diagError = text(result.optString("_mmDownloadError", "")).trim();
         synchronized (this) {
             t.url = text(resolved.url);
+            t.resolveError = t.url.isEmpty() ? diagError : "";
             t.headers.clear();
             t.headers.putAll(resolved.headers);
             t.mime = text(mime);
+            t.fallbackCandidates.clear();
+            t.fallbackCandidates.addAll(fallbacks);
         }
     }
 
@@ -887,30 +1511,92 @@ final class DownloadManager {
     /** Require an exact slice of a known representation, not merely an HTTP 206. */
     private static boolean validSlice(
             HttpURLConnection c, long start, long length, long expectedTotal) throws IOException {
+        if (length <= 0) return false;
+        return parseValidSliceLength(c, start, expectedTotal) == length;
+    }
+
+    /**
+     * Validates an {@code HTTP 206 Partial Content} response whose {@code Content-Range} starts at
+     * {@code expectedStart} within a known positive total representation length (matching {@code
+     * expectedTotal} when {@code expectedTotal >= 0}), and whose {@code Content-Length} (when
+     * present) matches {@code end - start + 1}. Returns the validated slice byte length, or {@code
+     * -1} if invalid.
+     */
+    private static long parseValidSliceLength(
+            HttpURLConnection c, long expectedStart, long expectedTotal) throws IOException {
+        if (c.getResponseCode() != 206 || expectedStart < 0) return -1L;
         Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
-        if (c.getResponseCode() != 206 || !m.matches() || length <= 0 || start < 0) return false;
-        long end = number(m.group(2)), total = number(m.group(3));
+        if (!m.matches()) return -1L;
+        long start = number(m.group(1));
+        long end = number(m.group(2));
+        long total = number(m.group(3));
+        if (start != expectedStart || total <= 0 || end < start || end >= total) return -1L;
+        if (expectedTotal >= 0 && total != expectedTotal) return -1L;
+        long sliceLength = (end - start) + 1L;
+        if (sliceLength <= 0) return -1L;
         String declared = c.getHeaderField("Content-Length");
-        return number(m.group(1)) == start
-                && end >= start
-                && end < total
-                && end - start == length - 1
-                && (expectedTotal < 0 || total == expectedTotal)
-                && (declared == null || number(declared) == length);
+        if (declared != null && number(declared) != sliceLength) return -1L;
+        return sliceLength;
+    }
+
+    private static boolean matchesValidatorHeaders(
+            Resume validator, HttpURLConnection c, String entryAddress) {
+        if (validator == null || !validator.matches(c.getURL(), entryAddress)) return false;
+        String respTag = text(c.getHeaderField("ETag"));
+        if (!validator.tag.isEmpty()) {
+            if (!validator.tag.equals(c.getHeaderField("ETag"))) return false;
+        } else if (!respTag.isEmpty()) {
+            return false;
+        }
+        String respLm = text(c.getHeaderField("Last-Modified"));
+        return validator.lastModified.isEmpty()
+                || respLm.isEmpty()
+                || validator.lastModified.equals(respLm);
+    }
+
+    private static final class SliceOutcome {
+        final boolean playlist;
+        final long total;
+        final Resume chunkValidator;
+
+        SliceOutcome(boolean playlist, long total, Resume chunkValidator) {
+            this.playlist = playlist;
+            this.total = total;
+            this.chunkValidator = chunkValidator;
+        }
     }
 
     private static boolean strongTag(String tag) {
         return tag.length() <= 1024 && tag.matches("\"[!#-~]*\"");
     }
 
+    private static String vendorOrOriginKey(URL url) {
+        if (url == null) return "";
+        String vendor = cloudVendorForHttpsUrl(url);
+        if (!vendor.isEmpty()) return "cloud:" + vendor;
+        String proto = text(url.getProtocol()).toLowerCase(Locale.ROOT);
+        String host = text(url.getHost()).toLowerCase(Locale.ROOT);
+        int port = url.getPort() >= 0 ? url.getPort() : url.getDefaultPort();
+        return proto + "://" + host + ":" + port;
+    }
+
     /** Bind persisted bytes to the exact final URL without writing signed URLs to the part directory. */
     private static final class Resume {
-        final String urlId, tag;
+        final String urlId, entryUrlId, familyId, tag, lastModified;
         final long total;
 
-        Resume(String urlId, String tag, long total) {
-            this.urlId = urlId;
-            this.tag = tag;
+        Resume(
+                String urlId,
+                String entryUrlId,
+                String familyId,
+                String tag,
+                String lastModified,
+                long total) {
+            this.urlId = text(urlId);
+            this.entryUrlId = text(entryUrlId);
+            this.familyId = text(familyId);
+            this.tag = text(tag);
+            this.lastModified = lastModified == null ? "" : lastModified;
             this.total = total;
         }
 
@@ -919,18 +1605,58 @@ final class DownloadManager {
             try {
                 JSONObject j = new JSONObject(readText(meta));
                 String tag = j.optString("etag");
+                String lastMod = j.optString("lastModified");
+                String entryTarget = j.optString("entryTarget");
+                String family = j.optString("family");
                 long total = j.optLong("length", -1);
-                if (strongTag(tag) && total > offset)
-                    return new Resume(j.optString("target"), tag, total);
+                if (strongTag(tag) && total > offset) {
+                    return new Resume(
+                            j.optString("target"), entryTarget, family, tag, lastMod, total);
+                }
+                if (tag.isEmpty() && j.optBoolean("noEtag", false) && total > offset) {
+                    return new Resume(
+                            j.optString("target"), entryTarget, family, "", lastMod, total);
+                }
             } catch (Exception ignored) {
                 // Legacy or interrupted sidecar: a full response is safer than guessing.
             }
             return null;
         }
 
-        boolean matches(URL url) {
-            return urlId.equals(fingerprint(url.toString()));
+        boolean matchesExactUrl(URL url) {
+            return url != null && urlId.equals(fingerprint(url.toString()));
         }
+
+        boolean matches(URL finalUrl, String entryAddress) {
+            if (matchesExactUrl(finalUrl)) return true;
+            if (finalUrl == null
+                    || entryUrlId.isEmpty()
+                    || familyId.isEmpty()
+                    || entryAddress == null
+                    || entryAddress.isEmpty()) {
+                return false;
+            }
+            String entryCanon = canonicalizeMediaSource(entryAddress);
+            if (entryCanon.isEmpty() || !entryUrlId.equals(fingerprint(entryCanon))) {
+                return false;
+            }
+            String famKey = vendorOrOriginKey(finalUrl);
+            return !famKey.isEmpty() && familyId.equals(fingerprint(famKey));
+        }
+    }
+
+    private static boolean shouldRetryWithZeroRange(Run run, String address, int status) {
+        if (status == 412 || status == 416) return true;
+        if (status == 500 || status == 400) {
+            return run == null || !run.zeroRangeProbeRejected.contains(address);
+        }
+        return false;
+    }
+
+    private static boolean isPermanentZeroRangeRejection(Throwable probeErr) {
+        if (!(probeErr instanceof HttpStatusException)) return false;
+        HttpStatusException hse = (HttpStatusException) probeErr;
+        return hse.status == 400 || hse.status == 500 || !hse.retry();
     }
 
     private void downloadDirect(Run run, String address) throws Exception {
@@ -940,16 +1666,14 @@ final class DownloadManager {
         long offset = part.isFile() ? part.length() : 0;
         Resume resume = Resume.read(meta, offset);
         HttpURLConnection c = null;
-        boolean playlist;
+        SliceOutcome outcome;
         try {
             if (resume != null) {
                 try {
                     c = open(run, address, "bytes=" + offset + "-", resume);
                     if (c.getResponseCode() == 206
-                            && (!resume.matches(c.getURL())
-                                    || !resume.tag.equals(c.getHeaderField("ETag"))
-                                    || !validSlice(
-                                            c, offset, resume.total - offset, resume.total))) {
+                            && (!matchesValidatorHeaders(resume, c, address)
+                                    || parseValidSliceLength(c, offset, resume.total) <= 0)) {
                         release(run, c);
                         c = null;
                     }
@@ -959,18 +1683,65 @@ final class DownloadManager {
             }
             if (c == null) {
                 resume = null;
-                c = open(run, address, null);
+                offset = 0;
+                try {
+                    c = open(run, address, null);
+                } catch (HttpStatusException e) {
+                    if (!shouldRetryWithZeroRange(run, address, e.status)) throw e;
+                    try {
+                        c = open(run, address, "bytes=0-");
+                    } catch (Exception probeErr) {
+                        if ((e.status == 500 || e.status == 400)
+                                && isPermanentZeroRangeRejection(probeErr)) {
+                            run.zeroRangeProbeRejected.add(address);
+                        }
+                        throw probeErr;
+                    }
+                }
             }
-            playlist = receive(run, c, part, meta, resume, offset);
+            outcome = receiveSlice(run, c, part, meta, resume, offset, address);
         } finally {
             if (c != null) release(run, c);
         }
         check(run);
-        if (playlist) {
+        if (outcome.playlist) {
             part.delete();
             meta.delete();
             downloadHls(run, address);
             return;
+        }
+        // Multi-chunk HTTP 206 continuation for netdisk / spider proxies that cap individual
+        // responses to fixed byte windows (e.g. bytes 0-10485759/2018508800).
+        while (outcome.total > 0 && part.length() < outcome.total) {
+            check(run);
+            long nextOffset = part.length();
+            Resume stepValidator = Resume.read(meta, nextOffset);
+            if (stepValidator == null) {
+                stepValidator = outcome.chunkValidator;
+            }
+            if (stepValidator == null) {
+                throw new IncompleteTransferException("下载分片缺少续传校验信息");
+            }
+            HttpURLConnection chunkConn = null;
+            try {
+                chunkConn = open(run, address, "bytes=" + nextOffset + "-", stepValidator);
+                if (chunkConn.getResponseCode() != 206
+                        || !matchesValidatorHeaders(stepValidator, chunkConn, address)
+                        || parseValidSliceLength(chunkConn, nextOffset, outcome.total) <= 0) {
+                    throw new IncompleteTransferException("服务器未返回后续视频分片");
+                }
+                outcome =
+                        receiveSlice(
+                                run, chunkConn, part, meta, stepValidator, nextOffset, address);
+            } finally {
+                if (chunkConn != null) release(run, chunkConn);
+            }
+            if (part.length() <= nextOffset) {
+                throw new IncompleteTransferException("下载分片未推进，请稍后重试");
+            }
+        }
+        if (part.length() == 0 || (outcome.total > 0 && part.length() != outcome.total)) {
+            throw new IncompleteTransferException("下载不完整，请稍后重试");
         }
         File target = outputFile(t, t.ext.isEmpty() ? ".mp4" : t.ext);
         if (target.exists() && !target.delete()) throw new DownloadException("无法覆盖同名文件");
@@ -1001,54 +1772,138 @@ final class DownloadManager {
         if (free > 0 && free - 16 * MB < needed) throw new DownloadException("存储空间不足，请清理后重试");
     }
 
-    /** Streams the response into the part file; returns true when the body is an HLS playlist. */
-    private boolean receive(
-            Run run, HttpURLConnection c, File part, File meta, Resume resume, long offset)
+    /**
+     * Streams a validated full ({@code 200}) or byte-range ({@code 206}) response slice into the
+     * part file; flags {@code playlist = true} when the body is an HLS playlist.
+     */
+    private SliceOutcome receiveSlice(
+            Run run,
+            HttpURLConnection c,
+            File part,
+            File meta,
+            Resume resume,
+            long offset,
+            String entryAddress)
             throws Exception {
         Task t = run.task;
         int status = c.getResponseCode();
         String type = mediaType(c);
         boolean append = resume != null && status == 206;
-        if (!append && (status != 200 || c.getHeaderField("Content-Range") != null))
-            throw new DownloadException("服务器未返回完整视频");
-        if (type.contains("mpegurl")) return true;
-        long start = append ? offset : 0;
-        long total = append ? resume.total : number(c.getHeaderField("Content-Length"));
-        if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null))
-            throw new DownloadException("视频长度无效");
-        if (t.ext.isEmpty()) t.ext = extension(c.getURL().getPath(), type);
+        long start;
+        long total;
+        long expectedSliceBytes;
+        if (append) {
+            start = offset;
+            total = resume.total;
+            expectedSliceBytes = parseValidSliceLength(c, offset, total);
+            if (expectedSliceBytes <= 0) {
+                throw new DownloadException("服务器未返回完整视频");
+            }
+        } else {
+            start = 0;
+            if (status == 200 && c.getHeaderField("Content-Range") == null) {
+                total = number(c.getHeaderField("Content-Length"));
+                if (total == 0 || (total < 0 && c.getHeaderField("Content-Length") != null)) {
+                    throw new DownloadException("视频长度无效");
+                }
+                expectedSliceBytes = total;
+            } else if (status == 206) {
+                long sliceLen = parseValidSliceLength(c, 0L, -1L);
+                if (sliceLen <= 0) {
+                    throw new DownloadException("服务器未返回完整视频");
+                }
+                Matcher m = CONTENT_RANGE.matcher(text(c.getHeaderField("Content-Range")));
+                if (!m.matches()) {
+                    throw new DownloadException("服务器未返回完整视频");
+                }
+                total = number(m.group(3));
+                if (total <= 0) {
+                    throw new DownloadException("视频长度无效");
+                }
+                expectedSliceBytes = sliceLen;
+            } else {
+                throw new DownloadException("服务器未返回完整视频");
+            }
+        }
+        if (type.contains("mpegurl")) return new SliceOutcome(true, -1L, null);
+        if (t.ext.isEmpty()) {
+            t.ext =
+                    extensionWithFallbackHint(
+                            c.getURL().getPath(),
+                            type,
+                            c.getHeaderField("Content-Disposition"),
+                            t.episode);
+        }
         synchronized (t) {
             t.bytes = start;
             t.total = total;
             t.segments = 0;
             t.segmentCount = 0;
         }
+        String urlFingerprint = fingerprint(c.getURL().toString());
+        String entryCanon = canonicalizeMediaSource(entryAddress);
+        String entryFingerprint = entryCanon.isEmpty() ? "" : fingerprint(entryCanon);
+        String familyKey = vendorOrOriginKey(c.getURL());
+        String familyFingerprint = familyKey.isEmpty() ? "" : fingerprint(familyKey);
+        String tag = text(c.getHeaderField("ETag"));
+        String lastMod = text(c.getHeaderField("Last-Modified"));
         try (BufferedInputStream in = new BufferedInputStream(c.getInputStream(), 65536)) {
-            if (start == 0 && isPlaylist(in)) return true;
+            if (start == 0 && isPlaylist(in)) return new SliceOutcome(true, -1L, null);
             File dir = part.getParentFile();
-            requireSpace(dir, Math.max(0, total - part.length()));
+            long alreadyOnDisk = append ? part.length() : 0L;
+            requireSpace(dir, Math.max(0L, total - alreadyOnDisk));
             // Invalidate the old validator before truncating. A crash must never tag old bytes as
             // new.
             if (!append && meta.exists() && !meta.delete()) throw new DownloadException("无法更新续传信息");
             try (OutputStream out =
                     new BufferedOutputStream(new FileOutputStream(part, append), 65536)) {
-                String tag = text(c.getHeaderField("ETag"));
                 if (!append && strongTag(tag) && total > 0) {
                     writeUtf8Atomic(
                             meta,
                             new JSONObject()
                                     .put("etag", tag)
-                                    .put("target", fingerprint(c.getURL().toString()))
+                                    .put("target", urlFingerprint)
+                                    .put("entryTarget", entryFingerprint)
+                                    .put("family", familyFingerprint)
+                                    .put("length", total)
+                                    .toString());
+                } else if (!append && tag.isEmpty() && total > 0) {
+                    // Server sent no ETag at all (distinct from weak W/"..." ETags, which
+                    // intentionally bypass Range resume); allow byte-offset continuation on
+                    // transient socket drops when Content-Range total matches identically.
+                    writeUtf8Atomic(
+                            meta,
+                            new JSONObject()
+                                    .put("noEtag", true)
+                                    .put("lastModified", lastMod)
+                                    .put("target", urlFingerprint)
+                                    .put("entryTarget", entryFingerprint)
+                                    .put("family", familyFingerprint)
                                     .put("length", total)
                                     .toString());
                 }
-                copy(run, in, out, dir, total - start);
+                copy(run, in, out, dir, expectedSliceBytes);
             }
         }
-        if (part.length() == 0 || (total > 0 && part.length() != total)) {
-            throw new DownloadException("下载不完整，请稍后重试");
+        long expectedLenAfterSlice =
+                expectedSliceBytes > 0 ? (start + expectedSliceBytes) : -1L;
+        if (part.length() == 0
+                || (expectedLenAfterSlice > 0 && part.length() != expectedLenAfterSlice)) {
+            throw new IncompleteTransferException("下载不完整，请稍后重试");
         }
-        return false;
+        Resume chunkValidator =
+                append
+                        ? resume
+                        : (total > 0
+                                ? new Resume(
+                                        urlFingerprint,
+                                        entryFingerprint,
+                                        familyFingerprint,
+                                        tag,
+                                        lastMod,
+                                        total)
+                                : null);
+        return new SliceOutcome(false, total, chunkValidator);
     }
 
     private static boolean isPlaylist(BufferedInputStream in) throws IOException {
@@ -1087,11 +1942,39 @@ final class DownloadManager {
         String lower = text(path).toLowerCase(Locale.ROOT);
         boolean known = lower.matches(".*\\.(" + VIDEO_EXT + ")$");
         if (known) return lower.substring(lower.lastIndexOf('.'));
-        if (type.contains("matroska")) return ".mkv";
-        if (type.contains("flv")) return ".flv";
-        if (type.contains("webm")) return ".webm";
-        if (type.contains("mp2t")) return ".ts";
-        if (type.contains("quicktime")) return ".mov";
+        String cleanType = text(type).toLowerCase(Locale.ROOT);
+        if (cleanType.contains("matroska")) return ".mkv";
+        if (cleanType.contains("flv")) return ".flv";
+        if (cleanType.contains("webm")) return ".webm";
+        if (cleanType.contains("mp2t")) return ".ts";
+        if (cleanType.contains("quicktime")) return ".mov";
+        return ".mp4";
+    }
+
+    private static final Pattern VIDEO_EXT_TAIL =
+            Pattern.compile("(?i).*\\.(" + VIDEO_EXT + ")(?:[\"'\\s)\\]….]*)$");
+
+    static String extensionWithFallbackHint(
+            String path, String type, String contentDisposition, String episodeHint) {
+        String lowerPath = text(path).toLowerCase(Locale.ROOT);
+        if (lowerPath.matches(".*\\.(" + VIDEO_EXT + ")$")) {
+            return lowerPath.substring(lowerPath.lastIndexOf('.'));
+        }
+        String cleanType = text(type).toLowerCase(Locale.ROOT);
+        if (cleanType.contains("matroska")
+                || cleanType.contains("flv")
+                || cleanType.contains("webm")
+                || cleanType.contains("mp2t")
+                || cleanType.contains("quicktime")
+                || cleanType.contains("mp4")) {
+            return extension(path, cleanType);
+        }
+        for (String hint : new String[] {contentDisposition, episodeHint}) {
+            Matcher m = VIDEO_EXT_TAIL.matcher(text(hint).trim());
+            if (m.matches()) {
+                return "." + m.group(1).toLowerCase(Locale.ROOT);
+            }
+        }
         return ".mp4";
     }
 
@@ -2142,37 +3025,143 @@ final class DownloadManager {
         }
     }
 
+    static String normalizeDownloadHttpUrl(String rawAddress) throws Exception {
+        return Cms.normalizeHttp(ProxyAddress.normalizeMediaHttpUrl(rawAddress));
+    }
+
+    private static boolean isHttpsStandardPortSubdomain(URL url, String dottedSuffix) {
+        if (url == null || dottedSuffix == null) return false;
+        if (!"https".equalsIgnoreCase(url.getProtocol())) return false;
+        String userInfo = url.getUserInfo();
+        if (userInfo != null && !userInfo.isEmpty()) return false;
+        int port = url.getPort();
+        if (port != -1 && port != 443) return false;
+        String host = url.getHost();
+        if (host == null) return false;
+        String lower = host.toLowerCase(Locale.ROOT);
+        return lower.length() > dottedSuffix.length() && lower.endsWith(dottedSuffix);
+    }
+
+    private static String cloudVendorForHttpsUrl(URL url) {
+        if (isHttpsStandardPortSubdomain(url, ".quark.cn")) return "quark";
+        if (isHttpsStandardPortSubdomain(url, ".uc.cn")) return "uc";
+        if (isHttpsStandardPortSubdomain(url, ".baidu.com")
+                || isHttpsStandardPortSubdomain(url, ".baidupcs.com")) {
+            return "baidu";
+        }
+        if (isHttpsStandardPortSubdomain(url, ".aliyundrive.com")
+                || isHttpsStandardPortSubdomain(url, ".alipan.com")) {
+            return "ali";
+        }
+        return "";
+    }
+
+    static boolean allowScopedCloudRedirectCookie(URL from, URL to) {
+        String toVendor = cloudVendorForHttpsUrl(to);
+        if (toVendor.isEmpty() || "ali".equals(toVendor)) return false;
+        if (from != null && ProxyAddress.isLoopbackHost(from.getHost())) {
+            return true;
+        }
+        return toVendor.equals(cloudVendorForHttpsUrl(from));
+    }
+
+    static String filterScopedCloudRedirectCookie(URL to, String rawCookie) {
+        if (to == null || rawCookie == null || rawCookie.trim().isEmpty()) return "";
+        String vendor = cloudVendorForHttpsUrl(to);
+        if (vendor.isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (String pair : rawCookie.split(";")) {
+            String trimmed = pair.trim();
+            int eq = trimmed.indexOf('=');
+            if (eq <= 0) continue;
+            String name = trimmed.substring(0, eq).trim();
+            String value = trimmed.substring(eq + 1).trim();
+            if (value.isEmpty()) continue;
+            boolean allowed;
+            if ("quark".equals(vendor)) {
+                allowed = "__pus".equalsIgnoreCase(name) || "__puus".equalsIgnoreCase(name);
+            } else if ("uc".equals(vendor)) {
+                allowed =
+                        "__pus".equalsIgnoreCase(name)
+                                || "__puus".equalsIgnoreCase(name)
+                                || "__pugs".equalsIgnoreCase(name);
+            } else if ("baidu".equals(vendor)) {
+                allowed =
+                        "BDUSS".equalsIgnoreCase(name)
+                                || "BDUSS_BFESS".equalsIgnoreCase(name)
+                                || "STOKEN".equalsIgnoreCase(name);
+            } else {
+                allowed = false;
+            }
+            if (!allowed) continue;
+            if (out.length() > 0) out.append("; ");
+            out.append(name).append('=').append(value);
+        }
+        return out.toString();
+    }
+
+    private static String findHeaderIgnoreCase(Map<String, String> headers, String targetKey) {
+        if (headers == null || targetKey == null) return null;
+        for (Map.Entry<String, String> e : headers.entrySet()) {
+            if (targetKey.equalsIgnoreCase(e.getKey())) return e.getValue();
+        }
+        return null;
+    }
+
+    private static boolean containsHeaderIgnoreCase(
+            Map<String, String> headers, String targetKey) {
+        String val = findHeaderIgnoreCase(headers, targetKey);
+        return val != null && !val.trim().isEmpty();
+    }
+
     private HttpURLConnection open(Run run, String address, String range) throws Exception {
         return open(run, address, range, null);
     }
 
     private HttpURLConnection open(Run run, String address, String range, Resume resume)
             throws Exception {
-        URL next = new URL(Cms.normalizeHttp(address));
-        if (run.credentialOrigin != null
-                && run.credentialOrigin.startsWith("https://")
+        String normalizedOrigin =
+                run.credentialOrigin == null || run.credentialOrigin.isEmpty()
+                        ? null
+                        : normalizeDownloadHttpUrl(run.credentialOrigin);
+        URL next = new URL(normalizeDownloadHttpUrl(address));
+        if (normalizedOrigin != null
+                && normalizedOrigin.startsWith("https://")
                 && !"https".equalsIgnoreCase(next.getProtocol())) {
             throw new DownloadException("拒绝将安全下载降级为 HTTP");
         }
         Map<String, String> activeHeaders =
-                MediaRequestHeaders.forTarget(run.headers, run.credentialOrigin, next.toString());
+                MediaRequestHeaders.forTarget(run.headers, normalizedOrigin, next.toString());
         for (int hop = 0; hop < 6; hop++) {
             check(run);
-            HttpURLConnection c = (HttpURLConnection) next.openConnection();
+            HttpURLConnection c = ProxyAddress.openHttpConnection(next);
             c.setConnectTimeout(15000);
             c.setReadTimeout(30000);
             c.setInstanceFollowRedirects(false);
-            c.setRequestProperty("User-Agent", Cms.USER_AGENT);
+            Map<String, String> hopHeaders =
+                    ProxyAddress.sanitizeLoopbackHeaders(next.getHost(), activeHeaders);
+            if (!containsHeaderIgnoreCase(hopHeaders, "User-Agent")) {
+                c.setRequestProperty("User-Agent", Cms.USER_AGENT);
+            }
             c.setRequestProperty("Accept-Encoding", "identity");
-            for (Map.Entry<String, String> e : activeHeaders.entrySet()) {
+            for (Map.Entry<String, String> e : hopHeaders.entrySet()) {
                 if ("Range".equalsIgnoreCase(e.getKey())
                         || "If-Range".equalsIgnoreCase(e.getKey())
                         || "Accept-Encoding".equalsIgnoreCase(e.getKey())) continue;
                 c.setRequestProperty(e.getKey(), e.getValue());
             }
-            if (range != null && (resume == null || resume.matches(next))) {
+            if (range != null) {
                 c.setRequestProperty("Range", range);
-                if (resume != null) c.setRequestProperty("If-Range", resume.tag);
+                if (resume != null
+                        && (resume.matchesExactUrl(next)
+                                || (!ProxyAddress.isLoopbackHost(next.getHost())
+                                        && resume.matches(next, address)))) {
+                    if (strongTag(resume.tag)) {
+                        c.setRequestProperty("If-Range", resume.tag);
+                    } else if (!resume.lastModified.isEmpty()) {
+                        c.setRequestProperty("If-Range", resume.lastModified);
+                    }
+                }
             }
             synchronized (run.connections) {
                 run.connections.add(c);
@@ -2188,15 +3177,26 @@ final class DownloadManager {
                 String location = c.getHeaderField("Location");
                 release(run, c);
                 if (location == null) throw new DownloadException("服务器重定向缺少目标地址");
-                URL target = new URL(next, location);
-                if (!Cms.isHttp(target.toString())) throw new DownloadException("不支持的重定向地址");
+                URL rawTarget = new URL(next, location.trim());
+                if (!Cms.isHttp(rawTarget.toString())) throw new DownloadException("不支持的重定向地址");
+                URL target = new URL(normalizeDownloadHttpUrl(rawTarget.toString()));
                 if ("https".equalsIgnoreCase(next.getProtocol())
                         && !"https".equalsIgnoreCase(target.getProtocol())) {
                     throw new DownloadException("拒绝将安全下载降级为 HTTP");
                 }
+                String priorCookie = findHeaderIgnoreCase(activeHeaders, "Cookie");
                 activeHeaders =
                         MediaRequestHeaders.forTarget(
                                 activeHeaders, next.toString(), target.toString());
+                if (priorCookie != null
+                        && !priorCookie.isEmpty()
+                        && !containsHeaderIgnoreCase(activeHeaders, "Cookie")
+                        && allowScopedCloudRedirectCookie(next, target)) {
+                    String scopedCookie = filterScopedCloudRedirectCookie(target, priorCookie);
+                    if (!scopedCookie.isEmpty()) {
+                        activeHeaders.put("Cookie", scopedCookie);
+                    }
+                }
                 next = target;
                 continue;
             }
@@ -2254,6 +3254,12 @@ final class DownloadManager {
     // ---------------------------------------------------------------------
 
     File folder() throws IOException {
+        if (explicitExternalDir != null) {
+            if (!explicitExternalDir.isDirectory() && !explicitExternalDir.mkdirs()) {
+                throw new DownloadException("无法创建下载目录");
+            }
+            return explicitExternalDir;
+        }
         File dir = null;
         try {
             dir = app.getExternalFilesDir(Environment.DIRECTORY_MOVIES);

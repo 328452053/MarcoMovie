@@ -359,6 +359,7 @@ final class BackupManager {
             }
             edit.apply();
             a.reduced = a.prefs.getBoolean(Prefs.REDUCED, false);
+            LiveController.clearCatalogCache();
         }
         if (!tv && fullDeviceSettings && mobileSettings != null) {
             SharedPreferences.Editor mEdit = a.mobilePrefs().edit();
@@ -370,6 +371,8 @@ final class BackupManager {
                 else if (clean instanceof String) mEdit.putString(mKey, (String) clean);
             }
             mEdit.apply();
+            MobileSearchPage.resetScopeMemory();
+            LiveController.clearCatalogCache();
         }
     }
 }

@@ -106,7 +106,7 @@ final class CatalogScreen {
     static void categories(MainActivity a, Cms.Site s) {
         a.prefs.edit().putString(Prefs.SELECTED_SITE, s.key).apply();
         final boolean tv = a.isTvDevice();
-        a.renderPage(s.name, tv ? "CHOOSE A CATEGORY" : "");
+        a.renderPage(tv ? s.name : "", tv ? "CHOOSE A CATEGORY" : "");
         if (!tv) {
             addMobileHeader(a, s.name, "选择分类目录", "catalog-back", a::globalSearchDialog);
             TextView latestPill =
@@ -194,7 +194,13 @@ final class CatalogScreen {
     static void videos(
             MainActivity a, Cms.Site s, String cat, String title, int page, String search) {
         final boolean tv = a.isTvDevice();
-        a.renderPage(title, tv ? "EXPLORE THE LIBRARY" : "");
+        a.renderPage(tv ? title : "", tv ? "EXPLORE THE LIBRARY" : "");
+        if (s != null
+                && (SourceController.isConfigOrNetdiskSite(s)
+                        || ConfigCenterBridge.isConfigCenterSite(s))) {
+            PluginDialogStyler.allowInteractivePluginUi();
+            PluginDialogStyler.watch(a);
+        }
         if (!tv) {
             addMobileHeader(a, title, s.name + " · 第 " + page + " 页", "catalog-back", null);
         } else {
@@ -425,12 +431,23 @@ final class CatalogScreen {
         if (a == null || a.config == null || a.config.sites == null) {
             return java.util.Collections.emptyList();
         }
-        List<Cms.Site> pool = new ArrayList<>();
+        boolean quarkReady =
+                MobileDetailRoutePicker.isDriveReadySafe(a, NetdiskStore.DRIVE_QUARK);
+        List<Cms.Site> directPool = new ArrayList<>();
+        List<Cms.Site> netdiskPool = new ArrayList<>();
         for (Cms.Site s : SourcePreferences.prioritized(a, a.config.sites)) {
             if (s == null || !s.searchable || !a.available(s)) continue;
-            if (SourceController.isConfigOrNetdiskSite(s)) continue;
-            pool.add(s);
+            if (SourceController.isConfigOrNetdiskSite(s)
+                    || MobileSearchPage.isNonMediaUtilitySite(s)) continue;
+            if (!quarkReady && MobileDetailRoutePicker.isLikelyNetdiskSource(s)) {
+                netdiskPool.add(s);
+            } else {
+                directPool.add(s);
+            }
         }
+        List<Cms.Site> pool = new ArrayList<>(directPool.size() + netdiskPool.size());
+        pool.addAll(directPool);
+        pool.addAll(netdiskPool);
         String selectedKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
         return HistoryResumeMatcher.rankAlternativeSites(
                 pool, failedSiteKey, selectedKey, a.isTvDevice() ? 8 : 12);
@@ -795,11 +812,17 @@ final class CatalogScreen {
                                     if (hasLines) {
                                         detailVideo = hit.video;
                                     } else {
-                                        SourceEngine eng =
-                                                SourceController.engine(a, hit.site, ctx);
-                                        Cms.Listing list = Cms.listing(eng.detail(hit.video.id));
-                                        if (!list.videos.isEmpty()) {
-                                            detailVideo = list.videos.get(0);
+                                        a.beginBackgroundRace();
+                                        try {
+                                            SourceEngine eng =
+                                                    SourceController.engine(a, hit.site, ctx);
+                                            Cms.Listing list =
+                                                    Cms.listing(eng.detail(hit.video.id));
+                                            if (!list.videos.isEmpty()) {
+                                                detailVideo = list.videos.get(0);
+                                            }
+                                        } finally {
+                                            a.endBackgroundRace();
                                         }
                                     }
                                     if (detailVideo != null) {
@@ -828,10 +851,15 @@ final class CatalogScreen {
                                     detailVideo = null;
                                 }
                                 final Cms.Video readyVideo = detailVideo;
-                                final HistoryResumeMatcher.EpisodeMatch matched =
+                                final Cms.Video playableView =
                                         readyVideo != null
+                                                ? MobileDetailRoutePicker.filterPlayableLinesView(
+                                                        a, hit.site, readyVideo)
+                                                : null;
+                                final HistoryResumeMatcher.EpisodeMatch matched =
+                                        playableView != null && !playableView.lines.isEmpty()
                                                 ? HistoryResumeMatcher.matchEpisodeForFailover(
-                                                        readyVideo, bookmark)
+                                                        playableView, bookmark)
                                                 : null;
                                 a.ui.post(
                                         () -> {
@@ -908,6 +936,7 @@ final class CatalogScreen {
                                                         readyVideo,
                                                         matched.line,
                                                         matched.episode);
+                                                a.historyFallbackInFlight = false;
                                             } else {
                                                 tryNextHitRef[0].run();
                                             }
@@ -1071,8 +1100,11 @@ final class CatalogScreen {
                             else {
                                 List<Cms.Site> avail = a.config != null ? a.config.sites : null;
                                 List<String> keys =
-                                        WatchHistory.matchingDuplicateKeys(
-                                                a.watchHistory(), e, avail);
+                                        CrossSourceHistoryMerger.matchingKeysForRemoval(
+                                                a.watchHistory(),
+                                                e,
+                                                avail,
+                                                CrossSourceHistoryMerger.isEnabled(a));
                                 CloudSyncDialog.removeHistoriesWithTombstone(a, keys, a::refresh);
                             }
                         })
@@ -1083,8 +1115,10 @@ final class CatalogScreen {
     static void historyPage(MainActivity a) {
         a.renderPage("观看历史", "CONTINUE WATCHING");
         List<WatchHistory.Entry> entries =
-                WatchHistory.collapseCrossDeviceDuplicates(
-                        a.watchHistory(), a.config != null ? a.config.sites : null);
+                CrossSourceHistoryMerger.collapseForDisplay(
+                        a.watchHistory(),
+                        a.config != null ? a.config.sites : null,
+                        CrossSourceHistoryMerger.isEnabled(a));
         if (entries.isEmpty()) {
             boolean corrupted =
                     WatchHistory.isCorrupted()
@@ -1328,13 +1362,14 @@ final class CatalogScreen {
                             "移除",
                             "history-remove:" + e.key(),
                             () -> {
-                                final String entryKey = e.key();
-                                a.removeWatchHistory(
-                                        entryKey,
-                                        () -> {
-                                            CloudSyncDialog.onHistoryDeleted(a, entryKey);
-                                            a.refresh();
-                                        });
+                                List<Cms.Site> avail = a.config != null ? a.config.sites : null;
+                                List<String> keys =
+                                        CrossSourceHistoryMerger.matchingKeysForRemoval(
+                                                a.watchHistory(),
+                                                e,
+                                                avail,
+                                                CrossSourceHistoryMerger.isEnabled(a));
+                                CloudSyncDialog.removeHistoriesWithTombstone(a, keys, a::refresh);
                             }));
             a.body.addView(line);
             a.gap(a.body, 8);

@@ -157,28 +157,83 @@ final class SourceController {
         return engine(a, s, null);
     }
 
+    private static final Object PROXY_LOCK = new Object();
+    private static final int MAX_RETAINED_WEBVIEW_ENGINES = 3;
+    private static final java.util.concurrent.ThreadPoolExecutor ENGINE_CLOSE_EXECUTOR =
+            createEngineCloseExecutor();
+
+    private static java.util.concurrent.ThreadPoolExecutor createEngineCloseExecutor() {
+        java.util.concurrent.ThreadPoolExecutor exec =
+                new java.util.concurrent.ThreadPoolExecutor(
+                        4,
+                        4,
+                        30L,
+                        java.util.concurrent.TimeUnit.SECONDS,
+                        new java.util.concurrent.LinkedBlockingQueue<Runnable>(),
+                        r -> {
+                            Thread t = new Thread(r, "close-source-engines");
+                            t.setDaemon(true);
+                            return t;
+                        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    private static void closeEnginesAsync(final List<SourceEngine> enginesToClose) {
+        if (enginesToClose == null || enginesToClose.isEmpty()) return;
+        // Close non-CSP engines (WebViewJsEngine, JsEngine, NativePythonEngine, etc.) first and
+        // submit each engine individually so one busy gate cannot delay unrelated closures.
+        List<SourceEngine> fastFirst = new ArrayList<>(enginesToClose.size());
+        List<SourceEngine> others = new ArrayList<>();
+        for (SourceEngine eng : enginesToClose) {
+            if (eng == null) continue;
+            SourceEngine inner =
+                    eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
+            if (inner instanceof CspEngine) {
+                others.add(eng);
+            } else {
+                fastFirst.add(eng);
+            }
+        }
+        fastFirst.addAll(others);
+        for (final SourceEngine eng : fastFirst) {
+            ENGINE_CLOSE_EXECUTOR.execute(
+                    () -> {
+                        try {
+                            eng.close();
+                        } catch (Throwable ignored) {
+                        }
+                    });
+        }
+    }
+
     static SourceEngine engine(MainActivity a, Cms.Site requestedSite, TvSearchContext context)
             throws Exception {
         if (Thread.currentThread().isInterrupted()) throw new InterruptedException();
         final Cms.Config snapshot;
         final int epoch;
-        synchronized (a) {
+        SourceEngine wedgedToClose = null;
+        synchronized (a.engines) {
             if (context != null && !context.matches(a.config, a.privateMode, a.engineEpoch))
                 throw new IOException("搜索上下文已失效");
             SourceEngine existing = a.engines.get(requestedSite.key);
             if (existing instanceof QueuedSourceEngine
                     && ((QueuedSourceEngine) existing).isWedged()) {
                 a.engines.remove(requestedSite.key);
+                wedgedToClose = existing;
                 existing = null;
             }
             if (existing != null) return existing;
             snapshot = a.config;
             epoch = a.engineEpoch;
         }
+        if (wedgedToClose != null) {
+            closeEnginesAsync(java.util.Collections.singletonList(wedgedToClose));
+        }
         return a.engineInitializations.get(
                 epoch + ":" + requestedSite.key,
                 () -> {
-                    synchronized (a) {
+                    synchronized (a.engines) {
                         if (epoch != a.engineEpoch) throw new IOException("配置已更改，请重新选择来源");
                         if (context != null
                                 && !context.matches(a.config, a.privateMode, a.engineEpoch))
@@ -213,7 +268,7 @@ final class SourceController {
                                         siteCfg,
                                         s,
                                         () -> {
-                                            ensureProxy(a, siteCfg);
+                                            ensureProxy(a, siteCfg, epoch);
                                             return new CspEngine(
                                                     a.getApplication(), siteCfg, s, requestedSite);
                                         });
@@ -221,14 +276,14 @@ final class SourceController {
                             && !JsEngine.eligible(s)
                             && CspEngine.eligible(s)
                             && siteCfg != null) {
-                        ensureProxy(a, siteCfg);
+                        ensureProxy(a, siteCfg, epoch);
                         raw = new CspEngine(a.getApplication(), siteCfg, s, requestedSite);
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && NativePythonEngine.eligible(s)
                             && a.prefs.getBoolean(Prefs.NATIVE_PYTHON_ENABLED, true)
                             && NativePythonEngine.isAvailable()
                             && siteCfg != null) {
-                        ensureProxy(a, siteCfg);
+                        ensureProxy(a, siteCfg, epoch);
                         try {
                             raw = new NativePythonEngine(a.getApplication(), siteCfg, s);
                         } catch (Throwable nativePyError) {
@@ -243,7 +298,7 @@ final class SourceController {
                     } else if (a.prefs.getBoolean(Prefs.EXPERIMENTAL_CSP, true)
                             && JsEngine.eligible(s)
                             && siteCfg != null) {
-                        ensureProxy(a, siteCfg);
+                        ensureProxy(a, siteCfg, epoch);
                         try {
                             raw = new JsEngine(a.getApplication(), siteCfg, s);
                         } catch (JsEngine.DrpyRuleDetected rule) {
@@ -271,54 +326,76 @@ final class SourceController {
                     } else throw new IOException("来源需要尚未启用的扩展引擎");
                     SourceEngine created = new QueuedSourceEngine(raw);
                     List<SourceEngine> evicted = java.util.Collections.emptyList();
-                    synchronized (a) {
+                    boolean published = false;
+                    synchronized (a.engines) {
                         if (epoch == a.engineEpoch
                                 && (context == null
                                         || context.matches(
                                                 a.config, a.privateMode, a.engineEpoch))) {
                             if (raw instanceof JsEngine) ((JsEngine) raw).activate();
                             a.engines.put(s.key, created);
-                            int maxRetained = isConstrainedHeap(a) ? 20 : 48;
-                            evicted = collectEvictableEnginesLocked(a, maxRetained);
-                            if (!evicted.isEmpty()) {
-                                final List<SourceEngine> toClose = evicted;
-                                Thread t =
-                                        new Thread(
-                                                () -> {
-                                                    for (SourceEngine old : toClose) {
-                                                        try {
-                                                            old.close();
-                                                        } catch (Throwable ignored) {
-                                                        }
-                                                    }
-                                                },
-                                                "evict-source-engines");
-                                t.setDaemon(true);
-                                t.start();
-                            }
-                            return created;
+                            int maxRetained = isConstrainedHeap(a) ? 12 : 16;
+                            evicted = collectEvictableEnginesLocked(a, maxRetained, s.key);
+                            published = true;
                         }
+                    }
+                    if (published) {
+                        if (!evicted.isEmpty()) {
+                            closeEnginesAsync(evicted);
+                        }
+                        return created;
                     }
                     created.close();
                     throw new IOException("配置已更改，请重新选择来源");
                 });
     }
 
-    private static List<SourceEngine> collectEvictableEnginesLocked(
-            MainActivity a, int maxRetained) {
-        if (a == null || a.engines.size() <= maxRetained) {
+    static List<SourceEngine> collectEvictableEnginesLocked(
+            MainActivity a, int maxRetained, String protectKey) {
+        if (a == null || a.engines.isEmpty()) {
             return java.util.Collections.emptyList();
         }
         String activeKey = a.prefs != null ? a.prefs.getString(Prefs.SELECTED_SITE, "") : "";
-        int toEvict = a.engines.size() - maxRetained;
         List<SourceEngine> evicted = new ArrayList<>();
+        // Strictly cap concurrent Chromium WebViewJsEngine instances regardless of total cache
+        // budget so browsing multiple JS sites never exhausts process FD/RSS budgets.
+        int webViewCount = 0;
+        for (SourceEngine eng : a.engines.values()) {
+            SourceEngine inner =
+                    eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
+            if (inner instanceof WebViewJsEngine) webViewCount++;
+        }
+        if (webViewCount > MAX_RETAINED_WEBVIEW_ENGINES) {
+            int excessWv = webViewCount - MAX_RETAINED_WEBVIEW_ENGINES;
+            java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> wvIt =
+                    a.engines.entrySet().iterator();
+            while (wvIt.hasNext() && excessWv > 0) {
+                java.util.Map.Entry<String, SourceEngine> entry = wvIt.next();
+                String key = entry.getKey();
+                SourceEngine eng = entry.getValue();
+                if (key != null && (key.equals(activeKey) || key.equals(protectKey))) continue;
+                SourceEngine inner =
+                        eng instanceof QueuedSourceEngine
+                                ? ((QueuedSourceEngine) eng).delegate
+                                : eng;
+                if (inner instanceof WebViewJsEngine) {
+                    wvIt.remove();
+                    excessWv--;
+                    if (eng != null) evicted.add(eng);
+                }
+            }
+        }
+        if (a.engines.size() <= maxRetained) {
+            return evicted;
+        }
+        int toEvict = a.engines.size() - maxRetained;
         java.util.Iterator<java.util.Map.Entry<String, SourceEngine>> it =
                 a.engines.entrySet().iterator();
         while (it.hasNext() && toEvict > 0) {
             java.util.Map.Entry<String, SourceEngine> entry = it.next();
             String key = entry.getKey();
             SourceEngine eng = entry.getValue();
-            if (key != null && key.equals(activeKey)) continue;
+            if (key != null && (key.equals(activeKey) || key.equals(protectKey))) continue;
             SourceEngine inner =
                     eng instanceof QueuedSourceEngine ? ((QueuedSourceEngine) eng).delegate : eng;
             if (inner instanceof CspEngine) continue;
@@ -331,7 +408,7 @@ final class SourceController {
 
     static boolean hasWarmEngine(MainActivity a, Cms.Site s) {
         if (a == null || s == null || s.key == null || s.key.isEmpty()) return false;
-        synchronized (a) {
+        synchronized (a.engines) {
             SourceEngine existing = a.engines.get(s.key);
             if (existing == null || existing.isClosed()) return false;
             return !(existing instanceof QueuedSourceEngine)
@@ -342,27 +419,57 @@ final class SourceController {
     static void trimIdleSearchEngines(MainActivity a) {
         if (a == null) return;
         final List<SourceEngine> evicted;
-        synchronized (a) {
-            evicted = collectEvictableEnginesLocked(a, 8);
+        synchronized (a.engines) {
+            evicted = collectEvictableEnginesLocked(a, 8, null);
         }
-        if (evicted.isEmpty()) return;
-        Thread t =
-                new Thread(
-                        () -> {
-                            for (SourceEngine eng : evicted) {
-                                try {
-                                    eng.close();
-                                } catch (Throwable ignored) {
-                                }
-                            }
-                        },
-                        "trim-source-engines");
-        t.setDaemon(true);
-        t.start();
+        if (!evicted.isEmpty()) {
+            closeEnginesAsync(evicted);
+        }
+    }
+
+    static void evictSiteEngine(MainActivity a, String siteKey) {
+        if (a == null || siteKey == null || siteKey.isEmpty()) return;
+        final SourceEngine old;
+        synchronized (a.engines) {
+            a.engineEpoch++;
+            old = a.engines.remove(siteKey);
+            if (old != null && a.engineAwaitingAccountRefresh == old) {
+                a.engineAwaitingAccountRefresh = null;
+            }
+        }
+        if (old != null) {
+            Runnable closeTask =
+                    () -> {
+                        try {
+                            old.close();
+                        } catch (Throwable ignored) {
+                        }
+                    };
+            if (!a.isTerminating() && !a.worker.isShutdown()) {
+                try {
+                    a.worker.execute(closeTask);
+                    return;
+                } catch (Throwable ignored) {
+                }
+            }
+            Thread fallback = new Thread(closeTask, "marco-engine-evict");
+            fallback.setDaemon(true);
+            fallback.start();
+        }
     }
 
     static void ensureProxy(MainActivity a, Cms.Config snapshot) throws IOException {
-        synchronized (a) {
+        ensureProxy(a, snapshot, -1);
+    }
+
+    static void ensureProxy(MainActivity a, Cms.Config snapshot, int expectedEpoch)
+            throws IOException {
+        synchronized (PROXY_LOCK) {
+            if (a == null
+                    || a.isTerminating()
+                    || (expectedEpoch >= 0 && expectedEpoch != a.engineEpoch)) {
+                throw new IOException("配置已更改，请重新选择来源");
+            }
             if (a.localProxy == null || a.localProxy.closed) {
                 a.localProxy = new LocalProxy(a.getApplication(), snapshot);
             }
@@ -383,7 +490,7 @@ final class SourceController {
         } catch (Throwable ignored) {
         }
         final List<SourceEngine> evicted = new ArrayList<>();
-        synchronized (a) {
+        synchronized (a.engines) {
             // An initialization started with the old account must not repopulate the cache.
             a.engineEpoch++;
             a.engineAwaitingAccountRefresh = a.engines.get(playingKey);
@@ -407,26 +514,14 @@ final class SourceController {
             a.spiderGateway.clearCachedEngines();
         }
         if (!evicted.isEmpty()) {
-            Thread t =
-                    new Thread(
-                            () -> {
-                                for (SourceEngine eng : evicted) {
-                                    try {
-                                        eng.close();
-                                    } catch (Throwable ignored) {
-                                    }
-                                }
-                            },
-                            "cookie-sync-evict");
-            t.setDaemon(true);
-            t.start();
+            closeEnginesAsync(evicted);
         }
         return evicted.size();
     }
 
     static SourceEngine engineForPlayback(MainActivity a, Cms.Site site) throws Exception {
         SourceEngine stale = null;
-        synchronized (a) {
+        synchronized (a.engines) {
             if (a.engineAwaitingAccountRefresh != null
                     && a.engineAwaitingAccountRefresh == a.engines.get(site.key)) {
                 stale = a.engines.remove(site.key);
@@ -435,6 +530,247 @@ final class SourceController {
         }
         if (stale != null) stale.close();
         return engine(a, site);
+    }
+
+    static Cms.Site findSiteForDownload(
+            MainActivity a, String siteKey, String sourceOrigin, Cms.Site cachedSite) {
+        if (siteKey == null || siteKey.isEmpty()) return cachedSite;
+        String wantOrigin = sourceOrigin == null ? "" : sourceOrigin.trim();
+        if (a != null && a.config != null && a.config.sites != null) {
+            Cms.Site keyOnlyMatch = null;
+            for (Cms.Site candidate : a.config.sites) {
+                if (candidate == null || !siteKey.equals(candidate.key)) continue;
+                String candOrigin =
+                        candidate.sourceOrigin == null ? "" : candidate.sourceOrigin.trim();
+                if (!wantOrigin.isEmpty() && wantOrigin.equals(candOrigin)) {
+                    return candidate;
+                }
+                if (keyOnlyMatch == null) keyOnlyMatch = candidate;
+            }
+            if (keyOnlyMatch != null
+                    && (cachedSite == null || cachedSite.ownerConfig == null || cachedSite.ownerConfig == a.config)) {
+                return keyOnlyMatch;
+            }
+        }
+        if (cachedSite != null && siteKey.equals(cachedSite.key)) {
+            return cachedSite;
+        }
+        // Reconstruct sub-depot cloned sites (e.g. "d1:csp_WoGG") across app restarts.
+        if (a != null && siteKey.length() > 3 && siteKey.charAt(0) == 'd') {
+            int colon = siteKey.indexOf(':');
+            if (colon > 1) {
+                int depotIdx = -1;
+                try {
+                    depotIdx = Integer.parseInt(siteKey.substring(1, colon));
+                } catch (NumberFormatException ignored) {
+                }
+                String rawKey = siteKey.substring(colon + 1);
+                if (depotIdx >= 0 && !rawKey.isEmpty()) {
+                    String depotUrl = wantOrigin;
+                    String depotName = "";
+                    if (a.config != null && a.config.depots != null) {
+                        if (!depotUrl.isEmpty()) {
+                            for (int i = 0; i < a.config.depots.length(); i++) {
+                                org.json.JSONObject dep = a.config.depots.optJSONObject(i);
+                                if (dep != null && depotUrl.equals(dep.optString("url", "").trim())) {
+                                    depotName = dep.optString("name", "").trim();
+                                    break;
+                                }
+                            }
+                        }
+                        if ((depotUrl.isEmpty() || depotName.isEmpty())
+                                && depotIdx < a.config.depots.length()) {
+                            org.json.JSONObject dep = a.config.depots.optJSONObject(depotIdx);
+                            if (dep != null) {
+                                String u = dep.optString("url", "").trim();
+                                String n = dep.optString("name", "").trim();
+                                if (depotUrl.isEmpty()) {
+                                    depotUrl = u;
+                                    depotName = n;
+                                } else if (depotName.isEmpty() && depotUrl.equals(u)) {
+                                    depotName = n;
+                                }
+                            }
+                        }
+                    }
+                    if (!depotUrl.isEmpty()) {
+                        try {
+                            Cms.Config depotCfg = MobileSearchPage.loadDepotConfigSync(a, depotUrl);
+                            if (depotCfg != null && depotCfg.sites != null) {
+                                for (Cms.Site raw : depotCfg.sites) {
+                                    if (raw != null && rawKey.equals(raw.key)) {
+                                        return MobileSearchPage.cloneDepotSite(
+                                                raw, depotIdx, depotName, depotCfg);
+                                    }
+                                }
+                            }
+                        } catch (Exception ignored) {
+                        }
+                    }
+                }
+            }
+        }
+        return cachedSite;
+    }
+
+    static String resolvePlayerForDownload(
+            MainActivity a, Cms.Site site, String lineName, String sourceUrl) throws Exception {
+        if (a == null || site == null) {
+            throw new IOException("无法解析播放地址：请打开应用并确认片源仍在配置中");
+        }
+        String safeLine = lineName == null ? "" : lineName;
+        String safeSource = sourceUrl == null ? "" : sourceUrl;
+        Cms.Line probeLine = new Cms.Line();
+        probeLine.name = safeLine;
+        Cms.Episode probeEp = new Cms.Episode();
+        probeEp.name = "";
+        probeEp.url = safeSource;
+        probeLine.episodes.add(probeEp);
+
+        String drive = PlaybackController.detectNetdiskDriveFromLine(site, probeLine, safeSource);
+        Cms.Config siteCfg = site.ownerConfig != null ? site.ownerConfig : a.config;
+        if (!a.privateMode
+                && !drive.isEmpty()
+                && NetdiskStore.DEFAULT_ORDER.contains(drive)
+                && NetdiskStore.isLoggedIn(a, drive)) {
+            if (NetdiskCookieSync.authorizeExtraConfigIfDriveAlreadyConsented(
+                    a, a.config, siteCfg, site, drive)) {
+                evictSiteEngine(a, site.key);
+            }
+        }
+
+        Cms.Site targetSite = site;
+        String targetFlag = safeLine;
+        String targetId = safeSource;
+        if (targetId.regionMatches(true, 0, "push://", 0, 7)) {
+            String pushTarget = targetId.substring(7);
+            if (drive.isEmpty()) {
+                drive = NetdiskStore.detectDriveKeyFromEpisodeUrl(pushTarget);
+            }
+            Cms.Site pushSite = PlaybackController.findPushSite(a, site);
+            if (pushSite != null) {
+                Cms.Config pushCfg = pushSite.ownerConfig != null ? pushSite.ownerConfig : a.config;
+                if (!a.privateMode
+                        && !drive.isEmpty()
+                        && NetdiskStore.DEFAULT_ORDER.contains(drive)
+                        && NetdiskStore.isLoggedIn(a, drive)
+                        && NetdiskCookieSync.authorizeExtraConfigIfDriveAlreadyConsented(
+                                a, a.config, pushCfg, pushSite, drive)) {
+                    evictSiteEngine(a, pushSite.key);
+                }
+                targetSite = pushSite;
+                Cms.Listing pushList =
+                        Cms.listing(engineForPlayback(a, pushSite).detail(pushTarget));
+                if (!pushList.videos.isEmpty()
+                        && !pushList.videos.get(0).lines.isEmpty()
+                        && !pushList.videos.get(0).lines.get(0).episodes.isEmpty()) {
+                    Cms.Line pLine = pushList.videos.get(0).lines.get(0);
+                    targetFlag = pLine.name;
+                    targetId = pLine.episodes.get(0).url;
+                    if (drive.isEmpty()) {
+                        drive =
+                                PlaybackController.detectNetdiskDriveFromLine(
+                                        pushSite, pLine, targetId);
+                    }
+                }
+            }
+        }
+
+        String json = engineForPlayback(a, targetSite).player(targetFlag, targetId);
+        org.json.JSONObject result = new org.json.JSONObject(json);
+        Cms.Episode resolvedCandidate = MediaOptions.episode(targetSite, probeEp, result);
+        if (resolvedCandidate.url != null
+                && resolvedCandidate.url.regionMatches(true, 0, "push://", 0, 7)) {
+            String pushTarget = resolvedCandidate.url.substring(7);
+            if (drive.isEmpty()) {
+                drive = NetdiskStore.detectDriveKeyFromEpisodeUrl(pushTarget);
+            }
+            Cms.Site pushSite = PlaybackController.findPushSite(a, targetSite);
+            if (pushSite != null) {
+                Cms.Config pushCfg = pushSite.ownerConfig != null ? pushSite.ownerConfig : a.config;
+                if (!a.privateMode
+                        && !drive.isEmpty()
+                        && NetdiskStore.DEFAULT_ORDER.contains(drive)
+                        && NetdiskStore.isLoggedIn(a, drive)
+                        && NetdiskCookieSync.authorizeExtraConfigIfDriveAlreadyConsented(
+                                a, a.config, pushCfg, pushSite, drive)) {
+                    evictSiteEngine(a, pushSite.key);
+                }
+                Cms.Listing pushList =
+                        Cms.listing(engineForPlayback(a, pushSite).detail(pushTarget));
+                if (!pushList.videos.isEmpty()
+                        && !pushList.videos.get(0).lines.isEmpty()
+                        && !pushList.videos.get(0).lines.get(0).episodes.isEmpty()) {
+                    Cms.Line pLine = pushList.videos.get(0).lines.get(0);
+                    if (drive.isEmpty()) {
+                        drive =
+                                PlaybackController.detectNetdiskDriveFromLine(
+                                        pushSite, pLine, pLine.episodes.get(0).url);
+                    }
+                    String pushJson =
+                            engineForPlayback(a, pushSite)
+                                    .player(pLine.name, pLine.episodes.get(0).url);
+                    result = new org.json.JSONObject(pushJson);
+                    resolvedCandidate = MediaOptions.episode(pushSite, probeEp, result);
+                    json = pushJson;
+                }
+            }
+        }
+
+        String resolvedUrl = resolvedCandidate.url == null ? "" : resolvedCandidate.url.trim();
+        if (resolvedUrl.isEmpty()
+                && result.optInt("parse", 0) == 0
+                && result.optInt("jx", 0) == 0) {
+            String diag = diagnoseEmptyDownloadResult(a, result, drive);
+            if (!diag.isEmpty()) {
+                result.put("_mmDownloadError", diag);
+                return result.toString();
+            }
+        }
+        return json;
+    }
+
+    private static String diagnoseEmptyDownloadResult(
+            MainActivity a, org.json.JSONObject result, String drive) {
+        if (drive != null && !drive.isEmpty()) {
+            boolean loggedIn;
+            try {
+                loggedIn = AccountPanel.isDriveLoggedIn(a, drive);
+            } catch (Throwable ignored) {
+                loggedIn = NetdiskStore.isLoggedIn(a, drive);
+            }
+            if (!loggedIn) {
+                return "请先在「我的 → 云盘」登录" + NetdiskStore.displayName(drive) + "并同步后重试";
+            }
+            if (!a.privateMode
+                    && NetdiskStore.DEFAULT_ORDER.contains(drive)
+                    && !NetdiskCookieSync.isDriveCredentialSynced(a, drive)) {
+                return "请先在「我的 → 云盘」点击同步，授权" + NetdiskStore.displayName(drive) + "后重试";
+            }
+            if (PlaybackController.netdiskLoginRequired(result)) {
+                return NetdiskStore.displayName(drive) + "登录状态已失效，请在「我的 → 云盘」重新登录并同步";
+            }
+            return PlaybackController.netdiskSourceFailure(result, drive);
+        }
+        if (result != null) {
+            for (String field : new String[] {"msg", "message", "tip"}) {
+                if (!result.isNull(field) && result.opt(field) instanceof String) {
+                    String rawMsg = result.optString(field).trim();
+                    if (!rawMsg.isEmpty()) {
+                        String clean =
+                                AppLog.sanitize(rawMsg)
+                                        .replaceAll("(?i)https?://\\S+", "…")
+                                        .replaceAll("[A-Za-z0-9_+/%=-]{20,}", "…")
+                                        .replaceAll("\\p{Cntrl}", " ")
+                                        .trim();
+                        if (!clean.isEmpty()) {
+                            return "来源提示：" + clean.substring(0, Math.min(clean.length(), 120));
+                        }
+                    }
+                }
+            }
+        }
+        return "";
     }
 
     static void closeEngines(MainActivity a) {
@@ -446,24 +782,22 @@ final class SourceController {
         if (a.detailPrefetch != null) a.detailPrefetch.cancel(true);
         a.detailCache.clear();
         a.homeData.clear();
-        if (a.localProxy != null) {
-            a.localProxy.close();
-            a.localProxy = null;
-        }
         final List<SourceEngine> old;
-        synchronized (a) {
+        synchronized (a.engines) {
             a.engineEpoch++;
             old = new ArrayList<>(a.engines.values());
             a.engines.clear();
             a.engineAwaitingAccountRefresh = null;
         }
-        if (!old.isEmpty())
-            new Thread(
-                            () -> {
-                                for (SourceEngine e : old) e.close();
-                            },
-                            "close-source-engines")
-                    .start();
+        synchronized (PROXY_LOCK) {
+            if (a.localProxy != null) {
+                a.localProxy.close();
+                a.localProxy = null;
+            }
+        }
+        if (!old.isEmpty()) {
+            closeEnginesAsync(old);
+        }
     }
 
     static volatile long lastConfigActionAt;
@@ -641,7 +975,7 @@ final class SourceController {
         // Already-initialized engines (including TV CSP/JS/CatPaw sites) may safely prefetch while
         // idle so pressing OK opens the detail page immediately.
         final SourceEngine source;
-        synchronized (a) {
+        synchronized (a.engines) {
             source = a.engines.get(site.key);
         }
         if (source == null) return;
@@ -862,7 +1196,11 @@ final class SourceController {
     static <T> void load(
             MainActivity a, String label, MainActivity.Work<T> task, MainActivity.Done<T> done) {
         final int ticket = a.generation;
-        TextView loading = a.text(label, 17, MainActivity.MUTED);
+        TextView loading =
+                a.text(
+                        label,
+                        17,
+                        !a.isTvDevice() ? a.mobilePalette().textSecondary : MainActivity.MUTED);
         a.body.addView(loading);
         a.submitPage(
                 () -> {
@@ -1061,6 +1399,7 @@ final class SourceController {
         lastConfigActionAt = SystemClock.elapsedRealtime();
         pendingConfigRefreshOnFocus = false;
         CspEngine.syncAllPluginActivities(a);
+        PluginDialogStyler.allowInteractivePluginUi();
         PluginDialogStyler.watch(a);
         final int ticket = a.generation;
         a.worker.execute(
@@ -1128,6 +1467,7 @@ final class SourceController {
             }
         }
         CspEngine.syncAllPluginActivities(a);
+        PluginDialogStyler.allowInteractivePluginUi();
         PluginDialogStyler.watch(a);
         final int ticket = a.generation;
         a.worker.execute(
@@ -1371,13 +1711,25 @@ final class SourceController {
         try {
             Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             intent.setType("*/*");
             if (requestCode == 41 || requestCode == 47) {
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
             }
             a.startActivityForResult(intent, requestCode);
         } catch (Exception error) {
-            a.notice(missingPickerNotice);
+            try {
+                Intent fallback = new Intent(Intent.ACTION_GET_CONTENT);
+                fallback.addCategory(Intent.CATEGORY_OPENABLE);
+                fallback.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                fallback.setType("*/*");
+                a.startActivityForResult(fallback, requestCode);
+            } catch (Exception secondError) {
+                if (requestCode == 42) {
+                    a.resumePlayerAfterSubtitlePick = false;
+                }
+                a.notice(missingPickerNotice);
+            }
         }
     }
 
@@ -2032,35 +2384,125 @@ final class SourceController {
             }
             return;
         }
-        if (request == 42
-                && result == Activity.RESULT_OK
-                && data != null
-                && data.getData() != null) {
-            Uri subtitle = data.getData();
-            if (a.player != null && a.prepared) {
-                String name = "外挂字幕";
-                try (android.database.Cursor cursor =
-                        a.getContentResolver()
-                                .query(
-                                        subtitle,
-                                        new String[] {
-                                            android.provider.OpenableColumns.DISPLAY_NAME
-                                        },
-                                        null,
-                                        null,
-                                        null)) {
-                    if (cursor != null && cursor.moveToFirst()) name = cursor.getString(0);
-                } catch (Exception ignored) {
+        if (request == 42) {
+            final boolean shouldResume = a.resumePlayerAfterSubtitlePick;
+            a.resumePlayerAfterSubtitlePick = false;
+            final MoviePlayer targetPlayer = a.player;
+            final int ticket = a.generation;
+            if (result != Activity.RESULT_OK || data == null || data.getData() == null) {
+                if (shouldResume && targetPlayer != null && a.prepared) {
+                    // Defer resume via ui.post so it runs after onResume() / SurfaceView re-attach.
+                    a.ui.post(() -> resumePlaybackAfterSubtitlePick(a, targetPlayer, ticket));
                 }
-                try {
-                    a.player.addExternalSubtitle(
-                            subtitle, name, MediaOptions.subtitleMime(name, ""));
-                    a.toast("已导入字幕");
-                } catch (Exception error) {
-                    AppLog.w("SourceController", "load subtitle file failed", error);
-                    a.notice("字幕无法读取，请选择 SRT、VTT、ASS 或 TTML 文件。");
-                }
+                return;
             }
+            if (targetPlayer == null || !a.prepared) {
+                a.toast("请先开始播放视频后再导入本地字幕");
+                return;
+            }
+            final Uri subtitleUri = data.getData();
+            final java.io.File cacheDir = a.getCacheDir();
+            a.worker.execute(
+                    () -> {
+                        try {
+                            String rawName = resolveDocumentDisplayName(a, subtitleUri);
+                            byte[] rawBytes =
+                                    readBoundedUriBytes(
+                                            a,
+                                            subtitleUri,
+                                            OnlineSubtitleDanmakuService.MAX_LOCAL_SUBTITLE_BYTES);
+                            final OnlineSubtitleDanmakuService.StagedLocalSubtitle staged =
+                                    OnlineSubtitleDanmakuService.stageLocalSubtitleBytes(
+                                            cacheDir, rawBytes, rawName);
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing()
+                                                || a.isDestroyed()
+                                                || a.generation != ticket
+                                                || a.player != targetPlayer
+                                                || !a.prepared) {
+                                            return;
+                                        }
+                                        // Pre-validate SystemPlayer format restriction before
+                                        // cancelling active AI subtitles or touching preferences.
+                                        if (targetPlayer instanceof SystemPlayer
+                                                && !"application/x-subrip".equals(staged.mimeType)) {
+                                            if (shouldResume) {
+                                                resumePlaybackAfterSubtitlePick(
+                                                        a, targetPlayer, ticket);
+                                            }
+                                            a.notice("系统播放器仅支持外挂 SRT 字幕；请切换 Media3 或 MPV 播放 ASS/VTT 字幕。");
+                                            return;
+                                        }
+                                        try {
+                                            if (a.playbackControls != null) {
+                                                a.playbackControls.onBeforeExternalSubtitleImport(
+                                                        staged.file, staged.displayName);
+                                            }
+                                            final boolean isSystemEngine =
+                                                    targetPlayer instanceof SystemPlayer;
+                                            Runnable onMounted =
+                                                    isSystemEngine
+                                                            ? () -> {
+                                                                if (!a.isFinishing()
+                                                                        && !a.isDestroyed()
+                                                                        && a.generation == ticket
+                                                                        && a.player == targetPlayer) {
+                                                                    a.toast(
+                                                                            "已导入字幕："
+                                                                                    + staged
+                                                                                            .displayName);
+                                                                }
+                                                            }
+                                                            : null;
+                                            targetPlayer.upsertExternalSubtitle(
+                                                    Uri.fromFile(staged.file),
+                                                    staged.displayName,
+                                                    staged.mimeType,
+                                                    true,
+                                                    onMounted);
+                                            if (shouldResume) {
+                                                resumePlaybackAfterSubtitlePick(
+                                                        a, targetPlayer, ticket);
+                                            }
+                                            if (!isSystemEngine) {
+                                                a.toast("已导入字幕：" + staged.displayName);
+                                            }
+                                        } catch (Exception mountErr) {
+                                            AppLog.w(
+                                                    "SourceController",
+                                                    "mount local subtitle failed",
+                                                    mountErr);
+                                            if (shouldResume) {
+                                                resumePlaybackAfterSubtitlePick(
+                                                        a, targetPlayer, ticket);
+                                            }
+                                            String msg = mountErr.getMessage();
+                                            a.notice(
+                                                    msg != null && !msg.trim().isEmpty()
+                                                            ? msg
+                                                            : "字幕无法挂载，请选择 SRT、ASS、SSA、VTT 或 ZIP 字幕文件。");
+                                        }
+                                    });
+                        } catch (Exception error) {
+                            AppLog.w("SourceController", "load subtitle file failed", error);
+                            final String errMsg =
+                                    error instanceof java.io.IOException
+                                                    && error.getMessage() != null
+                                                    && !error.getMessage().trim().isEmpty()
+                                            ? error.getMessage()
+                                            : "字幕无法读取，请选择 SRT、ASS、SSA、VTT 或包含字幕的 ZIP 文件。";
+                            a.ui.post(
+                                    () -> {
+                                        if (a.isFinishing() || a.isDestroyed()) return;
+                                        if (shouldResume) {
+                                            resumePlaybackAfterSubtitlePick(
+                                                    a, targetPlayer, ticket);
+                                        }
+                                        a.notice(errMsg);
+                                    });
+                        }
+                    });
             return;
         }
         if ((request == 41 || request == 47) && result == Activity.RESULT_OK && data != null) {
@@ -2084,6 +2526,87 @@ final class SourceController {
                     importLocalUrisWithNames(a, picked, null, preferLive);
                 }
             }
+        }
+    }
+
+    static void resumePlaybackAfterSubtitlePick(
+            MainActivity a, MoviePlayer targetPlayer, int ticket) {
+        if (a == null
+                || targetPlayer == null
+                || a.isFinishing()
+                || a.isDestroyed()
+                || a.generation != ticket
+                || a.player != targetPlayer
+                || !a.prepared) {
+            return;
+        }
+        boolean allowPlay =
+                a.foreground
+                        || (a.mobilePrefs() != null
+                                && a.mobilePrefs().getBoolean(Prefs.BACKGROUND_PLAY, false));
+        if (!allowPlay) {
+            // On Android 6-8 (API 23-27), onActivityResult + ui.post can run before onResume()
+            // flips foreground=true; arm a short 2s one-shot handoff consumed by onResume().
+            a.pendingResumeAfterSubtitlePickTicket = ticket;
+            a.pendingResumeAfterSubtitlePickUntilMs =
+                    android.os.SystemClock.uptimeMillis() + 2000L;
+            return;
+        }
+        a.pendingResumeAfterSubtitlePickTicket = -1;
+        a.pendingResumeAfterSubtitlePickUntilMs = 0L;
+        try {
+            targetPlayer.start();
+            a.playing = true;
+            if (a.playStatus != null) a.playStatus.setText("");
+            if (a.embyReporter != null) {
+                a.embyReporter.update(targetPlayer.getCurrentPosition(), false);
+            }
+            if (a.playerChrome != null) a.playerChrome.update();
+            if (a.foldableTabletop != null) a.foldableTabletop.syncDynamicStates();
+            a.syncAutoPip();
+            if (a.controlsVisible) PlaybackController.scheduleHide(a);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String resolveDocumentDisplayName(MainActivity a, Uri uri) {
+        if (a == null || uri == null) return "";
+        try (android.database.Cursor cursor =
+                a.getContentResolver()
+                        .query(
+                                uri,
+                                new String[] {android.provider.OpenableColumns.DISPLAY_NAME},
+                                null,
+                                null,
+                                null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                String n = cursor.getString(0);
+                if (n != null && !n.trim().isEmpty()) {
+                    return n.trim();
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        String last = uri.getLastPathSegment();
+        return last == null ? "" : last.trim();
+    }
+
+    private static byte[] readBoundedUriBytes(MainActivity a, Uri uri, int maxBytes)
+            throws java.io.IOException {
+        try (InputStream in = a.getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                throw new java.io.IOException("无法读取所选字幕文件，请检查文件访问权限。");
+            }
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = in.read(buf)) != -1) {
+                if (bos.size() + n > maxBytes) {
+                    throw new java.io.IOException("字幕文件超过 6MB 上限，请选择更小的字幕文件。");
+                }
+                bos.write(buf, 0, n);
+            }
+            return bos.toByteArray();
         }
     }
 
@@ -2650,8 +3173,27 @@ final class SourceController {
                 .show();
     }
 
+    private static String sanitizeLiveFileName(String raw) {
+        if (raw == null) return "live.txt";
+        String s = raw.trim();
+        int slash = Math.max(s.lastIndexOf('/'), s.lastIndexOf('\\'));
+        if (slash >= 0) s = s.substring(slash + 1);
+        StringBuilder sb = new StringBuilder(Math.min(s.length(), 80));
+        for (int i = 0; i < s.length() && sb.length() < 80; i++) {
+            char c = s.charAt(i);
+            if (c >= 0x20 && c != 0x7f && c != '<' && c != '>' && c != ':' && c != '"' && c != '|'
+                    && c != '?' && c != '*') {
+                sb.append(c);
+            }
+        }
+        String out = sb.toString().trim();
+        while (out.contains("..")) out = out.replace("..", ".");
+        while (out.startsWith(".")) out = out.substring(1);
+        return out.isEmpty() ? "live.txt" : out;
+    }
+
     static String stripFileExtension(String fileName) {
-        String safe = RemoteInputServer.sanitizeFileName(fileName);
+        String safe = sanitizeLiveFileName(fileName);
         int dot = safe.lastIndexOf('.');
         String base = dot > 0 ? safe.substring(0, dot).trim() : safe.trim();
         return base.isEmpty() ? "本地直播" : base;
@@ -2670,7 +3212,7 @@ final class SourceController {
         if (rawBytes.length > LiveCatalog.MAX_BYTES) {
             throw new IllegalArgumentException("文件超过 8MB 大小限制");
         }
-        String safeName = RemoteInputServer.sanitizeFileName(fileName);
+        String safeName = sanitizeLiveFileName(fileName);
         String baseName = stripFileExtension(safeName);
         String text = Cms.document(rawBytes);
         String trimmed = text == null ? "" : text.trim();
@@ -4063,8 +4605,14 @@ final class SourceController {
             final Runnable onCommitted)
             throws Exception {
         a.configImportSeq.incrementAndGet();
-        if (!c.warehouse.isEmpty()) origin = c.warehouse;
-        else if (!c.origin.isEmpty()) origin = c.origin;
+        if (SubscriptionManager.isMergedOrigin(origin)
+                || SubscriptionManager.isMergedOrigin(c.origin)) {
+            if (origin == null || origin.isEmpty()) origin = c.origin;
+        } else if (!c.warehouse.isEmpty()) {
+            origin = c.warehouse;
+        } else if (!c.origin.isEmpty()) {
+            origin = c.origin;
+        }
         if (origin == null) origin = "";
         final ConfigLibrary library =
                 a.configStore != null ? new ConfigLibrary(a.configStore.directory) : null;

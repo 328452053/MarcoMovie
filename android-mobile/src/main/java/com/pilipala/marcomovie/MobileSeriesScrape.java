@@ -7,7 +7,10 @@ import android.content.SharedPreferences;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -16,6 +19,47 @@ import org.json.JSONObject;
  * remain unchanged so corrections cannot migrate a bookmark or retarget playback.
  */
 final class MobileSeriesScrape {
+    private static final Pattern NORMALIZE_SEP_PATTERN = Pattern.compile("[\\s·:：._-]+");
+    private static final Pattern EXPLICIT_SEASON_TAIL_PATTERN =
+            Pattern.compile(
+                    "(?i).*?(第\\s*[一二三四五六七八九十百零两0-9]+\\s*季|season\\s*[0-9]+|s[0-9]{1,2})[)）\\]】]?\\s*$");
+    private static final Pattern YEAR_4DIGIT_PATTERN = Pattern.compile("(19|20)[0-9]{2}");
+    private static final Pattern POSITIVE_ID_PATTERN = Pattern.compile("[1-9][0-9]*");
+    private static final Pattern SPECIAL_EP_PATTERN =
+            Pattern.compile("(?i).*(预告|花絮|彩蛋|特辑|番外|先导|特别篇|SP[0-9]+|OVA|PV).*");
+    private static final Pattern EPISODE_LABEL_PATTERN =
+            Pattern.compile(
+                    "(?i)^(?:S([0-9]{1,2})\\s*[._ -]?E|(?:第([一二三四五六七八九十百零两0-9]+)季)?第|EP?\\s*)?([一二三四五六七八九十百零两0-9]{1,4})(?:[集话]|(?=[\\s·:：._-]|$)).*$");
+
+    private static final class CachedKey {
+        final String subscription;
+        final String site;
+        final String id;
+        final String title;
+        final String uuidKey;
+
+        CachedKey(String subscription, String site, String id, String title, String uuidKey) {
+            this.subscription = subscription;
+            this.site = site;
+            this.id = id;
+            this.title = title;
+            this.uuidKey = uuidKey;
+        }
+    }
+
+    private static final class CachedSeason {
+        final String input;
+        final int result;
+
+        CachedSeason(String input, int result) {
+            this.input = input;
+            this.result = result;
+        }
+    }
+
+    private static volatile CachedKey cachedKey;
+    private static volatile CachedSeason cachedSeason;
+
     private MobileSeriesScrape() {}
 
     static String key(String subscription, String site, String id, String title) {
@@ -25,8 +69,18 @@ final class MobileSeriesScrape {
                 || id.trim().isEmpty()
                 || title == null
                 || title.trim().isEmpty()) return "";
+        CachedKey snap = cachedKey;
+        if (snap != null
+                && Objects.equals(subscription, snap.subscription)
+                && site.equals(snap.site)
+                && id.equals(snap.id)
+                && title.equals(snap.title)) {
+            return snap.uuidKey;
+        }
         String raw = new JSONArray().put(subscription).put(site).put(id).put(title).toString();
-        return UUID.nameUUIDFromBytes(raw.getBytes(StandardCharsets.UTF_8)).toString();
+        String computed = UUID.nameUUIDFromBytes(raw.getBytes(StandardCharsets.UTF_8)).toString();
+        cachedKey = new CachedKey(subscription, site, id, title, computed);
+        return computed;
     }
 
     static String key(MainActivity a, Cms.Site site, Cms.Video video) {
@@ -68,18 +122,31 @@ final class MobileSeriesScrape {
     }
 
     static String normalized(String title) {
-        return EpisodeNameCleaner.cleanSearchTitle(title)
-                .replaceAll("[\\s·:：._-]+", "")
+        return NORMALIZE_SEP_PATTERN
+                .matcher(EpisodeNameCleaner.cleanSearchTitle(title))
+                .replaceAll("")
                 .toLowerCase(Locale.ROOT);
     }
 
     static int season(String title) {
+        if (title != null) {
+            CachedSeason snap = cachedSeason;
+            if (snap != null && title.equals(snap.input)) {
+                return snap.result;
+            }
+        }
         String text = EpisodeNameCleaner.cleanSearchTitle(title);
-        if (!text.matches(
-                "(?i).*?(第\\s*[一二三四五六七八九十百零两0-9]+\\s*季|season\\s*[0-9]+|s[0-9]{1,2})[)）\\]】]?\\s*$"))
-            return 0;
-        SeasonParser.SeasonMeta parsed = SeasonParser.parseSeasonMeta(text);
-        return parsed.explicit ? parsed.seasonNumber : -1;
+        int res;
+        if (!EXPLICIT_SEASON_TAIL_PATTERN.matcher(text).matches()) {
+            res = 0;
+        } else {
+            SeasonParser.SeasonMeta parsed = SeasonParser.parseSeasonMeta(text);
+            res = parsed.explicit ? parsed.seasonNumber : -1;
+        }
+        if (title != null) {
+            cachedSeason = new CachedSeason(title, res);
+        }
+        return res;
     }
 
     static String kind(Cms.Video v) {
@@ -93,7 +160,7 @@ final class MobileSeriesScrape {
                 year = v.year == null ? "" : v.year.trim();
         if (title.isEmpty()
                 || kind.isEmpty()
-                || !year.matches("(19|20)[0-9]{2}")
+                || !YEAR_4DIGIT_PATTERN.matcher(year).matches()
                 || season(v.title) < 0) return null;
         JSONObject match = null;
         for (JSONObject c : candidates) {
@@ -101,7 +168,7 @@ final class MobileSeriesScrape {
                     || !kind.equals(c.optString("kind"))
                     || !year.equals(c.optString("year"))
                     || season(v.title) != season(c.optString("title"))
-                    || !c.optString("id").matches("[1-9][0-9]*")) continue;
+                    || !POSITIVE_ID_PATTERN.matcher(c.optString("id")).matches()) continue;
             if ("bangumi".equals(c.optString("provider")) && c.optInt("count") <= 1) return null;
             if (match != null
                     && (!match.optString("id").equals(c.optString("id"))
@@ -132,12 +199,9 @@ final class MobileSeriesScrape {
         JSONObject values = binding.optJSONObject(fieldKey);
         if (values == null) return "";
         String label = raw.trim();
-        if (label.matches("(?i).*(预告|花絮|彩蛋|特辑|番外|先导|特别篇|SP[0-9]+|OVA|PV).*")) return "";
+        if (SPECIAL_EP_PATTERN.matcher(label).matches()) return "";
         // Never use the visible row index: the user may have reversed, filtered or offset the line.
-        java.util.regex.Matcher m =
-                java.util.regex.Pattern.compile(
-                                "(?i)^(?:S([0-9]{1,2})\\s*[._ -]?E|(?:第([一二三四五六七八九十百零两0-9]+)季)?第|EP?\\s*)?([一二三四五六七八九十百零两0-9]{1,4})(?:[集话]|(?=[\\s·:：._-]|$)).*$")
-                        .matcher(label);
+        Matcher m = EPISODE_LABEL_PATTERN.matcher(label);
         if (!m.matches()) return "";
         int requested = season(binding.optString("title"));
         if (requested == 0) requested = season(work);

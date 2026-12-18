@@ -279,6 +279,7 @@ final class VideoOutput extends FrameLayout
      */
     RetainedSurface detachTextureForHandoff() {
         if (texture == null || current == null || !current.isValid()) return null;
+        if (!isAttachedToWindow()) return null;
         SurfaceTexture st = texture.getSurfaceTexture();
         if (st == null) return null;
         if (Build.VERSION.SDK_INT >= 26 && st.isReleased()) return null;
@@ -293,9 +294,46 @@ final class VideoOutput extends FrameLayout
         if (!retained.isReadyForAdoption()) {
             outgoingHandoff = null;
             listener = prevListener;
+            if (retained.detachedFromHost) {
+                if (listener != null) listener.destroyed();
+                retained.releaseIfUnconsumed();
+            }
             return null;
         }
         return retained;
+    }
+
+    /**
+     * Releases any owned {@link Surface} / {@link SurfaceTexture} if this {@link VideoOutput} is
+     * discarded before attaching to a window (where {@code onSurfaceTextureDestroyed} will never
+     * fire, e.g. an aborted {@link RetainedSurface} handoff).
+     */
+    void release() {
+        listener = null;
+        outgoingHandoff = null;
+        frameGeneration++;
+        framePending = false;
+        replaceGlassFrame(null);
+        finishGlassFrame();
+        Surface old = current;
+        current = null;
+        if (texture != null) {
+            SurfaceTexture st = texture.getSurfaceTexture();
+            if (old != null) {
+                try {
+                    old.release();
+                } catch (Throwable ignored) {
+                }
+            }
+            if (st != null && !isAttachedToWindow()) {
+                try {
+                    if (Build.VERSION.SDK_INT < 26 || !st.isReleased()) {
+                        st.release();
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
     }
 
     private static void updateSurfaceTextureBufferSize(SurfaceTexture st, int w, int h) {
@@ -368,7 +406,7 @@ final class VideoOutput extends FrameLayout
 
     private void gone() {
         frameGeneration++;
-        glassFrame = null;
+        replaceGlassFrame(null);
         framePending = false;
         finishGlassFrame();
         Surface old = current;
@@ -389,7 +427,7 @@ final class VideoOutput extends FrameLayout
         if (this.hdrContent == hdr) return;
         this.hdrContent = hdr;
         if (hdr && surfaceView != null) {
-            glassFrame = null;
+            replaceGlassFrame(null);
         }
     }
 

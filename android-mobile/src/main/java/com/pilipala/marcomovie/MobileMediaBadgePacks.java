@@ -1268,18 +1268,42 @@ final class MobileMediaBadgePacks {
         }
     }
 
+    private static final int ICON_CACHE_MAX_BYTES = 4 * 1024 * 1024;
+
     private static LruCache<String, Bitmap> getIconCache() {
         if (ICON_BITMAP_CACHE == null) {
             synchronized (MobileMediaBadgePacks.class) {
                 if (ICON_BITMAP_CACHE == null) {
-                    ICON_BITMAP_CACHE = new LruCache<String, Bitmap>(128);
+                    ICON_BITMAP_CACHE =
+                            new LruCache<String, Bitmap>(ICON_CACHE_MAX_BYTES) {
+                                @Override
+                                protected int sizeOf(String key, Bitmap value) {
+                                    if (value == null) return 0;
+                                    int bytes =
+                                            android.os.Build.VERSION.SDK_INT >= 19
+                                                    ? value.getAllocationByteCount()
+                                                    : value.getByteCount();
+                                    return Math.max(1024, bytes);
+                                }
+                            };
                 }
             }
         }
         return ICON_BITMAP_CACHE;
     }
 
-    private static void clearIconCache() {
+    static void trimMemory(int level) {
+        if (level >= 15) {
+            clearIconCache();
+        } else if (level >= 10 && ICON_BITMAP_CACHE != null) {
+            try {
+                ICON_BITMAP_CACHE.trimToSize(ICON_CACHE_MAX_BYTES / 2);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    static void clearIconCache() {
         if (ICON_BITMAP_CACHE != null) {
             try {
                 ICON_BITMAP_CACHE.evictAll();
@@ -1394,15 +1418,36 @@ final class MobileMediaBadgePacks {
             float primarySp = hasSub ? heightDp * 0.42f : heightDp * 0.45f;
             float secondarySp = heightDp * 0.22f;
 
-            primaryPaint.setTypeface(Typeface.create("sans-serif-condensed", Typeface.BOLD));
+            primaryPaint.setTypeface(condensedBoldTypeface());
             primaryPaint.setTextSize(primarySp * density);
-            secondaryPaint.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+            secondaryPaint.setTypeface(mediumBoldTypeface());
             secondaryPaint.setTextSize(secondarySp * density);
             strokePaint.setStyle(Paint.Style.STROKE);
             if (isBundledMono && !onDarkSurface) {
                 bitmapPaint.setColorFilter(
                         new PorterDuffColorFilter(0xFF161B26, PorterDuff.Mode.SRC_IN));
             }
+        }
+
+        private static volatile Typeface cachedCondensedBold;
+        private static volatile Typeface cachedMediumBold;
+
+        private static Typeface condensedBoldTypeface() {
+            Typeface tf = cachedCondensedBold;
+            if (tf == null) {
+                tf = Typeface.create("sans-serif-condensed", Typeface.BOLD);
+                cachedCondensedBold = tf;
+            }
+            return tf;
+        }
+
+        private static Typeface mediumBoldTypeface() {
+            Typeface tf = cachedMediumBold;
+            if (tf == null) {
+                tf = Typeface.create("sans-serif-medium", Typeface.BOLD);
+                cachedMediumBold = tf;
+            }
+            return tf;
         }
 
         private float dp(float v) {

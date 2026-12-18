@@ -379,6 +379,8 @@ final class HomeScreen {
 
     void refreshHomeSilently() {
         final int token = request;
+        final int snapGen = a.generation;
+        final String snapScope = currentSnapshotScope(a);
         a.submitPage(
                 () -> {
                     commitLoadingSite(a, site.key);
@@ -407,7 +409,7 @@ final class HomeScreen {
                         final Snapshot fresh =
                                 new Snapshot(list.videos, categories, skip, list.pageCount);
                         fresh.filterSchema = raw;
-                        writeDiskSnapshot(a, site.key, fresh);
+                        writeDiskSnapshot(a, site.key, fresh, snapGen, snapScope);
                         a.ui.post(
                                 () -> {
                                     a.homeData.put(site.key, fresh);
@@ -596,6 +598,8 @@ final class HomeScreen {
         status.setText("正在整理片单…");
         more.setVisibility(View.GONE);
         int token = ++request;
+        final int snapGen = a.generation;
+        final String snapScope = currentSnapshotScope(a);
         commitLoadingSite(a, site.key);
         a.submitPage(
                 () -> {
@@ -639,8 +643,13 @@ final class HomeScreen {
                         RequestScope.checkCurrent();
                         result.filterSchema = raw;
                         if (!a.reduced
+                                && !a.isTerminating()
+                                && !a.worker.isShutdown()
                                 && (site.api == null || !site.api.contains("fixture.test"))) {
-                            a.worker.execute(() -> writeDiskSnapshot(a, site.key, result));
+                            a.worker.execute(
+                                    () ->
+                                            writeDiskSnapshot(
+                                                    a, site.key, result, snapGen, snapScope));
                         }
                         a.ui.post(
                                 () -> {
@@ -668,15 +677,28 @@ final class HomeScreen {
                 });
     }
 
+    static String currentSnapshotScope(MainActivity a) {
+        if (a == null) return "";
+        String subId =
+                a.prefs != null ? a.prefs.getString(Prefs.ACTIVE_SUBSCRIPTION_ID, "") : "";
+        String origin = a.configOrigin == null ? "" : a.configOrigin;
+        return (subId == null ? "" : subId) + "\n" + origin;
+    }
+
     private static java.io.File snapshotCacheFile(MainActivity a, String siteKey) {
+        return snapshotCacheFile(a, siteKey, currentSnapshotScope(a));
+    }
+
+    private static java.io.File snapshotCacheFile(MainActivity a, String siteKey, String scope) {
         try {
             java.io.File dir = new java.io.File(a.getCacheDir(), "home_snap_v1");
             if (!dir.exists()) dir.mkdirs();
+            String scopedKey =
+                    (scope == null ? "" : scope)
+                            + "\n"
+                            + (siteKey == null ? "" : siteKey);
             java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
-            byte[] digest =
-                    md.digest(
-                            (siteKey == null ? "" : siteKey)
-                                    .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] digest = md.digest(scopedKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
             StringBuilder hex = new StringBuilder(32);
             for (int i = 0; i < 16 && i < digest.length; i++) {
                 hex.append(String.format(java.util.Locale.US, "%02x", digest[i] & 0xff));
@@ -688,11 +710,25 @@ final class HomeScreen {
     }
 
     static void writeDiskSnapshot(MainActivity a, String siteKey, Snapshot snap) {
+        writeDiskSnapshot(
+                a, siteKey, snap, a != null ? a.generation : 0, currentSnapshotScope(a));
+    }
+
+    static void writeDiskSnapshot(
+            MainActivity a,
+            String siteKey,
+            Snapshot snap,
+            int expectedGen,
+            String expectedScope) {
         if (a == null
                 || a.privateMode
+                || a.isTerminating()
+                || a.generation != expectedGen
                 || snap == null
                 || (snap.videos.isEmpty() && snap.categories.isEmpty())) return;
-        java.io.File file = snapshotCacheFile(a, siteKey);
+        String activeScope = currentSnapshotScope(a);
+        if (expectedScope != null && !expectedScope.equals(activeScope)) return;
+        java.io.File file = snapshotCacheFile(a, siteKey, activeScope);
         if (file == null) return;
         try {
             JSONObject root = new JSONObject();
@@ -731,16 +767,67 @@ final class HomeScreen {
             try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) {
                 out.write(bytes);
             }
+            long actualMtime = file.lastModified();
+            List<Cms.Video> persistedVids =
+                    new ArrayList<>(snap.videos.subList(0, Math.min(40, snap.videos.size())));
+            List<Cms.Category> persistedCats = new ArrayList<>(snap.categories);
+            Snapshot template =
+                    new Snapshot(
+                            java.util.Collections.unmodifiableList(persistedVids),
+                            java.util.Collections.unmodifiableList(persistedCats),
+                            snap.skip == null ? "" : snap.skip,
+                            snap.pages);
+            template.time = actualMtime;
+            template.filterSchema = snap.filterSchema == null ? "{}" : snap.filterSchema;
+            cachedDisk = new CachedDiskSnapshot(file.getAbsolutePath(), actualMtime, template);
         } catch (Throwable ignored) {
         }
     }
 
+    private static final class CachedDiskSnapshot {
+        final String absPath;
+        final long mtime;
+        final Snapshot template;
+
+        CachedDiskSnapshot(String absPath, long mtime, Snapshot template) {
+            this.absPath = absPath;
+            this.mtime = mtime;
+            this.template = template;
+        }
+
+        Snapshot copySnapshot() {
+            Snapshot copy =
+                    new Snapshot(
+                            new ArrayList<>(template.videos),
+                            new ArrayList<>(template.categories),
+                            template.skip,
+                            template.pages);
+            copy.time = template.time;
+            copy.filterSchema = template.filterSchema;
+            return copy;
+        }
+    }
+
+    private static volatile CachedDiskSnapshot cachedDisk;
+
+    static void prewarmDiskSnapshot(MainActivity a, String siteKey) {
+        if (a == null || a.privateMode || siteKey == null || siteKey.isEmpty()) return;
+        readDiskSnapshot(a, siteKey);
+    }
+
     static Snapshot readDiskSnapshot(MainActivity a, String siteKey) {
+        if (a == null || a.privateMode || siteKey == null || siteKey.isEmpty()) return null;
         java.io.File file = snapshotCacheFile(a, siteKey);
         if (file == null || !file.exists() || file.length() <= 0 || file.length() > 512 * 1024)
             return null;
+        long mtime = file.lastModified();
         // Expire disk snapshot after 3 days
-        if (System.currentTimeMillis() - file.lastModified() > 3L * 24 * 3600 * 1000) return null;
+        if (System.currentTimeMillis() - mtime > 3L * 24 * 3600 * 1000) return null;
+        String absPath = file.getAbsolutePath();
+        CachedDiskSnapshot memo = cachedDisk;
+        if (memo != null && mtime == memo.mtime && absPath.equals(memo.absPath)) {
+            return memo.copySnapshot();
+        }
         try (java.io.InputStream in = new java.io.FileInputStream(file)) {
             JSONObject root = new JSONObject(Cms.read(in, 512 * 1024));
             String skip = root.optString("skip", "");
@@ -785,10 +872,17 @@ final class HomeScreen {
                 }
             }
             if (videos.isEmpty()) return null;
-            Snapshot snap = new Snapshot(videos, categories, skip, pages);
-            snap.time = file.lastModified();
-            snap.filterSchema = root.optString("filterSchema", "{}");
-            return snap;
+            Snapshot template =
+                    new Snapshot(
+                            java.util.Collections.unmodifiableList(new ArrayList<>(videos)),
+                            java.util.Collections.unmodifiableList(new ArrayList<>(categories)),
+                            skip,
+                            pages);
+            template.time = mtime;
+            template.filterSchema = root.optString("filterSchema", "{}");
+            CachedDiskSnapshot entry = new CachedDiskSnapshot(absPath, mtime, template);
+            cachedDisk = entry;
+            return entry.copySnapshot();
         } catch (Throwable ignored) {
             return null;
         }

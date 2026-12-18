@@ -270,6 +270,9 @@ final class FtyQuarkSession {
             if (account != null) entry.getValue().clearMatching(account);
         }
         RESTORED.clear();
+        synchronized (BINDINGS) {
+            BINDINGS.clear();
+        }
     }
 
     private static final class RestoredAccount {

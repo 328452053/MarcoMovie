@@ -397,6 +397,82 @@ final class CrashReportStore {
                 String res = sanitize(a.player.videoResolution());
                 if (!res.isEmpty()) sb.append(", res=").append(res);
             }
+            String procRes = captureProcessResourceSummary();
+            if (!procRes.isEmpty()) {
+                if (sb.length() > 0) sb.append(", ");
+                sb.append(procRes);
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Captures a compact, privacy-safe summary of current open file descriptors, RLIMIT_NOFILE,
+     * thread count, and VmRSS from Linux {@code /proc/self/*} for crash and diagnostic reports.
+     */
+    static String captureProcessResourceSummary() {
+        try {
+            StringBuilder sb = new StringBuilder();
+            File fdDir = new File("/proc/self/fd");
+            String[] fds = fdDir.isDirectory() ? fdDir.list() : null;
+            String fdLimit = "";
+            File limitsFile = new File("/proc/self/limits");
+            if (limitsFile.isFile()) {
+                try (java.io.BufferedReader br =
+                        new java.io.BufferedReader(
+                                new java.io.InputStreamReader(
+                                        new java.io.FileInputStream(limitsFile),
+                                        StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("Max open files")) {
+                            String[] parts = line.substring("Max open files".length()).trim().split("\\s+");
+                            if (parts.length >= 2) {
+                                fdLimit = parts[0] + "/" + parts[1];
+                            } else if (parts.length == 1) {
+                                fdLimit = parts[0];
+                            }
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            if (fds != null) {
+                sb.append("fds=").append(fds.length);
+                if (!fdLimit.isEmpty()) sb.append(" (limit ").append(fdLimit).append(')');
+            }
+            File statusFile = new File("/proc/self/status");
+            if (statusFile.isFile()) {
+                String threads = "";
+                String vmRss = "";
+                try (java.io.BufferedReader br =
+                        new java.io.BufferedReader(
+                                new java.io.InputStreamReader(
+                                        new java.io.FileInputStream(statusFile),
+                                        StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.startsWith("Threads:")) {
+                            threads = line.substring("Threads:".length()).trim();
+                        } else if (line.startsWith("VmRSS:")) {
+                            vmRss = line.substring("VmRSS:".length()).trim();
+                        }
+                        if (!threads.isEmpty() && !vmRss.isEmpty()) break;
+                    }
+                } catch (Throwable ignored) {
+                }
+                if (!threads.isEmpty()) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append("threads=").append(threads);
+                }
+                if (!vmRss.isEmpty()) {
+                    if (sb.length() > 0) sb.append(", ");
+                    sb.append("vmRss=").append(vmRss);
+                }
+            }
             return sb.toString();
         } catch (Throwable ignored) {
             return "";
@@ -404,15 +480,76 @@ final class CrashReportStore {
     }
 
     static final int IMPORTANCE_CACHED_THRESHOLD = 400;
+    static final int IMPORTANCE_NON_PERCEPTIBLE_THRESHOLD = 300;
+
+    /**
+     * Returns {@code true} only when an {@code ApplicationExitInfo} belongs to Marco Movie's own
+     * single-process runtime rather than an Android System WebView isolated renderer child service
+     * (e.g. {@code *:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:*}).
+     */
+    static boolean isOwnedAppProcessName(String packageName, String processName) {
+        if (processName == null) return true;
+        String proc = processName.trim();
+        if (proc.isEmpty()) return true;
+        String lower = proc.toLowerCase(Locale.ROOT);
+        if (lower.contains("sandboxed_process")
+                || lower.contains("sandboxedprocessservice")
+                || lower.contains("isolated")
+                || lower.contains("webview")) {
+            return false;
+        }
+        if (packageName == null || packageName.trim().isEmpty()) {
+            return true;
+        }
+        return proc.equals(packageName.trim());
+    }
+
+    /**
+     * Recognizes routine AOSP {@code ActiveServices} / {@code ProcessList} non-crash subreason
+     * descriptions attached to {@code REASON_LOW_MEMORY}, notably {@code "isolated not needed"}
+     * ({@code SUBREASON_ISOLATED_NOT_NEEDED}) emitted whenever Android unbinds an idle WebView
+     * {@code SandboxedProcessService}.
+     */
+    static boolean isBenignLowMemoryDescription(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String lower = text.trim().toLowerCase(Locale.ROOT);
+        return lower.contains("isolated not needed")
+                || lower.contains("sandboxed_process")
+                || lower.contains("trim empty")
+                || lower.contains("too many cached")
+                || lower.contains("too many empty");
+    }
 
     /**
      * Pure-JVM policy: only treat {@code REASON_LOW_MEMORY} as an actionable crash report when the
-     * process was actively visible or perceptible to the user ({@code importance <
-     * IMPORTANCE_CACHED (400)}). Background cached reclaims ({@code importance >= 400}) are normal
-     * Android OS memory management rather than user-facing crashes.
+     * app's own process was actively visible or perceptible to the user ({@code importance <
+     * IMPORTANCE_SERVICE (300)}, i.e. foreground/visible/perceptible tiers {@code 100..230}).
+     * Background bound services ({@code 300}, including WebView {@code SandboxedProcessService}),
+     * screen-off sleeping ({@code 325}), and cached reclaims ({@code >= 400}) are normal Android
+     * OS lifecycle management rather than user-facing crashes.
      */
     static boolean shouldRecordLowMemoryExit(int importance) {
-        return importance > 0 && importance < IMPORTANCE_CACHED_THRESHOLD;
+        return importance > 0 && importance < IMPORTANCE_NON_PERCEPTIBLE_THRESHOLD;
+    }
+
+    static boolean shouldRecordLowMemoryExit(
+            int importance, String packageName, String processName, String description) {
+        if (!isOwnedAppProcessName(packageName, processName)) return false;
+        if (isBenignLowMemoryDescription(description)) return false;
+        return shouldRecordLowMemoryExit(importance);
+    }
+
+    static String parseExitField(String stackTrace, String prefix) {
+        if (stackTrace == null || stackTrace.isEmpty() || !stackTrace.contains(prefix)) {
+            return "";
+        }
+        for (String line : stackTrace.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.startsWith(prefix)) {
+                return trimmed.substring(prefix.length()).trim();
+            }
+        }
+        return "";
     }
 
     /**
@@ -420,27 +557,21 @@ final class CrashReportStore {
      * block, or returns {@code -1} when missing, malformed, or non-positive.
      */
     static int parseExitImportance(String stackTrace) {
-        if (stackTrace == null || stackTrace.isEmpty() || !stackTrace.contains("Importance:")) {
+        String raw = parseExitField(stackTrace, "Importance:");
+        if (raw.isEmpty()) return -1;
+        try {
+            int imp = Integer.parseInt(raw);
+            return imp > 0 ? imp : -1;
+        } catch (NumberFormatException ignored) {
             return -1;
         }
-        for (String line : stackTrace.split("\\r?\\n")) {
-            String trimmed = line.trim();
-            if (trimmed.startsWith("Importance:")) {
-                try {
-                    int imp = Integer.parseInt(trimmed.substring("Importance:".length()).trim());
-                    return imp > 0 ? imp : -1;
-                } catch (NumberFormatException ignored) {
-                    return -1;
-                }
-            }
-        }
-        return -1;
     }
 
     /**
-     * Returns {@code true} ONLY for confirmed background cached LMK reclaims (explicit valid {@code
-     * Importance >= 400}, no native trace, and not already submitted). Unknown-importance legacy
-     * LMK reports and submitted reports are NEVER deleted from disk.
+     * Returns {@code true} ONLY for confirmed non-actionable background / isolated-service LMK
+     * reclaims (explicit {@code Importance >= 300}, WebView {@code "isolated not needed"} /
+     * {@code sandboxed_process} child exits, no native tombstone trace, and not already submitted).
+     * Unknown-importance legacy LMK reports and submitted reports are NEVER deleted from disk.
      */
     static boolean isConfirmedBackgroundLowMemoryReport(CrashReport report) {
         if (report == null || !KIND_LOW_MEMORY.equals(report.kind) || report.submitted) {
@@ -448,8 +579,16 @@ final class CrashReportStore {
         }
         String trace = report.stackTrace == null ? "" : report.stackTrace;
         if (trace.contains("--- Native/System Trace")) return false;
+        if (isBenignLowMemoryDescription(report.summary)
+                || isBenignLowMemoryDescription(parseExitField(trace, "Description:"))) {
+            return true;
+        }
+        String procName = parseExitField(trace, "ProcessName:");
+        if (!procName.isEmpty() && !isOwnedAppProcessName("com.pilipala.marcomovie", procName)) {
+            return true;
+        }
         int imp = parseExitImportance(trace);
-        return imp >= IMPORTANCE_CACHED_THRESHOLD;
+        return imp >= IMPORTANCE_NON_PERCEPTIBLE_THRESHOLD;
     }
 
     /**
@@ -509,6 +648,7 @@ final class CrashReportStore {
                     am.getHistoricalProcessExitReasons(activity.getPackageName(), 0, 5);
             if (reasons == null || reasons.isEmpty()) return;
 
+            String pkgName = safeStr(activity.getPackageName());
             List<CrashReport> existing = loadReports(filesDir);
             long newestTs = lastSeenTs;
             for (ApplicationExitInfo info : reasons) {
@@ -516,13 +656,18 @@ final class CrashReportStore {
                 long ts = info.getTimestamp();
                 if (ts <= lastSeenTs) continue;
                 if (ts > newestTs) newestTs = ts;
+                String procName = safeStr(info.getProcessName());
+                if (!isOwnedAppProcessName(pkgName, procName)) {
+                    continue;
+                }
+                String rawDesc = info.getDescription();
                 int reason = info.getReason();
                 int importance = info.getImportance();
                 String kind;
                 if (reason == ApplicationExitInfo.REASON_CRASH_NATIVE) {
                     kind = KIND_NATIVE;
                 } else if (reason == ApplicationExitInfo.REASON_LOW_MEMORY) {
-                    if (!shouldRecordLowMemoryExit(importance)) {
+                    if (!shouldRecordLowMemoryExit(importance, pkgName, procName, rawDesc)) {
                         continue;
                     }
                     kind = KIND_LOW_MEMORY;
@@ -545,7 +690,7 @@ final class CrashReportStore {
                 r.timestampMs = ts;
                 r.id = "exit_" + ts + "_" + String.format(Locale.US, "%04x", reason & 0xffff);
                 r.screen = "上次运行进程异常终止";
-                String desc = sanitize(info.getDescription());
+                String desc = sanitize(rawDesc);
                 if (desc.length() > 140) desc = desc.substring(0, 140) + "…";
                 r.summary =
                         r.kindLabel()
@@ -555,9 +700,11 @@ final class CrashReportStore {
                 String traceSummary = readSanitizedExitTrace(info);
                 int configuredEngine = prefs.getInt(Prefs.PLAYER_ENGINE, 0);
                 StringBuilder traceBuf = new StringBuilder();
-                traceBuf.append("ProcessExitReason: ")
-                        .append(reason)
-                        .append("\nImportance: ")
+                traceBuf.append("ProcessExitReason: ").append(reason);
+                if (!procName.isEmpty()) {
+                    traceBuf.append("\nProcessName: ").append(sanitize(procName));
+                }
+                traceBuf.append("\nImportance: ")
                         .append(importance)
                         .append("\nStatus/Signal: ")
                         .append(info.getStatus())
@@ -599,8 +746,12 @@ final class CrashReportStore {
                 byte[] buf = new byte[4096];
                 int n;
                 int limit = 512 * 1024;
-                while ((n = in.read(buf)) > 0 && out.size() < limit) {
-                    int keep = Math.min(n, limit - out.size());
+                int maxBytes =
+                        info.getReason() == ApplicationExitInfo.REASON_CRASH_NATIVE
+                                ? (4 * 1024 * 1024)
+                                : limit;
+                while ((n = in.read(buf)) > 0 && out.size() < maxBytes) {
+                    int keep = Math.min(n, maxBytes - out.size());
                     out.write(buf, 0, keep);
                 }
                 return extractSanitizedNativeTrace(out.toByteArray());
@@ -794,6 +945,8 @@ final class CrashReportStore {
             String abortMessage = "";
             List<String> causes = new ArrayList<>();
             java.util.Map<Integer, TombstoneThread> threads = new java.util.LinkedHashMap<>();
+            int openFdCount = 0;
+            java.util.Map<String, Integer> openFdCategories = new java.util.HashMap<>();
 
             while (root.hasMore()) {
                 try {
@@ -862,6 +1015,23 @@ final class CrashReportStore {
                                 threads.put(key, thr);
                             }
                         }
+                    } else if (field == 19 && wire == 2) {
+                        int[] fds = root.readLengthSlice();
+                        ProtoCursor fc = new ProtoCursor(rawTrace, fds[0], fds[1]);
+                        String fdPath = "";
+                        String fdOwner = "";
+                        while (fc.hasMore()) {
+                            long ft = fc.readVarint();
+                            int ff = (int) (ft >>> 3);
+                            int fw = (int) (ft & 0x7L);
+                            if (ff == 2 && fw == 2) fdPath = fc.readUtf8String();
+                            else if (ff == 3 && fw == 2) fdOwner = fc.readUtf8String();
+                            else fc.skip(fw);
+                        }
+                        openFdCount++;
+                        String cat = classifySanitizedFdCategory(fdPath, fdOwner);
+                        Integer prev = openFdCategories.get(cat);
+                        openFdCategories.put(cat, prev == null ? 1 : (prev + 1));
                     } else {
                         root.skip(wire);
                     }
@@ -916,6 +1086,13 @@ final class CrashReportStore {
                     out.append("Cause: ").append(cleanCause).append('\n');
                 }
             }
+            if (openFdCount > 0) {
+                out.append("OpenFds: ")
+                        .append(openFdCount)
+                        .append(" (")
+                        .append(formatTopFdCategories(openFdCategories, 6))
+                        .append(")\n");
+            }
             if (crashingThread != null) {
                 appendFormattedThread(out, "CrashingThread", crashingThread, 24);
             }
@@ -964,6 +1141,61 @@ final class CrashReportStore {
             }
         }
         return thr;
+    }
+
+    static String classifySanitizedFdCategory(String rawPath, String rawOwner) {
+        String p = rawPath == null ? "" : rawPath.trim().toLowerCase(Locale.ROOT);
+        String o = rawOwner == null ? "" : rawOwner.trim().toLowerCase(Locale.ROOT);
+        if (p.startsWith("socket:")) return "socket";
+        if (p.startsWith("pipe:")) return "pipe";
+        if (p.startsWith("anon_inode:")) {
+            if (p.contains("dmabuf")) return "anon:dmabuf";
+            if (p.contains("sync_file") || p.contains("sync_fence")) return "anon:sync_file";
+            if (p.contains("eventpoll")) return "anon:eventpoll";
+            if (p.contains("eventfd")) return "anon:eventfd";
+            if (p.contains("timerfd")) return "anon:timerfd";
+            if (p.contains("inotify")) return "anon:inotify";
+            return "anon:other";
+        }
+        if (p.contains("dmabuf") || p.startsWith("/memfd:") || p.startsWith("/dev/ashmem")) {
+            return "memfd/dmabuf";
+        }
+        if (p.startsWith("/dev/binder") || p.startsWith("/dev/hwbinder") || p.startsWith("/dev/vndbinder")) {
+            return "binder";
+        }
+        if (p.startsWith("/dev/")) return "dev";
+        if (p.endsWith(".so")
+                || p.endsWith(".apk")
+                || p.endsWith(".jar")
+                || p.endsWith(".dex")
+                || p.endsWith(".odex")
+                || p.endsWith(".vdex")
+                || p.endsWith(".art")) {
+            return "code/dex";
+        }
+        if (p.endsWith(".db") || p.endsWith(".db-wal") || p.endsWith(".db-shm") || p.contains("sqlite")) {
+            return "sqlite";
+        }
+        if (o.contains("unique_fd") || o.contains("fdsan")) return "owned_fd";
+        return "file";
+    }
+
+    private static String formatTopFdCategories(java.util.Map<String, Integer> counts, int maxItems) {
+        java.util.List<java.util.Map.Entry<String, Integer>> list =
+                new ArrayList<>(counts.entrySet());
+        java.util.Collections.sort(
+                list,
+                (a, b) -> {
+                    int cmp = Integer.compare(b.getValue(), a.getValue());
+                    return cmp != 0 ? cmp : a.getKey().compareTo(b.getKey());
+                });
+        StringBuilder sb = new StringBuilder();
+        int shown = Math.min(maxItems, list.size());
+        for (int i = 0; i < shown; i++) {
+            if (i > 0) sb.append(", ");
+            sb.append(list.get(i).getKey()).append('=').append(list.get(i).getValue());
+        }
+        return sb.toString();
     }
 
     private static TombstoneFrame parseTombstoneFrame(byte[] data, int start, int end) {

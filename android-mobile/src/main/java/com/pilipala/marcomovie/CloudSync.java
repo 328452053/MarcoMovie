@@ -770,6 +770,86 @@ final class CloudSync {
         }
     }
 
+    /**
+     * Checks whether two watch-history entries sharing a canonical cross-device group key actually
+     * represent the same show before merging/tombstoning. Prevents unrelated titles that happen to
+     * share a common site key + sequential numeric {@code vod_id} across separate depots from
+     * deleting each other during WebDAV sync (#296).
+     */
+    static boolean areCrossDeviceHistoryEntriesCompatible(
+            WatchHistory.Entry a, WatchHistory.Entry b) {
+        if (a == null || b == null) return false;
+        if (a.key().equals(b.key())) return true;
+        String tmdbA = WatchHistory.sanitizeTmdbKey(a.tmdbKey);
+        String tmdbB = WatchHistory.sanitizeTmdbKey(b.tmdbKey);
+        if (!tmdbA.isEmpty() && !tmdbB.isEmpty()) {
+            return tmdbA.equals(tmdbB);
+        }
+        String doubanA = WatchHistory.sanitizeDoubanId(a.doubanId);
+        String doubanB = WatchHistory.sanitizeDoubanId(b.doubanId);
+        if (!doubanA.isEmpty() && !doubanB.isEmpty()) {
+            return doubanA.equals(doubanB);
+        }
+        String titleA = normalizeHistoryTitleForSync(a.title);
+        String titleB = normalizeHistoryTitleForSync(b.title);
+        if (titleA.isEmpty() || titleB.isEmpty()) return true;
+        return titleA.equals(titleB);
+    }
+
+    private static String normalizeHistoryTitleForSync(String title) {
+        if (title == null) return "";
+        String t = title.trim().toLowerCase(Locale.ROOT);
+        if (t.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(t.length());
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            if (Character.isLetterOrDigit(c) || c >= 0x4E00) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /**
+     * Deterministic, order-independent tie-breaker for compatible cross-device history entries.
+     * Guarantees every device elects the exact same winner and tombstones the exact same loser even
+     * when {@code updated} and {@code position} are equal, preventing mutual tombstoning (#296).
+     */
+    static boolean isPreferredCrossDeviceHistoryWinner(
+            WatchHistory.Entry cand, WatchHistory.Entry cur) {
+        if (cand.updated != cur.updated) return cand.updated > cur.updated;
+        if (cand.position != cur.position) return cand.position > cur.position;
+        if (cand.duration != cur.duration) return cand.duration > cur.duration;
+        return cand.key().compareTo(cur.key()) < 0;
+    }
+
+    private static void backfillSyncedHistoryMetadata(
+            WatchHistory.Entry dst, WatchHistory.Entry sibling) {
+        if (dst == null || sibling == null) return;
+        if ((dst.poster == null || dst.poster.trim().isEmpty())
+                && sibling.poster != null
+                && !sibling.poster.trim().isEmpty()) {
+            dst.poster = sibling.poster;
+        }
+        if ((dst.title == null || dst.title.trim().isEmpty())
+                && sibling.title != null
+                && !sibling.title.trim().isEmpty()) {
+            dst.title = sibling.title;
+        }
+        if (WatchHistory.sanitizeTmdbKey(dst.tmdbKey).isEmpty()) {
+            String st = WatchHistory.sanitizeTmdbKey(sibling.tmdbKey);
+            if (!st.isEmpty()) dst.tmdbKey = st;
+        }
+        if (WatchHistory.sanitizeDoubanId(dst.doubanId).isEmpty()) {
+            String sd = WatchHistory.sanitizeDoubanId(sibling.doubanId);
+            if (!sd.isEmpty()) dst.doubanId = sd;
+        }
+        if (WatchHistory.sanitizeMediaYear(dst.mediaYear).isEmpty()) {
+            String sy = WatchHistory.sanitizeMediaYear(sibling.mediaYear);
+            if (!sy.isEmpty()) dst.mediaYear = sy;
+        }
+    }
+
     static MergeResult merge(
             String localHistoryJson,
             String localFavoritesJson,
@@ -903,62 +983,133 @@ final class CloudSync {
         }
 
         // 1. Merge WatchHistory (Last-Write-Wins on `updated`, respecting `hist:` tombstones)
-        Map<String, WatchHistory.Entry> histMap = new LinkedHashMap<>();
-        for (WatchHistory.Entry e : localHist) {
-            long delAt = tombs.get("hist:" + e.key());
-            if (delAt > 0L && delAt >= e.updated) continue;
-            histMap.put(e.key(), e);
-        }
-        for (WatchHistory.Entry r : remoteHist) {
-            String key = r.key();
-            long delAt = tombs.get("hist:" + key);
-            if (delAt > 0L && delAt >= r.updated) continue;
-            WatchHistory.Entry cur = histMap.get(key);
-            if (cur == null
-                    || r.updated > cur.updated
-                    || (r.updated == cur.updated && r.position > cur.position)) {
-                histMap.put(key, r);
+        List<WatchHistory.Entry> mergedHist = Collections.emptyList();
+        List<Favorites.Entry> mergedFavs = Collections.emptyList();
+        if (syncHistory) {
+            Map<String, WatchHistory.Entry> histMap = new LinkedHashMap<>();
+            for (WatchHistory.Entry e : localHist) {
+                long delAt = tombs.get("hist:" + e.key());
+                if (delAt > 0L && delAt >= e.updated) continue;
+                histMap.put(e.key(), WatchHistory.cloneEntry(e));
             }
-        }
-        List<WatchHistory.Entry> mergedHist = new ArrayList<>(histMap.values());
-        Collections.sort(mergedHist, (a, b) -> Long.compare(b.updated, a.updated));
-        if (mergedHist.size() > WatchHistory.LIMIT) {
-            mergedHist = new ArrayList<>(mergedHist.subList(0, WatchHistory.LIMIT));
-        }
-
-        // 2. Merge Favorites (respecting `fav:` removal vs `add:` addition timestamps)
-        Map<String, Favorites.Entry> favMap = new LinkedHashMap<>();
-        for (Favorites.Entry f : localFavs) {
-            String key = f.key();
-            long addedAt = Math.max(1L, tombs.get("add:" + key));
-            long delAt = tombs.get("fav:" + key);
-            if (delAt > addedAt) continue;
-            tombs.putMax("add:" + key, addedAt);
-            favMap.put(key, f);
-        }
-        for (Favorites.Entry rf : remoteFavs) {
-            String key = rf.key();
-            Long remoteAddedObj = remoteFavAdded.get(key);
-            long remoteAdded = Math.max(1L, remoteAddedObj == null ? 1L : remoteAddedObj);
-            long localAdded = tombs.get("add:" + key);
-            long effectiveAdded = Math.max(remoteAdded, localAdded);
-            long delAt = tombs.get("fav:" + key);
-            if (delAt > effectiveAdded) continue;
-            tombs.putMax("add:" + key, effectiveAdded);
-            if (!favMap.containsKey(key)) {
-                favMap.put(key, rf);
-            } else {
-                Favorites.Entry existing = favMap.get(key);
-                if ((existing.poster == null || existing.poster.isEmpty())
-                        && rf.poster != null
-                        && !rf.poster.isEmpty()) {
-                    existing.poster = rf.poster;
+            for (WatchHistory.Entry r : remoteHist) {
+                String key = r.key();
+                long delAt = tombs.get("hist:" + key);
+                if (delAt > 0L && delAt >= r.updated) continue;
+                WatchHistory.Entry cur = histMap.get(key);
+                if (cur == null) {
+                    histMap.put(key, WatchHistory.cloneEntry(r));
+                } else if (r.updated > cur.updated
+                        || (r.updated == cur.updated
+                                && (r.position > cur.position
+                                        || (r.position == cur.position
+                                                && r.duration > cur.duration)))) {
+                    WatchHistory.Entry winner = WatchHistory.cloneEntry(r);
+                    backfillSyncedHistoryMetadata(winner, cur);
+                    histMap.put(key, winner);
+                } else {
+                    backfillSyncedHistoryMetadata(cur, r);
                 }
             }
-        }
-        List<Favorites.Entry> mergedFavs = new ArrayList<>(favMap.values());
-        if (mergedFavs.size() > Favorites.LIMIT) {
-            mergedFavs = new ArrayList<>(mergedFavs.subList(0, Favorites.LIMIT));
+            // Deduplicate cross-device duplicates for the same base site + show (e.g. TV
+            // `site::8hex` vs Mobile `site` / `depot0::site` / `sub_xxx_site`) during WebDAV merge
+            // (#296, #274, #266). Sort candidates by a deterministic total order before bucketing
+            // so every device processes the exact same sequence (even for non-transitive optional
+            // metadata like empty tmdbKey), require title/identity compatibility, and tombstone
+            // superseded keys at the loser's own timestamp.
+            List<WatchHistory.Entry> orderedCandidates = new ArrayList<>(histMap.values());
+            Collections.sort(
+                    orderedCandidates,
+                    (a, b) -> {
+                        if (a == b) return 0;
+                        if (a == null) return 1;
+                        if (b == null) return -1;
+                        if (a.updated != b.updated) return Long.compare(b.updated, a.updated);
+                        if (a.position != b.position) return Integer.compare(b.position, a.position);
+                        if (a.duration != b.duration) return Integer.compare(b.duration, a.duration);
+                        return a.key().compareTo(b.key());
+                    });
+            Map<String, List<WatchHistory.Entry>> dedupedBuckets = new LinkedHashMap<>();
+            for (WatchHistory.Entry cand : orderedCandidates) {
+                if (cand == null) continue;
+                String groupKey = WatchHistory.crossDeviceDisplayGroupKey(cand, null);
+                if (groupKey == null || groupKey.isEmpty()) {
+                    groupKey = "exact:" + cand.key();
+                }
+                List<WatchHistory.Entry> bucket = dedupedBuckets.get(groupKey);
+                if (bucket == null) {
+                    bucket = new ArrayList<>(1);
+                    dedupedBuckets.put(groupKey, bucket);
+                }
+                int matchIdx = -1;
+                for (int i = 0; i < bucket.size(); i++) {
+                    if (areCrossDeviceHistoryEntriesCompatible(bucket.get(i), cand)) {
+                        matchIdx = i;
+                        break;
+                    }
+                }
+                if (matchIdx < 0) {
+                    bucket.add(WatchHistory.cloneEntry(cand));
+                } else {
+                    WatchHistory.Entry cur = bucket.get(matchIdx);
+                    if (isPreferredCrossDeviceHistoryWinner(cand, cur)) {
+                        WatchHistory.Entry winner = WatchHistory.cloneEntry(cand);
+                        backfillSyncedHistoryMetadata(winner, cur);
+                        if (!winner.key().equals(cur.key())) {
+                            tombs.putMax("hist:" + cur.key(), Math.max(1L, cur.updated));
+                        }
+                        bucket.set(matchIdx, winner);
+                    } else {
+                        backfillSyncedHistoryMetadata(cur, cand);
+                        if (!cur.key().equals(cand.key())) {
+                            tombs.putMax("hist:" + cand.key(), Math.max(1L, cand.updated));
+                        }
+                    }
+                }
+            }
+            mergedHist = new ArrayList<>();
+            for (List<WatchHistory.Entry> bucket : dedupedBuckets.values()) {
+                mergedHist.addAll(bucket);
+            }
+            Collections.sort(mergedHist, (a, b) -> Long.compare(b.updated, a.updated));
+            if (mergedHist.size() > WatchHistory.LIMIT) {
+                mergedHist = new ArrayList<>(mergedHist.subList(0, WatchHistory.LIMIT));
+            }
+
+            // 2. Merge Favorites (respecting `fav:` removal vs `add:` addition timestamps)
+            Map<String, Favorites.Entry> favMap = new LinkedHashMap<>();
+            for (Favorites.Entry f : localFavs) {
+                String key = f.key();
+                long addedAt = Math.max(1L, tombs.get("add:" + key));
+                long delAt = tombs.get("fav:" + key);
+                if (delAt > addedAt) continue;
+                tombs.putMax("add:" + key, addedAt);
+                favMap.put(key, f);
+            }
+            for (Favorites.Entry rf : remoteFavs) {
+                String key = rf.key();
+                Long remoteAddedObj = remoteFavAdded.get(key);
+                long remoteAdded = Math.max(1L, remoteAddedObj == null ? 1L : remoteAddedObj);
+                long localAdded = tombs.get("add:" + key);
+                long effectiveAdded = Math.max(remoteAdded, localAdded);
+                long delAt = tombs.get("fav:" + key);
+                if (delAt > effectiveAdded) continue;
+                tombs.putMax("add:" + key, effectiveAdded);
+                if (!favMap.containsKey(key)) {
+                    favMap.put(key, rf);
+                } else {
+                    Favorites.Entry existing = favMap.get(key);
+                    if ((existing.poster == null || existing.poster.isEmpty())
+                            && rf.poster != null
+                            && !rf.poster.isEmpty()) {
+                        existing.poster = rf.poster;
+                    }
+                }
+            }
+            mergedFavs = new ArrayList<>(favMap.values());
+            if (mergedFavs.size() > Favorites.LIMIT) {
+                mergedFavs = new ArrayList<>(mergedFavs.subList(0, Favorites.LIMIT));
+            }
         }
 
         // 3. Merge Public Subscriptions (when opted in)
@@ -1276,6 +1427,8 @@ final class CloudSync {
                     || !safeTrim(x.driveKey).equals(safeTrim(y.driveKey))
                     || !safeTrim(x.episodeKey).equals(safeTrim(y.episodeKey))
                     || !safeTrim(x.episodeMediaId).equals(safeTrim(y.episodeMediaId))
+                    || !safeTrim(x.title).equals(safeTrim(y.title))
+                    || !safeTrim(x.poster).equals(safeTrim(y.poster))
                     || !safeTrim(x.tmdbKey).equals(safeTrim(y.tmdbKey))
                     || !safeTrim(x.doubanId).equals(safeTrim(y.doubanId))
                     || !safeTrim(x.mediaYear).equals(safeTrim(y.mediaYear))) {

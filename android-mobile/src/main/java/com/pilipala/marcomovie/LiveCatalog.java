@@ -14,6 +14,17 @@ public final class LiveCatalog {
 
     public static final int MAX_BYTES = 8 * 1024 * 1024, MAX_CHANNELS = 12000, MAX_LINES = 60000;
 
+    private static final Pattern CHARSET_PATTERN =
+            Pattern.compile("charset\\s*=\\s*[\"']?([A-Za-z0-9_-]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern MULTI_STREAM_SPLIT =
+            Pattern.compile("#(?=[A-Za-z][A-Za-z0-9+.-]*://)");
+    private static final Pattern INLINE_HEADER_TOKEN =
+            Pattern.compile("@(?i:User-Agent|Referer|Cookie|Origin)=");
+    private static final Pattern HOST_PORT_PATH = Pattern.compile("^[A-Za-z0-9.-]+:\\d+/.*");
+    private static final Pattern SCHEME_URL = Pattern.compile("^[A-Za-z][A-Za-z0-9+.-]*://.*");
+    private static final Pattern PSEUDO_SCHEME_URL =
+            Pattern.compile("^(?i:magnet|content|file|javascript):.*");
+
     public static final class Source {
         public String name = "直播", url = "", origin = "";
         public int timeoutMs = 15000;
@@ -231,8 +242,8 @@ public final class LiveCatalog {
             if (remaining <= 0) throw new SocketTimeoutException("直播列表请求超时");
             boolean canFallbackDirect = !forceDirect && ProxyAddress.hasActiveHttpProxy(next);
             HttpURLConnection connection = ProxyAddress.openHttpConnection(next, forceDirect);
-            connection.setConnectTimeout((int) Math.min(remaining, 12000));
-            connection.setReadTimeout((int) Math.min(remaining, 12000));
+            connection.setConnectTimeout((int) Math.min(remaining, 8000));
+            connection.setReadTimeout((int) Math.min(remaining, 10000));
             connection.setInstanceFollowRedirects(false);
             connection.setRequestProperty("Accept-Encoding", "gzip");
             for (Map.Entry<String, String> h :
@@ -296,11 +307,7 @@ public final class LiveCatalog {
                 }
                 String explicitCharset = null;
                 if (mime != null) {
-                    Matcher m =
-                            Pattern.compile(
-                                            "charset\\s*=\\s*[\"']?([A-Za-z0-9_-]+)",
-                                            Pattern.CASE_INSENSITIVE)
-                                    .matcher(mime);
+                    Matcher m = CHARSET_PATTERN.matcher(mime);
                     if (m.find()) explicitCharset = m.group(1);
                 }
                 try {
@@ -627,7 +634,7 @@ public final class LiveCatalog {
         List<Stream> out = new ArrayList<>();
         if (value == null) return out;
         // A fragment is not automatically an alternative stream: split only before a scheme.
-        for (String part : value.trim().split("#(?=[A-Za-z][A-Za-z0-9+.-]*://)")) {
+        for (String part : MULTI_STREAM_SPLIT.split(value.trim())) {
             if (part.isEmpty()) continue;
             Stream s = new Stream();
             if (inherited != null) s.headers.putAll(inherited);
@@ -645,8 +652,7 @@ public final class LiveCatalog {
                     }
                 }
             }
-            Matcher headers =
-                    Pattern.compile("@(?i:User-Agent|Referer|Cookie|Origin)=").matcher(part);
+            Matcher headers = INLINE_HEADER_TOKEN.matcher(part);
             int first = -1, start = 0;
             String key = null;
             while (headers.find()) {
@@ -711,17 +717,165 @@ public final class LiveCatalog {
                             : "http:";
             return scheme + value;
         }
-        if (value.matches("^[A-Za-z0-9.-]+:\\d+/.*")) {
+        if (HOST_PORT_PATH.matcher(value).matches()) {
             return "http://" + value;
         }
-        if (value.matches("^[A-Za-z][A-Za-z0-9+.-]*://.*")
-                || value.matches("^(?i:magnet|content|file|javascript):.*")) {
+        if (SCHEME_URL.matcher(value).matches() || PSEUDO_SCHEME_URL.matcher(value).matches()) {
             return value;
         }
         try {
             return Cms.resolve(origin, value);
         } catch (Exception ignored) {
             return value;
+        }
+    }
+
+    /**
+     * Compact pure-Java JSON snapshot serializer for instant (<50 ms) cold-start Live TV catalog
+     * hydration before background network refresh completes.
+     */
+    public static String toSnapshotJson(Catalog catalog, int maxChannels) {
+        if (catalog == null) return "";
+        try {
+            int cap = Math.max(1, Math.min(MAX_CHANNELS, maxChannels));
+            JSONObject root = new JSONObject();
+            root.put("v", 1);
+            root.put("origin", catalog.origin == null ? "" : catalog.origin);
+            if (!catalog.options.isEmpty()) {
+                root.put("opt", new JSONObject(catalog.options));
+            }
+            JSONArray groupsArr = new JSONArray();
+            int written = 0;
+            for (Group g : catalog.groups) {
+                if (g == null || g.channels.isEmpty() || written >= cap) continue;
+                JSONObject gObj = new JSONObject();
+                gObj.put("n", g.name == null ? "" : g.name);
+                JSONArray chArr = new JSONArray();
+                for (Channel ch : g.channels) {
+                    if (ch == null || ch.streams.isEmpty()) continue;
+                    if (written >= cap) break;
+                    JSONObject cObj = new JSONObject();
+                    cObj.put("n", ch.name == null ? "" : ch.name);
+                    if (ch.id != null && !ch.id.isEmpty()) cObj.put("i", ch.id);
+                    if (ch.logo != null && !ch.logo.isEmpty()) cObj.put("l", ch.logo);
+                    if (!ch.options.isEmpty()) {
+                        JSONObject chOpts = new JSONObject();
+                        for (Map.Entry<String, String> entry : ch.options.entrySet()) {
+                            String k = entry.getKey();
+                            if (k == null || "epg".equals(k) || "_epg_xmltv".equals(k)) continue;
+                            chOpts.put(k, entry.getValue());
+                        }
+                        if (chOpts.length() > 0) cObj.put("o", chOpts);
+                    }
+                    JSONArray stArr = new JSONArray();
+                    int stCap = Math.min(ch.streams.size(), 12);
+                    for (int si = 0; si < stCap; si++) {
+                        Stream st = ch.streams.get(si);
+                        if (st == null || st.url == null || st.url.isEmpty()) continue;
+                        JSONObject sObj = new JSONObject();
+                        sObj.put("u", st.url);
+                        if (st.label != null && !st.label.isEmpty()) sObj.put("l", st.label);
+                        if (!st.headers.isEmpty()) sObj.put("h", new JSONObject(st.headers));
+                        if (!st.options.isEmpty()) sObj.put("o", new JSONObject(st.options));
+                        stArr.put(sObj);
+                    }
+                    if (stArr.length() == 0) continue;
+                    cObj.put("s", stArr);
+                    chArr.put(cObj);
+                    written++;
+                }
+                if (chArr.length() > 0) {
+                    gObj.put("c", chArr);
+                    groupsArr.put(gObj);
+                }
+            }
+            root.put("g", groupsArr);
+            return root.toString();
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    public static Catalog fromSnapshotJson(String rawJson) {
+        if (rawJson == null || rawJson.trim().isEmpty()) return null;
+        try {
+            JSONObject root = new JSONObject(rawJson);
+            if (root.optInt("v", 0) != 1) return null;
+            Catalog cat = new Catalog();
+            cat.origin = root.optString("origin", "");
+            JSONObject optObj = root.optJSONObject("opt");
+            if (optObj != null) {
+                Iterator<String> keys = optObj.keys();
+                while (keys.hasNext()) {
+                    String k = keys.next();
+                    cat.options.put(k, optObj.optString(k, ""));
+                }
+            }
+            JSONArray groupsArr = root.optJSONArray("g");
+            if (groupsArr == null) return null;
+            int total = 0;
+            for (int gi = 0; gi < groupsArr.length() && total < MAX_CHANNELS; gi++) {
+                JSONObject gObj = groupsArr.optJSONObject(gi);
+                if (gObj == null) continue;
+                JSONArray chArr = gObj.optJSONArray("c");
+                if (chArr == null || chArr.length() == 0) continue;
+                Group grp = new Group();
+                grp.name = gObj.optString("n", "默认");
+                for (int ci = 0; ci < chArr.length() && total < MAX_CHANNELS; ci++) {
+                    JSONObject cObj = chArr.optJSONObject(ci);
+                    if (cObj == null) continue;
+                    JSONArray stArr = cObj.optJSONArray("s");
+                    if (stArr == null || stArr.length() == 0) continue;
+                    Channel ch = new Channel();
+                    ch.name = cObj.optString("n", "");
+                    ch.id = cObj.optString("i", "");
+                    ch.logo = cObj.optString("l", "");
+                    JSONObject chOpt = cObj.optJSONObject("o");
+                    if (chOpt != null) {
+                        Iterator<String> ck = chOpt.keys();
+                        while (ck.hasNext()) {
+                            String k = ck.next();
+                            ch.options.put(k, chOpt.optString(k, ""));
+                        }
+                    }
+                    for (int si = 0; si < stArr.length(); si++) {
+                        JSONObject sObj = stArr.optJSONObject(si);
+                        if (sObj == null) continue;
+                        String u = sObj.optString("u", "").trim();
+                        if (u.isEmpty()) continue;
+                        Stream st = new Stream();
+                        st.url = u;
+                        st.label = sObj.optString("l", "");
+                        JSONObject hObj = sObj.optJSONObject("h");
+                        if (hObj != null) {
+                            Iterator<String> hk = hObj.keys();
+                            while (hk.hasNext()) {
+                                String k = hk.next();
+                                st.headers.put(k, hObj.optString(k, ""));
+                            }
+                        }
+                        JSONObject soObj = sObj.optJSONObject("o");
+                        if (soObj != null) {
+                            Iterator<String> ok = soObj.keys();
+                            while (ok.hasNext()) {
+                                String k = ok.next();
+                                st.options.put(k, soObj.optString(k, ""));
+                            }
+                        }
+                        ch.streams.add(st);
+                    }
+                    if (!ch.streams.isEmpty()) {
+                        grp.channels.add(ch);
+                        total++;
+                    }
+                }
+                if (!grp.channels.isEmpty()) {
+                    cat.groups.add(grp);
+                }
+            }
+            return cat.channelCount() > 0 ? cat : null;
+        } catch (Exception ignored) {
+            return null;
         }
     }
 

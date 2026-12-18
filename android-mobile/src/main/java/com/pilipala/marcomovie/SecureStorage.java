@@ -154,6 +154,8 @@ public final class SecureStorage {
                 }
             };
 
+    private static final java.util.concurrent.atomic.AtomicLong KEY_EPOCH =
+            new java.util.concurrent.atomic.AtomicLong(1L);
     private static volatile CryptoBackend backendOverride;
     private static volatile PromptListener promptListenerOverride;
     private static volatile Clock clockOverride;
@@ -162,10 +164,15 @@ public final class SecureStorage {
 
     private SecureStorage() {}
 
+    static long keyEpoch() {
+        return KEY_EPOCH.get();
+    }
+
     static void setBackendForTest(CryptoBackend backend) {
         backendOverride = backend;
         keystoreUnavailableUntilMs = 0L;
         passwordReentryRequired = false;
+        KEY_EPOCH.incrementAndGet();
     }
 
     static void setPromptListenerForTest(PromptListener listener) {
@@ -234,6 +241,7 @@ public final class SecureStorage {
             return key;
         } catch (Throwable t) {
             if (isKeyInvalidatedOrUnrecoverable(t)) {
+                KEY_EPOCH.incrementAndGet();
                 if (t instanceof Exception) throw (Exception) t;
                 throw new GeneralSecurityException("Key invalidated or unrecoverable", t);
             }
@@ -330,6 +338,8 @@ public final class SecureStorage {
             activeBackend().deleteKey();
         } catch (Throwable deleteErr) {
             AppLog.w(TAG, "Failed to delete invalidated KeyStore alias " + KEY_ALIAS, deleteErr);
+        } finally {
+            KEY_EPOCH.incrementAndGet();
         }
         passwordReentryRequired = true;
         if (securePrefs != null) {
@@ -349,18 +359,28 @@ public final class SecureStorage {
     public static String encrypt(String plainText) throws Exception {
         if (plainText == null || plainText.isEmpty()) return "";
         SecretKey key = obtainKey();
-        CipherAdapter cipher = activeBackend().createCipher();
-        cipher.init(Cipher.ENCRYPT_MODE, key);
-        byte[] iv = cipher.getIV();
-        if (iv == null || iv.length != GCM_IV_LENGTH) {
-            throw new GeneralSecurityException(
-                    "Invalid GCM IV from Cipher.getIV(): length=" + (iv == null ? -1 : iv.length));
+        try {
+            CipherAdapter cipher = activeBackend().createCipher();
+            cipher.init(Cipher.ENCRYPT_MODE, key);
+            byte[] iv = cipher.getIV();
+            if (iv == null || iv.length != GCM_IV_LENGTH) {
+                throw new GeneralSecurityException(
+                        "Invalid GCM IV from Cipher.getIV(): length="
+                                + (iv == null ? -1 : iv.length));
+            }
+            byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
+            byte[] combined = new byte[iv.length + cipherText.length];
+            System.arraycopy(iv, 0, combined, 0, iv.length);
+            System.arraycopy(cipherText, 0, combined, iv.length, cipherText.length);
+            return encodeBase64(combined);
+        } catch (Throwable t) {
+            if (isKeyInvalidatedOrUnrecoverable(t)) {
+                KEY_EPOCH.incrementAndGet();
+            }
+            if (t instanceof Exception) throw (Exception) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new GeneralSecurityException(t);
         }
-        byte[] cipherText = cipher.doFinal(plainText.getBytes(StandardCharsets.UTF_8));
-        byte[] combined = new byte[iv.length + cipherText.length];
-        System.arraycopy(iv, 0, combined, 0, iv.length);
-        System.arraycopy(cipherText, 0, combined, iv.length, cipherText.length);
-        return encodeBase64(combined);
     }
 
     public static String decrypt(String base64Payload) throws Exception {
@@ -375,10 +395,19 @@ public final class SecureStorage {
         System.arraycopy(combined, GCM_IV_LENGTH, cipherText, 0, cipherText.length);
 
         SecretKey key = obtainKey();
-        CipherAdapter cipher = activeBackend().createCipher();
-        cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
-        byte[] plain = cipher.doFinal(cipherText);
-        return new String(plain, StandardCharsets.UTF_8);
+        try {
+            CipherAdapter cipher = activeBackend().createCipher();
+            cipher.init(Cipher.DECRYPT_MODE, key, new GCMParameterSpec(GCM_TAG_LENGTH, iv));
+            byte[] plain = cipher.doFinal(cipherText);
+            return new String(plain, StandardCharsets.UTF_8);
+        } catch (Throwable t) {
+            if (isKeyInvalidatedOrUnrecoverable(t)) {
+                KEY_EPOCH.incrementAndGet();
+            }
+            if (t instanceof Exception) throw (Exception) t;
+            if (t instanceof Error) throw (Error) t;
+            throw new GeneralSecurityException(t);
+        }
     }
 
     public static synchronized String getWebdavPass(Context context) {
@@ -504,8 +533,10 @@ public final class SecureStorage {
                         t);
                 try {
                     activeBackend().deleteKey();
+                    KEY_EPOCH.incrementAndGet();
                     enc = encrypt(pass);
                 } catch (Throwable retryErr) {
+                    KEY_EPOCH.incrementAndGet();
                     encryptError = retryErr;
                 }
             } else {

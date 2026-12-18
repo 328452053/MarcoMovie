@@ -24,9 +24,18 @@ public final class LocalProxy implements Closeable {
     private static ThreadPoolExecutor createRequestExecutor() {
         ThreadPoolExecutor pool =
                 new ThreadPoolExecutor(
-                        8, 96, 45, TimeUnit.SECONDS, new SynchronousQueue<Runnable>());
+                        4, 32, 45, TimeUnit.SECONDS, new SynchronousQueue<Runnable>());
         pool.allowCoreThreadTimeOut(true);
         return pool;
+    }
+
+    private static void closeQuietly(Object maybeStream) {
+        if (maybeStream instanceof Closeable) {
+            try {
+                ((Closeable) maybeStream).close();
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     interface ScriptResolver {
@@ -882,6 +891,9 @@ public final class LocalProxy implements Closeable {
             return false;
         }
         if (response == null || response.length < 3 || !(response[0] instanceof Number)) {
+            if (response != null && response.length > 2) {
+                closeQuietly(response[2]);
+            }
             simple(out, 502, "Invalid source response");
             return false;
         }
@@ -891,399 +903,420 @@ public final class LocalProxy implements Closeable {
         BodyPayload bodyPayload = extractBody(response[2]);
         byte[] fixedBytes = bodyPayload.fixedBytes;
         InputStream body = bodyPayload.stream;
-
-        long contentLength = fixedBytes != null ? fixedBytes.length : -1L;
-        String contentRange = null;
-        boolean hasAcceptRanges = false;
-        Map<String, String> extraHeaders = new LinkedHashMap<>();
-        if (response.length > 3 && response[3] instanceof Map) {
-            Set<String> scriptHopHeaders =
-                    new HashSet<>(
-                            Arrays.asList(
-                                    "connection",
-                                    "keep-alive",
-                                    "proxy-authenticate",
-                                    "proxy-authorization",
-                                    "te",
-                                    "trailer",
-                                    "transfer-encoding",
-                                    "upgrade",
-                                    "set-cookie",
-                                    "set-cookie2"));
-            if (isJs)
-                for (Map.Entry<?, ?> e : ((Map<?, ?>) response[3]).entrySet())
-                    if (String.valueOf(e.getKey()).equalsIgnoreCase("Connection"))
-                        for (String name : String.valueOf(e.getValue()).split(","))
-                            scriptHopHeaders.add(name.trim().toLowerCase(Locale.ROOT));
-            for (Object item : ((Map<?, ?>) response[3]).entrySet()) {
-                Map.Entry<?, ?> e = (Map.Entry<?, ?>) item;
-                String k = String.valueOf(e.getKey());
-                String v = String.valueOf(e.getValue());
-                if (!safe(k) || !safe(v)) continue;
-                if (isJs
-                        && (scriptHopHeaders.contains(k.toLowerCase(Locale.ROOT))
-                                || k.toLowerCase(Locale.ROOT).startsWith("access-control-")))
-                    continue;
-                if (k.equalsIgnoreCase("Content-Length")) {
-                    if (isJs) {
-                        if (method.equals("HEAD")) {
-                            try {
-                                long declared = Long.parseLong(v.trim());
-                                if (declared < 0 || declared > 9007199254740991L)
-                                    throw new NumberFormatException();
-                                contentLength = declared;
-                            } catch (NumberFormatException invalid) {
-                                simple(out, 502, "Invalid script HEAD length");
-                                return false;
+        boolean bodyHandedOff = false;
+        try {
+            long contentLength = fixedBytes != null ? fixedBytes.length : -1L;
+            String contentRange = null;
+            boolean hasAcceptRanges = false;
+            Map<String, String> extraHeaders = new LinkedHashMap<>();
+            if (response.length > 3 && response[3] instanceof Map) {
+                Set<String> scriptHopHeaders =
+                        new HashSet<>(
+                                Arrays.asList(
+                                        "connection",
+                                        "keep-alive",
+                                        "proxy-authenticate",
+                                        "proxy-authorization",
+                                        "te",
+                                        "trailer",
+                                        "transfer-encoding",
+                                        "upgrade",
+                                        "set-cookie",
+                                        "set-cookie2"));
+                if (isJs)
+                    for (Map.Entry<?, ?> e : ((Map<?, ?>) response[3]).entrySet())
+                        if (String.valueOf(e.getKey()).equalsIgnoreCase("Connection"))
+                            for (String name : String.valueOf(e.getValue()).split(","))
+                                scriptHopHeaders.add(name.trim().toLowerCase(Locale.ROOT));
+                for (Object item : ((Map<?, ?>) response[3]).entrySet()) {
+                    Map.Entry<?, ?> e = (Map.Entry<?, ?>) item;
+                    String k = String.valueOf(e.getKey());
+                    String v = String.valueOf(e.getValue());
+                    if (!safe(k) || !safe(v)) continue;
+                    if (isJs
+                            && (scriptHopHeaders.contains(k.toLowerCase(Locale.ROOT))
+                                    || k.toLowerCase(Locale.ROOT).startsWith("access-control-")))
+                        continue;
+                    if (k.equalsIgnoreCase("Content-Length")) {
+                        if (isJs) {
+                            if (method.equals("HEAD")) {
+                                try {
+                                    long declared = Long.parseLong(v.trim());
+                                    if (declared < 0 || declared > 9007199254740991L)
+                                        throw new NumberFormatException();
+                                    contentLength = declared;
+                                } catch (NumberFormatException invalid) {
+                                    simple(out, 502, "Invalid script HEAD length");
+                                    return false;
+                                }
                             }
+                            continue; // GET always uses the buffered body's exact byte length.
                         }
-                        continue; // GET always uses the buffered body's exact byte length.
+                        try {
+                            long parsed = Long.parseLong(v.trim());
+                            if (parsed >= 0) contentLength = parsed;
+                        } catch (NumberFormatException ignored) {
+                        }
+                    } else if (k.equalsIgnoreCase("Content-Range")) {
+                        contentRange = v.trim();
+                        extraHeaders.put("Content-Range", contentRange);
+                    } else if (k.equalsIgnoreCase("Accept-Ranges")) {
+                        hasAcceptRanges = true;
+                        extraHeaders.put("Accept-Ranges", v.trim());
+                    } else if (!k.equalsIgnoreCase("Transfer-Encoding")
+                            && !k.equalsIgnoreCase("Connection")
+                            && !k.equalsIgnoreCase("Content-Type")) {
+                        extraHeaders.put(k, v);
                     }
-                    try {
-                        long parsed = Long.parseLong(v.trim());
-                        if (parsed >= 0) contentLength = parsed;
-                    } catch (NumberFormatException ignored) {
-                    }
-                } else if (k.equalsIgnoreCase("Content-Range")) {
-                    contentRange = v.trim();
-                    extraHeaders.put("Content-Range", contentRange);
-                } else if (k.equalsIgnoreCase("Accept-Ranges")) {
-                    hasAcceptRanges = true;
-                    extraHeaders.put("Accept-Ranges", v.trim());
-                } else if (!k.equalsIgnoreCase("Transfer-Encoding")
-                        && !k.equalsIgnoreCase("Connection")
-                        && !k.equalsIgnoreCase("Content-Type")) {
-                    extraHeaders.put(k, v);
                 }
             }
-        }
-        long[] cr = parseContentRange(contentRange);
-        if (isJs
-                && code == 206
-                && (cr == null
-                        || fixedBytes == null
-                        || !contentRange.matches("bytes [0-9]+-[0-9]+/([0-9]+|\\*)")
-                        || (!contentRange.endsWith("/*") && (cr[2] <= 0 || cr[1] >= cr[2]))
-                        || (!method.equals("HEAD") && cr[1] - cr[0] + 1 != fixedBytes.length))) {
-            simple(out, 502, "Invalid script byte range");
-            return false;
-        }
-        if (isJs && code == 206 && method.equals("HEAD")) contentLength = cr[1] - cr[0] + 1;
-        if (isJs && code == 200) extraHeaders.remove("Content-Range");
-
-        long[] reqRange = parseClientRangeSpec(headers.get("range"));
-        boolean isSuffixReq = reqRange != null && reqRange[2] == 1L;
-        long clientReqStart = reqRange != null && !isSuffixReq ? reqRange[0] : -1L;
-        long clientReqEnd = reqRange != null && !isSuffixReq ? reqRange[1] : -1L;
-        long suffixLen = isSuffixReq ? reqRange[3] : -1L;
-        long desiredStart = cr != null ? cr[0] : 0L;
-        long desiredEnd = -1L;
-        long initialSkip = 0L;
-        long firstChunkCap = -1L;
-        boolean chainChunks = false;
-
-        if (!isJs && isSuffixReq && code == 200 && cr == null && fixedBytes != null) {
-            if (fixedBytes.length == 0) {
-                simple(out, 416, "Range Not Satisfiable");
+            long[] cr = parseContentRange(contentRange);
+            if (isJs
+                    && code == 206
+                    && (cr == null
+                            || fixedBytes == null
+                            || !contentRange.matches("bytes [0-9]+-[0-9]+/([0-9]+|\\*)")
+                            || (!contentRange.endsWith("/*") && (cr[2] <= 0 || cr[1] >= cr[2]))
+                            || (!method.equals("HEAD") && cr[1] - cr[0] + 1 != fixedBytes.length))) {
+                simple(out, 502, "Invalid script byte range");
                 return false;
             }
-            long total = fixedBytes.length;
-            long sStart = Math.max(0L, total - suffixLen);
-            long sEnd = total - 1L;
-            byte[] slice = Arrays.copyOfRange(fixedBytes, (int) sStart, (int) total);
-            fixedBytes = slice;
-            body = new ByteArrayInputStream(slice);
-            code = 206;
-            cr = new long[] {sStart, sEnd, total};
-            contentRange = "bytes " + sStart + "-" + sEnd + "/" + total;
-            extraHeaders.put("Content-Range", contentRange);
-            contentLength = slice.length;
-        }
+            if (isJs && code == 206 && method.equals("HEAD")) contentLength = cr[1] - cr[0] + 1;
+            if (isJs && code == 200) extraHeaders.remove("Content-Range");
 
-        if (!isJs && reqRange != null && code == 206) {
-            if (cr == null) {
-                simple(out, 502, "Missing Content-Range on 206");
-                return false;
+            long[] reqRange = parseClientRangeSpec(headers.get("range"));
+            boolean isSuffixReq = reqRange != null && reqRange[2] == 1L;
+            long clientReqStart = reqRange != null && !isSuffixReq ? reqRange[0] : -1L;
+            long clientReqEnd = reqRange != null && !isSuffixReq ? reqRange[1] : -1L;
+            long suffixLen = isSuffixReq ? reqRange[3] : -1L;
+            long desiredStart = cr != null ? cr[0] : 0L;
+            long desiredEnd = -1L;
+            long initialSkip = 0L;
+            long firstChunkCap = -1L;
+            boolean chainChunks = false;
+
+            if (!isJs && isSuffixReq && code == 200 && cr == null && fixedBytes != null) {
+                if (fixedBytes.length == 0) {
+                    simple(out, 416, "Range Not Satisfiable");
+                    return false;
+                }
+                long total = fixedBytes.length;
+                long sStart = Math.max(0L, total - suffixLen);
+                long sEnd = total - 1L;
+                byte[] slice = Arrays.copyOfRange(fixedBytes, (int) sStart, (int) total);
+                fixedBytes = slice;
+                closeQuietly(body);
+                body = new ByteArrayInputStream(slice);
+                code = 206;
+                cr = new long[] {sStart, sEnd, total};
+                contentRange = "bytes " + sStart + "-" + sEnd + "/" + total;
+                extraHeaders.put("Content-Range", contentRange);
+                contentLength = slice.length;
             }
-            if (isSuffixReq) {
-                if (cr[2] <= 0L) {
-                    simple(out, 502, "Missing total length on suffix 206");
+
+            if (!isJs && reqRange != null && code == 206) {
+                if (cr == null) {
+                    simple(out, 502, "Missing Content-Range on 206");
                     return false;
                 }
-                long expectedStart = Math.max(0L, cr[2] - suffixLen);
-                if (cr[0] > expectedStart || cr[1] < expectedStart) {
-                    simple(out, 502, "Misaligned suffix Content-Range");
-                    return false;
-                }
-                initialSkip = expectedStart - cr[0];
-                desiredStart = expectedStart;
-                desiredEnd = cr[2] - 1L;
-            } else {
-                if (cr[0] > clientReqStart || cr[1] < clientReqStart) {
-                    simple(out, 502, "Misaligned Content-Range");
-                    return false;
-                }
-                initialSkip = clientReqStart - cr[0];
-                desiredStart = clientReqStart;
-                if (clientReqEnd >= desiredStart) {
-                    desiredEnd = cr[2] > 0L ? Math.min(clientReqEnd, cr[2] - 1L) : clientReqEnd;
-                } else if (cr[2] > 0L) {
+                if (isSuffixReq) {
+                    if (cr[2] <= 0L) {
+                        simple(out, 502, "Missing total length on suffix 206");
+                        return false;
+                    }
+                    long expectedStart = Math.max(0L, cr[2] - suffixLen);
+                    if (cr[0] > expectedStart || cr[1] < expectedStart) {
+                        simple(out, 502, "Misaligned suffix Content-Range");
+                        return false;
+                    }
+                    initialSkip = expectedStart - cr[0];
+                    desiredStart = expectedStart;
                     desiredEnd = cr[2] - 1L;
                 } else {
-                    desiredEnd = cr[1];
+                    if (cr[0] > clientReqStart || cr[1] < clientReqStart) {
+                        simple(out, 502, "Misaligned Content-Range");
+                        return false;
+                    }
+                    initialSkip = clientReqStart - cr[0];
+                    desiredStart = clientReqStart;
+                    if (clientReqEnd >= desiredStart) {
+                        desiredEnd =
+                                cr[2] > 0L ? Math.min(clientReqEnd, cr[2] - 1L) : clientReqEnd;
+                    } else if (cr[2] > 0L) {
+                        desiredEnd = cr[2] - 1L;
+                    } else {
+                        desiredEnd = cr[1];
+                    }
                 }
-            }
-            if (cr[1] > desiredEnd) {
-                long clampedAvailable = (desiredEnd - cr[0]) + 1L;
-                if (fixedBytes == null || fixedBytes.length >= clampedAvailable) {
-                    cr[1] = desiredEnd;
+                if (cr[1] > desiredEnd) {
+                    long clampedAvailable = (desiredEnd - cr[0]) + 1L;
+                    if (fixedBytes == null || fixedBytes.length >= clampedAvailable) {
+                        cr[1] = desiredEnd;
+                    }
                 }
-            }
-            firstChunkCap = (cr[1] - desiredStart) + 1L;
-            if (!chunkedClient && cr[1] < desiredEnd) {
-                chainChunks = true;
-            }
-            long advertisedEnd = chainChunks ? desiredEnd : Math.min(cr[1], desiredEnd);
-            contentRange =
-                    "bytes "
-                            + desiredStart
-                            + "-"
-                            + advertisedEnd
-                            + "/"
-                            + (cr[2] > 0L ? String.valueOf(cr[2]) : "*");
-            extraHeaders.put("Content-Range", contentRange);
-            contentLength = (advertisedEnd - desiredStart) + 1L;
-        } else if (cr != null) {
-            if (contentLength < 0) {
-                contentLength = (cr[1] - cr[0]) + 1L;
-            }
-            firstChunkCap = (cr[1] - cr[0]) + 1L;
-            desiredStart = cr[0];
-            if (!chunkedClient && !isJs && code == 206 && cr[2] > 0L) {
-                desiredEnd = cr[2] - 1L;
-                if (cr[1] < desiredEnd) {
+                firstChunkCap = (cr[1] - desiredStart) + 1L;
+                if (!chunkedClient && cr[1] < desiredEnd) {
                     chainChunks = true;
-                    extraHeaders.put(
-                            "Content-Range", "bytes " + cr[0] + "-" + desiredEnd + "/" + cr[2]);
-                    contentLength = (desiredEnd - cr[0]) + 1L;
+                }
+                long advertisedEnd = chainChunks ? desiredEnd : Math.min(cr[1], desiredEnd);
+                contentRange =
+                        "bytes "
+                                + desiredStart
+                                + "-"
+                                + advertisedEnd
+                                + "/"
+                                + (cr[2] > 0L ? String.valueOf(cr[2]) : "*");
+                extraHeaders.put("Content-Range", contentRange);
+                contentLength = (advertisedEnd - desiredStart) + 1L;
+            } else if (cr != null) {
+                if (contentLength < 0) {
+                    contentLength = (cr[1] - cr[0]) + 1L;
+                }
+                firstChunkCap = (cr[1] - cr[0]) + 1L;
+                desiredStart = cr[0];
+                if (!chunkedClient && !isJs && code == 206 && cr[2] > 0L) {
+                    desiredEnd = cr[2] - 1L;
+                    if (cr[1] < desiredEnd) {
+                        chainChunks = true;
+                        extraHeaders.put(
+                                "Content-Range",
+                                "bytes " + cr[0] + "-" + desiredEnd + "/" + cr[2]);
+                        contentLength = (desiredEnd - cr[0]) + 1L;
+                    }
                 }
             }
-        }
 
-        byte[] prefetched = null;
-        int prefetchedLen = 0;
-        if (fixedBytes == null
-                && (contentLength == 0L || isDanmuRoute)
-                && code == 200
-                && !method.equals("HEAD")) {
-            byte[] probe = new byte[8192];
-            int r;
-            try {
-                r = body.read(probe);
-            } catch (IOException e) {
+            byte[] prefetched = null;
+            int prefetchedLen = 0;
+            if (fixedBytes == null
+                    && (contentLength == 0L || isDanmuRoute)
+                    && code == 200
+                    && !method.equals("HEAD")) {
+                byte[] probe = new byte[8192];
+                int r;
                 try {
-                    body.close();
-                } catch (Throwable ignored) {
+                    r = body.read(probe);
+                } catch (IOException e) {
+                    AppLog.w("LocalProxy", "Upstream probe read failed path=" + path, e);
+                    simple(out, 502, "Upstream stream read failed");
+                    return false;
                 }
-                AppLog.w("LocalProxy", "Upstream probe read failed path=" + path, e);
-                simple(out, 502, "Upstream stream read failed");
-                return false;
-            }
-            if (r > 0) {
-                prefetched = probe;
-                prefetchedLen = r;
-                if (contentLength == 0L) {
-                    contentLength = -1L; // Spider returned bogus Content-Length: 0 for live stream
-                }
-            } else if (isDanmuRoute) {
-                // Spider's do=danmu proxy returned 0 bytes; if query url= is an external direct
-                // danmaku XML/JSON endpoint, fetch and return it cleanly.
-                byte[] fallbackBytes = tryDirectDanmuFallback(queryParams.get("url"));
-                if (fallbackBytes != null && fallbackBytes.length > 0) {
-                    try {
-                        body.close();
-                    } catch (Throwable ignored) {
+                if (r > 0) {
+                    prefetched = probe;
+                    prefetchedLen = r;
+                    if (contentLength == 0L) {
+                        contentLength = -1L; // Spider returned bogus Content-Length: 0 for live stream
                     }
-                    body = new ByteArrayInputStream(fallbackBytes);
-                    fixedBytes = fallbackBytes;
-                    contentLength = fallbackBytes.length;
+                } else if (isDanmuRoute) {
+                    // Spider's do=danmu proxy returned 0 bytes; if query url= is an external direct
+                    // danmaku XML/JSON endpoint, fetch and return it cleanly.
+                    byte[] fallbackBytes = tryDirectDanmuFallback(queryParams.get("url"));
+                    if (fallbackBytes != null && fallbackBytes.length > 0) {
+                        closeQuietly(body);
+                        body = new ByteArrayInputStream(fallbackBytes);
+                        fixedBytes = fallbackBytes;
+                        contentLength = fallbackBytes.length;
+                    }
                 }
             }
-        }
-        boolean keepAlive =
-                !closed && !clientWantsClose && !chainChunks && requests.getActiveCount() < 28;
+            boolean keepAlive =
+                    !closed && !clientWantsClose && !chainChunks && requests.getActiveCount() < 12;
 
-        try (InputStream payload = body) {
-            StringBuilder head =
-                    new StringBuilder("HTTP/1.1 ")
-                            .append(code)
-                            .append(' ')
-                            .append(reasonPhrase(code))
-                            .append("\r\nConnection: ")
-                            .append(keepAlive ? "keep-alive" : "close")
-                            .append("\r\n");
-            if (safe(mime)) head.append("Content-Type: ").append(mime).append("\r\n");
-            if (!hasAcceptRanges && (!isJs || code == 206) && (code == 200 || code == 206)) {
-                head.append("Accept-Ranges: bytes\r\n");
-            }
-            for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
-                head.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
-            }
-            boolean useChunked = contentLength < 0;
-            if (useChunked) {
-                head.append("Transfer-Encoding: chunked\r\n\r\n");
-            } else {
-                head.append("Content-Length: ").append(contentLength).append("\r\n\r\n");
-            }
-            out.write(head.toString().getBytes("ISO-8859-1"));
-            if (!method.equals("HEAD")) {
-                byte[] buffer = new byte[64 * 1024];
-                int n;
+            bodyHandedOff = true;
+            try (InputStream payload = body) {
+                StringBuilder head =
+                        new StringBuilder("HTTP/1.1 ")
+                                .append(code)
+                                .append(' ')
+                                .append(reasonPhrase(code))
+                                .append("\r\nConnection: ")
+                                .append(keepAlive ? "keep-alive" : "close")
+                                .append("\r\n");
+                if (safe(mime)) head.append("Content-Type: ").append(mime).append("\r\n");
+                if (!hasAcceptRanges && (!isJs || code == 206) && (code == 200 || code == 206)) {
+                    head.append("Accept-Ranges: bytes\r\n");
+                }
+                for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                    head.append(e.getKey()).append(": ").append(e.getValue()).append("\r\n");
+                }
+                boolean useChunked = contentLength < 0;
                 if (useChunked) {
-                    if (prefetched != null && prefetchedLen > 0) {
-                        out.write(
-                                (Integer.toHexString(prefetchedLen) + "\r\n").getBytes("US-ASCII"));
-                        out.write(prefetched, 0, prefetchedLen);
-                        out.write(new byte[] {13, 10});
-                    }
-                    while ((n = payload.read(buffer)) != -1) {
-                        if (n == 0) continue;
-                        out.write((Integer.toHexString(n) + "\r\n").getBytes("US-ASCII"));
-                        out.write(buffer, 0, n);
-                        out.write(new byte[] {13, 10});
-                    }
-                    out.write("0\r\n\r\n".getBytes("US-ASCII"));
+                    head.append("Transfer-Encoding: chunked\r\n\r\n");
                 } else {
-                    long remaining = contentLength;
-                    long currentOffset = desiredStart;
-                    while (initialSkip > 0L) {
-                        int skipped =
-                                payload.read(
-                                        buffer,
-                                        0,
-                                        (int) Math.min((long) buffer.length, initialSkip));
-                        if (skipped < 0) break;
-                        initialSkip -= skipped;
-                    }
-                    if (prefetched != null && prefetchedLen > 0 && remaining > 0) {
-                        int firstWrite = (int) Math.min(prefetchedLen, remaining);
-                        out.write(prefetched, 0, firstWrite);
-                        remaining -= firstWrite;
-                        currentOffset += firstWrite;
-                    }
-                    long firstRemaining =
-                            firstChunkCap >= 0L ? Math.min(remaining, firstChunkCap) : remaining;
-                    while (initialSkip == 0L
-                            && firstRemaining > 0L
-                            && (n =
-                                            payload.read(
-                                                    buffer,
-                                                    0,
-                                                    (int) Math.min(buffer.length, firstRemaining)))
-                                    != -1) {
-                        if (n == 0) continue;
-                        out.write(buffer, 0, n);
-                        remaining -= n;
-                        firstRemaining -= n;
-                        currentOffset += n;
-                    }
-                    while (chainChunks && remaining > 0L && !closed) {
-                        String nextRange =
-                                "bytes="
-                                        + currentOffset
-                                        + "-"
-                                        + (desiredEnd >= currentOffset ? desiredEnd : "");
-                        headers.put("range", nextRange);
-                        headers.put("Range", nextRange);
-                        params.put("Range", nextRange);
-                        params.put("request-headers", new JSONObject(headers).toString());
-                        Object[] nextResp =
-                                isJs
-                                        ? scripts.resolve(params)
-                                        : sources.resolve(app, config, params);
-                        if (nextResp == null
-                                || nextResp.length < 3
-                                || !(nextResp[0] instanceof Number)) {
-                            keepAlive = false;
-                            break;
+                    head.append("Content-Length: ").append(contentLength).append("\r\n\r\n");
+                }
+                out.write(head.toString().getBytes("ISO-8859-1"));
+                if (!method.equals("HEAD")) {
+                    byte[] buffer = new byte[64 * 1024];
+                    int n;
+                    if (useChunked) {
+                        if (prefetched != null && prefetchedLen > 0) {
+                            out.write(
+                                    (Integer.toHexString(prefetchedLen) + "\r\n")
+                                            .getBytes("US-ASCII"));
+                            out.write(prefetched, 0, prefetchedLen);
+                            out.write(new byte[] {13, 10});
                         }
-                        int nextCode = ((Number) nextResp[0]).intValue();
-                        // Strictly reject HTTP 200 (or anything other than 206) on continuation
-                        // ranges so byte 0 can NEVER be silently concatenated at currentOffset.
-                        if (nextCode != 206) {
-                            keepAlive = false;
-                            break;
+                        while ((n = payload.read(buffer)) != -1) {
+                            if (n == 0) continue;
+                            out.write((Integer.toHexString(n) + "\r\n").getBytes("US-ASCII"));
+                            out.write(buffer, 0, n);
+                            out.write(new byte[] {13, 10});
                         }
-                        long[] nextCr =
-                                nextResp.length > 3
-                                        ? parseContentRange(
-                                                extractHeaderIgnoreCase(
-                                                        nextResp[3], "Content-Range"))
-                                        : null;
-                        if (nextCr == null
-                                || nextCr[0] > currentOffset
-                                || nextCr[1] < currentOffset
-                                || (cr != null
-                                        && cr[2] > 0L
-                                        && nextCr[2] > 0L
-                                        && nextCr[2] != cr[2])) {
-                            keepAlive = false;
-                            break;
+                        out.write("0\r\n\r\n".getBytes("US-ASCII"));
+                    } else {
+                        long remaining = contentLength;
+                        long currentOffset = desiredStart;
+                        while (initialSkip > 0L) {
+                            int skipped =
+                                    payload.read(
+                                            buffer,
+                                            0,
+                                            (int) Math.min((long) buffer.length, initialSkip));
+                            if (skipped < 0) break;
+                            initialSkip -= skipped;
                         }
-                        long skipBytes = currentOffset - nextCr[0];
-                        long maxChunkRead = Math.min(remaining, (nextCr[1] - currentOffset) + 1L);
-                        BodyPayload nextPayload = extractBody(nextResp[2]);
-                        long chunkRead = 0L;
-                        try (InputStream nextStream = nextPayload.stream) {
-                            while (skipBytes > 0L) {
-                                int skipped =
-                                        nextStream.read(
-                                                buffer,
-                                                0,
-                                                (int) Math.min((long) buffer.length, skipBytes));
-                                if (skipped < 0) break;
-                                skipBytes -= skipped;
-                            }
-                            if (skipBytes > 0L) {
+                        if (prefetched != null && prefetchedLen > 0 && remaining > 0) {
+                            int firstWrite = (int) Math.min(prefetchedLen, remaining);
+                            out.write(prefetched, 0, firstWrite);
+                            remaining -= firstWrite;
+                            currentOffset += firstWrite;
+                        }
+                        long firstRemaining =
+                                firstChunkCap >= 0L
+                                        ? Math.min(remaining, firstChunkCap)
+                                        : remaining;
+                        while (initialSkip == 0L
+                                && firstRemaining > 0L
+                                && (n =
+                                                payload.read(
+                                                        buffer,
+                                                        0,
+                                                        (int)
+                                                                Math.min(
+                                                                        buffer.length,
+                                                                        firstRemaining)))
+                                        != -1) {
+                            if (n == 0) continue;
+                            out.write(buffer, 0, n);
+                            remaining -= n;
+                            firstRemaining -= n;
+                            currentOffset += n;
+                        }
+                        if (chainChunks && remaining > 0L) {
+                            closeQuietly(payload);
+                        }
+                        while (chainChunks && remaining > 0L && !closed) {
+                            String nextRange =
+                                    "bytes="
+                                            + currentOffset
+                                            + "-"
+                                            + (desiredEnd >= currentOffset ? desiredEnd : "");
+                            headers.put("range", nextRange);
+                            headers.put("Range", nextRange);
+                            params.put("Range", nextRange);
+                            params.put("request-headers", new JSONObject(headers).toString());
+                            Object[] nextResp =
+                                    isJs
+                                            ? scripts.resolve(params)
+                                            : sources.resolve(app, config, params);
+                            if (nextResp == null
+                                    || nextResp.length < 3
+                                    || !(nextResp[0] instanceof Number)) {
+                                if (nextResp != null && nextResp.length > 2) {
+                                    closeQuietly(nextResp[2]);
+                                }
                                 keepAlive = false;
                                 break;
                             }
-                            while (maxChunkRead > 0L
-                                    && (n =
-                                                    nextStream.read(
-                                                            buffer,
-                                                            0,
-                                                            (int)
-                                                                    Math.min(
-                                                                            buffer.length,
-                                                                            maxChunkRead)))
-                                            != -1) {
-                                if (n == 0) continue;
-                                out.write(buffer, 0, n);
-                                remaining -= n;
-                                maxChunkRead -= n;
-                                currentOffset += n;
-                                chunkRead += n;
+                            int nextCode = ((Number) nextResp[0]).intValue();
+                            // Strictly reject HTTP 200 (or anything other than 206) on continuation
+                            // ranges so byte 0 can NEVER be silently concatenated at currentOffset.
+                            if (nextCode != 206) {
+                                closeQuietly(nextResp[2]);
+                                keepAlive = false;
+                                break;
+                            }
+                            long[] nextCr =
+                                    nextResp.length > 3
+                                            ? parseContentRange(
+                                                    extractHeaderIgnoreCase(
+                                                            nextResp[3], "Content-Range"))
+                                            : null;
+                            if (nextCr == null
+                                    || nextCr[0] > currentOffset
+                                    || nextCr[1] < currentOffset
+                                    || (cr != null
+                                            && cr[2] > 0L
+                                            && nextCr[2] > 0L
+                                            && nextCr[2] != cr[2])) {
+                                closeQuietly(nextResp[2]);
+                                keepAlive = false;
+                                break;
+                            }
+                            long skipBytes = currentOffset - nextCr[0];
+                            long maxChunkRead =
+                                    Math.min(remaining, (nextCr[1] - currentOffset) + 1L);
+                            BodyPayload nextPayload = extractBody(nextResp[2]);
+                            long chunkRead = 0L;
+                            try (InputStream nextStream = nextPayload.stream) {
+                                while (skipBytes > 0L) {
+                                    int skipped =
+                                            nextStream.read(
+                                                    buffer,
+                                                    0,
+                                                    (int)
+                                                            Math.min(
+                                                                    (long) buffer.length,
+                                                                    skipBytes));
+                                    if (skipped < 0) break;
+                                    skipBytes -= skipped;
+                                }
+                                if (skipBytes > 0L) {
+                                    keepAlive = false;
+                                    break;
+                                }
+                                while (maxChunkRead > 0L
+                                        && (n =
+                                                        nextStream.read(
+                                                                buffer,
+                                                                0,
+                                                                (int)
+                                                                        Math.min(
+                                                                                buffer.length,
+                                                                                maxChunkRead)))
+                                                != -1) {
+                                    if (n == 0) continue;
+                                    out.write(buffer, 0, n);
+                                    remaining -= n;
+                                    maxChunkRead -= n;
+                                    currentOffset += n;
+                                    chunkRead += n;
+                                }
+                            }
+                            if (chunkRead <= 0L) {
+                                keepAlive = false;
+                                break;
                             }
                         }
-                        if (chunkRead <= 0L) {
+                        if (remaining > 0L) {
                             keepAlive = false;
-                            break;
                         }
                     }
-                    if (remaining > 0L) {
-                        keepAlive = false;
-                    }
                 }
+                out.flush();
+                if (!isJs
+                        && code >= 200
+                        && code < 400
+                        && looksLikeConfigWriteRequest(method, doKey, params)) {
+                    notifyPluginConfigRefresh();
+                }
+                return keepAlive;
             }
-            out.flush();
-            if (!isJs
-                    && code >= 200
-                    && code < 400
-                    && looksLikeConfigWriteRequest(method, doKey, params)) {
-                notifyPluginConfigRefresh();
+        } finally {
+            if (!bodyHandedOff) {
+                closeQuietly(body);
             }
-            return keepAlive;
         }
     }
 
@@ -1371,10 +1404,10 @@ public final class LocalProxy implements Closeable {
         if (enc.contains("deflate")
                 || (firstNonSpace != '<' && firstNonSpace != '{' && firstNonSpace != '[')) {
             for (boolean nowrap : new boolean[] {true, false}) {
+                java.util.zip.Inflater inflater = new java.util.zip.Inflater(nowrap);
                 try (InputStream inf =
                         new java.util.zip.InflaterInputStream(
-                                new ByteArrayInputStream(bytes),
-                                new java.util.zip.Inflater(nowrap))) {
+                                new ByteArrayInputStream(bytes), inflater)) {
                     String inflated = Cms.read(inf, 8 * 1024 * 1024);
                     String trimmed = inflated.trim();
                     if (trimmed.startsWith("<")
@@ -1383,6 +1416,8 @@ public final class LocalProxy implements Closeable {
                         return inflated;
                     }
                 } catch (Exception ignored) {
+                } finally {
+                    inflater.end();
                 }
             }
         }

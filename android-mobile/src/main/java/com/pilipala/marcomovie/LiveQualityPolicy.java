@@ -39,6 +39,28 @@ public final class LiveQualityPolicy {
 
     private static final Pattern CCTV_NUMERIC =
             Pattern.compile("(?i)^CCTV[-\\s_]*0*([1-9]|1[0-7])(?![0-9+]).*$");
+    private static final Pattern CCTV_8K = Pattern.compile("^CCTV[-\\s_]*8K.*");
+    private static final Pattern CCTV_4K = Pattern.compile("^CCTV[-\\s_]*4K.*");
+    private static final Pattern CCTV_5_PLUS = Pattern.compile("^CCTV[-\\s_]*5\\+.*");
+    private static final Pattern CCTV_4 = Pattern.compile("^CCTV[-\\s_]*0*4(?![0-9]).*");
+    private static final Pattern COMPACT_QUALITY_TAIL =
+            Pattern.compile(
+                    "(?i)(?<=[\\u4e00-\\u9fa5])(?:超高清|高清|超清|标清|流畅|蓝光|原画|高码|备用|IPV6|IPV4|FHD|UHD|HD|SD|1080[PI]?|720P?|576P?|HEVC|H\\.?265)+$");
+    private static final Pattern WEISHI_4K = Pattern.compile("(?i).*卫视[-\\s]*4K.*");
+    private static final Pattern BRACKETED_4K = Pattern.compile("(?i).*\\[\\s*4K\\s*\\].*");
+    private static final Pattern PUNCT_SEPARATORS = Pattern.compile("[\\s\\-_·•]+");
+    private static final Pattern MULTI_SPACES = Pattern.compile("\\s{2,}");
+    private static final Pattern V6_TOKEN = Pattern.compile("(?<![A-Z0-9])V6(?![A-Z0-9])");
+    private static final Pattern HD_TOKEN = Pattern.compile("(?<![A-Z])HD(?![A-Z])");
+    private static final Pattern SD_TOKEN = Pattern.compile("(?<![A-Z])SD(?![A-Z])");
+    private static final Map<String, String> CANONICAL_NAME_CACHE =
+            Collections.synchronizedMap(
+                    new LinkedHashMap<String, String>(512, 0.75f, true) {
+                        @Override
+                        protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                            return size() > 2048;
+                        }
+                    });
     private static final Pattern NOISE_BRACKETS =
             Pattern.compile(
                     "(?i)[\\[\\(（【]\\s*(?:8K|4K|2K|UHD|FHD|HD|SD|1080[PI]?|720P?|576P?|480P?|"
@@ -103,21 +125,35 @@ public final class LiveQualityPolicy {
         }
     }
 
+    public static void clearCanonicalNameCache() {
+        CANONICAL_NAME_CACHE.clear();
+    }
+
     /** Normalizes a channel title so variants across subscriptions merge into one logical channel. */
     public static String canonicalChannelName(String rawName) {
         if (rawName == null) return "未命名频道";
-        String s = rawName.trim();
-        if (s.isEmpty()) return "未命名频道";
-        s = NOISE_BRACKETS.matcher(s).replaceAll(" ").trim();
+        String trimmed = rawName.trim();
+        if (trimmed.isEmpty()) return "未命名频道";
+        String cached = CANONICAL_NAME_CACHE.get(trimmed);
+        if (cached != null) return cached;
+        String computed = computeCanonicalChannelName(trimmed);
+        if (trimmed.length() <= 96) {
+            CANONICAL_NAME_CACHE.put(trimmed, computed);
+        }
+        return computed;
+    }
+
+    private static String computeCanonicalChannelName(String rawName) {
+        String s = NOISE_BRACKETS.matcher(rawName).replaceAll(" ").trim();
         String upper = s.toUpperCase(Locale.ROOT);
 
         if (upper.startsWith("CCTV")) {
-            if (upper.matches("^CCTV[-\\s_]*8K.*")) return "CCTV-8K";
-            if (upper.matches("^CCTV[-\\s_]*4K.*")) return "CCTV-4K";
-            if (upper.matches("^CCTV[-\\s_]*5\\+.*") || upper.contains("CCTV5+")) {
+            if (CCTV_8K.matcher(upper).matches()) return "CCTV-8K";
+            if (CCTV_4K.matcher(upper).matches()) return "CCTV-4K";
+            if (CCTV_5_PLUS.matcher(upper).matches() || upper.contains("CCTV5+")) {
                 return "CCTV-5+";
             }
-            if (upper.matches("^CCTV[-\\s_]*0*4(?![0-9]).*")) {
+            if (CCTV_4.matcher(upper).matches()) {
                 if (s.contains("欧洲") || upper.contains("EURO")) return "CCTV-4欧洲";
                 if (s.contains("美洲") || upper.contains("AMER")) return "CCTV-4美洲";
                 return "CCTV-4";
@@ -141,25 +177,20 @@ public final class LiveQualityPolicy {
         if (!stripped.isEmpty()) s = stripped;
         // Also strip unspaced trailing quality tags (e.g. "凤凰中文HD", "凤凰中文高清", "星空卫视1080P")
         // while keeping dedicated 4K/8K channel names intact.
-        String compactStripped =
-                s.replaceAll(
-                                "(?i)(?<=[\\u4e00-\\u9fa5])(?:超高清|高清|超清|标清|流畅|蓝光|原画|高码|备用|IPV6|IPV4|FHD|UHD|HD|SD|1080[PI]?|720P?|576P?|HEVC|H\\.?265)+$",
-                                "")
-                        .trim();
+        String compactStripped = COMPACT_QUALITY_TAIL.matcher(s).replaceAll("").trim();
         if (!compactStripped.isEmpty()) s = compactStripped;
 
         if (s.contains("卫视")) {
             boolean dedicated4k =
-                    s.matches("(?i).*卫视[-\\s]*4K.*")
-                            && !rawName.matches("(?i).*\\[\\s*4K\\s*\\].*");
+                    WEISHI_4K.matcher(s).matches() && !BRACKETED_4K.matcher(rawName).matches();
             int idx = s.indexOf("卫视");
-            String prefix = s.substring(0, idx).replaceAll("[\\s\\-_·]+", "").trim();
+            String prefix = PUNCT_SEPARATORS.matcher(s.substring(0, idx)).replaceAll("").trim();
             if (!prefix.isEmpty() && prefix.length() <= 8) {
                 return dedicated4k ? prefix + "卫视4K" : prefix + "卫视";
             }
         }
 
-        return s.replaceAll("\\s{2,}", " ").trim();
+        return MULTI_SPACES.matcher(s).replaceAll(" ").trim();
     }
 
     /**
@@ -169,7 +200,9 @@ public final class LiveQualityPolicy {
      */
     static String canonicalMergeKey(String canonicalName) {
         if (canonicalName == null) return "";
-        return canonicalName.trim().toLowerCase(Locale.ROOT).replaceAll("[\\s\\-_·•]+", "");
+        return PUNCT_SEPARATORS
+                .matcher(canonicalName.trim().toLowerCase(Locale.ROOT))
+                .replaceAll("");
     }
 
     public static String standardGroupForChannel(String canonicalName, String originalGroup) {
@@ -436,7 +469,7 @@ public final class LiveQualityPolicy {
         String combined =
                 ((url == null ? "" : url) + " " + (label == null ? "" : label))
                         .toUpperCase(Locale.ROOT);
-        return combined.contains("IPV6") || combined.matches(".*(?<![A-Z0-9])V6(?![A-Z0-9]).*");
+        return combined.contains("IPV6") || V6_TOKEN.matcher(combined).find();
     }
 
     public static boolean hasGlobalIpv6Connectivity() {
@@ -541,15 +574,14 @@ public final class LiveQualityPolicy {
                         || combined.contains("50FPS")
                         || combined.contains("60FPS")) {
                     score += 1300;
-                } else if (combined.contains("高清")
-                        || combined.matches(".*(?<![A-Z])HD(?![A-Z]).*")) {
+                } else if (combined.contains("高清") || HD_TOKEN.matcher(combined).find()) {
                     score += 550;
                 }
             }
             if (combined.contains("720")
                     || combined.contains("标清")
                     || combined.contains("流畅")
-                    || combined.matches(".*(?<![A-Z])SD(?![A-Z]).*")) {
+                    || SD_TOKEN.matcher(combined).find()) {
                 score -= 300;
             }
             if (hasIpv6 && isIpv6Stream(effectiveUrl, stream.label)) {
@@ -617,7 +649,7 @@ public final class LiveQualityPolicy {
             return "1080P";
         }
         if (s.contains("720")) return "720P";
-        if (s.contains("超清") || s.contains("高清") || s.matches(".*(?<![A-Z])HD(?![A-Z]).*")) {
+        if (s.contains("超清") || s.contains("高清") || HD_TOKEN.matcher(s).find()) {
             return "HD";
         }
         return "";

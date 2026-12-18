@@ -53,10 +53,27 @@ final class TouchPlayerGesture implements View.OnTouchListener {
     private boolean briefNoticeActive;
     private boolean hudCardShown;
     private PlayerGestureStateMachine.InterruptReason activeCancelReason;
+    private int pendingDoubleTapSeekTargetMs = -1;
+    private View attachedHostRoot;
+    private ViewTreeObserver.OnWindowFocusChangeListener registeredFocusListener;
+    private View.OnAttachStateChangeListener registeredAttachListener;
+    private boolean focusListenerRegistered;
+    private boolean detached;
 
     private final Runnable fsmTickRunnable = this::handleFsmTick;
     private final Runnable hideNoticeRunnable = this::handleHideNotice;
     private final Runnable runtimeSyncRunnable = this::syncRuntimeState;
+    private final Runnable commitDoubleTapSeekRunnable = this::flushPendingDoubleTapSeek;
+
+    private void flushPendingDoubleTapSeek() {
+        a.ui.removeCallbacks(commitDoubleTapSeekRunnable);
+        int target = pendingDoubleTapSeekTargetMs;
+        pendingDoubleTapSeekTargetMs = -1;
+        if (target < 0 || a.touchPlayerGesture != this || a.player == null || !a.prepared) {
+            return;
+        }
+        a.player.seekToFast(target);
+    }
 
     private void handleFsmTick() {
         if (a.touchPlayerGesture != this) return;
@@ -67,12 +84,22 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         scheduleNextFsmTick();
     }
 
+    private static boolean isContinuousDragHudState(PlayerGestureStateMachine.State st) {
+        return st == PlayerGestureStateMachine.State.HORIZONTAL_SEEK
+                || st == PlayerGestureStateMachine.State.VERTICAL_BRIGHTNESS
+                || st == PlayerGestureStateMachine.State.VERTICAL_VOLUME;
+    }
+
     private void handleHideNotice() {
-        briefNoticeActive = false;
+        if (a.touchPlayerGesture != this) return;
         PlayerGestureStateMachine.State st = fsm.getState();
-        if (st == PlayerGestureStateMachine.State.IDLE
-                || st == PlayerGestureStateMachine.State.LOCKED_IDLE
-                || st == PlayerGestureStateMachine.State.SPEED_LOCKED) {
+        if (st == PlayerGestureStateMachine.State.MULTI_TAP_SEEK_WINDOW) {
+            a.ui.removeCallbacks(hideNoticeRunnable);
+            a.ui.postDelayed(hideNoticeRunnable, 350L);
+            return;
+        }
+        briefNoticeActive = false;
+        if (!isContinuousDragHudState(st)) {
             hideHud();
         }
     }
@@ -168,8 +195,10 @@ final class TouchPlayerGesture implements View.OnTouchListener {
 
     private void attachLifecycleGuards(View hostRoot) {
         if (hostRoot == null) return;
+        this.attachedHostRoot = hostRoot;
         final ViewTreeObserver.OnWindowFocusChangeListener focusListener =
                 hasFocus -> {
+                    if (detached || a.touchPlayerGesture != TouchPlayerGesture.this) return;
                     if (!hasFocus) {
                         cancelWithReason(
                                 a.foreground
@@ -186,20 +215,20 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                         syncRuntimeState();
                     }
                 };
-        final boolean[] focusRegistered = {false};
+        this.registeredFocusListener = focusListener;
         final Runnable registerFocus =
                 () -> {
-                    if (focusRegistered[0] || Build.VERSION.SDK_INT < 18) return;
+                    if (detached || focusListenerRegistered || Build.VERSION.SDK_INT < 18) return;
                     ViewTreeObserver vto = hostRoot.getViewTreeObserver();
                     if (vto != null && vto.isAlive()) {
                         vto.addOnWindowFocusChangeListener(focusListener);
-                        focusRegistered[0] = true;
+                        focusListenerRegistered = true;
                     }
                 };
         if (UiCompat.isAttached(hostRoot)) {
             registerFocus.run();
         }
-        hostRoot.addOnAttachStateChangeListener(
+        View.OnAttachStateChangeListener attachListener =
                 new View.OnAttachStateChangeListener() {
                     @Override
                     public void onViewAttachedToWindow(View v) {
@@ -211,16 +240,20 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                         a.ui.removeCallbacks(runtimeSyncRunnable);
                         a.ui.removeCallbacks(hideNoticeRunnable);
                         a.ui.removeCallbacks(fsmTickRunnable);
-                        if (focusRegistered[0] && Build.VERSION.SDK_INT >= 18) {
+                        a.ui.removeCallbacks(commitDoubleTapSeekRunnable);
+                        pendingDoubleTapSeekTargetMs = -1;
+                        if (focusListenerRegistered && Build.VERSION.SDK_INT >= 18) {
                             ViewTreeObserver vto = v.getViewTreeObserver();
                             if (vto != null && vto.isAlive()) {
                                 vto.removeOnWindowFocusChangeListener(focusListener);
                             }
-                            focusRegistered[0] = false;
+                            focusListenerRegistered = false;
                         }
                         cancelWithReason(PlayerGestureStateMachine.InterruptReason.EXIT_PLAYER);
                     }
-                });
+                };
+        this.registeredAttachListener = attachListener;
+        hostRoot.addOnAttachStateChangeListener(attachListener);
     }
 
     private PlayerGestureStateMachine.Listener createListener() {
@@ -265,14 +298,19 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                 int dur = a.player.getDuration();
                 if (dur <= 0) return;
                 int cur =
-                        a.playbackControls != null
-                                ? a.playbackControls.displayPosition(a.player.getCurrentPosition())
-                                : a.player.getCurrentPosition();
+                        pendingDoubleTapSeekTargetMs >= 0
+                                ? pendingDoubleTapSeekTargetMs
+                                : (a.playbackControls != null
+                                        ? a.playbackControls.displayPosition(
+                                                a.player.getCurrentPosition())
+                                        : a.player.getCurrentPosition());
                 int next = Math.max(0, Math.min(dur, cur + stepMs));
+                pendingDoubleTapSeekTargetMs = next;
                 if (a.playbackControls != null) {
                     a.playbackControls.recordUserSeek(next);
                 }
-                a.player.seekTo(next);
+                a.ui.removeCallbacks(commitDoubleTapSeekRunnable);
+                a.ui.postDelayed(commitDoubleTapSeekRunnable, 150L);
                 if (a.playClock != null) {
                     a.playClock.setText(
                             PlaybackController.formatTime(next)
@@ -285,12 +323,27 @@ final class TouchPlayerGesture implements View.OnTouchListener {
             }
 
             @Override
+            public void onMultiTapSeekEnd() {
+                if (activeCancelReason != null) return;
+                flushPendingDoubleTapSeek();
+                if (briefNoticeActive || hudCardShown || hudCard.getVisibility() == View.VISIBLE) {
+                    a.ui.removeCallbacks(hideNoticeRunnable);
+                    a.ui.postDelayed(hideNoticeRunnable, 650L);
+                }
+            }
+
+            @Override
             public void onSeekBegin(float downX, float downY) {
+                flushPendingDoubleTapSeek();
                 if (a.root != null && a.root.getParent() != null) {
                     a.root.getParent().requestDisallowInterceptTouchEvent(true);
                 }
                 if (a.player != null && a.prepared) {
-                    startPositionMs = a.player.getCurrentPosition();
+                    int rawPos = a.player.getCurrentPosition();
+                    startPositionMs =
+                            a.playbackControls != null
+                                    ? a.playbackControls.displayPosition(rawPos)
+                                    : rawPos;
                     durationMs = a.player.getDuration();
                     targetSeekMs = startPositionMs;
                     if (a.playbackControls != null) {
@@ -354,7 +407,7 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                     if (a.playbackControls != null) {
                         a.playbackControls.recordUserSeek(targetSeekMs);
                     }
-                    a.player.seekTo(targetSeekMs);
+                    a.player.seekToFast(targetSeekMs);
                     if (a.playClock != null) {
                         a.playClock.setText(
                                 PlaybackController.formatTime(targetSeekMs)
@@ -465,8 +518,7 @@ final class TouchPlayerGesture implements View.OnTouchListener {
 
             @Override
             public void onSpeedBoostEnd(float restoredSpeed, boolean cancelled) {
-                if (activeCancelReason != PlayerGestureStateMachine.InterruptReason.EXIT_PLAYER
-                        || a.touchPlayerGesture == TouchPlayerGesture.this) {
+                if (a.touchPlayerGesture == TouchPlayerGesture.this) {
                     applyPlayerSpeedSafely(restoredSpeed);
                 }
                 speedLockCapsule.hide();
@@ -476,8 +528,7 @@ final class TouchPlayerGesture implements View.OnTouchListener {
             public void onSpeedUnlocked(float restoredSpeed) {
                 speedLockCapsule.hide();
                 if (restoredSpeed > 0f) {
-                    if (activeCancelReason != PlayerGestureStateMachine.InterruptReason.EXIT_PLAYER
-                            || a.touchPlayerGesture == TouchPlayerGesture.this) {
+                    if (a.touchPlayerGesture == TouchPlayerGesture.this) {
                         applyPlayerSpeedSafely(restoredSpeed);
                     }
                     if (shouldShowUnlockNotice(activeCancelReason)) {
@@ -521,7 +572,69 @@ final class TouchPlayerGesture implements View.OnTouchListener {
         group.setMotionEventSplittingEnabled(false);
     }
 
+    void onHandoffToMiniOrInline() {
+        cancelWithReason(PlayerGestureStateMachine.InterruptReason.PIP_OR_MINI);
+    }
+
+    void onPlayerReleased() {
+        cancelWithReason(PlayerGestureStateMachine.InterruptReason.EXIT_PLAYER);
+        detachFromHost();
+    }
+
+    void detachFromHost() {
+        detached = true;
+        a.ui.removeCallbacks(runtimeSyncRunnable);
+        a.ui.removeCallbacks(hideNoticeRunnable);
+        a.ui.removeCallbacks(fsmTickRunnable);
+        a.ui.removeCallbacks(commitDoubleTapSeekRunnable);
+        pendingDoubleTapSeekTargetMs = -1;
+        briefNoticeActive = false;
+        hudCardShown = false;
+        recycleVelocityTracker();
+        if (attachedHostRoot != null) {
+            try {
+                if (registeredAttachListener != null) {
+                    attachedHostRoot.removeOnAttachStateChangeListener(registeredAttachListener);
+                }
+                if (focusListenerRegistered
+                        && registeredFocusListener != null
+                        && Build.VERSION.SDK_INT >= 18) {
+                    ViewTreeObserver vto = attachedHostRoot.getViewTreeObserver();
+                    if (vto != null && vto.isAlive()) {
+                        vto.removeOnWindowFocusChangeListener(registeredFocusListener);
+                    }
+                }
+                if (a.touchPlayerGesture == this) {
+                    attachedHostRoot.setOnTouchListener(null);
+                }
+            } catch (Throwable ignored) {
+            }
+            focusListenerRegistered = false;
+            registeredFocusListener = null;
+            registeredAttachListener = null;
+            attachedHostRoot = null;
+        }
+        try {
+            hudCard.animate().cancel();
+            hudCard.setVisibility(View.GONE);
+            if (hudCard.getParent() instanceof ViewGroup) {
+                ((ViewGroup) hudCard.getParent()).removeView(hudCard);
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            speedLockCapsule.hide();
+            if (speedLockCapsule.getParent() instanceof ViewGroup) {
+                ((ViewGroup) speedLockCapsule.getParent()).removeView(speedLockCapsule);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
     static void attach(MainActivity activity, View surfaceView) {
+        if (activity.touchPlayerGesture != null) {
+            activity.touchPlayerGesture.detachFromHost();
+        }
         TouchPlayerGesture listener = new TouchPlayerGesture(activity);
         activity.touchPlayerGesture = listener;
         disableMotionEventSplitting(activity.root);
@@ -710,14 +823,18 @@ final class TouchPlayerGesture implements View.OnTouchListener {
 
     private void cancelWithReason(PlayerGestureStateMachine.InterruptReason reason) {
         a.ui.removeCallbacks(fsmTickRunnable);
+        if (reason == PlayerGestureStateMachine.InterruptReason.EXIT_PLAYER
+                || reason == PlayerGestureStateMachine.InterruptReason.EPISODE_SWITCH) {
+            a.ui.removeCallbacks(commitDoubleTapSeekRunnable);
+            pendingDoubleTapSeekTargetMs = -1;
+        } else {
+            flushPendingDoubleTapSeek();
+        }
         boolean keepNotice = shouldPreserveNoticeOnCancel(reason, briefNoticeActive);
         if (!keepNotice) {
+            briefNoticeActive = false;
             a.ui.removeCallbacks(hideNoticeRunnable);
-            if (reason == PlayerGestureStateMachine.InterruptReason.EXIT_PLAYER
-                    || reason == PlayerGestureStateMachine.InterruptReason.PIP_OR_MINI
-                    || reason == PlayerGestureStateMachine.InterruptReason.BACKGROUND) {
-                hideHud();
-            }
+            hideHud();
         }
         recycleVelocityTracker();
         PlayerGestureStateMachine.InterruptReason prev = activeCancelReason;
@@ -1059,7 +1176,11 @@ final class TouchPlayerGesture implements View.OnTouchListener {
                 a.playbackControls.touchSeeking = false;
             }
             if (a.player != null && a.prepared) {
-                startPositionMs = a.player.getCurrentPosition();
+                int rawPos = a.player.getCurrentPosition();
+                startPositionMs =
+                        a.playbackControls != null
+                                ? a.playbackControls.displayPosition(rawPos)
+                                : rawPos;
                 durationMs = a.player.getDuration();
                 targetSeekMs = startPositionMs;
             }

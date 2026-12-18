@@ -789,18 +789,7 @@ final class SourcePicker {
                                         saved.put("overrides", overrides);
                                         a.prefs.edit().putString(key, saved.toString()).apply();
                                         applySiteOverride(site, ov);
-                                        synchronized (a) {
-                                            SourceEngine old = a.engines.remove(site.key);
-                                            if (old != null) {
-                                                a.worker.execute(
-                                                        () -> {
-                                                            try {
-                                                                old.close();
-                                                            } catch (Exception ignored) {
-                                                            }
-                                                        });
-                                            }
-                                        }
+                                        SourceController.evictSiteEngine(a, site.key);
                                         a.toast("已保存线路修改");
                                         reloadAndReopen(
                                                 a,
@@ -1883,17 +1872,9 @@ final class SourcePicker {
                                                     Cms.parseConfig(
                                                             SourceController.fetchImport(a, url),
                                                             SourceController.importOrigin(url));
-                                            String combined =
-                                                    com.pilipala.source.Warehouse.retainDirectory(
-                                                            selected.raw,
-                                                            selected.origin,
-                                                            previous.raw,
-                                                            raw ->
-                                                                    new org.json.JSONObject(
-                                                                            Cms.withoutComments(
-                                                                                    raw)));
                                             Cms.Config ready =
-                                                    Cms.parseConfig(combined, selected.origin);
+                                                    retainDepotsAfterMerge(
+                                                            selected, selected.origin, previous);
                                             a.ui.post(
                                                     () -> {
                                                         if (a.isFinishing()
@@ -1961,6 +1942,7 @@ final class SourcePicker {
                                 a.notice("请至少勾选 2 个子仓库");
                                 return;
                             }
+                            final Cms.Config previous = a.config;
                             final long importSeq = SourceController.beginConfigImport(a);
                             final boolean snapshotPrivate = a.privateMode;
                             a.toast("正在读取 " + specs.size() + " 个子仓库并自动分组…");
@@ -1970,6 +1952,11 @@ final class SourcePicker {
                                             final SubscriptionManager.MergedResult merged =
                                                     SourceController.fetchAndMergeImportSpecs(
                                                             a, specs, false);
+                                            final Cms.Config ready =
+                                                    retainDepotsAfterMerge(
+                                                            merged.config,
+                                                            merged.origin,
+                                                            previous);
                                             a.ui.post(
                                                     () -> {
                                                         if (a.isFinishing()
@@ -1983,9 +1970,7 @@ final class SourcePicker {
                                                         }
                                                         try {
                                                             SourceController.saveConfig(
-                                                                    a,
-                                                                    merged.config,
-                                                                    merged.origin);
+                                                                    a, ready, merged.origin);
                                                             a.toast(
                                                                     "已合并 "
                                                                             + merged.sourceCount
@@ -2054,18 +2039,7 @@ final class SourcePicker {
             }
             editor.apply();
             if (target < 0) {
-                synchronized (a) {
-                    SourceEngine old = a.engines.remove(site.key);
-                    if (old != null) {
-                        a.worker.execute(
-                                () -> {
-                                    try {
-                                        old.close();
-                                    } catch (Exception ignored) {
-                                    }
-                                });
-                    }
-                }
+                SourceController.evictSiteEngine(a, site.key);
             }
             GlobalSearchScreen.invalidateContext(a);
             MobileSearchPage.invalidateSession();
@@ -2233,18 +2207,7 @@ final class SourcePicker {
             } catch (Exception ignored) {
             }
         }
-        synchronized (a) {
-            SourceEngine old = a.engines.remove(site.key);
-            if (old != null) {
-                a.worker.execute(
-                        () -> {
-                            try {
-                                old.close();
-                            } catch (Exception ignored) {
-                            }
-                        });
-            }
-        }
+        SourceController.evictSiteEngine(a, site.key);
         a.toast("已恢复原始线路配置");
         if (onParentMutated != null) onParentMutated.run();
     }
@@ -2719,18 +2682,7 @@ final class SourcePicker {
                         saved.put("overrides", overrides);
                         a.prefs.edit().putString(key, saved.toString()).apply();
                         applySiteOverride(site, ov);
-                        synchronized (a) {
-                            SourceEngine old = a.engines.remove(site.key);
-                            if (old != null) {
-                                a.worker.execute(
-                                        () -> {
-                                            try {
-                                                old.close();
-                                            } catch (Exception ignored) {
-                                            }
-                                        });
-                            }
-                        }
+                        SourceController.evictSiteEngine(a, site.key);
                         if (handleRef[0] != null) handleRef[0].dismiss();
                         a.toast("已保存线路修改");
                         if (onParentMutated != null) onParentMutated.run();
@@ -4632,13 +4584,8 @@ final class SourcePicker {
                                 Cms.parseConfig(
                                         SourceController.fetchImport(a, url),
                                         SourceController.importOrigin(url));
-                        String combined =
-                                com.pilipala.source.Warehouse.retainDirectory(
-                                        selected.raw,
-                                        selected.origin,
-                                        previous.raw,
-                                        raw -> new org.json.JSONObject(Cms.withoutComments(raw)));
-                        Cms.Config ready = Cms.parseConfig(combined, selected.origin);
+                        Cms.Config ready =
+                                retainDepotsAfterMerge(selected, selected.origin, previous);
                         a.ui.post(
                                 () -> {
                                     if (a.isFinishing()
@@ -4669,8 +4616,115 @@ final class SourcePicker {
                 });
     }
 
+    /**
+     * Retains the parent multi-warehouse directory ({@code _marco_depots}) when switching or
+     * merging sub-warehouses—including hybrid configs that carry both {@code sites} and {@code
+     * urls}/{@code storeHouse}/{@code depots} without a pre-existing {@code _marco_depots}
+     * field—so the "切换子仓库" entry never disappears after using the feature (#297). Reads
+     * unfiltered depots from {@code previous.raw} first so user-deleted depots remain restorable.
+     */
+    static Cms.Config retainDepotsAfterMerge(
+            Cms.Config mergedConfig, String origin, Cms.Config previous) {
+        if (mergedConfig == null
+                || previous == null
+                || mergedConfig.raw == null
+                || mergedConfig.raw.trim().isEmpty()) {
+            return mergedConfig;
+        }
+        try {
+            String effectiveOrigin =
+                    origin != null && !origin.trim().isEmpty() ? origin : mergedConfig.origin;
+            String cleanMerged = Cms.withoutComments(mergedConfig.raw).trim();
+            org.json.JSONObject selectedObj;
+            if (cleanMerged.startsWith("[")) {
+                selectedObj = new org.json.JSONObject();
+                selectedObj.put("sites", new org.json.JSONArray(cleanMerged));
+            } else {
+                selectedObj = new org.json.JSONObject(cleanMerged);
+            }
+            java.util.LinkedHashMap<String, org.json.JSONObject> entries =
+                    new java.util.LinkedHashMap<>();
+            // 1. Read unfiltered depot list from previous.raw first so user-deleted depots stay
+            //    recoverable via "恢复已删除的子仓" after switching/merging sub-warehouses.
+            if (previous.raw != null && !previous.raw.trim().isEmpty()) {
+                try {
+                    String cleanPrev = Cms.withoutComments(previous.raw).trim();
+                    if (cleanPrev.startsWith("{")) {
+                        org.json.JSONObject prevObj = new org.json.JSONObject(cleanPrev);
+                        org.json.JSONArray prevRawDepots =
+                                prevObj.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+                        if (prevRawDepots == null || prevRawDepots.length() == 0) {
+                            prevRawDepots =
+                                    com.pilipala.source.Warehouse.depots(prevObj, previous.origin);
+                        }
+                        appendDepotEntries(entries, prevRawDepots);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            // 2. Overlay in-memory previous.depots and any depots from the selected/merged config.
+            appendDepotEntries(entries, previous.depots);
+            org.json.JSONArray selectedRawDepots =
+                    selectedObj.optJSONArray(com.pilipala.source.Warehouse.DEPOTS);
+            if (selectedRawDepots == null || selectedRawDepots.length() == 0) {
+                try {
+                    selectedRawDepots =
+                            com.pilipala.source.Warehouse.depots(selectedObj, effectiveOrigin);
+                } catch (Throwable ignored) {
+                }
+            }
+            appendDepotEntries(entries, selectedRawDepots);
+            appendDepotEntries(entries, mergedConfig.depots);
+            if (entries.isEmpty()) return mergedConfig;
+            org.json.JSONArray rows = new org.json.JSONArray();
+            for (org.json.JSONObject entry : entries.values()) {
+                rows.put(entry);
+            }
+            String rootOrigin = "";
+            if (previous.warehouse != null && !previous.warehouse.trim().isEmpty()) {
+                rootOrigin = previous.warehouse.trim();
+            } else if (previous.origin != null
+                    && !previous.origin.trim().isEmpty()
+                    && !SubscriptionManager.isMergedOrigin(previous.origin)) {
+                rootOrigin = previous.origin.trim();
+            }
+            selectedObj.put(com.pilipala.source.Warehouse.DEPOTS, rows);
+            if (!rootOrigin.isEmpty()) {
+                selectedObj.put(com.pilipala.source.Warehouse.ROOT, rootOrigin);
+            }
+            String existingOrigin =
+                    Cms.optSafeString(selectedObj, com.pilipala.source.Warehouse.ORIGIN, "").trim();
+            String finalOrigin =
+                    !existingOrigin.isEmpty()
+                            ? existingOrigin
+                            : (effectiveOrigin == null ? "" : effectiveOrigin.trim());
+            if (!finalOrigin.isEmpty()) {
+                selectedObj.put(com.pilipala.source.Warehouse.ORIGIN, finalOrigin);
+            }
+            return Cms.parseConfig(selectedObj.toString(), effectiveOrigin);
+        } catch (Throwable ignored) {
+            return mergedConfig;
+        }
+    }
+
+    private static void appendDepotEntries(
+            java.util.LinkedHashMap<String, org.json.JSONObject> out, org.json.JSONArray arr) {
+        if (out == null || arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            org.json.JSONObject row = arr.optJSONObject(i);
+            if (row == null) continue;
+            String u = row.optString("url", "").trim();
+            if (u.isEmpty()) continue;
+            try {
+                out.put(u, new org.json.JSONObject(row.toString()));
+            } catch (org.json.JSONException ignored) {
+            }
+        }
+    }
+
     private static void mergeMobileWarehousesSpecs(
             final MainActivity a, final java.util.List<SubscriptionManager.ImportSpec> specs) {
+        final Cms.Config previous = a.config;
         final long importSeq = SourceController.beginConfigImport(a);
         final boolean snapshotPrivate = a.privateMode;
         a.toast("正在读取 " + specs.size() + " 个子仓库并自动分组…");
@@ -4679,6 +4733,8 @@ final class SourcePicker {
                     try {
                         final SubscriptionManager.MergedResult merged =
                                 SourceController.fetchAndMergeImportSpecs(a, specs, false);
+                        final Cms.Config ready =
+                                retainDepotsAfterMerge(merged.config, merged.origin, previous);
                         a.ui.post(
                                 () -> {
                                     if (a.isFinishing()
@@ -4690,8 +4746,7 @@ final class SourcePicker {
                                         return;
                                     }
                                     try {
-                                        SourceController.saveConfig(
-                                                a, merged.config, merged.origin);
+                                        SourceController.saveConfig(a, ready, merged.origin);
                                         a.toast("已合并 " + merged.sourceCount + " 个子仓库并自动分组");
                                     } catch (Exception e) {
                                         a.notice("合并子仓库保存失败：" + a.message(e));

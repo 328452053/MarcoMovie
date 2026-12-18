@@ -84,6 +84,7 @@ final class Prefs {
     static final String LIVE_FAVORITE_CHANNELS = "live_favorite_channels";
     static final String LIVE_BLOCKED_GROUPS = "live_blocked_groups";
     static final String LIVE_LAST_SOURCE_URL = "live_last_source_url";
+    static final String LIVE_LAST_CHANNEL_MAP = "live_last_channel_map";
     static final String SELECTED_SITE = "selected_site";
     static final String PREFERRED_SITE = "preferred_site_identity";
     static final String PREFERRED_LINE = "preferred_line";
@@ -149,6 +150,7 @@ final class Prefs {
     static final String THEME_MODE = "theme_mode";
     static final String MOBILE_UI_SCALE_PERCENT = "mobile_ui_scale_percent";
     static final String NAV_STYLE = "nav_style";
+    static final String SHELL_CHROME_STYLE = "shell_chrome_style";
     static final String NAV_HIDDEN_TAB = "nav_hidden_tab";
     static final String NAV_SCROLL_BEHAVIOR = "nav_scroll_behavior";
     static final String TABLET_DOCK_POSITION = "tablet_dock_position";
@@ -203,6 +205,7 @@ final class Prefs {
     static final String MOBILE_HOME_SECTION_ORDER = "mobile_home_section_order";
     static final String MOBILE_SEARCH_EXACT_MODE = "mobile_search_exact_mode";
     static final String MOBILE_SEARCH_PINNED_SITES = "mobile_search_pinned_sites";
+    static final String MOBILE_SEARCH_GROUPS_JSON = "mobile_search_groups_json";
     static final String HISTORY_CROSS_SOURCE_MERGE = "history_cross_source_merge";
     static final String FOLDABLE_TABLETOP_SPLIT_HUD = "foldable_tabletop_split_hud";
     static final String LIBRARY_HISTORY_LAYOUT = "library_history_layout";
@@ -298,6 +301,7 @@ final class Prefs {
         THEME_MODE,
         MOBILE_UI_SCALE_PERCENT,
         NAV_STYLE,
+        SHELL_CHROME_STYLE,
         NAV_HIDDEN_TAB,
         NAV_SCROLL_BEHAVIOR,
         TABLET_DOCK_POSITION,
@@ -351,6 +355,7 @@ final class Prefs {
         MOBILE_HOME_SECTION_ORDER,
         MOBILE_SEARCH_EXACT_MODE,
         MOBILE_SEARCH_PINNED_SITES,
+        MOBILE_SEARCH_GROUPS_JSON,
         HISTORY_CROSS_SOURCE_MERGE,
         FOLDABLE_TABLETOP_SPLIT_HUD,
         LIBRARY_HISTORY_LAYOUT,
@@ -509,6 +514,7 @@ final class Prefs {
         mr.put(THEME_MODE, new int[] {0, 2});
         mr.put(MOBILE_UI_SCALE_PERCENT, new int[] {90, 120});
         mr.put(NAV_STYLE, new int[] {0, 1});
+        mr.put(SHELL_CHROME_STYLE, new int[] {0, 1});
         mr.put(NAV_HIDDEN_TAB, new int[] {-1, 3});
         mr.put(NAV_SCROLL_BEHAVIOR, new int[] {0, 2});
         mr.put(TABLET_DOCK_POSITION, new int[] {0, 4});
@@ -740,6 +746,12 @@ final class Prefs {
                         (text.startsWith("{") && text.endsWith("}"))
                                 || (text.startsWith("[") && text.endsWith("]"));
                 return validJsonContainer && text.length() <= 16384 ? text : null;
+            }
+            if (MOBILE_SEARCH_GROUPS_JSON.equals(key)) {
+                if (text.isEmpty()) return "";
+                return (text.startsWith("{") && text.endsWith("}") && text.length() <= 65536)
+                        ? text
+                        : null;
             }
         }
         return null;

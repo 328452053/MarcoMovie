@@ -95,6 +95,20 @@ final class PersonalNetdiskBrowser {
         }
     }
 
+    static synchronized void releaseLeaseById(String leaseId) {
+        if (leaseId == null || leaseId.isEmpty()) return;
+        CloudMediaProxy.Lease cur = activeCloudLease;
+        if (cur != null && leaseId.equals(cur.id)) {
+            activeCloudLease = null;
+            revokeQuietly(cur);
+        }
+        CloudMediaProxy.Lease pend = pendingCloudLease;
+        if (pend != null && leaseId.equals(pend.id)) {
+            pendingCloudLease = null;
+            revokeQuietly(pend);
+        }
+    }
+
     static synchronized boolean adoptLeaseIfMatching(String leaseId) {
         if (leaseId == null || leaseId.isEmpty()) return false;
         CloudMediaProxy.Lease pend = pendingCloudLease;
@@ -200,6 +214,7 @@ final class PersonalNetdiskBrowser {
 
         final Runnable[] pollTask = new Runnable[1];
         final Runnable[] startSessionTask = new Runnable[1];
+        final String[] handoffNotice = {null};
 
         pollTask[0] =
                 new Runnable() {
@@ -319,7 +334,14 @@ final class PersonalNetdiskBrowser {
                                                     return;
                                                 }
                                                 if (res.message != null && !res.message.isEmpty()) {
-                                                    statusTv.setText(res.message);
+                                                    boolean keepHandoffNotice =
+                                                            NetdiskAuthService.STATE_WAITING.equals(
+                                                                            res.state)
+                                                                    && handoffNotice[0] != null;
+                                                    if (!keepHandoffNotice) {
+                                                        handoffNotice[0] = null;
+                                                        statusTv.setText(res.message);
+                                                    }
                                                 }
                                                 long delayMs =
                                                         resumedRetry.getAndSet(false) ? 80L : 3000L;
@@ -354,6 +376,7 @@ final class PersonalNetdiskBrowser {
                     qrImg.setImageDrawable(null);
                     openAppBtn.setEnabled(false);
                     resumedRetry.set(false);
+                    handoffNotice[0] = null;
                     statusTv.setText("正在获取最新二维码…");
                     a.worker.execute(
                             () -> {
@@ -388,8 +411,20 @@ final class PersonalNetdiskBrowser {
                     NetdiskAuthService.QrSession sess = sessionRef.get();
                     if (sess == null || closed.get() || a.isFinishing()) return;
                     if (NetdiskStore.DRIVE_QUARK.equals(provider)) {
-                        if (!QuarkAppHandoff.open(sess, a::startActivity)) {
-                            a.toast("无法拉起夸克授权，请用另一台设备扫码，或截图后在夸克扫一扫中选择相册");
+                        if (QuarkAppHandoff.open(
+                                sess,
+                                intent -> {
+                                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                    a.startActivity(intent);
+                                })) {
+                            String msg = "已拉起夸克 App，请在夸克内确认登录后返回本应用";
+                            handoffNotice[0] = msg;
+                            statusTv.setText(msg);
+                        } else {
+                            String tip = "无法拉起夸克授权，请确认已安装夸克 App，或用另一台设备扫码 / 截图后在夸克扫一扫中选择相册";
+                            handoffNotice[0] = tip;
+                            statusTv.setText(tip);
+                            a.toast(tip);
                         }
                         return;
                     }
@@ -419,7 +454,10 @@ final class PersonalNetdiskBrowser {
                         }
                     }
                     if (!opened) {
-                        a.toast("未检测到对应网盘 App，请使用另一台设备扫码");
+                        String tip = "未检测到对应网盘 App，请使用另一台设备扫码";
+                        handoffNotice[0] = tip;
+                        statusTv.setText(tip);
+                        a.toast(tip);
                     }
                 });
         checkBtn.setOnClickListener(v -> triggerImmediateResumePoll.run());

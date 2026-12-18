@@ -142,16 +142,25 @@ final class SpiderGatewayServer implements Closeable {
         DatagramSocket boundUdp = null;
         int boundUdpPort = 0;
         if (requestedDiscoveryPort >= 0) {
+            DatagramSocket ds = null;
             try {
-                DatagramSocket ds = new DatagramSocket(null);
+                ds = new DatagramSocket(null);
                 ds.setReuseAddress(true);
                 ds.setBroadcast(true);
                 ds.bind(new InetSocketAddress("0.0.0.0", requestedDiscoveryPort));
                 ds.setSoTimeout(500);
                 boundUdp = ds;
                 boundUdpPort = ds.getLocalPort();
+                ds = null;
             } catch (IOException ignored) {
                 // UDP 41978 busy — HTTP gateway still remains reachable by manual URL.
+            } finally {
+                if (ds != null) {
+                    try {
+                        ds.close();
+                    } catch (Throwable ignored) {
+                    }
+                }
             }
         }
         this.udpSocket = boundUdp;
@@ -647,36 +656,37 @@ final class SpiderGatewayServer implements Closeable {
             int status = conn.getResponseCode();
             String ctype = conn.getContentType();
             if (ctype == null || ctype.isEmpty()) ctype = "application/octet-stream";
-            InputStream bodyStream = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            StringBuilder head = new StringBuilder();
-            head.append("HTTP/1.1 ")
-                    .append(status)
-                    .append(' ')
-                    .append(status == 206 ? "Partial Content" : (status == 200 ? "OK" : "Reply"))
-                    .append("\r\nContent-Type: ")
-                    .append(ctype)
-                    .append("\r\nConnection: close\r\n");
-            long len = CloudMediaProxy.parseContentLengthHeader(conn);
-            if (len >= 0) head.append("Content-Length: ").append(len).append("\r\n");
-            String cr = conn.getHeaderField("Content-Range");
-            if (cr != null && !cr.isEmpty()) {
-                head.append("Content-Range: ").append(cr).append("\r\n");
-            }
-            String ar = conn.getHeaderField("Accept-Ranges");
-            if (ar != null && !ar.isEmpty()) {
-                head.append("Accept-Ranges: ").append(ar).append("\r\n");
-            }
-            head.append("\r\n");
-            out.write(head.toString().getBytes("ISO-8859-1"));
-            if (bodyStream != null) {
-                byte[] buf = new byte[16384];
-                int n;
-                while ((n = bodyStream.read(buf)) != -1) {
-                    out.write(buf, 0, n);
+            try (InputStream bodyStream =
+                    status >= 400 ? conn.getErrorStream() : conn.getInputStream()) {
+                StringBuilder head = new StringBuilder();
+                head.append("HTTP/1.1 ")
+                        .append(status)
+                        .append(' ')
+                        .append(status == 206 ? "Partial Content" : (status == 200 ? "OK" : "Reply"))
+                        .append("\r\nContent-Type: ")
+                        .append(ctype)
+                        .append("\r\nConnection: close\r\n");
+                long len = CloudMediaProxy.parseContentLengthHeader(conn);
+                if (len >= 0) head.append("Content-Length: ").append(len).append("\r\n");
+                String cr = conn.getHeaderField("Content-Range");
+                if (cr != null && !cr.isEmpty()) {
+                    head.append("Content-Range: ").append(cr).append("\r\n");
                 }
-                bodyStream.close();
+                String ar = conn.getHeaderField("Accept-Ranges");
+                if (ar != null && !ar.isEmpty()) {
+                    head.append("Accept-Ranges: ").append(ar).append("\r\n");
+                }
+                head.append("\r\n");
+                out.write(head.toString().getBytes("ISO-8859-1"));
+                if (bodyStream != null) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = bodyStream.read(buf)) != -1) {
+                        out.write(buf, 0, n);
+                    }
+                }
+                out.flush();
             }
-            out.flush();
         } finally {
             conn.disconnect();
         }
@@ -977,7 +987,15 @@ final class SpiderGatewayServer implements Closeable {
                 SourceController.ensureProxy(a, remoteCfg);
                 try {
                     raw = new JsEngine(a.getApplication(), remoteCfg, remoteSite);
-                    ((JsEngine) raw).activate();
+                    try {
+                        ((JsEngine) raw).activate();
+                    } catch (Throwable actErr) {
+                        try {
+                            raw.close();
+                        } catch (Throwable ignored) {
+                        }
+                        throw actErr;
+                    }
                 } catch (JsEngine.DrpyRuleDetected rule) {
                     raw = new DrpyEngine(a, remoteCfg, remoteSite, rule.source);
                 }

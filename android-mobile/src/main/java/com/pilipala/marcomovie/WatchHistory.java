@@ -480,6 +480,9 @@ final class WatchHistory {
     static String extractLowerHost(String rawUrl) {
         if (rawUrl == null) return "";
         String trimmed = rawUrl.trim();
+        if (trimmed.regionMatches(true, 0, "push://", 0, 7)) {
+            trimmed = trimmed.substring(7).trim();
+        }
         if (trimmed.isEmpty()) return "";
         String lower = trimmed.toLowerCase(Locale.ROOT);
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return "";

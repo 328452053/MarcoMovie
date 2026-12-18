@@ -21,7 +21,9 @@ _RUNTIME_HOME = ""
 _CACERT_PATH = ""
 _DEFAULT_SOCKET_TIMEOUT = 12.0
 _DEFAULT_REQ_TIMEOUT = (8.0, 12.0)
-_THREAD_LOCAL_SESSIONS = threading.local()
+_SESSION_POOL = []
+_SESSION_POOL_MAX = 4
+_SESSION_POOL_LOCK = threading.Lock()
 _NET_LOCK = threading.Lock()
 
 
@@ -58,18 +60,39 @@ def _harden_requests_library():
             requests.Session.request = _patched_session_request
 
         if not getattr(requests.api.request, "_mm_pooled", False):
+            def _acquire_session():
+                with _SESSION_POOL_LOCK:
+                    if _SESSION_POOL:
+                        return _SESSION_POOL.pop()
+                sess = requests.Session()
+                adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=4)
+                sess.mount("https://", adapter)
+                sess.mount("http://", adapter)
+                return sess
+
+            def _release_session(sess):
+                try:
+                    sess.cookies.clear()
+                except Exception:
+                    pass
+                with _SESSION_POOL_LOCK:
+                    if len(_SESSION_POOL) < _SESSION_POOL_MAX:
+                        _SESSION_POOL.append(sess)
+                        return
+                try:
+                    sess.close()
+                except Exception:
+                    pass
+
             def _pooled_api_request(method, url, **kwargs):
-                sess = getattr(_THREAD_LOCAL_SESSIONS, "session", None)
-                if sess is None:
-                    sess = requests.Session()
-                    adapter = requests.adapters.HTTPAdapter(pool_connections=4, pool_maxsize=4)
-                    sess.mount("https://", adapter)
-                    sess.mount("http://", adapter)
-                    _THREAD_LOCAL_SESSIONS.session = sess
-                if _CACERT_PATH and os.path.isfile(_CACERT_PATH):
-                    sess.verify = _CACERT_PATH
-                sess.cookies.clear()
-                return sess.request(method=method, url=url, **kwargs)
+                sess = _acquire_session()
+                try:
+                    if _CACERT_PATH and os.path.isfile(_CACERT_PATH):
+                        sess.verify = _CACERT_PATH
+                    sess.cookies.clear()
+                    return sess.request(method=method, url=url, **kwargs)
+                finally:
+                    _release_session(sess)
 
             _pooled_api_request._mm_pooled = True
             requests.api.request = _pooled_api_request
