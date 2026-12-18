@@ -1,0 +1,37 @@
+# Marco Movie iOS / iPadOS 0.8.17（构建号 124）
+
+发布日期：2026-12-18。
+
+## 主要优化与修复
+
+- **修复饭太硬等站源夸克网盘播放提示「当前线路不可用」**：
+  - 夸克会话校验、分享解析、文件转存与下载直链全面支持桌面端 v3 `User-Agent`，遇到 `HTTP 412` 风控时自动剥离过期 `__puus` 并保留 `__pus` 向 `/1/clouddrive/member` 与 `/1/clouddrive/config` 静默续签后重试，并将实际生效的 `User-Agent` 一致透传至最终播放请求头。
+  - 在返回真实夸克下载直链前新增零流量 `Range` 响应头探活（遵循源隔离请求头策略与重定向跟随）；若直链 CDN 仍返回 `412` / `403`，先尝试刷新 `__puus` 重取直链，仍被拦截时自动无缝降级为夸克转码直出流（同分辨率优先 fMP4，其次 HLS），同时网盘分段代理遇 `412` 自动降级单连接直读。
+- **加固夸克临时转存、404/21001 重试与非致命兜底**：
+  - 临时转存轮询上限提升至 15 次，兼容 `finish == true` 与状态完成但 `save_as_top_fids` 为空的场景（自动查询临时目录兜底找回 `fid`）；非致命转存失败不再直接中断，改为继续回退分享级 `/1/clouddrive/file/v2/play` 转码流。
+  - `/1/clouddrive/file/download` 命中 `HTTP 404` 或错误码 `21001`（过期/失效 `fid`）时，自动延迟刷新分享令牌并重新转存新 `fid` 后重试。
+- **修复夸克转码 HLS 与伪装 `.iso` 文件播放失败**：
+  - 网盘 HLS 注册本地请求头代理时关闭广告分片过滤（避免误删有效分片）；分屏小窗与全屏播放器切往或回退 `libmpv` 时完整保留网盘本地代理会话，确保分片请求继续携带源隔离 Cookie 与 `User-Agent`。
+  - 当夸克返回转码/HLS 流或站源把普通 `.mkv`/`.mp4` 文件改名为 `.iso` 导致蓝光 ISO 挂载失败时，自动跳过 ISO 挂载并回退直接流播放，避免误报线路不可用。
+- **优化失效网盘切换提示与个人夸克云盘播放**：
+  - 夸克账号鉴权失效时，自动故障切换会跳过同一失效网盘下的其余同类线路，不再连续触发「当前线路不可用」并准确提示重新授权。
+  - 个人夸克云盘目录浏览与文件解析同步补齐客户端 `User-Agent`、`412` 自动续签与转码兜底。
+
+## 下载
+
+- iOS 15.0 及以上（含 iPhone Duo / iPad）选择 `MarcoMovie-0.8.17-ios-iphone-ipad-unsigned.ipa`。
+- iOS 14 选择 `MarcoMovie-0.8.17-ios14-unsigned.ipa`。
+
+## 验证范围
+
+- CI 构建提交：待回填
+- CI 全量验证记录：待回填（离线护栏与 44 项 iOS Python 护栏、iPhone/iPad 横竖屏模拟器验证与全套 `MarcoIOSCore` Swift 单测、Xcode 27 主包与 Duo 姿态旋转测试、Xcode 16 iOS 14.0+ 兼容包构建验包）
+
+## 安装包 SHA-256
+
+| 文件 | 大小 / 说明 | SHA-256 |
+|---|---|---|
+| `MarcoMovie-0.8.17-ios-iphone-ipad-unsigned.ipa` | 待回填（iOS 15.0+ 主包，推荐） | `PENDING` |
+| `MarcoMovie-0.8.17-ios-unsigned.ipa` | 待回填（iOS 15.0+ 主包，同字节兼容文件名） | `PENDING` |
+| `MarcoMovie-0.8.17-ios14-unsigned.ipa` | 待回填（iOS 14.0+ 兼容包） | `PENDING` |
+| `MarcoMovie-ios-v0.8.17-source.zip` | 见 Release 页 | 对应主线提交完整源码包（精确字节与 SHA-256 见对应 GitHub Release 发布页） |
