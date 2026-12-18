@@ -2513,6 +2513,23 @@ final class PlaybackController {
             episode.media.remove("_dvGlFallback");
             episode.media.remove("_embyTranscodeFallback");
         }
+        if (line != null
+                && a.activeLine != null
+                && line != a.activeLine
+                && episode != null
+                && a.activeEpisode != null
+                && EmbyMediaSourcePicker.isEmbyLine(line)
+                && EmbyMediaSourcePicker.isEmbyLine(a.activeLine)) {
+            String[] fromEmby = EmbyEngine.extractEmbyItemAndSourceId(a.activeEpisode.url);
+            String[] toEmby = EmbyEngine.extractEmbyItemAndSourceId(episode.url);
+            if (fromEmby != null
+                    && toEmby != null
+                    && !fromEmby[0].equals(toEmby[0])
+                    && line.name != null
+                    && !line.name.trim().isEmpty()) {
+                a.toast("当前版本无此集，已自动切至 " + line.name.trim());
+            }
+        }
         a.changingMiniEpisode = a.miniMode;
         a.resumeAt = position;
         if (a.miniMode) {

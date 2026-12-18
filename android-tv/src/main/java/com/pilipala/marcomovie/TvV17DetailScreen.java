@@ -1783,8 +1783,7 @@ final class TvV17DetailScreen {
             int epCount = line.episodes == null ? 0 : line.episodes.size();
             StringBuilder label = new StringBuilder();
             if (selected) label.append("● ");
-            label.append(cleanName);
-            if (!spec.isEmpty()) label.append(" · ").append(spec);
+            label.append(EmbyMediaSourcePicker.appendNonRedundantSpec(cleanName, spec));
             if (epCount > 0) label.append(" · ").append(epCount).append("集");
 
             final Button choice =
@@ -2139,7 +2138,10 @@ final class TvV17DetailScreen {
         workbenchState.selectLine(activeInlineLineIdx, totalEpisodes, safePage, columns);
 
         final String bookmarkedEpisode =
-                currentBookmark != null && safeLineName.equals(currentBookmark.line)
+                currentBookmark != null
+                                && (safeLineName.equals(currentBookmark.line)
+                                        || ("Emby".equals(currentBookmark.line)
+                                                && EmbyMediaSourcePicker.isEmbyLine(line)))
                         ? currentBookmark.episode
                         : "";
         DetailScreen.EqualHeightEpisodeRow row = null;
@@ -2785,7 +2787,9 @@ final class TvV17DetailScreen {
             if (activeLine.episodes != null && !activeLine.episodes.isEmpty()) {
                 activeEpisode = activeLine.episodes.get(0);
                 if (bookmark != null
-                        && Objects.equals(activeLine.name, bookmark.line)
+                        && (Objects.equals(activeLine.name, bookmark.line)
+                                || ("Emby".equals(bookmark.line)
+                                        && EmbyMediaSourcePicker.isEmbyLine(activeLine)))
                         && bookmark.episode != null) {
                     for (Cms.Episode ep : activeLine.episodes) {
                         if (bookmark.episode.equals(ep.name)) {

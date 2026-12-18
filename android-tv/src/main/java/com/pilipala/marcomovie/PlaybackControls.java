@@ -3210,12 +3210,35 @@ final class PlaybackControls {
                         ? resolved.media.optJSONArray("qualities")
                         : null;
         int qCount = qualities != null && qualities.length() > 1 ? qualities.length() : 0;
+        org.json.JSONArray embyVersions =
+                resolved != null && resolved.media != null
+                        ? resolved.media.optJSONArray("_embyVersions")
+                        : null;
+        int curEmbyVerIdx =
+                resolved != null && resolved.media != null
+                        ? resolved.media.optInt("_embyVersionIdx", 0)
+                        : 0;
+        Cms.Episode curActiveEp = a.activeEpisode != null ? a.activeEpisode : resolved;
+        String[] curEmbyParsed =
+                EmbyEngine.extractEmbyItemAndSourceId(
+                        curActiveEp != null && curActiveEp.url != null
+                                ? curActiveEp.url
+                                : (resolved != null ? resolved.url : ""));
+        String curEmbyItemId = curEmbyParsed != null ? curEmbyParsed[0] : "";
         List<String> videoTracks =
                 (a.player != null && a.prepared)
                         ? a.player.trackLabels(2)
                         : Collections.emptyList();
         int vTrackMenuCount = videoTracks.size() > 1 ? videoTracks.size() + 1 : 0;
         boolean isLiveMode = "live".equals(site.key);
+        int embyVerCount =
+                (!isLiveMode
+                                && embyVersions != null
+                                && embyVersions.length() > 1
+                                && !EmbyMediaSourcePicker.allVersionsCoveredByLines(
+                                        video, curEmbyItemId, embyVersions))
+                        ? embyVersions.length()
+                        : 0;
         boolean canCrossSearch =
                 video != null
                         && video.title != null
@@ -3223,12 +3246,18 @@ final class PlaybackControls {
                         && !isLiveMode;
         boolean canEpg = isLiveMode && a.liveSession != null && a.liveSession.index >= 0;
         int lineCount = video != null && video.lines != null ? video.lines.size() : 0;
-        if (lineCount == 0 && qCount == 0 && vTrackMenuCount == 0 && !canCrossSearch && !canEpg) {
+        if (lineCount == 0
+                && embyVerCount == 0
+                && qCount == 0
+                && vTrackMenuCount == 0
+                && !canCrossSearch
+                && !canEpg) {
             message("此内容只有当前地址。", onCancelBack);
             return;
         }
         int groupCount =
                 (lineCount > 0 ? 1 : 0)
+                        + (embyVerCount > 0 ? 1 : 0)
                         + ((qCount > 0 || vTrackMenuCount > 0) ? 1 : 0)
                         + (canEpg ? 1 : 0)
                         + (canCrossSearch ? 1 : 0);
@@ -3247,6 +3276,21 @@ final class PlaybackControls {
                 rows.add(
                         PlayerBubble.Row.item(
                                 nextActionIdx++, active ? (name + "（当前）") : name, active));
+            }
+        }
+
+        // 1b. 本集 Emby 多版本
+        final int embyVerStart = nextActionIdx;
+        if (embyVerCount > 0) {
+            if (useHeaders) rows.add(PlayerBubble.Row.header("本集版本"));
+            for (int ev = 0; ev < embyVerCount; ev++) {
+                org.json.JSONObject evObj = embyVersions.optJSONObject(ev);
+                String evName =
+                        evObj != null ? evObj.optString("name", "版本 " + (ev + 1)) : "版本 " + (ev + 1);
+                boolean activeEv = (ev == curEmbyVerIdx);
+                rows.add(
+                        PlayerBubble.Row.item(
+                                nextActionIdx++, evName + (activeEv ? "（当前）" : ""), activeEv));
             }
         }
 
@@ -3299,8 +3343,12 @@ final class PlaybackControls {
         }
 
         int initialFocus;
-        if (lineCount > 0) {
+        if (embyVerCount > 0 && lineCount <= 1) {
+            initialFocus = embyVerStart + Math.max(0, Math.min(embyVerCount - 1, curEmbyVerIdx));
+        } else if (lineCount > 0) {
             initialFocus = lineStart + Math.max(0, Math.min(lineCount - 1, curLineIdx));
+        } else if (embyVerCount > 0) {
+            initialFocus = embyVerStart + Math.max(0, Math.min(embyVerCount - 1, curEmbyVerIdx));
         } else if (qCount > 0) {
             initialFocus = qStart + Math.max(0, Math.min(qCount - 1, currentQualityIdx));
         } else if (vTrackMenuCount > 0) {
@@ -3312,12 +3360,19 @@ final class PlaybackControls {
         final int finalVTrackMenuCount = vTrackMenuCount;
         final int finalQCount = qCount;
         final org.json.JSONArray finalQualities = qualities;
+        final int finalEmbyVerCount = embyVerCount;
+        final org.json.JSONArray finalEmbyVersions = embyVersions;
+        final String finalCurEmbyItemId = curEmbyItemId;
         String panelTitle =
-                (lineCount > 0 && (qCount > 0 || vTrackMenuCount > 0))
+                (lineCount > 0 && (embyVerCount > 0 || qCount > 0 || vTrackMenuCount > 0))
                         ? "线路 / 画质"
-                        : (lineCount > 0
-                                ? "线路"
-                                : (qCount > 0 || vTrackMenuCount > 0 ? "清晰度 / 画质" : "片源"));
+                        : (embyVerCount > 0
+                                ? "版本 / 画质"
+                                : (lineCount > 0
+                                        ? "线路"
+                                        : (qCount > 0 || vTrackMenuCount > 0
+                                                ? "清晰度 / 画质"
+                                                : "片源")));
         showStructuredBubble(
                 panelTitle,
                 "",
@@ -3379,6 +3434,54 @@ final class PlaybackControls {
                         }
                         return;
                     }
+                    int evChoice = i - embyVerStart;
+                    if (evChoice >= 0 && evChoice < finalEmbyVerCount && finalEmbyVersions != null) {
+                        org.json.JSONObject evObj = finalEmbyVersions.optJSONObject(evChoice);
+                        if (evObj != null) {
+                            String vUrl = evObj.optString("url", "").trim();
+                            String vItemId = evObj.optString("itemId", "").trim();
+                            String vSourceId = evObj.optString("id", "").trim();
+                            if (!vUrl.isEmpty()) {
+                                int resumePos =
+                                        !isLiveMode && a.prepared && a.player != null
+                                                ? a.player.getCurrentPosition()
+                                                : 0;
+                                markSleepTimerInPlaceSwitch();
+                                Object[] matchedLineEp =
+                                        EmbyMediaSourcePicker.findLineAndEpisodeForMediaSource(
+                                                video, vItemId, vSourceId);
+                                if (matchedLineEp != null) {
+                                    a.changeEpisode(
+                                            site,
+                                            video,
+                                            (Cms.Line) matchedLineEp[0],
+                                            (Cms.Episode) matchedLineEp[1],
+                                            resumePos);
+                                } else {
+                                    Cms.Episode prevEp =
+                                            a.activeEpisode != null ? a.activeEpisode : resolved;
+                                    Cms.Episode nextEp = new Cms.Episode();
+                                    nextEp.name =
+                                            prevEp != null && prevEp.name != null
+                                                    ? prevEp.name
+                                                    : "";
+                                    nextEp.url = vUrl;
+                                    if (prevEp != null && prevEp.headers != null) {
+                                        nextEp.headers.putAll(prevEp.headers);
+                                    }
+                                    Cms.Line targetLine = a.activeLine;
+                                    if (targetLine == null
+                                            && video != null
+                                            && video.lines != null
+                                            && !video.lines.isEmpty()) {
+                                        targetLine = video.lines.get(0);
+                                    }
+                                    a.changeEpisode(site, video, targetLine, nextEp, resumePos);
+                                }
+                            }
+                        }
+                        return;
+                    }
                     int lineIdx = i - lineStart;
                     if (lineIdx >= 0 && lineIdx < lineCount) {
                         Cms.Line line = video.lines.get(lineIdx);
@@ -3388,15 +3491,27 @@ final class PlaybackControls {
                             SeriesScrapeStore.OverrideRecord ov =
                                     SeriesScrapeStore.load(
                                             a, site != null ? site.key : "", video.id, video.title);
-                            Cms.Episode matched =
-                                    TvSeriesScraper.findMatchingEpisodeAcrossLines(
-                                            video.title, line, a.activeLine, prevEp, ov);
-                            if (matched == null) {
-                                int n =
-                                        Math.min(
-                                                Math.max(0, episodeIndex()),
-                                                line.episodes.size() - 1);
-                                matched = line.episodes.get(n);
+                            Cms.Episode matched;
+                            if (EmbyMediaSourcePicker.isSameEmbyLineSwitch(
+                                    finalCurEmbyItemId, line)) {
+                                matched =
+                                        EmbyMediaSourcePicker.findEpisodeByEmbyItemId(
+                                                line, finalCurEmbyItemId);
+                                if (matched == null) {
+                                    a.toast("这条线路没有当前可播剧集，已保持当前播放");
+                                    return;
+                                }
+                            } else {
+                                matched =
+                                        TvSeriesScraper.findMatchingEpisodeAcrossLines(
+                                                video.title, line, a.activeLine, prevEp, ov);
+                                if (matched == null) {
+                                    int n =
+                                            Math.min(
+                                                    Math.max(0, episodeIndex()),
+                                                    line.episodes.size() - 1);
+                                    matched = line.episodes.get(n);
+                                }
                             }
                             String prevName =
                                     prevEp != null && prevEp.name != null ? prevEp.name.trim() : "";
@@ -3431,6 +3546,13 @@ final class PlaybackControls {
     }
 
     private Cms.Episode peekAdjacentEpisode(int direction) {
+        if (EmbyMediaSourcePicker.isMultiLineEmbySeries(video, a.activeEpisode)) {
+            boolean repeatList = a.prefs != null && a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2;
+            EmbyMediaSourcePicker.AdjacentTarget adj =
+                    EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                            video, a.activeLine, a.activeEpisode, direction, repeatList);
+            return adj != null ? adj.episode : null;
+        }
         int i = episodeIndex(), l = lineIndex();
         if (l < 0 || i < 0 || video == null || video.lines == null || l >= video.lines.size()) {
             return null;
@@ -3454,6 +3576,20 @@ final class PlaybackControls {
     }
 
     private boolean step(int direction, boolean automatic) {
+        if (EmbyMediaSourcePicker.isMultiLineEmbySeries(video, a.activeEpisode)) {
+            boolean repeatList = a.prefs != null && a.prefs.getInt(Prefs.REPEAT_MODE, 0) == 2;
+            EmbyMediaSourcePicker.AdjacentTarget adj =
+                    EmbyMediaSourcePicker.resolveAdjacentEmbyEpisode(
+                            video, a.activeLine, a.activeEpisode, direction, repeatList);
+            if (adj == null || adj.line == null || adj.episode == null) return false;
+            transitioning = true;
+            resetEpisodeTransientState();
+            markSleepTimerInPlaceSwitch();
+            if (a.touchPlayerGesture != null) a.touchPlayerGesture.onEpisodeSwitch();
+            PlaybackController.changeEpisode(
+                    a, site, video, adj.line, adj.episode, 0, automatic);
+            return true;
+        }
         int i = episodeIndex(), l = lineIndex();
         if (l < 0 || i < 0) return false;
         Cms.Line line = video.lines.get(l);

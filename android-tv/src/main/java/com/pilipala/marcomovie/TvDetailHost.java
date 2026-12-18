@@ -541,40 +541,72 @@ final class TvDetailHost {
         line = readyLineIndex(video.lines, matchedPref);
         boolean preferReady = readyLine(video.lines.get(line));
         if (bookmark != null) {
+            boolean matchedBookmarkLine = false;
             for (int i = 0; i < video.lines.size(); i++) {
                 Cms.Line candidate = video.lines.get(i);
                 if (candidate == null
                         || candidate.name == null
                         || !candidate.name.equals(bookmark.line)
                         || (preferReady && !readyLine(candidate))) continue;
+                matchedBookmarkLine = true;
                 line = i;
-                if (candidate.episodes != null) {
-                    int foundIdx = -1;
-                    int bmEpNum = TvSeriesScraper.extractEpisodeNumber(bookmark.episode);
-                    for (int n = 0; n < candidate.episodes.size(); n++) {
-                        Cms.Episode ep = candidate.episodes.get(n);
-                        if (ep != null && Objects.equals(ep.name, bookmark.episode)) {
-                            foundIdx = n;
+                int foundIdx = findBookmarkEpisodeIndex(candidate, bookmark.episode);
+                if (foundIdx >= 0 && candidate.episodes != null) {
+                    page =
+                            (descending ? candidate.episodes.size() - 1 - foundIdx : foundIdx)
+                                    / 50;
+                }
+                break;
+            }
+            // Legacy single-line "Emby" bookmarks seamlessly locate their episode after upgrading
+            // to multi-version Emby lines: strictly prefer exact name match across all ready Emby
+            // lines first, then season+episode match (never matching S2E2 to S1E2).
+            if (!matchedBookmarkLine
+                    && "Emby".equals(bookmark.line)
+                    && bookmark.episode != null
+                    && !bookmark.episode.trim().isEmpty()) {
+                int lineCount = video.lines.size();
+                int chosenLine = -1;
+                int chosenIdx = -1;
+                // Pass 1: exact episode name across ready Emby lines (default line checked first)
+                for (int offset = 0; offset < lineCount; offset++) {
+                    int i = (line + offset) % lineCount;
+                    Cms.Line candidate = video.lines.get(i);
+                    if (candidate == null
+                            || !EmbyMediaSourcePicker.isEmbyLine(candidate)
+                            || (preferReady && !readyLine(candidate))) continue;
+                    int idx = findBookmarkEpisodeIndexExactName(candidate, bookmark.episode);
+                    if (idx >= 0) {
+                        chosenLine = i;
+                        chosenIdx = idx;
+                        break;
+                    }
+                }
+                // Pass 2: season + episode number match across ready Emby lines
+                if (chosenLine < 0) {
+                    for (int offset = 0; offset < lineCount; offset++) {
+                        int i = (line + offset) % lineCount;
+                        Cms.Line candidate = video.lines.get(i);
+                        if (candidate == null
+                                || !EmbyMediaSourcePicker.isEmbyLine(candidate)
+                                || (preferReady && !readyLine(candidate))) continue;
+                        int idx = findBookmarkEpisodeIndexBySeasonAndEp(candidate, bookmark.episode);
+                        if (idx >= 0) {
+                            chosenLine = i;
+                            chosenIdx = idx;
                             break;
                         }
                     }
-                    if (foundIdx < 0 && bmEpNum > 0) {
-                        for (int n = 0; n < candidate.episodes.size(); n++) {
-                            Cms.Episode ep = candidate.episodes.get(n);
-                            if (ep != null
-                                    && TvSeriesScraper.extractEpisodeNumber(ep.name) == bmEpNum) {
-                                foundIdx = n;
-                                break;
-                            }
-                        }
-                    }
-                    if (foundIdx >= 0) {
+                }
+                if (chosenLine >= 0 && chosenIdx >= 0) {
+                    Cms.Line target = video.lines.get(chosenLine);
+                    line = chosenLine;
+                    if (target != null && target.episodes != null) {
                         page =
-                                (descending ? candidate.episodes.size() - 1 - foundIdx : foundIdx)
+                                (descending ? target.episodes.size() - 1 - chosenIdx : chosenIdx)
                                         / 50;
                     }
                 }
-                break;
             }
         }
         if (saved != null && saved.selected)
@@ -610,26 +642,94 @@ final class TvDetailHost {
         return "上次观看 · " + a.historyLabel(bookmark);
     }
 
+    private static int findBookmarkEpisodeIndexExactName(
+            Cms.Line candidate, String bookmarkEpisode) {
+        if (candidate == null || candidate.episodes == null || bookmarkEpisode == null) return -1;
+        for (int n = 0; n < candidate.episodes.size(); n++) {
+            Cms.Episode ep = candidate.episodes.get(n);
+            if (ep != null
+                    && !Cms.pendingLinkNotice(ep.name)
+                    && Cms.hasEpisodeTarget(ep.url)
+                    && Objects.equals(ep.name, bookmarkEpisode)) {
+                return n;
+            }
+        }
+        return -1;
+    }
+
+    private static int findBookmarkEpisodeIndexBySeasonAndEp(
+            Cms.Line candidate, String bookmarkEpisode) {
+        if (candidate == null || candidate.episodes == null || bookmarkEpisode == null) return -1;
+        int bmEpNum = EmbyMediaSourcePicker.extractEmbyEpisodeNumber(bookmarkEpisode);
+        if (bmEpNum <= 0) return -1;
+        int bmSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(bookmarkEpisode);
+        for (int n = 0; n < candidate.episodes.size(); n++) {
+            Cms.Episode ep = candidate.episodes.get(n);
+            if (ep == null || Cms.pendingLinkNotice(ep.name) || !Cms.hasEpisodeTarget(ep.url)) {
+                continue;
+            }
+            if (EmbyMediaSourcePicker.extractEmbyEpisodeNumber(ep.name) != bmEpNum) continue;
+            int candSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(ep.name);
+            if (EmbyMediaSourcePicker.seasonsConflict(bmSeason, candSeason)) continue;
+            if (bmSeason >= 0 && candSeason != bmSeason) continue;
+            return n;
+        }
+        return -1;
+    }
+
+    private static int findBookmarkEpisodeIndex(Cms.Line candidate, String bookmarkEpisode) {
+        if (candidate == null || candidate.episodes == null || bookmarkEpisode == null) return -1;
+        for (int n = 0; n < candidate.episodes.size(); n++) {
+            Cms.Episode ep = candidate.episodes.get(n);
+            if (ep != null && Objects.equals(ep.name, bookmarkEpisode)) {
+                return n;
+            }
+        }
+        int bmEpNum = EmbyMediaSourcePicker.extractEmbyEpisodeNumber(bookmarkEpisode);
+        if (bmEpNum > 0) {
+            int bmSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(bookmarkEpisode);
+            for (int n = 0; n < candidate.episodes.size(); n++) {
+                Cms.Episode ep = candidate.episodes.get(n);
+                if (ep == null) continue;
+                if (EmbyMediaSourcePicker.extractEmbyEpisodeNumber(ep.name) != bmEpNum) continue;
+                int candSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(ep.name);
+                if (EmbyMediaSourcePicker.seasonsConflict(bmSeason, candSeason)) continue;
+                if (bmSeason >= 0 && candSeason != bmSeason) continue;
+                return n;
+            }
+        }
+        return -1;
+    }
+
     static Cms.Episode resolveActiveEpisode(Cms.Line line, WatchHistory.Entry bookmark) {
         if (line == null || line.episodes == null || line.episodes.isEmpty()) return null;
         if (bookmark != null
-                && Objects.equals(line.name, bookmark.line)
-                && bookmark.episode != null) {
+                && bookmark.episode != null
+                && (Objects.equals(line.name, bookmark.line)
+                        || ("Emby".equals(bookmark.line)
+                                && EmbyMediaSourcePicker.isEmbyLine(line)))) {
             for (Cms.Episode ep : line.episodes) {
                 if (ep != null
                         && !Cms.pendingLinkNotice(ep.name)
                         && Cms.hasEpisodeTarget(ep.url)
                         && bookmark.episode.equals(ep.name)) return ep;
             }
-            int bmNum = TvSeriesScraper.extractEpisodeNumber(bookmark.episode);
+            int bmNum = EmbyMediaSourcePicker.extractEmbyEpisodeNumber(bookmark.episode);
             if (bmNum > 0) {
+                int bmSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(bookmark.episode);
                 for (Cms.Episode ep : line.episodes) {
-                    if (ep != null
-                            && !Cms.pendingLinkNotice(ep.name)
-                            && Cms.hasEpisodeTarget(ep.url)
-                            && TvSeriesScraper.extractEpisodeNumber(ep.name) == bmNum) {
-                        return ep;
+                    if (ep == null
+                            || Cms.pendingLinkNotice(ep.name)
+                            || !Cms.hasEpisodeTarget(ep.url)) {
+                        continue;
                     }
+                    if (EmbyMediaSourcePicker.extractEmbyEpisodeNumber(ep.name) != bmNum) {
+                        continue;
+                    }
+                    int candSeason = EmbyMediaSourcePicker.extractEmbySeasonNumber(ep.name);
+                    if (EmbyMediaSourcePicker.seasonsConflict(bmSeason, candSeason)) continue;
+                    if (bmSeason >= 0 && candSeason != bmSeason) continue;
+                    return ep;
                 }
             }
         }
