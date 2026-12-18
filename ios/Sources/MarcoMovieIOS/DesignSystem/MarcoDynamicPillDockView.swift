@@ -214,9 +214,11 @@ private final class MarcoTactileSurfaceLayerView: UIView {
         backgroundColor = .clear
         isOpaque = false
         clipsToBounds = false
+        layer.allowsEdgeAntialiasing = true
 
         contentContainer.backgroundColor = .clear
         contentContainer.layer.cornerCurve = .continuous
+        contentContainer.layer.allowsEdgeAntialiasing = true
         contentContainer.clipsToBounds = true
         addSubview(contentContainer)
 
@@ -247,6 +249,17 @@ private final class MarcoTactileSurfaceLayerView: UIView {
         topCatchlightLayer.endPoint = CGPoint(x: 0.96, y: 0.5)
         topCatchlightLayer.locations = [0.0, 0.28, 0.72, 1.0]
         contentContainer.layer.addSublayer(topCatchlightLayer)
+
+        for sublayer in [
+            baseGradientLayer,
+            glowGradientLayer,
+            sheenGradientLayer,
+            rimGradientLayer,
+            rimMaskLayer,
+            topCatchlightLayer,
+        ] as [CALayer] {
+            sublayer.allowsEdgeAntialiasing = true
+        }
     }
 
     func setCornerStyle(radius: CGFloat, fullCapsule: Bool = false) {
@@ -307,18 +320,31 @@ private final class MarcoTactileSurfaceLayerView: UIView {
         CATransaction.setDisableActions(true)
         contentContainer.frame = b
         contentContainer.layer.cornerRadius = r
+        contentContainer.layer.contentsScale = scale
+        for sublayer in [
+            baseGradientLayer,
+            glowGradientLayer,
+            sheenGradientLayer,
+            rimGradientLayer,
+            rimMaskLayer,
+            topCatchlightLayer,
+        ] as [CALayer] {
+            sublayer.contentsScale = scale
+        }
         baseGradientLayer.frame = b
         glowGradientLayer.frame = b
         sheenGradientLayer.frame = b
         rimGradientLayer.frame = b
         rimMaskLayer.lineWidth = pixel * 1.15
+        // Inset slightly inside the antialiased continuous-curve clip edge to prevent rotated diagonal stair-stepping
+        let rimInset = pixel * 1.10
         rimMaskLayer.path = UIBezierPath(
-            roundedRect: b.insetBy(dx: pixel * 0.6, dy: pixel * 0.6),
-            cornerRadius: max(1.0, r - pixel * 0.6)
+            roundedRect: b.insetBy(dx: rimInset, dy: rimInset),
+            cornerRadius: max(1.0, r - rimInset)
         ).cgPath
         topCatchlightLayer.frame = CGRect(
             x: max(10.0, r * 0.45),
-            y: pixel,
+            y: pixel * 1.2,
             width: max(0.0, b.width - max(20.0, r * 0.90)),
             height: pixel
         )
@@ -356,6 +382,7 @@ private final class MarcoTactilePillCardView: UIView {
     private var content = MarcoDynamicPillCardContent(title: "Marco Movie", subtitle: "点击回到首页顶部")
     private var brandHintPresence: CGFloat = 0.0
     private var isCompactMetrics: Bool = false
+    private var overrideDarkAppearance: Bool?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -372,6 +399,7 @@ private final class MarcoTactilePillCardView: UIView {
         isOpaque = false
         isUserInteractionEnabled = false
         clipsToBounds = false
+        layer.allowsEdgeAntialiasing = true
 
         surfaceView.setCornerStyle(radius: 18.0)
         addSubview(surfaceView)
@@ -406,6 +434,7 @@ private final class MarcoTactilePillCardView: UIView {
         brandHintLabel.layer.mask = brandHintMaskLayer
 
         medallionContainer.layer.cornerCurve = .continuous
+        medallionContainer.layer.allowsEdgeAntialiasing = true
         medallionContainer.clipsToBounds = true
         host.addSubview(medallionContainer)
 
@@ -413,6 +442,7 @@ private final class MarcoTactilePillCardView: UIView {
         medallionContainer.addSubview(symbolImageView)
 
         posterContainer.layer.cornerCurve = .continuous
+        posterContainer.layer.allowsEdgeAntialiasing = true
         posterContainer.clipsToBounds = true
         posterContainer.isHidden = true
         host.addSubview(posterContainer)
@@ -440,6 +470,7 @@ private final class MarcoTactilePillCardView: UIView {
         host.addSubview(subtitleLabel)
 
         badgeContainer.layer.cornerCurve = .continuous
+        badgeContainer.layer.allowsEdgeAntialiasing = true
         badgeContainer.clipsToBounds = true
         host.addSubview(badgeContainer)
 
@@ -448,11 +479,13 @@ private final class MarcoTactilePillCardView: UIView {
         badgeContainer.addSubview(badgeLabel)
 
         progressTrackView.layer.cornerCurve = .continuous
+        progressTrackView.layer.allowsEdgeAntialiasing = true
         progressTrackView.clipsToBounds = true
         progressTrackView.isHidden = true
         host.addSubview(progressTrackView)
 
         progressFillView.layer.cornerCurve = .continuous
+        progressFillView.layer.allowsEdgeAntialiasing = true
         progressFillView.clipsToBounds = true
         progressTrackView.addSubview(progressFillView)
 
@@ -468,9 +501,21 @@ private final class MarcoTactilePillCardView: UIView {
         setNeedsLayout()
     }
 
-    func configure(kind: DynamicPillCardKind, content: MarcoDynamicPillCardContent, shadowStrength: Float = 1.0) {
+    func setEffectiveDarkAppearance(_ dark: Bool?) {
+        overrideDarkAppearance = dark
+    }
+
+    func configure(
+        kind: DynamicPillCardKind,
+        content: MarcoDynamicPillCardContent,
+        darkOverride: Bool? = nil,
+        shadowStrength: Float = 1.0
+    ) {
         self.kind = kind
         self.content = content
+        if let darkOverride {
+            self.overrideDarkAppearance = darkOverride
+        }
 
         let isBrand = (kind == .brand)
         let hasPoster = (!isBrand && content.poster != nil)
@@ -525,7 +570,7 @@ private final class MarcoTactilePillCardView: UIView {
     }
 
     func refreshPalette(shadowStrength: Float = 1.0) {
-        let dark = traitCollection.userInterfaceStyle == .dark
+        let dark = overrideDarkAppearance ?? (traitCollection.userInterfaceStyle == .dark)
         let theme = MarcoDynamicPillPalette.cardTheme(for: kind, dark: dark)
         let titleInk = MarcoDynamicPillPalette.titleInk(dark: dark)
         let scale = window?.screen.scale ?? UIScreen.main.scale
@@ -705,6 +750,7 @@ private final class MarcoTactilePillCardView: UIView {
 // MARK: - Sculpted Circular Action Medallion Button (Search / Settings)
 
 private final class MarcoTactileCircleButton: UIButton {
+    private let backdropContainer = UIView()
     private let medallionLayer = CAGradientLayer()
     private let rimLayer = CAGradientLayer()
     private let rimMaskLayer = CAShapeLayer()
@@ -727,22 +773,30 @@ private final class MarcoTactileCircleButton: UIButton {
         clipsToBounds = false
         adjustsImageWhenHighlighted = false
 
+        // Dedicated non-interactive backdrop view kept strictly behind UIButton.imageView so opaque Light Mode
+        // medallions can NEVER occlude Search/Settings SF Symbols on iOS 14–27.
+        backdropContainer.backgroundColor = .clear
+        backdropContainer.isUserInteractionEnabled = false
+        backdropContainer.layer.zPosition = -10
+        insertSubview(backdropContainer, at: 0)
+
         medallionLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         medallionLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        layer.insertSublayer(medallionLayer, at: 0)
+        backdropContainer.layer.addSublayer(medallionLayer)
 
         rimLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
         rimLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
         rimMaskLayer.fillColor = UIColor.clear.cgColor
         rimMaskLayer.strokeColor = UIColor.black.cgColor
         rimLayer.mask = rimMaskLayer
-        layer.insertSublayer(rimLayer, above: medallionLayer)
+        backdropContainer.layer.addSublayer(rimLayer)
 
         pressSpecularLayer.opacity = 0
-        layer.insertSublayer(pressSpecularLayer, above: rimLayer)
+        backdropContainer.layer.addSublayer(pressSpecularLayer)
     }
 
     func setVisualDiameter(_ diameter: CGFloat) {
+        guard abs(visualDiameter - diameter) > 0.1 else { return }
         visualDiameter = diameter
         setNeedsLayout()
     }
@@ -759,21 +813,21 @@ private final class MarcoTactileCircleButton: UIButton {
         } else {
             medallionLayer.colors = dark
                 ? [
-                    UIColor.white.withAlphaComponent(0.18).cgColor,
-                    UIColor.white.withAlphaComponent(0.07).cgColor,
+                    UIColor.white.withAlphaComponent(0.16).cgColor,
+                    UIColor.white.withAlphaComponent(0.06).cgColor,
                 ]
                 : [
                     UIColor.white.withAlphaComponent(0.98).cgColor,
-                    MarcoDynamicPillPalette.hex(0xE6E4EAF4).cgColor,
+                    MarcoDynamicPillPalette.hex(0xFFE6ECF5).cgColor,
                 ]
             rimLayer.colors = dark
                 ? [
-                    UIColor.white.withAlphaComponent(0.28).cgColor,
+                    UIColor.white.withAlphaComponent(0.24).cgColor,
                     UIColor.white.withAlphaComponent(0.08).cgColor,
                 ]
                 : [
                     UIColor.white.cgColor,
-                    MarcoDynamicPillPalette.hex(0x240F172A).cgColor,
+                    MarcoDynamicPillPalette.hex(0x2E0F172A).cgColor,
                 ]
         }
         pressSpecularLayer.backgroundColor = (dark ? UIColor.white : accentColor)
@@ -803,6 +857,16 @@ private final class MarcoTactileCircleButton: UIButton {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        backdropContainer.frame = bounds
+        if subviews.first !== backdropContainer {
+            sendSubviewToBack(backdropContainer)
+        }
+        if let iv = imageView {
+            if subviews.last !== iv {
+                bringSubviewToFront(iv)
+            }
+            iv.layer.zPosition = 5
+        }
         let side = min(visualDiameter, min(bounds.width, bounds.height))
         guard side > 4.0 else { return }
         let circleRect = CGRect(
@@ -817,12 +881,15 @@ private final class MarcoTactileCircleButton: UIButton {
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        medallionLayer.contentsScale = scale
+        rimLayer.contentsScale = scale
+        rimMaskLayer.contentsScale = scale
         medallionLayer.frame = circleRect
         medallionLayer.cornerRadius = r
         rimLayer.frame = circleRect
         rimMaskLayer.lineWidth = pixel * 1.1
         rimMaskLayer.path = UIBezierPath(
-            ovalIn: CGRect(origin: .zero, size: circleRect.size).insetBy(dx: pixel * 0.55, dy: pixel * 0.55)
+            ovalIn: CGRect(origin: .zero, size: circleRect.size).insetBy(dx: pixel * 0.65, dy: pixel * 0.65)
         ).cgPath
         pressSpecularLayer.frame = circleRect
         pressSpecularLayer.cornerRadius = r
@@ -845,6 +912,18 @@ private extension UIColor {
             alpha: a1 + (a2 - a1) * f
         )
     }
+
+    func approximatelyEqualsRGBA(_ other: UIColor, tolerance: CGFloat = 0.01) -> Bool {
+        var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
+        var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
+        guard getRed(&r1, green: &g1, blue: &b1, alpha: &a1),
+              other.getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+        else { return isEqual(other) }
+        return abs(r1 - r2) <= tolerance
+            && abs(g1 - g2) <= tolerance
+            && abs(b1 - b2) <= tolerance
+            && abs(a1 - a2) <= tolerance
+    }
 }
 
 // MARK: - Curved Upward Tactile Card Fan Showcase (Direct Slide-to-Select)
@@ -854,6 +933,7 @@ private final class MarcoArcFanCardItemView: UIControl {
     private let cardView = MarcoTactilePillCardView()
     private let activeRingLayer = CAShapeLayer()
     private var currentAccentColor: UIColor = MarcoColors.accentTint
+    private var cardCornerRadius: CGFloat = 18.0
 
     var baseCenter: CGPoint = .zero
     var baseRotation: CGFloat = 0.0
@@ -870,7 +950,7 @@ private final class MarcoArcFanCardItemView: UIControl {
 
     init(kind: DynamicPillCardKind) {
         self.kind = kind
-        super.init(frame: CGRect(x: 0, y: 0, width: 236, height: 50))
+        super.init(frame: CGRect(x: 0, y: 0, width: 236, height: 48))
         setupHierarchy()
     }
 
@@ -882,23 +962,28 @@ private final class MarcoArcFanCardItemView: UIControl {
     private func setupHierarchy() {
         backgroundColor = .clear
         clipsToBounds = false
+        layer.allowsEdgeAntialiasing = true
         accessibilityIdentifier = "marco.dynamic_pill.arc_fan.\(kind.rawValue)"
         accessibilityLabel = kind.displayName
 
         cardView.isUserInteractionEnabled = false
+        cardView.layer.allowsEdgeAntialiasing = true
         addSubview(cardView)
 
         activeRingLayer.fillColor = UIColor.clear.cgColor
         activeRingLayer.lineWidth = 2.0
         activeRingLayer.opacity = 0
+        activeRingLayer.allowsEdgeAntialiasing = true
         layer.addSublayer(activeRingLayer)
     }
 
-    func configure(content: MarcoDynamicPillCardContent, isCurrent: Bool, dark: Bool) {
+    func configure(content: MarcoDynamicPillCardContent, isCurrent: Bool, dark: Bool, isCompact: Bool) {
         isCurrentCard = isCurrent
+        cardCornerRadius = isCompact ? 15.5 : 18.0
+        cardView.setCompactMetrics(isCompact)
         let theme = MarcoDynamicPillPalette.cardTheme(for: kind, dark: dark)
         currentAccentColor = theme.accentColor
-        cardView.configure(kind: kind, content: content, shadowStrength: isHovered ? 1.55 : 1.15)
+        cardView.configure(kind: kind, content: content, darkOverride: dark, shadowStrength: isHovered ? 1.55 : 1.15)
         if kind == .brand {
             cardView.applyBrandHintVisual(alpha: 0.0)
         }
@@ -926,12 +1011,14 @@ private final class MarcoArcFanCardItemView: UIControl {
         scale: CGFloat,
         rotation: CGFloat,
         zPosition: CGFloat,
-        alpha: CGFloat
+        alpha: CGFloat? = nil
     ) {
         center = CGPoint(x: baseCenter.x + offsetX, y: baseCenter.y + offsetY)
         transform = CGAffineTransform(rotationAngle: rotation).scaledBy(x: scale, y: scale)
         layer.zPosition = zPosition
-        self.alpha = alpha
+        if let alpha {
+            self.alpha = alpha
+        }
     }
 
     override func layoutSubviews() {
@@ -940,11 +1027,14 @@ private final class MarcoArcFanCardItemView: UIControl {
         let h = bounds.height
         guard w > 1, h > 1 else { return }
 
+        let scale = window?.screen.scale ?? UIScreen.main.scale
         cardView.frame = bounds
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cardCornerRadius).cgPath
+        activeRingLayer.contentsScale = scale
         activeRingLayer.frame = bounds
         activeRingLayer.path = UIBezierPath(
             roundedRect: bounds.insetBy(dx: -1.5, dy: -1.5),
-            cornerRadius: 19.5
+            cornerRadius: cardCornerRadius + 1.5
         ).cgPath
     }
 }
@@ -975,6 +1065,7 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
 
     var itemCount: Int { itemViews.count }
     var presentedKindsForTesting: [DynamicPillCardKind] { itemViews.map(\.kind) }
+    var currentCardSizeForTesting: CGSize { currentCardSize }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1055,6 +1146,9 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         belowView dockView: UIView?,
         anchorPointInHost: CGPoint,
         launchOriginInHost: CGPoint,
+        deckCardSize: CGSize,
+        isCompact: Bool,
+        effectiveDark: Bool,
         contents: [DynamicPillCardKind: MarcoDynamicPillCardContent],
         currentKind: DynamicPillCardKind,
         animated: Bool
@@ -1078,7 +1172,7 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
 
         rebuildCandidateItems(excluding: currentKind)
 
-        let dark = traitCollection.userInterfaceStyle == .dark
+        let dark = effectiveDark
         backdropBlurView.frame = bounds
         backdropBlurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
         backdropDimView.frame = bounds
@@ -1090,8 +1184,13 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         hintLabel.textColor = UIColor.white.withAlphaComponent(0.94)
 
         let safeTop = Double(hostView.safeAreaInsets.top)
-        let cardW = min(max(204.0, Double(bounds.width) - 72.0), 252.0)
-        let cardH: Double = (bounds.height < 460.0) ? 44.0 : 50.0
+        // Match the Dynamic Pill's real card control dimensions 1:1 so cards visibly emerge from the same deck
+        let cardW: Double = (deckCardSize.width >= 100.0)
+            ? Double(deckCardSize.width)
+            : min(max(204.0, Double(bounds.width) - 120.0), 248.0)
+        let cardH: Double = (deckCardSize.height >= 34.0)
+            ? Double(deckCardSize.height)
+            : (isCompact ? 40.0 : 48.0)
         currentCardSize = CGSize(width: cardW, height: cardH)
 
         if bounds.height >= 320.0 {
@@ -1129,12 +1228,13 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         hintLabel.frame = hintPill.bounds
         updateHintCaption(hoveredKind: nil, autoFadeAfter: animated ? 1.35 : nil)
 
-        // Start every card physically tucked underneath the bottom held card, angled slightly along the diagonal
-        let startRotation = -fanBowSign * 0.065
+        // Pre-layout every freshly instantiated card synchronously before launching so inner labels/surfaces
+        // NEVER spring outward from .zero during the emergence animation.
         for (i, item) in itemViews.enumerated() {
             let content = contents[item.kind] ?? MarcoDynamicPillCardContent(title: item.kind.displayName, subtitle: "")
             item.bounds = CGRect(origin: .zero, size: currentCardSize)
-            item.configure(content: content, isCurrent: false, dark: dark)
+            item.configure(content: content, isCurrent: false, dark: dark, isCompact: isCompact)
+            item.layoutIfNeeded()
             let layout = itemLayouts[i]
             item.baseCenter = CGPoint(x: layout.centerX, y: layout.centerY)
             item.baseRotation = CGFloat(layout.rotationRadians)
@@ -1142,11 +1242,8 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
             item.isHovered = false
 
             if animated && !UIAccessibility.isReduceMotionEnabled {
-                item.center = CGPoint(
-                    x: launchOriginInHost.x - fanBowSign * 6.0,
-                    y: launchOriginInHost.y + 8.0
-                )
-                item.transform = CGAffineTransform(rotationAngle: startRotation).scaledBy(x: 0.76, y: 0.76)
+                item.center = launchOriginInHost
+                item.transform = CGAffineTransform(scaleX: 0.94, y: 0.94)
                 item.layer.zPosition = item.baseZPosition
                 item.alpha = 0
             } else {
@@ -1169,22 +1266,30 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
             return
         }
 
-        hintPill.transform = CGAffineTransform(translationX: 0, y: 8)
-        UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+        hintPill.transform = CGAffineTransform(translationX: 0, y: 6)
+        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
             self.backdropBlurView.alpha = 0.74
             self.backdropDimView.alpha = 1.0
             self.hintPill.alpha = 0.92
             self.hintPill.transform = .identity
         }
 
-        // Launch cards sequentially one-by-one diagonally upward from underneath the bottom card
+        // Launch cards briskly and sequentially straight out from underneath the bottom Dynamic Pill card
+        // (alpha reveals cleanly in 0.08s without colliding with the 0.30s position/rotation spring).
         for (i, item) in itemViews.enumerated() {
             let layout = itemLayouts[i]
             UIView.animate(
-                withDuration: 0.48,
+                withDuration: 0.08,
                 delay: layout.staggerDelay,
-                usingSpringWithDamping: 0.70,
-                initialSpringVelocity: 0.78,
+                options: [.curveEaseOut, .allowUserInteraction]
+            ) {
+                item.alpha = 1.0
+            }
+            UIView.animate(
+                withDuration: 0.30,
+                delay: layout.staggerDelay,
+                usingSpringWithDamping: 0.78,
+                initialSpringVelocity: 1.05,
                 options: [.allowUserInteraction, .beginFromCurrentState]
             ) {
                 item.applyFanPose(
@@ -1193,7 +1298,7 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
                     scale: 1.0,
                     rotation: item.baseRotation,
                     zPosition: item.baseZPosition,
-                    alpha: 1.0
+                    alpha: nil
                 )
             }
         }
@@ -1230,7 +1335,7 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
                         item.applyFanPose(
                             offsetY: -5.0,
                             offsetX: self.fanBowSign * 14.0,
-                            scale: 1.095,
+                            scale: 1.08,
                             rotation: 0.0,
                             zPosition: 60.0,
                             alpha: 1.0
@@ -1263,10 +1368,10 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
         }
         if animated && !UIAccessibility.isReduceMotionEnabled {
             UIView.animate(
-                withDuration: 0.28,
+                withDuration: 0.24,
                 delay: 0,
-                usingSpringWithDamping: 0.72,
-                initialSpringVelocity: 0.45,
+                usingSpringWithDamping: 0.74,
+                initialSpringVelocity: 0.50,
                 options: [.allowUserInteraction, .beginFromCurrentState],
                 animations: update
             )
@@ -1292,12 +1397,11 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
             completion?()
             return
         }
-        let retractRotation = -fanBowSign * 0.065
         UIView.animate(
-            withDuration: 0.25,
+            withDuration: 0.20,
             delay: 0,
-            usingSpringWithDamping: 0.90,
-            initialSpringVelocity: 0.15,
+            usingSpringWithDamping: 0.88,
+            initialSpringVelocity: 0.25,
             options: [.beginFromCurrentState],
             animations: {
                 self.backdropBlurView.alpha = 0
@@ -1305,11 +1409,8 @@ private final class MarcoDynamicPillArcFanOverlay: UIView {
                 self.hintPill.alpha = 0
                 self.hintPill.transform = CGAffineTransform(translationX: 0, y: -6)
                 for item in self.itemViews {
-                    item.center = CGPoint(
-                        x: self.launchOriginInSelf.x - self.fanBowSign * 6.0,
-                        y: self.launchOriginInSelf.y + 8.0
-                    )
-                    item.transform = CGAffineTransform(rotationAngle: retractRotation).scaledBy(x: 0.74, y: 0.74)
+                    item.center = self.launchOriginInSelf
+                    item.transform = CGAffineTransform(scaleX: 0.92, y: 0.92)
                     item.alpha = 0
                 }
             },
@@ -1414,6 +1515,12 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
     public private(set) var selectedSection: AppSection = .home
     public private(set) var scrollCondenseProgress: CGFloat = 0.0
     public private(set) var isScrollMinimized: Bool = false
+    public private(set) var isOverDarkBackdrop: Bool = false
+    public private(set) var adaptiveBackdropTint: UIColor?
+
+    private var effectiveDarkAppearance: Bool {
+        traitCollection.userInterfaceStyle == .dark || isOverDarkBackdrop
+    }
 
     public var isCompactLandscape: Bool = false {
         didSet {
@@ -1426,7 +1533,37 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         isCompactLandscape ? Self.compactLandscapeHeight : Self.expandedHeight
     }
 
+    /// Harmonizes the Dynamic Pill surface with immersive dark cinema Hero backdrops even in Light Mode,
+    /// seamlessly transitioning back to Light Ceramic once scrolled onto light canvas or secondary tabs.
+    public func setOverDarkBackdrop(_ overDark: Bool, tintColor: UIColor? = nil, animated: Bool = true) {
+        let polarityChanged = (isOverDarkBackdrop != overDark)
+        let tintChanged: Bool = {
+            switch (adaptiveBackdropTint, tintColor) {
+            case (nil, nil): return false
+            case (let a?, let b?): return !a.approximatelyEqualsRGBA(b, tolerance: 0.01)
+            default: return true
+            }
+        }()
+        guard polarityChanged || tintChanged else { return }
+        isOverDarkBackdrop = overDark
+        adaptiveBackdropTint = tintColor
+
+        let allowAnimation = animated
+            && window != nil
+            && !isDraggingDeck
+            && !isAnimatingDeck
+            && !UIAccessibility.isReduceMotionEnabled
+        // Never snapshot `self` with `UIView.transition(with: self, .transitionCrossDissolve)`:
+        // `bottomMistBlurView` and outer drop shadows intentionally extend outside `self.bounds`, and
+        // snapshotting mid-120Hz scroll morph or on 6s Hero slide changes causes clipping and ghosting.
+        refreshMaterialsAndPalette(animated: allowAnimation)
+    }
+
     // MARK: - Testing Hooks
+
+    public var effectiveDarkAppearanceForTesting: Bool {
+        effectiveDarkAppearance
+    }
 
     public var outerCapsuleViewForTesting: UIView {
         capsuleShadowContainer
@@ -1462,6 +1599,14 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
 
     public var arcFanPresentedKindsForTesting: [DynamicPillCardKind] {
         activeArcFanOverlay?.presentedKindsForTesting ?? []
+    }
+
+    public var arcFanCardSizeForTesting: CGSize {
+        activeArcFanOverlay?.currentCardSizeForTesting ?? .zero
+    }
+
+    public var deckCardSizeForTesting: CGSize {
+        currentDeckFrameInStage.size
     }
 
     public func presentArcFanForTesting(animated: Bool = false) {
@@ -1836,7 +1981,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         if previous != content && !isDraggingDeck && !isAnimatingDeck {
             syncVisibleCards()
         } else if previous != content, kind == frontCard {
-            frontCardView.configure(kind: kind, content: content, shadowStrength: 1.0)
+            frontCardView.configure(kind: kind, content: content, darkOverride: effectiveDarkAppearance, shadowStrength: 1.0)
             updateDeckAccessibility()
         }
     }
@@ -2211,55 +2356,106 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         setNeedsLayout()
     }
 
-    private func refreshMaterialsAndPalette() {
-        let dark = (traitCollection.userInterfaceStyle == .dark)
+    private func refreshMaterialsAndPalette(animated: Bool = false) {
+        let dark = effectiveDarkAppearance
         let reduceTrans = UIAccessibility.isReduceTransparencyEnabled
-        let canvasColor = MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
+        let canvasColor = dark
+            ? (adaptiveBackdropTint ?? UIColor(red: 0.043, green: 0.047, blue: 0.063, alpha: 1.0))
+            : MarcoColors.canvasBackground.resolvedColor(with: traitCollection)
 
-        if reduceTrans {
-            bottomMistBlurView.effect = nil
-            bottomMistScrimLayer.colors = [
-                canvasColor.withAlphaComponent(0.0).cgColor,
-                canvasColor.withAlphaComponent(0.45).cgColor,
-                canvasColor.withAlphaComponent(0.84).cgColor,
-                canvasColor.withAlphaComponent(0.96).cgColor,
+        // When floating over an immersive dark cinema Hero (including in Light Mode), harmonize the
+        // smoked obsidian capsule gently with the Hero's live extracted backdrop color.
+        let darkTopBase = MarcoDynamicPillPalette.hex(0xFF171B26)
+        let darkBotBase = MarcoDynamicPillPalette.hex(0xFF0A0D15)
+        let resolvedDarkTop: UIColor = (isOverDarkBackdrop ? adaptiveBackdropTint : nil)
+            .map { darkTopBase.blended(with: $0, fraction: 0.34) } ?? darkTopBase
+        let resolvedDarkBot: UIColor = (isOverDarkBackdrop ? adaptiveBackdropTint : nil)
+            .map { darkBotBase.blended(with: $0, fraction: 0.28) } ?? darkBotBase
+
+        let applyLayerPalette = {
+            if reduceTrans {
+                self.bottomMistScrimLayer.colors = [
+                    canvasColor.withAlphaComponent(0.0).cgColor,
+                    canvasColor.withAlphaComponent(0.45).cgColor,
+                    canvasColor.withAlphaComponent(0.84).cgColor,
+                    canvasColor.withAlphaComponent(0.96).cgColor,
+                ]
+                self.capsuleGradientLayer.colors = dark
+                    ? [resolvedDarkTop.cgColor, resolvedDarkBot.cgColor]
+                    : [MarcoDynamicPillPalette.hex(0xFFEAEFF7).cgColor, MarcoDynamicPillPalette.hex(0xFFD8E0EE).cgColor]
+            } else {
+                self.bottomMistScrimLayer.colors = [
+                    canvasColor.withAlphaComponent(0.0).cgColor,
+                    canvasColor.withAlphaComponent(dark ? 0.14 : 0.12).cgColor,
+                    canvasColor.withAlphaComponent(dark ? 0.44 : 0.36).cgColor,
+                    canvasColor.withAlphaComponent(dark ? 0.72 : 0.62).cgColor,
+                ]
+                self.capsuleGradientLayer.colors = dark
+                    ? [
+                        resolvedDarkTop.withAlphaComponent(0.85).cgColor,
+                        resolvedDarkBot.withAlphaComponent(0.91).cgColor,
+                    ]
+                    : [MarcoDynamicPillPalette.hex(0xD8EAEFF7).cgColor, MarcoDynamicPillPalette.hex(0xE2D8E0EE).cgColor]
+            }
+
+            self.capsuleRimLayer.colors = dark
+                ? [UIColor.white.withAlphaComponent(0.24).cgColor, UIColor.white.withAlphaComponent(0.08).cgColor]
+                : [UIColor.white.withAlphaComponent(0.96).cgColor, MarcoDynamicPillPalette.hex(0x260F172A).cgColor]
+
+            self.capsuleInnerHighlightLayer.colors = [
+                UIColor.clear.cgColor,
+                UIColor.white.withAlphaComponent(dark ? 0.16 : 0.72).cgColor,
+                UIColor.white.withAlphaComponent(dark ? 0.10 : 0.45).cgColor,
+                UIColor.clear.cgColor,
             ]
-            capsuleBlurView.effect = nil
-            capsuleGradientLayer.colors = dark
-                ? [MarcoDynamicPillPalette.hex(0xFF171B26).cgColor, MarcoDynamicPillPalette.hex(0xFF0A0D15).cgColor]
-                : [MarcoDynamicPillPalette.hex(0xFFEAEFF7).cgColor, MarcoDynamicPillPalette.hex(0xFFD8E0EE).cgColor]
-        } else {
-            bottomMistBlurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
-            bottomMistScrimLayer.colors = [
-                canvasColor.withAlphaComponent(0.0).cgColor,
-                canvasColor.withAlphaComponent(dark ? 0.14 : 0.12).cgColor,
-                canvasColor.withAlphaComponent(dark ? 0.44 : 0.36).cgColor,
-                canvasColor.withAlphaComponent(dark ? 0.72 : 0.62).cgColor,
-            ]
-            capsuleBlurView.effect = UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
-            capsuleGradientLayer.colors = dark
-                ? [MarcoDynamicPillPalette.hex(0xDA171B26).cgColor, MarcoDynamicPillPalette.hex(0xE80A0D15).cgColor]
-                : [MarcoDynamicPillPalette.hex(0xD8EAEFF7).cgColor, MarcoDynamicPillPalette.hex(0xE2D8E0EE).cgColor]
+
+            self.capsuleShadowContainer.layer.shadowColor = UIColor.black.cgColor
+            self.capsuleShadowContainer.layer.shadowOpacity = dark ? 0.36 : 0.15
+            self.capsuleShadowContainer.layer.shadowRadius = dark ? 18.0 : 14.0
+            self.capsuleShadowContainer.layer.shadowOffset = CGSize(width: 0, height: dark ? 9.0 : 7.0)
+
+            for card in [self.frontCardView, self.rearCard1View, self.rearCard2View, self.rearCard3View, self.flyingCardView] {
+                card.setEffectiveDarkAppearance(dark)
+            }
+            self.frontCardView.refreshPalette(shadowStrength: 1.0)
+            self.rearCard1View.refreshPalette(shadowStrength: 0.45)
+            self.rearCard2View.refreshPalette(shadowStrength: 0.25)
+            self.rearCard3View.refreshPalette(shadowStrength: 0.14)
+            self.flyingCardView.refreshPalette(shadowStrength: 1.25)
+            self.refreshActionButtonsAppearance()
         }
 
-        capsuleRimLayer.colors = dark
-            ? [UIColor.white.withAlphaComponent(0.26).cgColor, UIColor.white.withAlphaComponent(0.08).cgColor]
-            : [UIColor.white.withAlphaComponent(0.96).cgColor, MarcoDynamicPillPalette.hex(0x260F172A).cgColor]
+        let applyViewEffects = {
+            if reduceTrans {
+                self.bottomMistBlurView.effect = nil
+                self.capsuleBlurView.effect = nil
+            } else {
+                self.bottomMistBlurView.effect = UIBlurEffect(style: dark ? .systemUltraThinMaterialDark : .systemUltraThinMaterialLight)
+                self.capsuleBlurView.effect = UIBlurEffect(style: dark ? .systemChromeMaterialDark : .systemChromeMaterialLight)
+            }
+            self.dividerView.backgroundColor = (dark ? UIColor.white : MarcoDynamicPillPalette.hex(0xFF0F172A))
+                .withAlphaComponent(dark ? 0.16 : 0.12)
+        }
 
-        capsuleInnerHighlightLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.white.withAlphaComponent(dark ? 0.16 : 0.72).cgColor,
-            UIColor.white.withAlphaComponent(dark ? 0.10 : 0.45).cgColor,
-            UIColor.clear.cgColor,
-        ]
+        CATransaction.begin()
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            CATransaction.setAnimationDuration(0.24)
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        applyLayerPalette()
+        CATransaction.commit()
 
-        capsuleShadowContainer.layer.shadowColor = UIColor.black.cgColor
-        capsuleShadowContainer.layer.shadowOpacity = dark ? 0.36 : 0.15
-        capsuleShadowContainer.layer.shadowRadius = dark ? 18.0 : 14.0
-        capsuleShadowContainer.layer.shadowOffset = CGSize(width: 0, height: dark ? 9.0 : 7.0)
-
-        dividerView.backgroundColor = (dark ? UIColor.white : MarcoDynamicPillPalette.hex(0xFF0F172A))
-            .withAlphaComponent(dark ? 0.16 : 0.11)
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(
+                withDuration: 0.24,
+                delay: 0,
+                options: [.allowUserInteraction, .beginFromCurrentState],
+                animations: applyViewEffects
+            )
+        } else {
+            applyViewEffects()
+        }
 
         // Official Visual Asset Pack borderless wordmark (`BrandHorizontalDark` / `BrandHorizontalLight`)
         let lockupName = dark ? "BrandHorizontalDark" : "BrandHorizontalLight"
@@ -2290,19 +2486,15 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             imgView.layer.shadowRadius = dark ? 6.0 : 4.0
             imgView.layer.shadowOffset = CGSize(width: 0, height: 1.0)
         }
-
-        frontCardView.refreshPalette(shadowStrength: 1.0)
-        rearCard1View.refreshPalette(shadowStrength: 0.45)
-        rearCard2View.refreshPalette(shadowStrength: 0.25)
-        rearCard3View.refreshPalette(shadowStrength: 0.14)
-        flyingCardView.refreshPalette(shadowStrength: 1.25)
-        refreshActionButtonsAppearance()
     }
 
     private func refreshActionButtonsAppearance() {
-        let dark = (traitCollection.userInterfaceStyle == .dark)
+        let dark = effectiveDarkAppearance
         let pointSize: CGFloat = isCompactLandscape ? 16.0 : 18.0
-        let inactiveInk = MarcoDynamicPillPalette.titleInk(dark: dark)
+        // High-contrast ink (> 14:1 on Light pearl disc, > 12:1 on Dark/Adaptive smoked disc)
+        let inactiveInk: UIColor = dark
+            ? UIColor.white.withAlphaComponent(0.96)
+            : UIColor(red: 0.067, green: 0.094, blue: 0.153, alpha: 1.0)
         let accent = MarcoColors.accentTint.resolvedColor(with: traitCollection)
         let settingsActive = (selectedSection == .settings)
 
@@ -2312,21 +2504,21 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let searchImage = MarcoSymbols.image(
             "magnifyingglass",
             pointSize: pointSize,
-            weight: .semibold,
-            hierarchicalColor: inactiveInk
-        )
+            weight: .semibold
+        )?.withRenderingMode(.alwaysTemplate)
         let settingsImage = MarcoSymbols.image(
             settingsActive ? "gearshape.fill" : "gearshape",
             pointSize: pointSize,
-            weight: .semibold,
-            hierarchicalColor: settingsActive ? .white : inactiveInk
-        )
+            weight: .semibold
+        )?.withRenderingMode(.alwaysTemplate)
 
         searchButton.setImage(searchImage, for: .normal)
         searchButton.tintColor = inactiveInk
 
         settingsButton.setImage(settingsImage, for: .normal)
         settingsButton.tintColor = settingsActive ? .white : inactiveInk
+        searchButton.setNeedsLayout()
+        settingsButton.setNeedsLayout()
     }
 
     // MARK: - Card Stack Sync & Brand Micro-Caption
@@ -2337,6 +2529,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
     }
 
     private func syncVisibleCards() {
+        let dark = effectiveDarkAppearance
         let k0 = frontCard
         let k1 = k0.next
         let k2 = k1.next
@@ -2347,10 +2540,10 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let c2 = cardContents[k2] ?? MarcoDynamicPillCardContent(title: k2.displayName, subtitle: "")
         let cBottom = cardContents[kBottom] ?? MarcoDynamicPillCardContent(title: kBottom.displayName, subtitle: "")
 
-        frontCardView.configure(kind: k0, content: c0, shadowStrength: 1.0)
-        rearCard1View.configure(kind: k1, content: c1, shadowStrength: 0.45)
-        rearCard2View.configure(kind: k2, content: c2, shadowStrength: 0.25)
-        rearCard3View.configure(kind: kBottom, content: cBottom, shadowStrength: 0.14)
+        frontCardView.configure(kind: k0, content: c0, darkOverride: dark, shadowStrength: 1.0)
+        rearCard1View.configure(kind: k1, content: c1, darkOverride: dark, shadowStrength: 0.45)
+        rearCard2View.configure(kind: k2, content: c2, darkOverride: dark, shadowStrength: 0.25)
+        rearCard3View.configure(kind: kBottom, content: cBottom, darkOverride: dark, shadowStrength: 0.14)
         applyRestingStackTransforms()
         updateDeckAccessibility()
     }
@@ -2444,6 +2637,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         )
         let anchorInHost = deckStageView.convert(anchorInStage, to: hostView)
         let launchOriginInHost = deckStageView.convert(launchInStage, to: hostView)
+        let deckSize = currentDeckFrameInStage.width > 1 ? currentDeckFrameInStage.size : frontCardView.bounds.size
 
         let overlay = MarcoDynamicPillArcFanOverlay(frame: hostView.bounds)
         overlay.onSelectKind = { [weak self] kind in
@@ -2458,6 +2652,9 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
             belowView: self,
             anchorPointInHost: anchorInHost,
             launchOriginInHost: launchOriginInHost,
+            deckCardSize: deckSize,
+            isCompact: isCompactLandscape,
+            effectiveDark: effectiveDarkAppearance,
             contents: cardContents,
             currentKind: frontCard,
             animated: animated
@@ -2610,9 +2807,10 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
     }
 
     private func beginFloatingCardDrag() {
+        let dark = effectiveDarkAppearance
         let frontContent = cardContents[frontCard]
             ?? MarcoDynamicPillCardContent(title: frontCard.displayName, subtitle: "")
-        flyingCardView.configure(kind: frontCard, content: frontContent, shadowStrength: 1.35)
+        flyingCardView.configure(kind: frontCard, content: frontContent, darkOverride: dark, shadowStrength: 1.35)
         if frontCard == .brand {
             flyingCardView.applyBrandHintVisual(alpha: 0.0)
         }
@@ -2620,7 +2818,7 @@ public final class MarcoDynamicPillDockView: UIView, UIPointerInteractionDelegat
         let upcomingRear2 = frontCard.next.next.next
         let cUpcoming = cardContents[upcomingRear2]
             ?? MarcoDynamicPillCardContent(title: upcomingRear2.displayName, subtitle: "")
-        rearCard3View.configure(kind: upcomingRear2, content: cUpcoming, shadowStrength: 0.18)
+        rearCard3View.configure(kind: upcomingRear2, content: cUpcoming, darkOverride: dark, shadowStrength: 0.18)
 
         let targetFrame = currentDeckFrameInStage.width > 1 ? currentDeckFrameInStage : frontCardView.frame
         flyingCardView.bounds = CGRect(origin: .zero, size: targetFrame.size)

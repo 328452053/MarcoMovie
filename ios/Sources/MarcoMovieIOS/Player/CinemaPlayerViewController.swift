@@ -579,6 +579,12 @@ public final class CinemaPlayerViewController: UIViewController,
     private let elapsedTimeLabel = UILabel()
     private let remainingTimeLabel = UILabel()
     private let bufferedProgressView = UIProgressView(progressViewStyle: .default)
+    private let scrubberBaseTrackView = UIView()
+    private let scrubberBufferedFillView = UIView()
+    private let scrubberPlayedFillView = UIView()
+    private var scrubberTrackHeightConstraint: NSLayoutConstraint?
+    private var scrubberBufferedWidthConstraint: NSLayoutConstraint?
+    private var scrubberPlayedWidthConstraint: NSLayoutConstraint?
     private let progressSlider = UISlider()
     private let scrubThumbHaloView = UIView()
     private var scrubThumbHaloCenterXConstraint: NSLayoutConstraint?
@@ -795,6 +801,18 @@ public final class CinemaPlayerViewController: UIViewController,
 
     public var bottomBarSurfaceForTesting: UIView {
         bottomBarSurface
+    }
+
+    public var progressSliderForTesting: UISlider {
+        progressSlider
+    }
+
+    public var scrubberBaseTrackViewForTesting: UIView {
+        scrubberBaseTrackView
+    }
+
+    public var longPressPillForTesting: UIView {
+        longPressPill
     }
 
     public var activeDuoHudModeForTesting: DuoPostureLayoutMath.DuoPlayerHudLayoutMode {
@@ -1509,6 +1527,7 @@ public final class CinemaPlayerViewController: UIViewController,
             )
         }
         CATransaction.commit()
+        updateScrubberVisualTracks()
     }
 
     private func applyPresentationModeAppearance(animated: Bool) {
@@ -2826,44 +2845,75 @@ public final class CinemaPlayerViewController: UIViewController,
             label.layer.shadowOffset = CGSize(width: 0, height: 1)
         }
 
-        // Row 1 (VOD): Ultra-slim 2.5pt Hairline Progress Scrubber (爱优腾 low-obstruction pattern)
+        // Row 1 (VOD): Always-Visible 3.5pt Cinema Progress Track + Buffered/Played Fill + Native Thumb & Tap-to-Seek
         scrubberContainer.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.translatesAutoresizingMaskIntoConstraints = false
         elapsedTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
         elapsedTimeLabel.textColor = UIColor.white.withAlphaComponent(0.95)
         elapsedTimeLabel.text = "00:00"
         elapsedTimeLabel.textAlignment = .left
+        elapsedTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        elapsedTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         applyHudShadow(elapsedTimeLabel)
 
         remainingTimeLabel.translatesAutoresizingMaskIntoConstraints = false
         remainingTimeLabel.font = MarcoTypography.monospacedDigits(size: 11.5, weight: .semibold)
-        remainingTimeLabel.textColor = UIColor.white.withAlphaComponent(0.82)
+        remainingTimeLabel.textColor = UIColor.white.withAlphaComponent(0.84)
         remainingTimeLabel.text = "00:00"
         remainingTimeLabel.textAlignment = .right
+        remainingTimeLabel.setContentHuggingPriority(.required, for: .horizontal)
+        remainingTimeLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         remainingTimeLabel.isUserInteractionEnabled = true
         remainingTimeLabel.addGestureRecognizer(
             UITapGestureRecognizer(target: self, action: #selector(handleToggleRemainingTimeDisplay))
         )
         applyHudShadow(remainingTimeLabel)
 
+        // Retain bufferedProgressView hidden for state parity; draw deterministic 3-layer track above
+        // so iOS 26/27 Liquid Glass UISlider/UIProgressView track styling can NEVER hide the progress bar.
         bufferedProgressView.translatesAutoresizingMaskIntoConstraints = false
-        bufferedProgressView.progressTintColor = UIColor.white.withAlphaComponent(0.32)
-        bufferedProgressView.trackTintColor = UIColor.white.withAlphaComponent(0.18)
-        bufferedProgressView.layer.cornerRadius = 1.25
-        bufferedProgressView.clipsToBounds = true
+        bufferedProgressView.isHidden = true
+
+        scrubberBaseTrackView.translatesAutoresizingMaskIntoConstraints = false
+        scrubberBaseTrackView.backgroundColor = UIColor.white.withAlphaComponent(0.34)
+        scrubberBaseTrackView.layer.cornerRadius = 1.75
+        scrubberBaseTrackView.layer.cornerCurve = .continuous
+        scrubberBaseTrackView.isUserInteractionEnabled = false
+
+        scrubberBufferedFillView.translatesAutoresizingMaskIntoConstraints = false
+        scrubberBufferedFillView.backgroundColor = UIColor.white.withAlphaComponent(0.56)
+        scrubberBufferedFillView.layer.cornerRadius = 1.75
+        scrubberBufferedFillView.layer.cornerCurve = .continuous
+        scrubberBufferedFillView.clipsToBounds = true
+        scrubberBufferedFillView.isUserInteractionEnabled = false
+
+        scrubberPlayedFillView.translatesAutoresizingMaskIntoConstraints = false
+        scrubberPlayedFillView.backgroundColor = .white
+        scrubberPlayedFillView.layer.cornerRadius = 1.75
+        scrubberPlayedFillView.layer.cornerCurve = .continuous
+        scrubberPlayedFillView.clipsToBounds = true
+        scrubberPlayedFillView.isUserInteractionEnabled = false
 
         progressSlider.translatesAutoresizingMaskIntoConstraints = false
         progressSlider.minimumValue = 0
         progressSlider.maximumValue = 1
-        progressSlider.minimumTrackTintColor = .white
+        progressSlider.minimumTrackTintColor = .clear
         progressSlider.maximumTrackTintColor = .clear
-        progressSlider.setMinimumTrackImage(Self.makeScrubberTrackImage(color: .white, height: 2.5), for: .normal)
-        progressSlider.setMaximumTrackImage(Self.makeScrubberTrackImage(color: .clear, height: 2.5), for: .normal)
-        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 10), for: .normal)
-        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 15), for: .highlighted)
+        let clearTrack = Self.makeTransparentSliderTrackImage()
+        for state: UIControl.State in [.normal, .highlighted, .disabled] {
+            progressSlider.setMinimumTrackImage(clearTrack, for: state)
+            progressSlider.setMaximumTrackImage(clearTrack, for: state)
+        }
+        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 12), for: .normal)
+        progressSlider.setThumbImage(Self.makeScrubberThumbImage(diameter: 16), for: .highlighted)
+        progressSlider.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        progressSlider.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchDown), for: .touchDown)
         progressSlider.addTarget(self, action: #selector(handleScrubberValueChanged), for: .valueChanged)
         progressSlider.addTarget(self, action: #selector(handleScrubberTouchUp), for: [.touchUpInside, .touchUpOutside, .touchCancel])
+        let scrubberTap = UITapGestureRecognizer(target: self, action: #selector(handleScrubberTapped(_:)))
+        scrubberTap.cancelsTouchesInView = false
+        progressSlider.addGestureRecognizer(scrubberTap)
 
         scrubThumbHaloView.translatesAutoresizingMaskIntoConstraints = false
         scrubThumbHaloView.backgroundColor = UIColor.white.withAlphaComponent(0.24)
@@ -2876,15 +2926,24 @@ public final class CinemaPlayerViewController: UIViewController,
 
         scrubberContainer.addSubview(elapsedTimeLabel)
         scrubberContainer.addSubview(bufferedProgressView)
+        scrubberContainer.addSubview(scrubberBaseTrackView)
+        scrubberContainer.addSubview(scrubberBufferedFillView)
+        scrubberContainer.addSubview(scrubberPlayedFillView)
         scrubberContainer.addSubview(scrubThumbHaloView)
         scrubberContainer.addSubview(progressSlider)
         scrubberContainer.addSubview(remainingTimeLabel)
 
         let haloCenterX = scrubThumbHaloView.centerXAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 10)
         scrubThumbHaloCenterXConstraint = haloCenterX
+        let trackHeightC = scrubberBaseTrackView.heightAnchor.constraint(equalToConstant: 3.5)
+        let bufferedWidthC = scrubberBufferedFillView.widthAnchor.constraint(equalToConstant: 0)
+        let playedWidthC = scrubberPlayedFillView.widthAnchor.constraint(equalToConstant: 0)
+        scrubberTrackHeightConstraint = trackHeightC
+        scrubberBufferedWidthConstraint = bufferedWidthC
+        scrubberPlayedWidthConstraint = playedWidthC
 
         NSLayoutConstraint.activate([
-            scrubberContainer.heightAnchor.constraint(equalToConstant: 24),
+            scrubberContainer.heightAnchor.constraint(equalToConstant: 32),
 
             elapsedTimeLabel.leadingAnchor.constraint(equalTo: scrubberContainer.leadingAnchor),
             elapsedTimeLabel.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
@@ -2894,8 +2953,8 @@ public final class CinemaPlayerViewController: UIViewController,
             remainingTimeLabel.centerYAnchor.constraint(equalTo: scrubberContainer.centerYAnchor),
             remainingTimeLabel.widthAnchor.constraint(greaterThanOrEqualToConstant: 44),
 
-            progressSlider.leadingAnchor.constraint(equalTo: elapsedTimeLabel.trailingAnchor, constant: 8),
-            progressSlider.trailingAnchor.constraint(equalTo: remainingTimeLabel.leadingAnchor, constant: -8),
+            progressSlider.leadingAnchor.constraint(equalTo: elapsedTimeLabel.trailingAnchor, constant: 10),
+            progressSlider.trailingAnchor.constraint(equalTo: remainingTimeLabel.leadingAnchor, constant: -10),
             progressSlider.topAnchor.constraint(equalTo: scrubberContainer.topAnchor),
             progressSlider.bottomAnchor.constraint(equalTo: scrubberContainer.bottomAnchor),
 
@@ -2903,6 +2962,21 @@ public final class CinemaPlayerViewController: UIViewController,
             bufferedProgressView.trailingAnchor.constraint(equalTo: progressSlider.trailingAnchor, constant: -2),
             bufferedProgressView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
             bufferedProgressView.heightAnchor.constraint(equalToConstant: 2.5),
+
+            scrubberBaseTrackView.leadingAnchor.constraint(equalTo: progressSlider.leadingAnchor, constant: 2),
+            scrubberBaseTrackView.trailingAnchor.constraint(equalTo: progressSlider.trailingAnchor, constant: -2),
+            scrubberBaseTrackView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
+            trackHeightC,
+
+            scrubberBufferedFillView.leadingAnchor.constraint(equalTo: scrubberBaseTrackView.leadingAnchor),
+            scrubberBufferedFillView.topAnchor.constraint(equalTo: scrubberBaseTrackView.topAnchor),
+            scrubberBufferedFillView.bottomAnchor.constraint(equalTo: scrubberBaseTrackView.bottomAnchor),
+            bufferedWidthC,
+
+            scrubberPlayedFillView.leadingAnchor.constraint(equalTo: scrubberBaseTrackView.leadingAnchor),
+            scrubberPlayedFillView.topAnchor.constraint(equalTo: scrubberBaseTrackView.topAnchor),
+            scrubberPlayedFillView.bottomAnchor.constraint(equalTo: scrubberBaseTrackView.bottomAnchor),
+            playedWidthC,
 
             haloCenterX,
             scrubThumbHaloView.centerYAnchor.constraint(equalTo: progressSlider.centerYAnchor),
@@ -4084,22 +4158,19 @@ public final class CinemaPlayerViewController: UIViewController,
             longPressLockIconView.image = MarcoSymbols.image("lock.fill", pointSize: 11, weight: .bold)?
                 .withRenderingMode(.alwaysTemplate)
             longPressLockIconView.tintColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 1.0)
-            longPressLockBadge.backgroundColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 0.24)
+            longPressLockBadge.backgroundColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 0.28)
+            longPressLockBadge.transform = CGAffineTransform(scaleX: 1.14, y: 1.14)
             longPressGaugeFill.backgroundColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 1.0)
             longPressHintLabel.text = "已锁定 \(formatted) 倍速播放"
             longPressHintLabel.textColor = UIColor(red: 0.55, green: 0.98, blue: 0.76, alpha: 1.0)
-            longPressPill.layer.borderWidth = 1.0
-            longPressPill.layer.borderColor = UIColor(red: 0.20, green: 0.90, blue: 0.56, alpha: 0.65).cgColor
         } else if isLockArmed {
             longPressLockIconView.image = MarcoSymbols.image("lock.fill", pointSize: 11, weight: .bold)?
                 .withRenderingMode(.alwaysTemplate)
             longPressLockIconView.tintColor = MarcoColors.ratingGold
-            longPressLockBadge.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.28)
+            longPressLockBadge.backgroundColor = MarcoColors.ratingGold.withAlphaComponent(0.32)
             longPressGaugeFill.backgroundColor = MarcoColors.ratingGold
             longPressHintLabel.text = "↑ 松手锁定 \(formatted)"
             longPressHintLabel.textColor = MarcoColors.ratingGold
-            longPressPill.layer.borderWidth = 1.0
-            longPressPill.layer.borderColor = MarcoColors.ratingGold.withAlphaComponent(0.68).cgColor
         } else {
             longPressLockIconView.image = MarcoSymbols.image("lock.open.fill", pointSize: 11, weight: .semibold)?
                 .withRenderingMode(.alwaysTemplate)
@@ -4110,9 +4181,11 @@ public final class CinemaPlayerViewController: UIViewController,
                 ? "↑ 继续上滑锁定 \(formatted)"
                 : "← 左右滑调速 · ↑ 上滑锁定"
             longPressHintLabel.textColor = UIColor.white.withAlphaComponent(0.78)
-            longPressPill.layer.borderWidth = 0
-            longPressPill.layer.borderColor = nil
         }
+        // Never draw a border on `longPressPill.layer` directly (`MarcoGlassSurfaceView` rounds its inner
+        // `effectView`, not its outer host layer, which would otherwise paint a harsh rectangular frame).
+        longPressPill.layer.borderWidth = 0
+        longPressPill.layer.borderColor = nil
 
         let liftY = lockedConfirmed ? 0.0 : (-CGFloat(lockPullProgress) * 11.0)
         let scale: CGFloat = lockedConfirmed ? 1.04 : (1.0 + CGFloat(lockPullProgress) * 0.035)
@@ -4137,8 +4210,9 @@ public final class CinemaPlayerViewController: UIViewController,
 
             longPressPill.isHidden = false
             longPressPill.alpha = 0
-            longPressPill.transform = CGAffineTransform(translationX: 0, y: -8).scaledBy(x: 0.90, y: 0.90)
+            longPressLockBadge.transform = .identity
             updateLongPressPillVisuals(speed: initialBoost, isLockArmed: false, lockPullProgress: 0)
+            longPressPill.transform = CGAffineTransform(translationX: 0, y: -8).scaledBy(x: 0.90, y: 0.90)
             startLongPressChevronWaveAnimation()
             UIView.animate(
                 withDuration: 0.26,
@@ -4191,6 +4265,7 @@ public final class CinemaPlayerViewController: UIViewController,
 
             if prevLockArmed != sample.isLockArmed {
                 MarcoHaptics.medium()
+                let armed = sample.isLockArmed
                 if !UIAccessibility.isReduceMotionEnabled {
                     UIView.animate(
                         withDuration: 0.22,
@@ -4199,16 +4274,18 @@ public final class CinemaPlayerViewController: UIViewController,
                         initialSpringVelocity: 0.5,
                         options: [.allowUserInteraction, .beginFromCurrentState]
                     ) {
-                        self.longPressLockBadge.transform = sample.isLockArmed
+                        self.longPressLockBadge.transform = armed
                             ? CGAffineTransform(scaleX: 1.24, y: 1.24)
                             : .identity
                     } completion: { _ in
-                        if sample.isLockArmed {
-                            UIView.animate(withDuration: 0.16) {
-                                self.longPressLockBadge.transform = .identity
+                        if armed && self.longPressLockArmed {
+                            UIView.animate(withDuration: 0.16, delay: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+                                self.longPressLockBadge.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
                             }
                         }
                     }
+                } else {
+                    longPressLockBadge.transform = armed ? CGAffineTransform(scaleX: 1.12, y: 1.12) : .identity
                 }
             }
 
@@ -11263,7 +11340,92 @@ public final class CinemaPlayerViewController: UIViewController,
 
     // MARK: - Precision Scrubber Handlers (Thumb Halo + Floating Time Preview Bubble)
 
+    private func updateScrubberVisualTracks() {
+        let trackWidth = scrubberBaseTrackView.bounds.width
+        let sliderBounds = progressSlider.bounds
+        guard trackWidth > 1.0, sliderBounds.width > 1.0 else { return }
+
+        let playedFraction = min(max(progressSlider.value, 0), 1)
+        let bufferedFraction = max(min(max(bufferedProgressView.progress, 0), 1), playedFraction)
+        let trackRect = progressSlider.trackRect(forBounds: sliderBounds)
+        let sliderMinX = progressSlider.frame.minX
+        let baseMinX = scrubberBaseTrackView.frame.minX
+
+        let targetPlayedW: CGFloat
+        if playedFraction <= 0.0001 {
+            targetPlayedW = 0
+        } else if playedFraction >= 0.9999 {
+            targetPlayedW = trackWidth
+        } else {
+            let thumbMidX = progressSlider.thumbRect(
+                forBounds: sliderBounds,
+                trackRect: trackRect,
+                value: playedFraction
+            ).midX
+            targetPlayedW = min(trackWidth, max(0, (sliderMinX + thumbMidX) - baseMinX))
+        }
+
+        let targetBufferedW: CGFloat
+        if bufferedFraction <= 0.0001 {
+            targetBufferedW = 0
+        } else if bufferedFraction >= 0.9999 {
+            targetBufferedW = trackWidth
+        } else {
+            let bufMidX = progressSlider.thumbRect(
+                forBounds: sliderBounds,
+                trackRect: trackRect,
+                value: bufferedFraction
+            ).midX
+            targetBufferedW = min(trackWidth, max(targetPlayedW, (sliderMinX + bufMidX) - baseMinX))
+        }
+
+        if abs((scrubberPlayedWidthConstraint?.constant ?? -1) - targetPlayedW) > 0.25 {
+            scrubberPlayedWidthConstraint?.constant = targetPlayedW
+        }
+        if abs((scrubberBufferedWidthConstraint?.constant ?? -1) - targetBufferedW) > 0.25 {
+            scrubberBufferedWidthConstraint?.constant = targetBufferedW
+        }
+    }
+
+    private func setScrubberTrackExpanded(_ expanded: Bool, animated: Bool) {
+        let targetH: CGFloat = expanded ? 5.5 : 3.5
+        let targetR: CGFloat = targetH * 0.5
+        scrubberTrackHeightConstraint?.constant = targetH
+        let apply = {
+            self.scrubberBaseTrackView.layer.cornerRadius = targetR
+            self.scrubberBufferedFillView.layer.cornerRadius = targetR
+            self.scrubberPlayedFillView.layer.cornerRadius = targetR
+            self.scrubberContainer.layoutIfNeeded()
+        }
+        if animated && !UIAccessibility.isReduceMotionEnabled {
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .beginFromCurrentState], animations: apply)
+        } else {
+            apply()
+        }
+    }
+
+    @objc private func handleScrubberTapped(_ tap: UITapGestureRecognizer) {
+        guard !isScrubbing, !context.isLive, currentDurationMs > 0 else { return }
+        let sliderBounds = progressSlider.bounds
+        guard sliderBounds.width > 4.0 else { return }
+        let trackRect = progressSlider.trackRect(forBounds: sliderBounds)
+        let minMidX = progressSlider.thumbRect(forBounds: sliderBounds, trackRect: trackRect, value: 0).midX
+        let maxMidX = progressSlider.thumbRect(forBounds: sliderBounds, trackRect: trackRect, value: 1).midX
+        let span = max(1.0, maxMidX - minMidX)
+        let x = tap.location(in: progressSlider).x
+        let fraction = Float(min(max((x - minMidX) / span, 0), 1))
+        progressSlider.setValue(fraction, animated: false)
+        let targetMs = Int64((Double(fraction) * Double(currentDurationMs)).rounded())
+        elapsedTimeLabel.text = Self.formatTime(ms: targetMs)
+        let remMs = max(0, currentDurationMs - targetMs)
+        remainingTimeLabel.text = showRemainingTime ? "-\(Self.formatTime(ms: remMs))" : Self.formatTime(ms: currentDurationMs)
+        updateScrubberVisualTracks()
+        MarcoHaptics.selection()
+        seekToPosition(ms: targetMs)
+    }
+
     private func updateScrubberPreviewOverlay(targetMs: Int64) {
+        updateScrubberVisualTracks()
         let trackRect = progressSlider.trackRect(forBounds: progressSlider.bounds)
         let thumbRect = progressSlider.thumbRect(
             forBounds: progressSlider.bounds,
@@ -11285,6 +11447,7 @@ public final class CinemaPlayerViewController: UIViewController,
         isScrubbing = true
         scrubStartPositionMs = currentPositionMs
         cancelHudAutoHide()
+        setScrubberTrackExpanded(true, animated: true)
         guard currentDurationMs > 0 else { return }
 
         let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
@@ -11302,6 +11465,7 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     @objc private func handleScrubberValueChanged() {
+        updateScrubberVisualTracks()
         guard currentDurationMs > 0 else { return }
         let targetMs = Int64((Double(progressSlider.value) * Double(currentDurationMs)).rounded())
         elapsedTimeLabel.text = Self.formatTime(ms: targetMs)
@@ -11312,6 +11476,8 @@ public final class CinemaPlayerViewController: UIViewController,
 
     @objc private func handleScrubberTouchUp() {
         isScrubbing = false
+        setScrubberTrackExpanded(false, animated: true)
+        updateScrubberVisualTracks()
         UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
             self.scrubThumbHaloView.alpha = 0
             self.scrubPreviewBubble.alpha = 0
@@ -11954,6 +12120,7 @@ public final class CinemaPlayerViewController: UIViewController,
                 remainingTimeLabel.text = "--:--"
             }
         }
+        updateScrubberVisualTracks()
     }
 
     private static let clockFormatter: DateFormatter = {
@@ -12524,28 +12691,20 @@ public final class CinemaPlayerViewController: UIViewController,
     }
 
     private static func makeScrubberThumbImage(diameter: CGFloat) -> UIImage {
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: diameter, height: diameter))
+        let pad: CGFloat = 3.0
+        let canvasSide = diameter + pad * 2.0
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: canvasSide, height: canvasSide))
         return renderer.image { ctx in
-            let rect = CGRect(x: 1, y: 1, width: diameter - 2, height: diameter - 2)
+            let rect = CGRect(x: pad, y: pad, width: diameter, height: diameter)
             ctx.cgContext.setShadow(offset: CGSize(width: 0, height: 1), blur: 3, color: UIColor.black.withAlphaComponent(0.45).cgColor)
             UIColor.white.setFill()
             UIBezierPath(ovalIn: rect).fill()
         }
     }
 
-    private static func makeScrubberTrackImage(color: UIColor, height: CGFloat) -> UIImage {
-        let h = max(2.0, height)
-        let r = h * 0.5
-        let w = max(6.0, h * 2.0 + 2.0)
-        let renderer = UIGraphicsImageRenderer(size: CGSize(width: w, height: h))
-        let img = renderer.image { _ in
-            color.setFill()
-            UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: w, height: h), cornerRadius: r).fill()
-        }
-        return img.resizableImage(
-            withCapInsets: UIEdgeInsets(top: 0, left: r, bottom: 0, right: r),
-            resizingMode: .stretch
-        )
+    private static func makeTransparentSliderTrackImage() -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2))
+        return renderer.image { _ in }.resizableImage(withCapInsets: .zero, resizingMode: .stretch)
     }
 }
 

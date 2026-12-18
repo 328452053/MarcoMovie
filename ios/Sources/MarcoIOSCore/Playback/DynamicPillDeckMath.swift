@@ -324,10 +324,10 @@ public enum DynamicPillDeckMath {
         let availableRise = max(Double(max(1, count - 1)) * 34.0, lowestY - highestAllowedY)
         let desiredStepY = min(56.0, max(38.0, availableRise / Double(max(1, count - 1))))
 
-        // Curve gracefully diagonally upward from beneath the held bottom card, fanning with progressive angle
+        // Align directly above the held bottom Dynamic Pill card and fan smoothly upward & outward
         let screenMidX = containerWidth * 0.5
-        let baseCenterX = min(maxCenterX, max(minCenterX, anchorX * 0.68 + screenMidX * 0.32))
-        let maxArcBowX = min(42.0, max(14.0, (containerWidth - cardWidth) * 0.32))
+        let baseCenterX = min(maxCenterX, max(minCenterX, anchorX))
+        let maxArcBowX = min(34.0, max(12.0, (containerWidth - cardWidth) * 0.28))
         // Fan diagonally toward the open side of the screen (sweeping cleanly right when deck is on left of pill)
         let bowSign: Double = (anchorX <= screenMidX) ? 1.0 : -1.0
 
@@ -335,14 +335,14 @@ public enum DynamicPillDeckMath {
         results.reserveCapacity(count)
         for i in 0..<count {
             let t = count > 1 ? Double(i) / Double(count - 1) : 0.0
-            // Graceful diagonal fan sweeping upward from underneath the bottom card
+            // Crisp diagonal fan sweeping upward directly out from underneath the bottom Dynamic Pill card
             let cy = lowestY - Double(i) * desiredStepY
-            let curveX = bowSign * (pow(t, 1.32) * maxArcBowX - sin(t * .pi) * 3.0)
+            let curveX = bowSign * (pow(t, 1.30) * maxArcBowX - sin(t * .pi) * 2.0)
             let cx = min(maxCenterX, max(minCenterX, baseCenterX + curveX))
-            // Fan rotation radiates diagonally from ~2.2° at bottom up to ~12.6° at top
-            let rotDeg = bowSign * (2.2 + pow(t, 1.12) * 10.4)
+            // Refined diagonal angle (1.8° at bottom up to 9.0° at top) for smooth Retina typography & edges
+            let rotDeg = bowSign * (1.8 + pow(t, 1.12) * 7.2)
             let rotRad = rotDeg * .pi / 180.0
-            let stagger = Double(i) * 0.036
+            let stagger = Double(i) * 0.022
             results.append(
                 DynamicPillArcFanItemLayout(
                     index: i,

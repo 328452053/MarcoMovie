@@ -5477,18 +5477,39 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         ):
             self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
 
-        # 5. Low-obstruction 爱优腾-style Cinema Player HUD (borderless bottom bar + slim 2.5pt hairline scrubber)
+        # 5. Low-obstruction 爱优腾-style Cinema Player HUD (borderless bottom bar + 3-layer visible cinema scrubber + no outer rectangular speed border)
         self.assertNotIn(
             "private let bottomBarSurface = MarcoGlassSurfaceView",
             player_src,
             "bottomBarSurface must be a transparent borderless UIView rather than a heavy frosted card",
         )
-        for token in ("makeScrubberTrackImage(", "UIButton.Configuration.plain()"):
+        for token in (
+            "scrubberBaseTrackView",
+            "scrubberPlayedFillView",
+            "updateScrubberVisualTracks(",
+            "makeTransparentSliderTrackImage()",
+            "longPressPill.layer.borderWidth = 0",
+            "UIButton.Configuration.plain()",
+        ):
             self.assertIn(token, player_src, f"CinemaPlayerViewController.swift missing {token}")
+        self.assertNotIn(
+            "longPressPill.layer.borderWidth = 1.0",
+            player_src,
+            "longPressPill must never draw a rectangular outer layer border around MarcoGlassSurfaceView",
+        )
 
-        # 6. Bottom-edge progressive blur mist band + borderless floating wordmark on home scroll
-        for token in ("bottomMistBlurView", "bottomMistMaskLayer", "bottomMistScrimLayer"):
+        # 6. Bottom-edge progressive blur mist band, adaptive Light Mode Hero polarity, crisp icon backdrop, and antialiased 1:1 card fan
+        for token in (
+            "bottomMistBlurView",
+            "bottomMistMaskLayer",
+            "bottomMistScrimLayer",
+            "setOverDarkBackdrop(",
+            "backdropContainer",
+            "allowsEdgeAntialiasing = true",
+            "deckCardSize:",
+        ):
             self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
+        self.assertIn("heroObsidian", editorial_bar_src, "MarcoEditorialTopBarView must use dark obsidian blur scrim over dark Hero in Light Mode")
 
 
 if __name__ == "__main__":

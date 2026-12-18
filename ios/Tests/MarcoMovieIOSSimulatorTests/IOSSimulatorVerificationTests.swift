@@ -874,6 +874,26 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertNotNil(playerVC.view.window, "CinemaPlayerViewController must be attached to active window")
         try await captureWindow(window, filename: "\(prefix)_07_player.png", settleSeconds: 0.55)
 
+        XCTAssertGreaterThan(
+            playerVC.progressSliderForTesting.bounds.width,
+            120.0,
+            "[\(prefix)] 07_player progressSlider must span full scrubber width (got \(playerVC.progressSliderForTesting.bounds.width))"
+        )
+        XCTAssertFalse(
+            playerVC.scrubberBaseTrackViewForTesting.isHidden,
+            "[\(prefix)] 07_player custom cinema progress track must remain visible"
+        )
+        XCTAssertGreaterThan(
+            playerVC.scrubberBaseTrackViewForTesting.bounds.width,
+            110.0,
+            "[\(prefix)] 07_player scrubberBaseTrackView must span full track width"
+        )
+        XCTAssertEqual(
+            playerVC.longPressPillForTesting.layer.borderWidth,
+            0.0,
+            "[\(prefix)] 07_player longPressPill outer host layer must never draw a rectangular border"
+        )
+
         let aiHud = playerVC.inspectAiFloatingHudForTesting()
         XCTAssertFalse(aiHud.aiButtonHidden, "[\(prefix)] 07_player floating AI button must be visible")
         XCTAssertLessThanOrEqual(
@@ -7536,6 +7556,18 @@ final class IOSSimulatorVerificationTests: XCTestCase {
             pill.arcFanPresentedKindsForTesting.contains(pill.frontCard),
             "Upward card fan must exclude the currently held front card"
         )
+        XCTAssertEqual(
+            pill.arcFanCardSizeForTesting.width,
+            pill.deckCardSizeForTesting.width,
+            accuracy: 2.0,
+            "Upward fanned cards must match the Dynamic Pill card control width 1:1"
+        )
+        XCTAssertEqual(
+            pill.arcFanCardSizeForTesting.height,
+            pill.deckCardSizeForTesting.height,
+            accuracy: 2.0,
+            "Upward fanned cards must match the Dynamic Pill card control height 1:1"
+        )
         _ = try await captureWindow(window, filename: "\(env.prefix)_25b_dynamic_pill_arc_fan.png", settleSeconds: 0.25)
         pill.dismissArcFanForTesting(animated: false)
         XCTAssertFalse(pill.isArcFanPresentedForTesting, "Upward card fan overlay must dismiss cleanly")
@@ -7560,7 +7592,7 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertTrue(pill.bottomMistBlurViewForTesting.isHidden, "Bottom mist band must hide when full Dynamic Pill expands")
         XCTAssertEqual(pill.outerCapsuleViewForTesting.bounds.width, fullWidth, accuracy: 2.0)
 
-        // Verify full 6-card cyclic advance + playback-return Resume activation + Light Mode capture
+        // Verify full 6-card cyclic advance + playback-return Resume activation + Light Mode adaptive vs ceramic captures
         XCTAssertEqual(pill.frontCard, .brand)
         for expected in [DynamicPillCardKind.resume, .source, .live, .cloud, .favorites, .brand] {
             pill.advanceCardForTesting(animated: false)
@@ -7580,9 +7612,22 @@ final class IOSSimulatorVerificationTests: XCTestCase {
         XCTAssertEqual(pill.frontCard, .resume, "Playback return with watch history must activate .resume card")
 
         window.overrideUserInterfaceStyle = .light
+        pill.setOverDarkBackdrop(true, tintColor: UIColor(red: 0.22, green: 0.16, blue: 0.11, alpha: 1.0), animated: false)
         window.setNeedsLayout()
         window.layoutIfNeeded()
-        _ = try await captureWindow(window, filename: "\(env.prefix)_26_dynamic_pill_resume_light.png", settleSeconds: 0.35)
+        XCTAssertTrue(pill.effectiveDarkAppearanceForTesting, "Light Mode over dark immersive Hero must adapt Dynamic Pill to harmonized smoked dark palette")
+        _ = try await captureWindow(window, filename: "\(env.prefix)_26_dynamic_pill_resume_light.png", settleSeconds: 0.30)
+
+        // Switch to a real Light-canvas tab (.live) so Home Hero async callbacks cannot race the Light Ceramic check
+        coordinator.selectSection(.live)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
+        await settle(seconds: 0.20)
+        XCTAssertFalse(pill.effectiveDarkAppearanceForTesting, "Light Mode on Light-canvas tabs must render crisp Light Ceramic pill with high-contrast icons")
+        _ = try await captureWindow(window, filename: "\(env.prefix)_26b_dynamic_pill_light_ceramic.png", settleSeconds: 0.25)
+        coordinator.selectSection(.home)
+        window.setNeedsLayout()
+        window.layoutIfNeeded()
 
         // Verify toggling back to Classic 4-Dock cleanly hides Editorial Top Bar and restores Classic Dock
         coordinator.setBottomDockStyleOverrideForTesting(.classicDock)

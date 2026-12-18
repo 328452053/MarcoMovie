@@ -251,6 +251,7 @@ public final class RootNavigationCoordinator: UIViewController,
     private var editorialTopBarView: MarcoEditorialTopBarView?
     private var homeEditorialOverDarkHero: Bool = true
     private var homeEditorialScrolled: Bool = false
+    private var homeEditorialBackdropColor: UIColor?
     private var lastAppliedEditorialTopBarHidden: Bool?
     private var lastEditorialTopBarSection: AppSection?
     private weak var activeDockStyleToastView: UIView?
@@ -364,14 +365,28 @@ public final class RootNavigationCoordinator: UIViewController,
         applyPostureChrome(overrideSize: nil, traits: traitCollection, animated: false, force: true)
     }
 
-    public func updateHomeEditorialTopBarPolarity(overDarkHero: Bool, scrolled: Bool) {
+    public func updateHomeEditorialTopBarPolarity(
+        overDarkHero: Bool,
+        scrolled: Bool,
+        backdropColor: UIColor? = nil
+    ) {
         homeEditorialOverDarkHero = overDarkHero
         homeEditorialScrolled = scrolled
-        guard let bar = editorialTopBarView, activeSection == .home || activeSection == .discover else {
+        if let backdropColor {
+            homeEditorialBackdropColor = backdropColor
+        }
+        guard (activeSection == .home || activeSection == .discover), dockOwner == .home else {
             return
         }
-        bar.setOverDarkHero(overDarkHero, animated: true)
-        bar.setContentScrolled(scrolled, animated: true)
+        if let bar = editorialTopBarView {
+            bar.setOverDarkHero(overDarkHero, animated: true)
+            bar.setContentScrolled(scrolled, animated: true)
+        }
+        dynamicPillDockView?.setOverDarkBackdrop(
+            overDarkHero,
+            tintColor: overDarkHero ? homeEditorialBackdropColor : nil,
+            animated: true
+        )
     }
 
     public var verticalSideDockViewForTesting: MarcoVerticalSideDockView? {
@@ -2247,6 +2262,15 @@ public final class RootNavigationCoordinator: UIViewController,
         let shouldHide = !useDynamicPill || isHiddenNow || !isEditorialPrimaryTab
 
         bar.refreshPrivacyBadge()
+
+        let isHomeHeroContext = (activeSection == .home || activeSection == .discover)
+            && dockOwner == .home
+            && homeEditorialOverDarkHero
+        dynamicPillDockView?.setOverDarkBackdrop(
+            isHomeHeroContext,
+            tintColor: isHomeHeroContext ? homeEditorialBackdropColor : nil,
+            animated: animated
+        )
 
         if !shouldHide {
             bar.isHidden = false

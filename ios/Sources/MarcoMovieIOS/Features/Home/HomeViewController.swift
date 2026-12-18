@@ -5681,6 +5681,9 @@ public final class HomeViewController: UIViewController,
         lastAppliedGridDensity = initialPrefs.gridDensity
         lastAppliedCardSubtitleMode = initialPrefs.cardSubtitleMode
         setupHierarchy()
+        floatingHeaderBar.isHidden = usesExternalEditorialTopBar
+        topHeaderBlurShieldView.isHidden = usesExternalEditorialTopBar
+        topEdgeFeatherView.isHidden = usesExternalEditorialTopBar
         configureDataSource()
         observeStore()
         hydrateCuratedDiscovery(forceRefresh: false)
@@ -5700,6 +5703,7 @@ public final class HomeViewController: UIViewController,
         }
         reloadVisibleArtworkIfNeeded()
         updateBrandTitleVisibility()
+        updateFloatingHeaderInkForCurrentOffset()
         restartHeroAutoScrollTimer()
     }
 
@@ -7528,7 +7532,8 @@ public final class HomeViewController: UIViewController,
         }
         marcoRootCoordinator?.updateHomeEditorialTopBarPolarity(
             overDarkHero: hasActiveHero && currentBackdropFadeProgress < 0.65,
-            scrolled: effectiveOffsetY > 12.0
+            scrolled: effectiveOffsetY > 12.0,
+            backdropColor: hasActiveHero ? ambientGlowView.activeCinemaBackdropColor : nil
         )
     }
 
@@ -9161,6 +9166,7 @@ public final class HomeViewController: UIViewController,
         if activeHeroSlideIndex < heroSlides.count && heroSlides[activeHeroSlideIndex].id == videoId {
             ambientGlowView.setDominantColor(color, animated: true)
             updateHeroPageIndicatorPolarity()
+            syncEditorialBackdropPolarity()
         }
     }
 
@@ -9180,7 +9186,17 @@ public final class HomeViewController: UIViewController,
         if let cached = dominantColorByVideoId[heroSlides[index].id] {
             ambientGlowView.setDominantColor(cached, animated: true)
             updateHeroPageIndicatorPolarity()
+            syncEditorialBackdropPolarity()
         }
+    }
+
+    private func syncEditorialBackdropPolarity() {
+        let effectiveOffsetY = collectionView != nil ? (collectionView.contentOffset.y + collectionView.contentInset.top) : 0
+        marcoRootCoordinator?.updateHomeEditorialTopBarPolarity(
+            overDarkHero: hasActiveHero && currentBackdropFadeProgress < 0.65,
+            scrolled: effectiveOffsetY > 12.0,
+            backdropColor: hasActiveHero ? ambientGlowView.activeCinemaBackdropColor : nil
+        )
     }
 
     private func updateHeroPageIndicatorPolarity() {
