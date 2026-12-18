@@ -193,8 +193,8 @@ def parse_version_tuple(version_str: str) -> tuple[int, int, int]:
 
 
 def read_ios_edition_version(path: Path = EDITION_VERSIONS_PATH) -> tuple[str, str]:
-    version = "0.8.15"
-    build = "122"
+    version = "0.8.16"
+    build = "123"
     if path.is_file():
         data = json.loads(path.read_text(encoding="utf-8")).get("ios", {})
         version = str(data.get("versionName") or version)
