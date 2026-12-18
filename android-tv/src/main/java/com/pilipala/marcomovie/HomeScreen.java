@@ -76,9 +76,11 @@ final class HomeScreen {
     private TextView heroMetaTv;
     private TextView heroScorePill;
     private TextView heroDescTv;
-    private LinearLayout heroDotsRow;
+    private HeroDotsView heroDotsRow;
     private TextView heroSwipeHint;
     private Runnable heroSyncLeftEdge;
+    private boolean heroTextAnimating;
+    private int heroTextAnimSeq;
     private List<Cms.Video> activeHeroList;
     private String activeHeroDisplayKey = "";
     private boolean heroPreviewActive;
@@ -421,6 +423,34 @@ final class HomeScreen {
             return;
         }
         triggerPosterLoad(art);
+    }
+
+    private void triggerFocusedCuratedPosterOnFocus(final View card, final AmbientPoster art) {
+        if (card == null || art == null || !art.needsCuratedArt()) return;
+        if (a.isTvDevice() && navigationBusy && art.curatedItem != null) {
+            String src = art.curatedItem.poster == null ? "" : art.curatedItem.poster.trim();
+            if (!src.isEmpty()) {
+                int w = art.getWidth();
+                int h = art.getHeight();
+                if (w <= 0 || h <= 0) {
+                    android.view.ViewGroup.LayoutParams lp = art.getLayoutParams();
+                    if (lp != null) {
+                        if (w <= 0 && lp.width > 0) w = lp.width;
+                        if (h <= 0 && lp.height > 0) h = lp.height;
+                    }
+                }
+                android.graphics.Bitmap memHit = ImageLoader.peekMemoryCachedPoster(a, src, w, h);
+                if (memHit != null && !memHit.isRecycled()) {
+                    art.setImageBitmap(memHit);
+                    TvV17PosterCard.onPosterBitmapBound(art, memHit);
+                    return;
+                }
+            }
+            backfillState.markViewportChanged();
+            viewportPostersDeferred = true;
+            return;
+        }
+        art.requestFocusedCuratedArt();
     }
 
     private void enqueueMissingPoster(ImageView image) {
@@ -813,11 +843,30 @@ final class HomeScreen {
         return sdkInt > 28 || !navigating;
     }
 
+    static final int HORIZONTAL_STRIP_CULL_THRESHOLD = 16;
+
+    /**
+     * Mirrors {@link TvScrollView.ViewportLinearLayout#shouldUseViewportCulling(int)} for
+     * horizontal shelves: strips with &lt;= 16 cards keep all card RenderNodes warm in HWUI and let
+     * RenderThread natively quick-reject off-screen cards without calling {@code strip.invalidate()}
+     * or cold-building DisplayLists during fast D-pad horizontal scrolling.
+     */
+    static boolean shouldUseHorizontalStripCulling(int childCount) {
+        return childCount > HORIZONTAL_STRIP_CULL_THRESHOLD;
+    }
+
+    static boolean shouldRunFullBeginNavigation(boolean alreadyNavigating) {
+        return !alreadyNavigating;
+    }
+
     static boolean shouldEagerLoadCuratedHistoryCard(boolean tvDevice, int index) {
         return !tvDevice || index < 8;
     }
 
     private void cancelHeroTextAnimations() {
+        if (!heroTextAnimating) return;
+        heroTextAnimating = false;
+        heroTextAnimSeq++;
         View[] textViews =
                 new View[] {heroEyebrowView, heroArtisticTitle, heroMetaRow, heroDescTv};
         for (View tv : textViews) {
@@ -830,6 +879,9 @@ final class HomeScreen {
 
     private void beginNavigation() {
         if (!a.isTvDevice() || !active()) return;
+        navigationUntil = android.os.SystemClock.uptimeMillis() + NAVIGATION_QUIET_MS;
+        if (!shouldRunFullBeginNavigation(navigationBusy)) return;
+        navigationBusy = true;
         if (!backfillQueue.isEmpty() || pendingBackfill != null) {
             cancelPosterBackfill(true);
         }
@@ -850,9 +902,6 @@ final class HomeScreen {
             heroArt.setNavigationBusy(true);
             heroArt.stopCrossfade();
         }
-        navigationUntil = android.os.SystemClock.uptimeMillis() + NAVIGATION_QUIET_MS;
-        if (navigationBusy) return;
-        navigationBusy = true;
         if (ambient != null) ambient.setNavigationPaused(true);
         a.ui.postDelayed(settleNavigation, NAVIGATION_QUIET_MS);
     }
@@ -2677,6 +2726,7 @@ final class HomeScreen {
         cancelPosterBackfill();
         registeredShelves.clear();
         cancelHeroPreview();
+        cancelHeroTextAnimations();
         pendingColdMovieShelf = null;
         curatedHost.removeAllViews();
         curatedHeroBtn = null;
@@ -3339,7 +3389,9 @@ final class HomeScreen {
                                 histRange[0] = first;
                                 histRange[1] = last;
                                 if (histRecordRef[0] != null) histRecordRef[0].layoutDirty = false;
-                                s.invalidate();
+                                if (shouldUseHorizontalStripCulling(s.getChildCount())) {
+                                    s.invalidate();
+                                }
                                 if (navigationBusy) {
                                     backfillState.markViewportChanged();
                                     viewportPostersDeferred = true;
@@ -3375,7 +3427,7 @@ final class HomeScreen {
                         @Override
                         protected void dispatchDraw(android.graphics.Canvas canvas) {
                             int vw = fullRowHsv.getWidth();
-                            if (vw <= 0) {
+                            if (vw <= 0 || !shouldUseHorizontalStripCulling(getChildCount())) {
                                 super.dispatchDraw(canvas);
                                 return;
                             }
@@ -3738,6 +3790,9 @@ final class HomeScreen {
                         : (cachedArt != null ? cachedArt.logoUrl : "");
         if (heroEyebrowView != null && !TextUtils.equals(heroEyebrowView.getText(), label)) {
             heroEyebrowView.setText(label);
+            if (heroEyebrowView instanceof FixedBoundsTextView) {
+                ((FixedBoundsTextView) heroEyebrowView).flushLocalRelayout();
+            }
         }
         heroArtisticTitle.setTitleContent(item.title, heroSub, item.year, logoUrl);
         if (heroMetaTv != null) {
@@ -3769,6 +3824,9 @@ final class HomeScreen {
             String summary = formatCuratedHeroSummary(item);
             if (!TextUtils.equals(heroDescTv.getText(), summary)) {
                 heroDescTv.setText(summary);
+                if (heroDescTv instanceof FixedBoundsTextView) {
+                    ((FixedBoundsTextView) heroDescTv).flushLocalRelayout();
+                }
             }
         }
     }
@@ -4213,17 +4271,32 @@ final class HomeScreen {
             float offsetPx = slideDir * a.dp(isPreview ? 6 : 10);
             View[] textViews =
                     new View[] {heroEyebrowView, heroArtisticTitle, heroMetaRow, heroDescTv};
+            heroTextAnimating = true;
+            final int animSeq = ++heroTextAnimSeq;
+            View lastAnimated = null;
+            for (View tv : textViews) {
+                if (tv != null) lastAnimated = tv;
+            }
             for (View tv : textViews) {
                 if (tv == null) continue;
                 tv.animate().cancel();
                 tv.setAlpha(isPreview ? 0.35f : 1f);
                 tv.setTranslationX(offsetPx);
-                tv.animate()
-                        .alpha(1f)
-                        .translationX(0f)
-                        .setDuration(isPreview ? 190L : 120L)
-                        .setInterpolator(MotionTokens.createDecelerateInterpolator())
-                        .start();
+                android.view.ViewPropertyAnimator vpa =
+                        tv.animate()
+                                .alpha(1f)
+                                .translationX(0f)
+                                .setDuration(isPreview ? 190L : 120L)
+                                .setInterpolator(MotionTokens.createDecelerateInterpolator());
+                if (tv == lastAnimated) {
+                    vpa.withEndAction(
+                            () -> {
+                                if (heroTextAnimSeq == animSeq) {
+                                    heroTextAnimating = false;
+                                }
+                            });
+                }
+                vpa.start();
             }
         } else {
             cancelHeroTextAnimations();
@@ -4444,25 +4517,8 @@ final class HomeScreen {
     }
 
     private void updateHeroDots(int index, int count) {
-        if (heroDotsRow.getChildCount() != count) {
-            heroDotsRow.removeAllViews();
-            for (int i = 0; i < count; i++) {
-                View dot = new View(a);
-                dot.setBackground(a.bg(0x58ffffff, 999));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(a.dp(6), a.dp(5));
-                if (i > 0) lp.leftMargin = a.dp(5);
-                heroDotsRow.addView(dot, lp);
-            }
-        }
-        for (int i = 0; i < count; i++) {
-            View dot = heroDotsRow.getChildAt(i);
-            boolean selected = i == index;
-            if (dot.isSelected() == selected) continue;
-            dot.setSelected(selected);
-            dot.setBackground(a.bg(selected ? 0xffffffff : 0x58ffffff, 999));
-            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) dot.getLayoutParams();
-            lp.width = a.dp(selected ? 20 : 6);
-            dot.setLayoutParams(lp);
+        if (heroDotsRow != null) {
+            heroDotsRow.setState(index, count);
         }
     }
 
@@ -4525,7 +4581,11 @@ final class HomeScreen {
                         ? null
                         : heroList.get(
                                 Math.max(0, Math.min(heroList.size() - 1, curatedHeroIndex)));
-        final TextView eyebrow = a.text(TvCuratedHome.heroEyebrowFor(initialHero), 12f, 0xdceef4ff);
+        final FixedBoundsTextView eyebrow = new FixedBoundsTextView(a);
+        eyebrow.setText(TvCuratedHome.heroEyebrowFor(initialHero));
+        eyebrow.setTextSize(12f);
+        eyebrow.setTextColor(0xdceef4ff);
+        eyebrow.setFontFeatureSettings("kern");
         eyebrow.setTypeface(null, Typeface.BOLD);
         eyebrow.setSingleLine(true);
         eyebrow.setEllipsize(TextUtils.TruncateAt.END);
@@ -4575,7 +4635,11 @@ final class HomeScreen {
         info.addView(metaRow, new LinearLayout.LayoutParams(-1, a.dp(26)));
         a.gap(info, 6);
 
-        final TextView descTv = a.text("", 13.5f, 0xd8dce4f2);
+        final FixedBoundsTextView descTv = new FixedBoundsTextView(a);
+        descTv.setText("");
+        descTv.setTextSize(13.5f);
+        descTv.setTextColor(0xd8dce4f2);
+        descTv.setFontFeatureSettings("kern");
         descTv.setLines(2);
         descTv.setMaxLines(2);
         descTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -4616,8 +4680,7 @@ final class HomeScreen {
                 });
         actionRow.addView(playBtn, new LinearLayout.LayoutParams(-2, a.dp(44)));
 
-        final LinearLayout dotsRow = a.row();
-        dotsRow.setGravity(Gravity.CENTER_VERTICAL);
+        final HeroDotsView dotsRow = new HeroDotsView(a, a.dp(6), a.dp(20), a.dp(5), a.dp(5));
         LinearLayout.LayoutParams dotsLp = new LinearLayout.LayoutParams(-2, -2);
         dotsLp.leftMargin = a.dp(18);
         actionRow.addView(dotsRow, dotsLp);
@@ -4933,7 +4996,9 @@ final class HomeScreen {
                             shelfRange[0] = first;
                             shelfRange[1] = last;
                             if (shelfRecordRef[0] != null) shelfRecordRef[0].layoutDirty = false;
-                            s.invalidate();
+                            if (shouldUseHorizontalStripCulling(s.getChildCount())) {
+                                s.invalidate();
+                            }
                             if (navigationBusy) {
                                 backfillState.markViewportChanged();
                                 viewportPostersDeferred = true;
@@ -4970,7 +5035,7 @@ final class HomeScreen {
                     @Override
                     protected void dispatchDraw(android.graphics.Canvas canvas) {
                         int vw = hsv.getWidth();
-                        if (vw <= 0) {
+                        if (vw <= 0 || !shouldUseHorizontalStripCulling(getChildCount())) {
                             super.dispatchDraw(canvas);
                             return;
                         }
@@ -5093,7 +5158,7 @@ final class HomeScreen {
                                 v.removeCallbacks(prewarmNearby);
                                 if (f) {
                                     if (itemIdx >= initialCount - 2) hsv.completePendingCards();
-                                    art.requestFocusedCuratedArt();
+                                    triggerFocusedCuratedPosterOnFocus(v, art);
                                     maybeFollowCardAmbient(art);
                                     scheduleHeroPreview(v, item, headingText, false);
                                     if (navigationBusy) finishFocusedWork(v, prewarmNearby);
@@ -8098,6 +8163,7 @@ final class HomeScreen {
         android.graphics.Bitmap currBmp;
         float progress = 1f;
         boolean finished = true;
+        boolean renderedSteadyCurrent = true;
         private int drawableAlpha = 255;
         private HomeAmbient.TvBackdropFramePacer drawPacer;
 
@@ -8121,6 +8187,7 @@ final class HomeScreen {
             currBmp = next;
             progress = 1f;
             finished = true;
+            renderedSteadyCurrent = true;
             invalidateSelf();
         }
 
@@ -8129,15 +8196,19 @@ final class HomeScreen {
             currBmp = next;
             progress = prevBmp == null ? 1f : 0f;
             finished = prevBmp == null;
+            renderedSteadyCurrent = prevBmp == null;
             invalidateSelf();
         }
 
         void finishTransition() {
             if (!finished || prevBmp != null || progress < 1f) {
+                boolean needInvalidate = !renderedSteadyCurrent;
                 prevBmp = null;
                 progress = 1f;
                 finished = true;
-                invalidateSelf();
+                if (needInvalidate) {
+                    invalidateSelf();
+                }
             }
         }
 
@@ -8152,6 +8223,7 @@ final class HomeScreen {
                 progress = 1f;
                 prevBmp = null;
                 finished = true;
+                renderedSteadyCurrent = true;
                 invalidateSelf();
                 return;
             }
@@ -8160,6 +8232,9 @@ final class HomeScreen {
             int nextByte = Math.round(drawableAlpha * next);
             if (prevByte == nextByte && Math.abs(next - progress) < 0.002f) return;
             progress = next;
+            if (nextByte < drawableAlpha) {
+                renderedSteadyCurrent = false;
+            }
             invalidateSelf();
         }
 
@@ -8195,6 +8270,7 @@ final class HomeScreen {
             android.graphics.Bitmap prev =
                     (prevBmp != null && !prevBmp.isRecycled()) ? prevBmp : null;
             if (prev == null || finished) {
+                renderedSteadyCurrent = true;
                 steadyPaint.setAlpha(drawableAlpha);
                 drawCenterCropped(canvas, cur, bounds, steadyPaint);
                 return;
@@ -8205,10 +8281,12 @@ final class HomeScreen {
             int currAlpha =
                     Math.max(0, Math.min(drawableAlpha, Math.round(drawableAlpha * progress)));
             if (currAlpha >= drawableAlpha) {
+                renderedSteadyCurrent = true;
                 steadyPaint.setAlpha(drawableAlpha);
                 drawCenterCropped(canvas, cur, bounds, steadyPaint);
                 return;
             }
+            renderedSteadyCurrent = false;
             prevPaint.setAlpha(drawableAlpha);
             currPaint.setAlpha(currAlpha);
             drawCenterCropped(canvas, prev, bounds, prevPaint);
@@ -8281,6 +8359,141 @@ final class HomeScreen {
             removeCallbacks(localRelayoutRunnable);
             localRelayoutPending = false;
             super.onDetachedFromWindow();
+        }
+    }
+
+    /**
+     * Fixed-bounds Hero text view (eyebrow / description) that confines {@code setText()} relayout
+     * inside its already-allocated fixed slot instead of bubbling {@code requestLayout()} up into
+     * the 305-view {@link TvScrollView} on every Hero switch.
+     */
+    static final class FixedBoundsTextView extends TextView {
+        private boolean localRelayoutPending;
+        private final Runnable localRelayoutRunnable = this::flushLocalRelayout;
+
+        FixedBoundsTextView(android.content.Context context) {
+            super(context);
+        }
+
+        void flushLocalRelayout() {
+            if (!localRelayoutPending) return;
+            removeCallbacks(localRelayoutRunnable);
+            localRelayoutPending = false;
+            int w = getWidth();
+            int h = getHeight();
+            if (w <= 0 || h <= 0 || !isAttachedToWindow()) return;
+            measure(
+                    MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY),
+                    MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
+            layout(getLeft(), getTop(), getRight(), getBottom());
+            invalidate();
+        }
+
+        @Override
+        public void requestLayout() {
+            if (isLaidOut() && getWidth() > 0 && getHeight() > 0 && isAttachedToWindow()) {
+                if (!localRelayoutPending) {
+                    localRelayoutPending = true;
+                    post(localRelayoutRunnable);
+                }
+                return;
+            }
+            super.requestLayout();
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            removeCallbacks(localRelayoutRunnable);
+            localRelayoutPending = false;
+            super.onDetachedFromWindow();
+        }
+    }
+
+    /**
+     * Single-view Hero carousel pill indicator replacing the 7-child {@code LinearLayout}. Switching
+     * the active dot only calls {@link #invalidate()} with constant measured bounds (zero upward
+     * {@code requestLayout()} across {@link TvScrollView}) and opts out of offscreen
+     * {@code saveLayerAlpha} FBO passes when dimmed during shelf preview.
+     */
+    static final class HeroDotsView extends View {
+        private final int idleWidthPx;
+        private final int activeWidthPx;
+        private final int dotHeightPx;
+        private final int gapPx;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.RectF pillRect = new android.graphics.RectF();
+        private int count;
+        private int selectedIndex = -1;
+
+        HeroDotsView(
+                android.content.Context context,
+                int idleWidthPx,
+                int activeWidthPx,
+                int dotHeightPx,
+                int gapPx) {
+            super(context);
+            this.idleWidthPx = Math.max(1, idleWidthPx);
+            this.activeWidthPx = Math.max(this.idleWidthPx, activeWidthPx);
+            this.dotHeightPx = Math.max(1, dotHeightPx);
+            this.gapPx = Math.max(0, gapPx);
+            setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+        }
+
+        int getDotCount() {
+            return count;
+        }
+
+        int getSelectedIndex() {
+            return selectedIndex;
+        }
+
+        static int computeTotalWidthPx(int count, int idleW, int activeW, int gap) {
+            if (count <= 0) return 0;
+            return activeW + (count - 1) * (idleW + gap);
+        }
+
+        void setState(int index, int totalCount) {
+            int safeCount = Math.max(0, totalCount);
+            int safeIndex = safeCount == 0 ? -1 : Math.max(0, Math.min(safeCount - 1, index));
+            boolean countChanged = safeCount != this.count;
+            boolean selectionChanged = safeIndex != this.selectedIndex;
+            if (!countChanged && !selectionChanged) return;
+            this.count = safeCount;
+            this.selectedIndex = safeIndex;
+            if (countChanged) {
+                requestLayout();
+            }
+            invalidate();
+        }
+
+        @Override
+        public boolean hasOverlappingRendering() {
+            return false;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            int w = computeTotalWidthPx(count, idleWidthPx, activeWidthPx, gapPx);
+            setMeasuredDimension(
+                    resolveSize(w, widthMeasureSpec), resolveSize(dotHeightPx, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas canvas) {
+            if (count <= 0) return;
+            float top = Math.max(0f, (getHeight() - dotHeightPx) * 0.5f);
+            float bottom = top + dotHeightPx;
+            float radius = dotHeightPx * 0.5f;
+            float x = 0f;
+            for (int i = 0; i < count; i++) {
+                boolean selected = i == selectedIndex;
+                float w = selected ? activeWidthPx : idleWidthPx;
+                paint.setColor(selected ? 0xffffffff : 0x58ffffff);
+                pillRect.set(x, top, x + w, bottom);
+                canvas.drawRoundRect(pillRect, radius, radius, paint);
+                x += w + gapPx;
+            }
         }
     }
 

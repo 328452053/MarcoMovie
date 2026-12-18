@@ -334,9 +334,28 @@ final class TvV17PosterCard {
         }
     }
 
+    /**
+     * Single-pill rating badge that opts out of offscreen {@code saveLayerAlpha} FBO passes when
+     * dimmed to {@code 0.82f} on unfocused cards, preserving identical visual fade on Mali GPUs.
+     */
+    static final class NonOverlappingBadgeTextView extends TextView {
+        NonOverlappingBadgeTextView(android.content.Context context) {
+            super(context);
+        }
+
+        @Override
+        public boolean hasOverlappingRendering() {
+            return false;
+        }
+    }
+
     /** Creates a consistent, sleek top-right Douban rating badge pill over poster artwork. */
     static TextView createDoubanBadge(MainActivity a) {
-        TextView badge = a.text("", 10.5f, 0xfffbbf24);
+        TextView badge = new NonOverlappingBadgeTextView(a);
+        badge.setText("");
+        badge.setTextColor(0xfffbbf24);
+        badge.setTextSize(10.5f);
+        badge.setFontFeatureSettings("kern");
         badge.setTag("card-douban-score");
         badge.setTypeface(null, Typeface.BOLD);
         badge.setSingleLine(true);
