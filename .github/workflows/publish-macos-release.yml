@@ -173,7 +173,7 @@ jobs:
           desktop_sha = hashlib.sha256(desktop_zip.read_bytes()).hexdigest()
           notes_src = Path(f"docs/releases/macos-v{version}.md").read_text(encoding="utf-8")
           assert desktop_sha in notes_src, f"Desktop ZIP SHA-256 {desktop_sha} missing from docs/releases/macos-v{version}.md"
-          (assets / "release-notes.md").write_text(notes_src, encoding="utf-8")
+          (assets / "release-notes.md").write_text("> 官网首发下载（夸克 / 百度网盘）：https://marco.pilipala9919.com/movie/ —— GitHub 只放源码与校验，国内下载认准官网，完全免费。" + chr(10) + chr(10) + notes_src, encoding="utf-8")
 
           # Final verification of all 7 expected files & checksums
           expected_files = sorted([
