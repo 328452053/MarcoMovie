@@ -5511,6 +5511,14 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertIn(token, dock_src, f"MarcoDynamicPillDockView.swift missing {token}")
         self.assertIn("heroObsidian", editorial_bar_src, "MarcoEditorialTopBarView must use dark obsidian blur scrim over dark Hero in Light Mode")
 
+        # 7. Pure borderless tactile cards (zero white top catchlight line or outline rim on deck & fanned cards)
+        for forbidden in ("rimGradientLayer", "topCatchlightLayer", "activeRingLayer"):
+            self.assertNotIn(
+                forbidden,
+                dock_src,
+                f"MarcoDynamicPillDockView cards must remain pure borderless cards without {forbidden}",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -40,8 +40,6 @@ private struct MarcoTactileCardTheme {
     let midColor: UIColor
     let botColor: UIColor
     let glowColor: UIColor
-    let rimTopColor: UIColor
-    let rimBotColor: UIColor
     let accentColor: UIColor
     let medallionFill: UIColor
     let medallionRim: UIColor
@@ -84,8 +82,6 @@ private enum MarcoDynamicPillPalette {
                 midColor: hex(dark ? 0xFF1B202E : 0xFFF6F8FC),
                 botColor: hex(dark ? 0xFF11141E : 0xFFE8EEF7),
                 glowColor: hex(dark ? 0x4293C5FD : 0x2660A5FA),
-                rimTopColor: hex(dark ? 0x5AFFFFFF : 0xFFFFFFFF),
-                rimBotColor: hex(dark ? 0x1AFFFFFF : 0x260F172A),
                 accentColor: hex(dark ? 0xFF93C5FD : 0xFF2563EB),
                 medallionFill: hex(dark ? 0x2B60A5FA : 0x1A2563EB),
                 medallionRim: hex(dark ? 0x5493C5FD : 0x332563EB),
@@ -101,8 +97,6 @@ private enum MarcoDynamicPillPalette {
                 midColor: hex(dark ? 0xFF271722 : 0xFFFDF1F4),
                 botColor: hex(dark ? 0xFF16111B : 0xFFF4DFE6),
                 glowColor: hex(dark ? 0x4EFF5A79 : 0x2AFF4D6D),
-                rimTopColor: hex(dark ? 0x58FFB3C2 : 0xFFFFFFFF),
-                rimBotColor: hex(dark ? 0x1AFFFFFF : 0x2C9F1239),
                 accentColor: hex(dark ? 0xFFFF6B86 : 0xFFE11D48),
                 medallionFill: hex(dark ? 0x30FF5A79 : 0x1EE11D48),
                 medallionRim: hex(dark ? 0x58FF8CA2 : 0x38E11D48),
@@ -118,8 +112,6 @@ private enum MarcoDynamicPillPalette {
                 midColor: hex(dark ? 0xFF13243B : 0xFFEEF6FF),
                 botColor: hex(dark ? 0xFF0D1827 : 0xFFDCEBFE),
                 glowColor: hex(dark ? 0x4838BDF8 : 0x2E38BDF8),
-                rimTopColor: hex(dark ? 0x587DD3FC : 0xFFFFFFFF),
-                rimBotColor: hex(dark ? 0x1AFFFFFF : 0x2A0369A1),
                 accentColor: hex(dark ? 0xFF7DD3FC : 0xFF0284C7),
                 medallionFill: hex(dark ? 0x2E38BDF8 : 0x1F0284C7),
                 medallionRim: hex(dark ? 0x587DD3FC : 0x380284C7),
@@ -135,8 +127,6 @@ private enum MarcoDynamicPillPalette {
                 midColor: hex(dark ? 0xFF102A1E : 0xFFEDFBF3),
                 botColor: hex(dark ? 0xFF0A1C15 : 0xFFD6F4E4),
                 glowColor: hex(dark ? 0x4822C55E : 0x2A16A34A),
-                rimTopColor: hex(dark ? 0x5886EFAC : 0xFFFFFFFF),
-                rimBotColor: hex(dark ? 0x1AFFFFFF : 0x2A15803D),
                 accentColor: hex(dark ? 0xFF4ADE80 : 0xFF16A34A),
                 medallionFill: hex(dark ? 0x2E22C55E : 0x1F16A34A),
                 medallionRim: hex(dark ? 0x5886EFAC : 0x3816A34A),
@@ -152,8 +142,6 @@ private enum MarcoDynamicPillPalette {
                 midColor: hex(dark ? 0xFF0F2B26 : 0xFFECFAF4),
                 botColor: hex(dark ? 0xFF0A1D1B : 0xFFD5F3E6),
                 glowColor: hex(dark ? 0x4834D399 : 0x2C10B981),
-                rimTopColor: hex(dark ? 0x586EE7B7 : 0xFFFFFFFF),
-                rimBotColor: hex(dark ? 0x1AFFFFFF : 0x2A047857),
                 accentColor: hex(dark ? 0xFF6EE7B7 : 0xFF059669),
                 medallionFill: hex(dark ? 0x2E34D399 : 0x1F059669),
                 medallionRim: hex(dark ? 0x586EE7B7 : 0x38059669),
@@ -169,8 +157,6 @@ private enum MarcoDynamicPillPalette {
                 midColor: hex(dark ? 0xFF2E2113 : 0xFFFFF5E4),
                 botColor: hex(dark ? 0xFF1D150D : 0xFFFCE7C6),
                 glowColor: hex(dark ? 0x4CFBBF24 : 0x2CEAB308),
-                rimTopColor: hex(dark ? 0x58FDE68A : 0xFFFFFFFF),
-                rimBotColor: hex(dark ? 0x1AFFFFFF : 0x2AB45309),
                 accentColor: hex(dark ? 0xFFFDE68A : 0xFFD97706),
                 medallionFill: hex(dark ? 0x30FBBF24 : 0x1FD97706),
                 medallionRim: hex(dark ? 0x58FDE68A : 0x38D97706),
@@ -183,19 +169,16 @@ private enum MarcoDynamicPillPalette {
     }
 }
 
-// MARK: - Native CoreAnimation Tactile Surface View (135° Ceramic/Gemstone + Ambient Glow + Specular Bevel)
+// MARK: - Native CoreAnimation Tactile Surface View (Pure Borderless 135° Ceramic/Gemstone + Ambient Glow)
 
-/// GPU-composited tactile surface mirroring Android `MobileDynamicPill.TactileCardDrawable`
-/// in pure native iOS Core Animation (`CAGradientLayer` + radial glow + top bevel catchlight).
+/// GPU-composited borderless tactile surface (`CAGradientLayer` + soft radial glow + elevation shadow)
+/// with zero top white line or perimeter wireframe stroke so stacked and fanned cards look purely solid.
 private final class MarcoTactileSurfaceLayerView: UIView {
     let contentContainer = UIView()
 
     private let baseGradientLayer = CAGradientLayer()
     private let glowGradientLayer = CAGradientLayer()
     private let sheenGradientLayer = CAGradientLayer()
-    private let rimGradientLayer = CAGradientLayer()
-    private let rimMaskLayer = CAShapeLayer()
-    private let topCatchlightLayer = CAGradientLayer()
 
     private var cornerRadiusValue: CGFloat = 18.0
     private var usesFullCapsuleRadius: Bool = false
@@ -238,25 +221,10 @@ private final class MarcoTactileSurfaceLayerView: UIView {
         sheenGradientLayer.locations = [0.0, 0.34, 0.68]
         contentContainer.layer.addSublayer(sheenGradientLayer)
 
-        rimGradientLayer.startPoint = CGPoint(x: 0.5, y: 0.0)
-        rimGradientLayer.endPoint = CGPoint(x: 0.5, y: 1.0)
-        rimMaskLayer.fillColor = UIColor.clear.cgColor
-        rimMaskLayer.strokeColor = UIColor.black.cgColor
-        rimGradientLayer.mask = rimMaskLayer
-        contentContainer.layer.addSublayer(rimGradientLayer)
-
-        topCatchlightLayer.startPoint = CGPoint(x: 0.04, y: 0.5)
-        topCatchlightLayer.endPoint = CGPoint(x: 0.96, y: 0.5)
-        topCatchlightLayer.locations = [0.0, 0.28, 0.72, 1.0]
-        contentContainer.layer.addSublayer(topCatchlightLayer)
-
         for sublayer in [
             baseGradientLayer,
             glowGradientLayer,
             sheenGradientLayer,
-            rimGradientLayer,
-            rimMaskLayer,
-            topCatchlightLayer,
         ] as [CALayer] {
             sublayer.allowsEdgeAntialiasing = true
         }
@@ -281,30 +249,20 @@ private final class MarcoTactileSurfaceLayerView: UIView {
         ]
         sheenGradientLayer.colors = dark
             ? [
-                UIColor.white.withAlphaComponent(0.14).cgColor,
-                UIColor.white.withAlphaComponent(0.045).cgColor,
+                UIColor.white.withAlphaComponent(0.08).cgColor,
+                UIColor.white.withAlphaComponent(0.025).cgColor,
                 UIColor.clear.cgColor,
             ]
             : [
-                UIColor.white.withAlphaComponent(0.42).cgColor,
-                UIColor.white.withAlphaComponent(0.14).cgColor,
+                UIColor.white.withAlphaComponent(0.20).cgColor,
+                UIColor.white.withAlphaComponent(0.06).cgColor,
                 UIColor.clear.cgColor,
             ]
-        rimGradientLayer.colors = [
-            theme.rimTopColor.cgColor,
-            theme.rimBotColor.cgColor,
-        ]
-        topCatchlightLayer.colors = [
-            UIColor.clear.cgColor,
-            UIColor.white.withAlphaComponent(dark ? 0.28 : 0.80).cgColor,
-            UIColor.white.withAlphaComponent(dark ? 0.15 : 0.50).cgColor,
-            UIColor.clear.cgColor,
-        ]
 
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOpacity = (dark ? 0.30 : 0.10) * shadowStrength
-        layer.shadowRadius = dark ? 7.0 : 5.5
-        layer.shadowOffset = CGSize(width: 0, height: dark ? 3.0 : 2.0)
+        layer.shadowOpacity = (dark ? 0.30 : 0.12) * shadowStrength
+        layer.shadowRadius = dark ? 8.0 : 6.0
+        layer.shadowOffset = CGSize(width: 0, height: dark ? 3.5 : 2.5)
     }
 
     override func layoutSubviews() {
@@ -314,7 +272,6 @@ private final class MarcoTactileSurfaceLayerView: UIView {
 
         let r = usesFullCapsuleRadius ? (min(b.width, b.height) * 0.5) : min(cornerRadiusValue, min(b.width, b.height) * 0.5)
         let scale = window?.screen.scale ?? UIScreen.main.scale
-        let pixel = 1.0 / max(scale, 1.0)
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
@@ -325,29 +282,12 @@ private final class MarcoTactileSurfaceLayerView: UIView {
             baseGradientLayer,
             glowGradientLayer,
             sheenGradientLayer,
-            rimGradientLayer,
-            rimMaskLayer,
-            topCatchlightLayer,
         ] as [CALayer] {
             sublayer.contentsScale = scale
         }
         baseGradientLayer.frame = b
         glowGradientLayer.frame = b
         sheenGradientLayer.frame = b
-        rimGradientLayer.frame = b
-        rimMaskLayer.lineWidth = pixel * 1.15
-        // Inset slightly inside the antialiased continuous-curve clip edge to prevent rotated diagonal stair-stepping
-        let rimInset = pixel * 1.10
-        rimMaskLayer.path = UIBezierPath(
-            roundedRect: b.insetBy(dx: rimInset, dy: rimInset),
-            cornerRadius: max(1.0, r - rimInset)
-        ).cgPath
-        topCatchlightLayer.frame = CGRect(
-            x: max(10.0, r * 0.45),
-            y: pixel * 1.2,
-            width: max(0.0, b.width - max(20.0, r * 0.90)),
-            height: pixel
-        )
         layer.shadowPath = UIBezierPath(roundedRect: b, cornerRadius: r).cgPath
         CATransaction.commit()
     }
@@ -931,7 +871,6 @@ private extension UIColor {
 private final class MarcoArcFanCardItemView: UIControl {
     let kind: DynamicPillCardKind
     private let cardView = MarcoTactilePillCardView()
-    private let activeRingLayer = CAShapeLayer()
     private var currentAccentColor: UIColor = MarcoColors.accentTint
     private var cardCornerRadius: CGFloat = 18.0
 
@@ -939,12 +878,12 @@ private final class MarcoArcFanCardItemView: UIControl {
     var baseRotation: CGFloat = 0.0
     var baseZPosition: CGFloat = 2.0
     var isCurrentCard: Bool = false {
-        didSet { updateRingAppearance() }
+        didSet { updateHoverGlowAppearance() }
     }
     var isHovered: Bool = false {
         didSet {
             guard oldValue != isHovered else { return }
-            updateRingAppearance()
+            updateHoverGlowAppearance()
         }
     }
 
@@ -969,12 +908,6 @@ private final class MarcoArcFanCardItemView: UIControl {
         cardView.isUserInteractionEnabled = false
         cardView.layer.allowsEdgeAntialiasing = true
         addSubview(cardView)
-
-        activeRingLayer.fillColor = UIColor.clear.cgColor
-        activeRingLayer.lineWidth = 2.0
-        activeRingLayer.opacity = 0
-        activeRingLayer.allowsEdgeAntialiasing = true
-        layer.addSublayer(activeRingLayer)
     }
 
     func configure(content: MarcoDynamicPillCardContent, isCurrent: Bool, dark: Bool, isCompact: Bool) {
@@ -987,18 +920,15 @@ private final class MarcoArcFanCardItemView: UIControl {
         if kind == .brand {
             cardView.applyBrandHintVisual(alpha: 0.0)
         }
-        activeRingLayer.strokeColor = theme.accentColor.cgColor
-        updateRingAppearance()
+        updateHoverGlowAppearance()
         setNeedsLayout()
     }
 
-    private func updateRingAppearance() {
-        activeRingLayer.opacity = isHovered ? 1.0 : (isCurrentCard ? 0.65 : 0.0)
-        activeRingLayer.lineWidth = isHovered ? 2.2 : 1.3
+    private func updateHoverGlowAppearance() {
         if isHovered {
             layer.shadowColor = currentAccentColor.cgColor
-            layer.shadowOpacity = 0.36
-            layer.shadowRadius = 14.0
+            layer.shadowOpacity = 0.44
+            layer.shadowRadius = 16.0
             layer.shadowOffset = CGSize(width: 0, height: 6.0)
         } else {
             layer.shadowOpacity = 0.0
@@ -1027,15 +957,8 @@ private final class MarcoArcFanCardItemView: UIControl {
         let h = bounds.height
         guard w > 1, h > 1 else { return }
 
-        let scale = window?.screen.scale ?? UIScreen.main.scale
         cardView.frame = bounds
         layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: cardCornerRadius).cgPath
-        activeRingLayer.contentsScale = scale
-        activeRingLayer.frame = bounds
-        activeRingLayer.path = UIBezierPath(
-            roundedRect: bounds.insetBy(dx: -1.5, dy: -1.5),
-            cornerRadius: cardCornerRadius + 1.5
-        ).cgPath
     }
 }
 
