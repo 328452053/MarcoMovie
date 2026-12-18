@@ -4804,12 +4804,30 @@ public final class CinemaPlayerViewController: UIViewController,
         return h == "127.0.0.1" || h == "localhost" || h == "::1"
     }
 
+    /// Returns `true` when the active `LocalHeaderProxyServer` session belongs to a netdisk stream
+    /// (e.g. Quark transcoded HLS `.m3u8`) that relies on origin-isolated `NetdiskHeaderPolicy`
+    /// segment rewriting and must NOT be unwrapped to raw upstream URLs when routing to `libmpv`.
+    private var isActiveNetdiskHeaderProxySession: Bool {
+        guard activeHeaderProxySessionId != nil else { return false }
+        let lineName = currentLine()?.name ?? ""
+        if currentLine()?.isNetdiskLine == true { return true }
+        if let epUrl = currentEpisode()?.url,
+           NetdiskShareResolver.detectDriveKey(for: epUrl, lineName: lineName) != nil
+        {
+            return true
+        }
+        if NetdiskShareResolver.detectDriveKey(for: currentOriginalStreamURL, lineName: lineName) != nil {
+            return true
+        }
+        return false
+    }
+
     /// Unified unwrap helper for Tier 1 (AVPlayer direct), Tier 3 (libmpv Metal hardware),
-    /// and Tier 4 (libmpv multi-core software): preserves active netdisk range proxy or offline
-    /// HLS leases, otherwise always unwraps back to `currentOriginalStreamURL` + original headers
-    /// and revokes any stale `LocalHeaderProxyServer` `<SID>`.
+    /// and Tier 4 (libmpv multi-core software): preserves active netdisk range proxy, offline
+    /// HLS leases, and netdisk header-proxied HLS sessions, otherwise always unwraps back to
+    /// `currentOriginalStreamURL` + original headers and revokes any stale `LocalHeaderProxyServer` `<SID>`.
     private func unwrappedTargetForDirectOrMpv() -> (url: URL, headers: [String: String])? {
-        if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil {
+        if activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil || isActiveNetdiskHeaderProxySession {
             guard let retained = currentResolvedURL else { return nil }
             return (retained, currentResolvedHeaders)
         }
@@ -4938,7 +4956,13 @@ public final class CinemaPlayerViewController: UIViewController,
             }
         } else if resolvedPlayback?.isProxied == true,
                   Self.isLoopbackHost(resolvedURL.host),
-                  activeRangeProxyResourceId != nil || activeOfflineHlsLease != nil || headers.isEmpty
+                  activeRangeProxyResourceId != nil
+                      || activeOfflineHlsLease != nil
+                      || isActiveNetdiskHeaderProxySession
+                      || ((resolvedPlayback?.headerProxySessionId != nil)
+                          && (currentLine()?.isNetdiskLine == true
+                              || NetdiskShareResolver.detectDriveKey(for: effectiveOriginal, lineName: currentLine()?.name ?? "") != nil))
+                      || headers.isEmpty
         {
             finalPlayableURL = resolvedURL
         } else if let unwrapped = unwrappedTargetForDirectOrMpv() {

@@ -205,6 +205,28 @@ private final class V14QuarkFlowState: @unchecked Sendable {
     }
 }
 
+private final class Quark412TestBox<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: Value
+
+    init(_ initial: Value) {
+        self.storage = initial
+    }
+
+    var value: Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    @discardableResult
+    func withLock<R>(_ body: (inout Value) -> R) -> R {
+        lock.lock()
+        defer { lock.unlock() }
+        return body(&storage)
+    }
+}
+
 // MARK: - Tests
 
 final class QuarkAndCloudShareUrlUnwrapTests: XCTestCase {
@@ -906,5 +928,530 @@ final class QuarkAndCloudShareUrlUnwrapTests: XCTestCase {
         )
 
         await pythonHost.closeAll()
+    }
+
+    // MARK: 6. Quark HTTP 412 -> Strip __puus + Refresh with V3 UA + Propagate Header
+
+    func testQuarkHttp412RefreshesPuusSwitchesToV3UaAndPropagatesHeader() async throws {
+        let memberCookiesSeen = Quark412TestBox<[String]>([])
+        let downloadCalls = Quark412TestBox<[(ua: String, cookie: String)]>([])
+        let rotatedCookies = Quark412TestBox<[String]>([])
+
+        V14QuarkApiMockProtocol.install { request, _ in
+            let url = request.url!
+            let path = url.path
+            let ua = request.value(forHTTPHeaderField: "User-Agent") ?? ""
+            let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
+
+            if path == "/1/clouddrive/member" {
+                memberCookiesSeen.withLock { $0.append(cookie) }
+                let payload = (try? JSONSerialization.data(withJSONObject: [
+                    "status": 200,
+                    "code": 0,
+                    "data": ["member_type": "SVIP", "total_capacity": 6_000_000_000_000],
+                ])) ?? Data("{}".utf8)
+                var headers = ["Content-Type": "application/json; charset=utf-8"]
+                if !cookie.contains("__puus=") {
+                    headers["Set-Cookie"] = "__puus=fresh_puus_v3; Path=/; Domain=.quark.cn"
+                }
+                return (200, headers, payload)
+            }
+            if path == "/1/clouddrive/file/sort" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["list": [["fid": "temp_dir_412", "file_name": "0000temp", "dir": true, "file_type": 0]]],
+                ])
+            }
+            if path == "/1/clouddrive/share/sharepage/save" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["save_as": ["save_as_top_fids": ["owned_fid_412"]]],
+                ])
+            }
+            if path == "/1/clouddrive/file/download" {
+                downloadCalls.withLock { $0.append((ua: ua, cookie: cookie)) }
+                if !cookie.contains("__puus=fresh_puus_v3") || ua != QuarkDriveClient.electronUserAgentV3 {
+                    return Self.jsonReply(["status": 412, "code": 412, "message": "Precondition Failed"], statusCode: 412)
+                }
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [[
+                        "fid": "owned_fid_412",
+                        "download_url": "https://dl-pc.marco.test/download/after_412.mkv",
+                    ]],
+                ])
+            }
+            if path == "/1/clouddrive/file/v2/play" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["video_list": []]])
+            }
+            return Self.jsonReply(["status": 404, "code": 404], statusCode: 404)
+        }
+        defer { V14QuarkApiMockProtocol.reset() }
+
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let client = QuarkDriveClient(session: session)
+
+        let fastUri = QuarkDriveClient.buildStablePlayUri(
+            pwdId: "qk412share01",
+            fid: "sf_vid_412",
+            pdirFid: "0",
+            passcode: "",
+            stoken: "stoken_412",
+            shareFidToken: "sft_412",
+            fileName: "Movie.4K.mkv"
+        )
+        let playback = try await client.resolvePlayback(
+            shareUrl: fastUri,
+            fid: "sf_vid_412",
+            cookie: "__pus=valid_pus_412; __puus=stale_puus_1",
+            preferredQuality: "auto",
+            onCookieRotated: { updated in
+                rotatedCookies.withLock { $0.append(updated) }
+            }
+        )
+
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://dl-pc.marco.test/download/after_412.mkv")
+        XCTAssertEqual(playback.headers["User-Agent"], QuarkDriveClient.electronUserAgentV3)
+        XCTAssertTrue((playback.headers["Cookie"] ?? "").contains("__puus=fresh_puus_v3"))
+        XCTAssertTrue(rotatedCookies.value.contains(where: { $0.contains("__puus=fresh_puus_v3") }))
+        XCTAssertEqual(downloadCalls.value.count, 2, "Expected initial 412 + 1 recovered retry")
+        XCTAssertTrue(
+            memberCookiesSeen.value.contains(where: { $0.contains("__pus=valid_pus_412") && !$0.contains("__puus=") }),
+            "412 recovery must strip stale __puus while retaining __pus so Quark issues a fresh __puus"
+        )
+    }
+
+    // MARK: 7. Quark CDN HTTP 412 -> Refresh + Re-fetch -> Degrade to fMP4 Over m3u8
+
+    func testQuarkCdn412RefreshesPuusAndFallsBackToTranscodedFmp4WhenCdnStaysBlocked() async throws {
+        let cdnProbeCount = Quark412TestBox<Int>(0)
+        let downloadAttempts = Quark412TestBox<Int>(0)
+
+        V14QuarkApiMockProtocol.install { request, _ in
+            let url = request.url!
+            let host = (url.host ?? "").lowercased()
+            let path = url.path
+            let cookie = request.value(forHTTPHeaderField: "Cookie") ?? ""
+
+            if host == "drive.quark.cn" {
+                cdnProbeCount.withLock { $0 += 1 }
+                return (412, ["Content-Type": "text/plain"], Data("Precondition Failed".utf8))
+            }
+            if path == "/1/clouddrive/member" {
+                let payload = (try? JSONSerialization.data(withJSONObject: [
+                    "status": 200,
+                    "code": 0,
+                    "data": ["member_type": "SVIP", "total_capacity": 6_000_000_000_000],
+                ])) ?? Data("{}".utf8)
+                var headers = ["Content-Type": "application/json; charset=utf-8"]
+                if !cookie.contains("__puus=") {
+                    headers["Set-Cookie"] = "__puus=cdn_refreshed_puus; Path=/; Domain=.quark.cn"
+                }
+                return (200, headers, payload)
+            }
+            if path == "/1/clouddrive/file/sort" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["list": [["fid": "temp_dir_cdn", "file_name": "0000temp", "dir": true, "file_type": 0]]],
+                ])
+            }
+            if path == "/1/clouddrive/share/sharepage/save" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["save_as": ["save_as_top_fids": ["owned_fid_cdn"]]],
+                ])
+            }
+            if path == "/1/clouddrive/file/download" {
+                let attempt = downloadAttempts.withLock { val -> Int in
+                    val += 1
+                    return val
+                }
+                let dlUrl = attempt == 1
+                    ? "https://drive.quark.cn/download/blocked_orig_1.mkv"
+                    : "https://drive.quark.cn/download/still_blocked_orig_2.mkv"
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [["fid": "owned_fid_cdn", "download_url": dlUrl]],
+                ])
+            }
+            if path == "/1/clouddrive/file/v2/play" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [
+                        "video_list": [
+                            [
+                                "resolution": "4k",
+                                "available": true,
+                                "video_info": [
+                                    "available": true,
+                                    "height": 2160,
+                                    "url": "https://stream.marco.test/hls/4k_variant.m3u8?token=hls",
+                                ],
+                            ],
+                            [
+                                "resolution": "4k",
+                                "available": true,
+                                "video_info": [
+                                    "available": true,
+                                    "height": 2160,
+                                    "url": "https://stream.marco.test/fmp4/4k_variant.mp4?token=fmp4",
+                                ],
+                            ],
+                        ],
+                    ],
+                ])
+            }
+            return Self.jsonReply(["status": 404, "code": 404], statusCode: 404)
+        }
+        defer { V14QuarkApiMockProtocol.reset() }
+
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let client = QuarkDriveClient(session: session)
+
+        let fastUri = QuarkDriveClient.buildStablePlayUri(
+            pwdId: "qkcdn412",
+            fid: "sf_cdn_1",
+            pdirFid: "0",
+            passcode: "",
+            stoken: "stoken_cdn",
+            shareFidToken: "sft_cdn",
+            fileName: "Blockbuster.4K.iso"
+        )
+        let playback = try await client.resolvePlayback(
+            shareUrl: fastUri,
+            fid: "sf_cdn_1",
+            cookie: "__pus=valid_pus_cdn; __puus=old_puus_cdn",
+            preferredQuality: "auto"
+        )
+
+        XCTAssertGreaterThanOrEqual(cdnProbeCount.value, 2, "Expected CDN 412 probe before and after __puus refresh")
+        XCTAssertEqual(downloadAttempts.value, 2, "Expected /file/download re-fetch after CDN 412")
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://stream.marco.test/fmp4/4k_variant.mp4?token=fmp4")
+        XCTAssertEqual(playback.kernelLabel, "夸克转码")
+        XCTAssertEqual(playback.containerHint, "mp4", "Transcoded fMP4 must never retain .iso containerHint")
+        XCTAssertEqual(playback.headers["User-Agent"], QuarkDriveClient.electronUserAgentV3)
+        XCTAssertTrue((playback.headers["Cookie"] ?? "").contains("__puus=cdn_refreshed_puus"))
+    }
+
+    // MARK: 8. Quark Download HTTP 404 / code 21001 -> Delay Retry + Re-Save Fresh Owned Fid
+
+    func testQuarkDownload404And21001RetriesAndResavesFreshOwnedFid() async throws {
+        let saveCounter = Quark412TestBox<Int>(0)
+        let downloadFids = Quark412TestBox<[String]>([])
+
+        V14QuarkApiMockProtocol.install { request, bodyData in
+            let url = request.url!
+            let path = url.path
+
+            if path == "/1/clouddrive/member" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["member_type": "SVIP"]])
+            }
+            if path == "/1/clouddrive/share/sharepage/token" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["stoken": "fresh_stoken_404"]])
+            }
+            if path == "/1/clouddrive/share/sharepage/detail" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "metadata": ["_total": 1],
+                    "data": [
+                        "share": ["title": "404 Test", "status": 1],
+                        "list": [[
+                            "fid": "sf_404_vid",
+                            "file_name": "Episode.01.mkv",
+                            "dir": false,
+                            "file_type": 1,
+                            "category": 1,
+                            "size": 1_500_000_000,
+                            "share_fid_token": "fresh_sft_404",
+                        ]],
+                    ],
+                ])
+            }
+            if path == "/1/clouddrive/file/sort" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["list": [["fid": "temp_dir_404", "file_name": "0000temp", "dir": true, "file_type": 0]]],
+                ])
+            }
+            if path == "/1/clouddrive/share/sharepage/save" {
+                let n = saveCounter.withLock { val -> Int in
+                    val += 1
+                    return val
+                }
+                let savedFid = (n == 1) ? "evicted_fid_1" : "resaved_fid_2"
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["save_as": ["save_as_top_fids": [savedFid]]],
+                ])
+            }
+            if path == "/1/clouddrive/file/download" {
+                let bodyObj = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
+                let fid = ((bodyObj?["fids"] as? [String])?.first) ?? ""
+                downloadFids.withLock { $0.append(fid) }
+                if fid == "evicted_fid_1" {
+                    return Self.jsonReply(["status": 404, "code": 21001, "message": "file not exist"], statusCode: 404)
+                }
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [[
+                        "fid": "resaved_fid_2",
+                        "download_url": "https://dl-pc.marco.test/download/resaved_ok.mkv",
+                    ]],
+                ])
+            }
+            if path == "/1/clouddrive/file/v2/play" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["video_list": []]])
+            }
+            return Self.jsonReply(["status": 404, "code": 404], statusCode: 404)
+        }
+        defer { V14QuarkApiMockProtocol.reset() }
+
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let client = QuarkDriveClient(session: session)
+
+        let playback = try await client.resolvePlayback(
+            shareUrl: "https://pan.quark.cn/s/qk404share01",
+            fid: "sf_404_vid",
+            cookie: "__pus=valid_pus_404; __puus=valid_puus_404",
+            preferredQuality: "auto"
+        )
+
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://dl-pc.marco.test/download/resaved_ok.mkv")
+        XCTAssertEqual(saveCounter.value, 2, "Expected initial save + 1 re-save after persistent 404/21001")
+        XCTAssertEqual(downloadFids.value, ["evicted_fid_1", "evicted_fid_1", "resaved_fid_2"])
+    }
+
+    // MARK: 9. Quark Save Task status==2 With Empty save_as_top_fids -> Recover From 0000temp
+
+    func testQuarkSaveStatus2EmptyTopFidsRecoversFromTempFolder() async throws {
+        V14QuarkApiMockProtocol.install { request, _ in
+            let url = request.url!
+            let path = url.path
+            let comps = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            let pdirFid = comps?.queryItems?.first(where: { $0.name == "pdir_fid" })?.value ?? ""
+
+            if path == "/1/clouddrive/member" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["member_type": "SVIP"]])
+            }
+            if path == "/1/clouddrive/file/sort" && pdirFid == "0" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["list": [["fid": "temp_dir_dedup", "file_name": "0000temp", "dir": true, "file_type": 0]]],
+                ])
+            }
+            if path == "/1/clouddrive/file/sort" && pdirFid == "temp_dir_dedup" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [
+                        "list": [
+                            [
+                                "fid": "dedup_temp_fid_99",
+                                "file_name": "Dune.Part.Two.2160p.HEVC.mkv",
+                                "dir": false,
+                                "file_type": 1,
+                                "size": 4_200_000_000,
+                                "updated_at": Int64(Date().timeIntervalSince1970 * 1000),
+                            ],
+                        ],
+                    ],
+                ])
+            }
+            if path == "/1/clouddrive/share/sharepage/save" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["task_id": "dedup_task_1"],
+                ])
+            }
+            if path == "/1/clouddrive/task" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["status": 2, "finish": true, "save_as": ["save_as_top_fids": [] as [String]]],
+                ])
+            }
+            if path == "/1/clouddrive/file/download" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [[
+                        "fid": "dedup_temp_fid_99",
+                        "download_url": "https://dl-pc.marco.test/download/dedup_ok.mkv",
+                    ]],
+                ])
+            }
+            if path == "/1/clouddrive/file/v2/play" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["video_list": []]])
+            }
+            return Self.jsonReply(["status": 404, "code": 404], statusCode: 404)
+        }
+        defer { V14QuarkApiMockProtocol.reset() }
+
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let client = QuarkDriveClient(session: session)
+
+        let fastUri = QuarkDriveClient.buildStablePlayUri(
+            pwdId: "qkdedup01",
+            fid: "sf_dedup_1",
+            pdirFid: "0",
+            passcode: "",
+            stoken: "stoken_dedup",
+            shareFidToken: "sft_dedup",
+            fileName: "Dune.Part.Two.2160p.HEVC.mkv"
+        )
+        let playback = try await client.resolvePlayback(
+            shareUrl: fastUri,
+            fid: "sf_dedup_1",
+            cookie: "__pus=valid_pus_dedup; __puus=valid_puus_dedup",
+            preferredQuality: "auto"
+        )
+
+        XCTAssertEqual(playback.playableUrl.absoluteString, "https://dl-pc.marco.test/download/dedup_ok.mkv")
+    }
+
+    // MARK: 10. CmsClient Disguised .iso (.mkv renamed to .iso) & Transcoded HLS on .iso Filename
+
+    func testCmsClientDisguisedIsoAndTranscodedHlsOnIsoFilenameFallBackCleanly() async throws {
+        let mode = Quark412TestBox<String>("disguised_mkv")
+        let isoMediaProbeCalls = Quark412TestBox<Int>(0)
+
+        V14QuarkApiMockProtocol.install { request, _ in
+            let url = request.url!
+            let path = url.path
+
+            if path == "/1/clouddrive/member" {
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["member_type": "SVIP"]])
+            }
+            if path == "/1/clouddrive/file/sort" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["list": [["fid": "temp_dir_iso", "file_name": "0000temp", "dir": true, "file_type": 0]]],
+                ])
+            }
+            if path == "/1/clouddrive/share/sharepage/save" {
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": ["save_as": ["save_as_top_fids": ["owned_fid_iso"]]],
+                ])
+            }
+            if path == "/1/clouddrive/file/download" {
+                if mode.value == "transcoded_hls" {
+                    return Self.jsonReply(["status": 403, "code": 23018, "message": "forbidden"], statusCode: 403)
+                }
+                return Self.jsonReply([
+                    "status": 200,
+                    "code": 0,
+                    "data": [[
+                        "fid": "owned_fid_iso",
+                        "download_url": "https://dl-pc.marco.test/download/disguised_mkv_body",
+                    ]],
+                ])
+            }
+            if path == "/1/clouddrive/file/v2/play" {
+                if mode.value == "transcoded_hls" {
+                    return Self.jsonReply([
+                        "status": 200,
+                        "code": 0,
+                        "data": [
+                            "video_list": [[
+                                "resolution": "4k",
+                                "available": true,
+                                "video_info": [
+                                    "available": true,
+                                    "height": 2160,
+                                    "url": "https://stream.marco.test/hls/iso_transcode.m3u8?token=ok",
+                                ],
+                            ]],
+                        ],
+                    ])
+                }
+                return Self.jsonReply(["status": 200, "code": 0, "data": ["video_list": []]])
+            }
+            if path == "/download/disguised_mkv_body" {
+                isoMediaProbeCalls.withLock { $0 += 1 }
+                // EBML Matroska header bytes (NOT ISO9660/UDF)
+                var ebml = Data([0x1A, 0x45, 0xDF, 0xA3, 0x9F, 0x42, 0x86, 0x81])
+                ebml.append(Data(repeating: 0x00, count: 56))
+                return (
+                    206,
+                    [
+                        "Content-Type": "application/octet-stream",
+                        "Content-Range": "bytes 0-63/10485760",
+                        "Content-Length": "64",
+                    ],
+                    ebml
+                )
+            }
+            return Self.jsonReply(["status": 404, "code": 404], statusCode: 404)
+        }
+        defer { V14QuarkApiMockProtocol.reset() }
+
+        let (storage, dir) = try makeTempStorage()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try storage.setNetdiskCredential("__pus=valid_pus_iso; __puus=valid_puus_iso", for: .quark)
+
+        let session = makeMockSession()
+        defer { session.invalidateAndCancel() }
+        let cmsClient = CmsClient(session: session)
+        let ftySite = CmsSite(key: "fty_wogg", name: "玩偶哥哥", type: 3, api: "csp_WoGGGuard", ext: "")
+
+        let isoFastUri = QuarkDriveClient.buildStablePlayUri(
+            pwdId: "qkiso01",
+            fid: "sf_iso_1",
+            pdirFid: "0",
+            passcode: "",
+            stoken: "stoken_iso",
+            shareFidToken: "sft_iso",
+            fileName: "Avatar.4K.iso"
+        )
+        let isoEpisode = CmsEpisode(
+            name: "Avatar.4K.iso",
+            url: isoFastUri,
+            originalFileName: "Avatar.4K.iso",
+            containerHint: "iso"
+        )
+
+        // A. Disguised MKV renamed to .iso falls back to direct stream instead of failing ISO mount
+        let disguisedResult = try await cmsClient.resolvePlayableStream(
+            site: ftySite,
+            lineName: "夸克网盘",
+            episode: isoEpisode,
+            storage: storage
+        )
+        XCTAssertEqual(disguisedResult.playableUrl.absoluteString, "https://dl-pc.marco.test/download/disguised_mkv_body")
+        XCTAssertNotEqual(disguisedResult.containerHint.lowercased(), "iso", "Failed disguised ISO mount must clear iso hint")
+        XCTAssertGreaterThanOrEqual(isoMediaProbeCalls.value, 1)
+
+        // B. Transcoded HLS on .iso filename skips BlurayIsoLease completely
+        mode.withLock { $0 = "transcoded_hls" }
+        isoMediaProbeCalls.withLock { $0 = 0 }
+        let hlsResult = try await cmsClient.resolvePlayableStream(
+            site: ftySite,
+            lineName: "夸克网盘",
+            episode: isoEpisode,
+            storage: storage
+        )
+        XCTAssertEqual(hlsResult.originalUrl, "https://stream.marco.test/hls/iso_transcode.m3u8?token=ok")
+        XCTAssertEqual(hlsResult.containerHint, "m3u8")
+        XCTAssertEqual(isoMediaProbeCalls.value, 0, "Transcoded HLS stream must never trigger BlurayIsoLease probe")
     }
 }

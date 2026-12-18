@@ -1547,26 +1547,85 @@ public final class NetdiskService: @unchecked Sendable {
         }
     }
 
-    /// Validates a Quark session cookie against `/1/clouddrive/member` and absorbs rotated `__puus`.
+    /// Validates a Quark session cookie against `/1/clouddrive/member` and absorbs rotated `__puus`,
+    /// automatically recovering from HTTP 412 by stripping stale `__puus` and refreshing with Quark v3 UA.
     public func validateQuarkSessionCookie(_ rawCookie: String) async throws -> String {
         let clean = NetdiskSessionValidator.extractCookieHeader(driveKey: "quark", credential: rawCookie)
         guard NetdiskSessionValidator.isUsable(driveKey: "quark", credential: clean) else {
             throw MarcoError.unsupportedSite("夸克 Cookie 格式无效，请重新扫码登录")
         }
         let memberUrl = "https://drive-pc.quark.cn/1/clouddrive/member?pr=ucpro&fr=pc&uc_param_str=&fetch_subscribe=true&_ch=home&fetch_identity=true"
-        let (memberData, memberResp, capturedCookies) = try await sendRequestWithCookies(
-            urlString: memberUrl,
-            headers: [
-                "User-Agent": "Mozilla/5.0",
-                "Accept": "application/json",
-                "Referer": "https://pan.quark.cn/",
-                "Cookie": clean,
-            ]
-        )
+        let configUrl = "https://drive-pc.quark.cn/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str="
+        let v3Ua = QuarkDriveClient.electronUserAgentV3
+
+        var activePairs = NetdiskSessionValidator.parseCookiePairs(clean)
+        let originalPus = activePairs["__pus"]
+        let previousPuus = activePairs["__puus"]
+
+        func mergeCookies(_ captured: [String: String]) {
+            for (k, v) in captured {
+                if k == "__pus", let orig = originalPus, !orig.isEmpty, orig != v { continue }
+                if !v.isEmpty { activePairs[k] = v }
+            }
+        }
+
+        func requestMember(cookieHeader: String) async throws -> (Data, HTTPURLResponse?, [String: String]) {
+            try await sendRequestWithCookies(
+                urlString: memberUrl,
+                headers: [
+                    "User-Agent": v3Ua,
+                    "Accept": "application/json",
+                    "Origin": "https://pan.quark.cn",
+                    "Referer": "https://pan.quark.cn/",
+                    "Cookie": cookieHeader,
+                ]
+            )
+        }
+
+        var (memberData, memberResp, capturedCookies) = try await requestMember(cookieHeader: clean)
+        var root = (try? parseJsonObject(memberData)) ?? [:]
+        let initialStatus = memberResp?.statusCode ?? 0
+        let initialJsonStatus = intValue(root["status"])
+
+        if initialStatus == 412 || initialJsonStatus == 412 {
+            var probePairs = activePairs
+            if let pus = originalPus, !pus.isEmpty {
+                probePairs.removeValue(forKey: "__puus")
+            }
+            let retryResult = try await requestMember(cookieHeader: formatCookieHeader(probePairs))
+            memberData = retryResult.0
+            memberResp = retryResult.1
+            capturedCookies = retryResult.2
+            root = (try? parseJsonObject(memberData)) ?? [:]
+            if let pus = originalPus, !pus.isEmpty {
+                activePairs.removeValue(forKey: "__puus")
+            }
+            mergeCookies(capturedCookies)
+
+            if (activePairs["__puus"] ?? "").isEmpty {
+                if let (_, cfgResp, cfgCookies) = try? await sendRequestWithCookies(
+                    urlString: configUrl,
+                    headers: [
+                        "User-Agent": v3Ua,
+                        "Accept": "application/json",
+                        "Origin": "https://pan.quark.cn",
+                        "Referer": "https://pan.quark.cn/",
+                        "Cookie": formatCookieHeader(activePairs),
+                    ]
+                ), cfgResp?.statusCode != 401 {
+                    mergeCookies(cfgCookies)
+                }
+            }
+            if (activePairs["__puus"] ?? "").isEmpty, let prev = previousPuus, !prev.isEmpty {
+                activePairs["__puus"] = prev
+            }
+        } else {
+            mergeCookies(capturedCookies)
+        }
+
         if let http = memberResp, http.statusCode != 200 {
             throw MarcoError.unsupportedSite("夸克账号验证失败（HTTP \(http.statusCode)），请重新登录")
         }
-        let root = try parseJsonObject(memberData)
         guard intValue(root["status"]) == 200,
               intValue(root["code"]) == 0,
               let dataObj = root["data"] as? [String: Any],
@@ -1574,13 +1633,7 @@ public final class NetdiskService: @unchecked Sendable {
         else {
             throw MarcoError.unsupportedSite("夸克账号授权已失效或响应无效，请重新登录")
         }
-        var merged = NetdiskSessionValidator.parseCookiePairs(clean)
-        let originalPus = merged["__pus"]
-        for (k, v) in capturedCookies {
-            if k == "__pus", let orig = originalPus, !orig.isEmpty, orig != v { continue }
-            if !v.isEmpty { merged[k] = v }
-        }
-        return formatCookieHeader(merged)
+        return formatCookieHeader(activePairs)
     }
 
     public func startQrSession(driveKey: String) async throws -> NetdiskQrSession {

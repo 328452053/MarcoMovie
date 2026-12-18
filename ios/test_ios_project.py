@@ -216,8 +216,8 @@ def _make_synthetic_macho(
 def _make_mock_ios_app(
     app_dir: Path,
     *,
-    version: str = "0.8.16",
-    build: str = "123",
+    version: str = "0.8.17",
+    build: str = "124",
     min_ios: str = "15.0",
     macho_bytes: bytes | None = None,
     include_dsym: bool = True,
@@ -578,13 +578,13 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             original_macho = _make_synthetic_macho(minos_packed=0x000F0000, sdk_packed=0x001B0200)
             app_dir = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
-                version="0.8.16",
-                build="123",
+                version="0.8.17",
+                build="124",
                 min_ios="15.0",
                 macho_bytes=original_macho,
                 include_dsym=True,
             )
-            ipa_out = tmp_path / "MarcoMovie-0.8.16-ios-unsigned.ipa"
+            ipa_out = tmp_path / "MarcoMovie-0.8.17-ios-unsigned.ipa"
             patch_ios_ipa.main(
                 [
                     str(app_dir),
@@ -593,9 +593,9 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
                     "--min-sdk",
                     "27.2",
                     "--expected-version",
-                    "0.8.16",
+                    "0.8.17",
                     "--expected-build",
-                    "123",
+                    "124",
                     "--skip-codesign",
                     "--ipa",
                     str(ipa_out),
@@ -619,16 +619,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             tmp_path = Path(tmp)
             app14 = _make_mock_ios_app(
                 tmp_path / "MarcoMovieIOS.app",
-                version="0.8.16",
-                build="123",
+                version="0.8.17",
+                build="124",
                 min_ios="14.0",
                 macho_bytes=_make_synthetic_macho(minos_packed=0x000E0000, use_version_min_cmd=True),
             )
             report14 = patch_ios_ipa.validate_app(
                 app14,
                 max_min_ios="14.0",
-                expected_version="0.8.16",
-                expected_build="123",
+                expected_version="0.8.17",
+                expected_build="124",
             )
             self.assertEqual(report14["min_ios"], "14.0")
             self.assertEqual(report14["verified_binaries"], ["MarcoMovieIOS"])
@@ -665,15 +665,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # Negative case 4: reject wrong expected version
         with tempfile.TemporaryDirectory() as tmp:
-            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.9", build="123")
+            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.9", build="124")
             with self.assertRaisesRegex(ValueError, "CFBundleShortVersionString"):
-                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_version="0.8.16")
+                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_version="0.8.17")
 
         # Negative case 5: reject wrong expected build
         with tempfile.TemporaryDirectory() as tmp:
-            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.16", build="116")
+            app_dir = _make_mock_ios_app(Path(tmp) / "MarcoMovieIOS.app", version="0.8.17", build="116")
             with self.assertRaisesRegex(ValueError, "CFBundleVersion"):
-                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="123")
+                patch_ios_ipa.validate_app(app_dir, max_min_ios="15.0", expected_build="124")
 
     def test_duo_sdk_floor_uses_main_macho_and_allows_older_framework_sdk(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1722,8 +1722,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V16 regression guardrails for CatPaw/Guard, Hero UHD & ClearLogo race, Kuaiying mini-player recovery, HUD zero-flicker, and Dolby Vision."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
 
         # Task 1: CatPaw sandbox migration, installer, self-heal, HTTP T4 GET, Guard aliases & probe timeout
         catpaw_src = (
@@ -2178,8 +2178,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V18 regression guardrails for UC Dual QR, subtitle pipeline, mounted libraries toggle, and Quark/Baidu 0.7.12 parity."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
 
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
         pbx = plistlib.loads(pbx_path.read_bytes())
@@ -2366,8 +2366,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         """V19 regression guardrails covering all 5 real-device fixes across Dolby Vision, toolbar/AI button, subtitles, and Home Hero/ClearLogo."""
         # Version & Bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
 
         pbx_path = IOS_DIR / "RunnerProject" / "MarcoMovieIOS.xcodeproj" / "project.pbxproj"
         pbx = plistlib.loads(pbx_path.read_bytes())
@@ -2541,16 +2541,16 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         )
 
     def test_v20_version_monotonic_bump_hdr10_ai_lab_player_menu_and_anime_artwork_guardrails(self) -> None:
-        """V20-V26 (0.8.16 / 123) regression guardrails across version monotonic bump, HDR10 composite math, strict AI Lab + OAuth, player AI menu + modal chaining, and anime artwork."""
+        """V20-V26 (0.8.17 / 124) regression guardrails across version monotonic bump, HDR10 composite math, strict AI Lab + OAuth, player AI menu + modal chaining, and anime artwork."""
         # 1. Version monotonic bump & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
         cur_version = str(ed["ios"]["versionName"])
         cur_build = int(ed["ios"]["buildNumber"])
         cur_ver_tuple = tuple(int(part) for part in cur_version.split("."))
         self.assertGreater(cur_ver_tuple, (0, 8, 14), f"iOS version must bump strictly above 0.8.14 (got {cur_version})")
-        self.assertEqual(cur_ver_tuple, (0, 8, 16))
+        self.assertEqual(cur_ver_tuple, (0, 8, 17))
         self.assertGreater(cur_build, 121, f"iOS buildNumber must bump strictly above 121 (got {cur_build})")
-        self.assertEqual(cur_build, 123)
+        self.assertEqual(cur_build, 124)
 
         git_prev = subprocess.run(
             ["git", "show", "ios-v0.8.0:ios/edition-versions.json"],
@@ -2571,37 +2571,37 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             )
 
         prep_src = (IOS_DIR / "prepare_ios.py").read_text(encoding="utf-8")
-        self.assertIn('version = "0.8.16"', prep_src, "prepare_ios.py fallback version must match 0.8.16")
-        self.assertIn('build = "123"', prep_src, "prepare_ios.py fallback build must match 123")
+        self.assertIn('version = "0.8.17"', prep_src, "prepare_ios.py fallback version must match 0.8.17")
+        self.assertIn('build = "124"', prep_src, "prepare_ios.py fallback build must match 124")
         self.assertIn('BUNDLE_IDENTIFIER = "com.pilipala.marcoMovie"', prep_src)
 
         settings_detail_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsDetailViewControllers.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn('?? "0.8.16"', settings_detail_src, "SettingsDetailViewControllers.swift version fallback must be 0.8.16")
-        self.assertIn("return 123", settings_detail_src, "SettingsDetailViewControllers.swift build fallback must be 123")
+        self.assertIn('?? "0.8.17"', settings_detail_src, "SettingsDetailViewControllers.swift version fallback must be 0.8.17")
+        self.assertIn("return 124", settings_detail_src, "SettingsDetailViewControllers.swift build fallback must be 124")
 
         settings_split_src = (
             IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Settings" / "SettingsSplitViewController.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn(': "0.8.16"', settings_split_src, "SettingsSplitViewController.swift version fallback must be 0.8.16")
-        self.assertIn(': "123"', settings_split_src, "SettingsSplitViewController.swift build fallback must be 123")
+        self.assertIn(': "0.8.17"', settings_split_src, "SettingsSplitViewController.swift version fallback must be 0.8.17")
+        self.assertIn(': "124"', settings_split_src, "SettingsSplitViewController.swift build fallback must be 124")
 
         connectors_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "MediaLibrary" / "MediaLibraryConnectors.swift"
         ).read_text(encoding="utf-8")
         self.assertIn("public static var clientAppVersion: String", connectors_src)
-        self.assertIn('return bundled.isEmpty ? "0.8.16" : bundled', connectors_src)
+        self.assertIn('return bundled.isEmpty ? "0.8.17" : bundled', connectors_src)
         self.assertNotIn('"0.8.0"', connectors_src, "MediaLibraryConnectors.swift must not keep stale 0.8.0 literal")
 
         readme_src = (IOS_DIR / "README.md").read_text(encoding="utf-8")
         for token in (
-            "--expected-version 0.8.16",
-            "--expected-build 123",
-            "MarcoMovie-0.8.16-ios-unsigned.ipa",
-            "MarcoMovie-0.8.16-ios14-unsigned.ipa",
+            "--expected-version 0.8.17",
+            "--expected-build 124",
+            "MarcoMovie-0.8.17-ios-unsigned.ipa",
+            "MarcoMovie-0.8.17-ios14-unsigned.ipa",
         ):
-            self.assertIn(token, readme_src, f"ios/README.md missing updated 0.8.16 example {token}")
+            self.assertIn(token, readme_src, f"ios/README.md missing updated 0.8.17 example {token}")
         for stale_ver in ("0.8.0", "0.8.1", "0.8.2", "0.8.3", "0.8.4", "0.8.5", "0.8.6", "0.8.7", "0.8.8", "0.8.9"):
             self.assertIsNone(
                 re.search(rf"(?<![0-9.]){re.escape(stale_ver)}(?![0-9.])", readme_src),
@@ -3049,8 +3049,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version bump (0.8.6 / 113) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
 
         # 2. Pure-Core 6-posture geometry & dual-edge 48pt axis math (V22/V23/V24 calibrated)
         duo_math_src = (
@@ -3241,15 +3241,15 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version bump (0.8.6 / 113), bundle ID invariance & Copilot OAuth editor header sync
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
         ai_oauth_src = (
             IOS_DIR / "Sources" / "MarcoIOSCore" / "Services" / "AiOAuthCoordinator.swift"
         ).read_text(encoding="utf-8")
-        self.assertIn('"Editor-Version": "MarcoMovie/0.8.16"', ai_oauth_src)
-        self.assertIn('"Editor-Plugin-Version": "MarcoMovie/0.8.16"', ai_oauth_src)
+        self.assertIn('"Editor-Version": "MarcoMovie/0.8.17"', ai_oauth_src)
+        self.assertIn('"Editor-Plugin-Version": "MarcoMovie/0.8.17"', ai_oauth_src)
 
         # 2. Outer cover rotation unlock: AppDelegate delegates cleanly to RootNavigationCoordinator
         app_delegate_src = (
@@ -3453,8 +3453,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version bump (0.8.6 / 113) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
 
@@ -3598,8 +3598,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 1. Version 0.8.6 (113) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
 
@@ -3915,8 +3915,8 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
 
         # 0. Version 0.8.7 (114) & bundle ID invariance
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
         info_plist = plistlib.loads((IOS_DIR / "RunnerProject" / "Info.plist").read_bytes())
         self.assertEqual(info_plist.get("CFBundleIdentifier"), "com.pilipala.marcoMovie")
 
@@ -4998,10 +4998,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         )
 
     def test_v31_config_center_contrast_frameless_hero_emblems_and_rating_settings_guardrails(self) -> None:
-        """V31 (0.8.16 / 123): Config Center opaque high-contrast top cards, frameless Hero vector brand emblems, customizable toggles + MDBList/TMDB API guides, keyless TMDB web fallback, and stale-mirror updater fallback."""
+        """V31 (0.8.17 / 124): Config Center opaque high-contrast top cards, frameless Hero vector brand emblems, customizable toggles + MDBList/TMDB API guides, keyless TMDB web fallback, and stale-mirror updater fallback."""
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
 
         # 1. ConfigCenterViewController & SourceConfigCenterDetailViewController must NOT use dark smoky glass top cards
         cfg_src = (
@@ -5136,10 +5136,10 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
             self.assertIn(token, core_test_src, f"PadAdaptationLineSelectionAndUpdateTests.swift missing {token}")
 
     def test_v32_background_recovery_mdblist_v2_and_offline_autonext_guardrails(self) -> None:
-        """V32 (0.8.16 / 123): Guardrails for background-to-foreground playback recovery, MDBList API v2, and offline cached auto-next."""
+        """V32 (0.8.17 / 124): Guardrails for background-to-foreground playback recovery, MDBList API v2, and offline cached auto-next."""
         ed = json.loads((IOS_DIR / "edition-versions.json").read_text(encoding="utf-8"))
-        self.assertEqual(ed["ios"]["versionName"], "0.8.16")
-        self.assertEqual(ed["ios"]["buildNumber"], 123)
+        self.assertEqual(ed["ios"]["versionName"], "0.8.17")
+        self.assertEqual(ed["ios"]["buildNumber"], 124)
 
         # 1. LoopbackTcpListener & proxy servers must verify socket liveness and recover after background suspension.
         listener_src = (
@@ -5540,6 +5540,110 @@ class IOSWorkspaceAndPackagingTests(unittest.TestCase):
         for token in ("marco.mine.greeting_label", "内置朋克小怪物头像", "profileGreetingForTesting"):
             self.assertIn(token, lib_src, f"LibraryViewController.swift missing {token}")
         self.assertIn("cardHeight + 28.0", math_src, "upwardCardFanLayouts must preserve airy breathing vertical spacing")
+
+    def test_fty_quark_412_404_iso_and_hls_proxy_regressions(self):
+        """Regression guard for Fantaiying/Quark playback fixes on iOS:
+        - Quark HTTP 412 __puus strip+refresh with electronUserAgentV3 across QuarkDriveClient, PersonalNetdiskLibrary, NetdiskService
+        - Quark HTTP 404/21001 download retry + re-save & status==2 temp-folder recovery
+        - Zero-body Quark CDN Range probe (ResilientHttpClient.probeResponseHeaders) + fMP4 transcode priority
+        - NetdiskRangeProxyServer HTTP 412 single-connection degradation
+        - CmsClient disguised .iso & transcoded HLS guard
+        - Netdisk LocalHeaderProxyServer preservation under libmpv + expired-drive failover exclusion
+        """
+        quark_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "QuarkDriveClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "public static let electronUserAgentV3 =",
+            "quark-cloud-drive/3.14.2",
+            "internal static func isPreconditionFailed(",
+            "private func refreshPuusSession(",
+            "/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str=",
+            "private func findSavedFileInTempFolder(",
+            "internal static func shouldProbeQuarkDownloadUrl(",
+            "private func probeDownloadRangeStatus(",
+            "isNotFoundOrEvictedFidError(",
+            "let score = rank * 2 + (isM3u8 ? 0 : 1)",
+            '"User-Agent": cookieBox.userAgent',
+        ):
+            self.assertIn(token, quark_src, f"QuarkDriveClient.swift missing {token}")
+
+        resilient_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "ResilientHttpClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "final class ResilientHeaderOnlyProbeDelegate",
+            "internal func probeResponseHeaders(",
+            "completionHandler(.cancel)",
+        ):
+            self.assertIn(token, resilient_src, f"ResilientHttpClient.swift missing {token}")
+
+        personal_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "PersonalNetdiskLibrary.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "private func prepareQuarkCookies(",
+            "QuarkDriveClient.electronUserAgentV3",
+            "QuarkDriveClient.isPreconditionFailed(",
+            "QuarkDriveClient.parseTranscodeVariants(",
+            "stripHlsAds: false",
+        ):
+            self.assertIn(token, personal_src, f"PersonalNetdiskLibrary.swift missing {token}")
+
+        netdisk_svc_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskService.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "QuarkDriveClient.electronUserAgentV3",
+            "initialStatus == 412 || initialJsonStatus == 412",
+            "/1/clouddrive/config?pr=ucpro&fr=pc&uc_param_str=",
+        ):
+            self.assertIn(token, netdisk_svc_src, f"NetdiskService.swift missing {token}")
+
+        range_proxy_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "NetdiskRangeProxyServer.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("probe.statusCode == 412", range_proxy_src)
+        self.assertIn("opened.statusCode == 412", range_proxy_src)
+
+        cms_src = (
+            IOS_DIR / "Sources" / "MarcoIOSCore" / "Network" / "CmsClient.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "let isTranscodedOrHlsStream =",
+            'resolvedNetdisk.containerHint = ""',
+        ):
+            self.assertIn(token, cms_src, f"CmsClient.swift missing {token}")
+
+        split_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Features" / "Detail" / "SplitMiniPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        for token in (
+            "excludingDriveKey: String? = nil",
+            "excludingDriveKey: failedAuthDriveKey",
+            "excludingDriveKey: inferredAuthDrive",
+            "!(isNetdiskSource && headerProxySid != nil)",
+            "activeIsNetdiskHeaderProxy",
+        ):
+            self.assertIn(token, split_src, f"SplitMiniPlayerViewController.swift missing {token}")
+
+        cinema_src = (
+            IOS_DIR / "Sources" / "MarcoMovieIOS" / "Player" / "CinemaPlayerViewController.swift"
+        ).read_text(encoding="utf-8")
+        self.assertIn("private var isActiveNetdiskHeaderProxySession: Bool", cinema_src)
+        self.assertIn("|| isActiveNetdiskHeaderProxySession", cinema_src)
+
+        quark_tests_src = (
+            IOS_DIR / "Tests" / "MarcoIOSCoreTests" / "QuarkAndCloudShareUrlUnwrapTests.swift"
+        ).read_text(encoding="utf-8")
+        for test_fn in (
+            "testQuarkHttp412RefreshesPuusSwitchesToV3UaAndPropagatesHeader",
+            "testQuarkCdn412RefreshesPuusAndFallsBackToTranscodedFmp4WhenCdnStaysBlocked",
+            "testQuarkDownload404And21001RetriesAndResavesFreshOwnedFid",
+            "testQuarkSaveStatus2EmptyTopFidsRecoversFromTempFolder",
+            "testCmsClientDisguisedIsoAndTranscodedHlsOnIsoFilenameFallBackCleanly",
+        ):
+            self.assertIn(test_fn, quark_tests_src, f"QuarkAndCloudShareUrlUnwrapTests.swift missing {test_fn}")
 
 
 if __name__ == "__main__":
