@@ -879,11 +879,18 @@ public final class MainActivity extends Activity {
         return prefs != null && prefs.getBoolean(Prefs.REDUCED_TRANSPARENCY, false);
     }
 
+    private static final int PIP_OWNER_NONE = 0;
+    private static final int PIP_OWNER_FULLSCREEN = 1;
+    private static final int PIP_OWNER_INLINE = 2;
+    private static final int PIP_OWNER_FLOATING = 3;
+    private static final int PIP_OWNER_LIVE = 4;
+    private int activePipOwner = PIP_OWNER_NONE;
+
     private android.util.Rational resolvePipAspectRatio() {
         int vw = 0;
         int vh = 0;
         try {
-            if (player != null && prepared) {
+            if (current != null && current.player && player != null && prepared) {
                 vw = player.getVideoWidth();
                 vh = player.getVideoHeight();
             }
@@ -904,9 +911,20 @@ public final class MainActivity extends Activity {
                 && inlinePlayer.isActiveForPip()) {
             return inlinePlayer.resolvePipAspectRatio();
         }
-        android.util.Rational miniRatio = MobileFloatingMiniPlayer.activePipAspectRatio(this);
-        if (miniRatio != null) {
-            return miniRatio;
+        if (MobileFloatingMiniPlayer.isActiveForPip(this)) {
+            android.util.Rational miniRatio = MobileFloatingMiniPlayer.activePipAspectRatio(this);
+            if (miniRatio != null) {
+                return miniRatio;
+            }
+        }
+        if (current != null
+                && current.home
+                && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE
+                && MobileLivePage.isActiveForPip(this)) {
+            android.util.Rational liveRatio = MobileLivePage.activePipAspectRatio(this);
+            if (liveRatio != null) {
+                return liveRatio;
+            }
         }
         return new android.util.Rational(16, 9);
     }
@@ -933,6 +951,12 @@ public final class MainActivity extends Activity {
             }
             if (MobileFloatingMiniPlayer.isActiveForPip(this)) {
                 return MobileFloatingMiniPlayer.activeCardScreenRect(this);
+            }
+            if (current != null
+                    && current.home
+                    && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE
+                    && MobileLivePage.isActiveForPip(this)) {
+                return MobileLivePage.activeStageScreenRect(this);
             }
         } catch (Throwable ignored) {
         }
@@ -2192,7 +2216,10 @@ public final class MainActivity extends Activity {
                 refresh();
             }
         }
-        if (current != null && current.player) {
+        if (current != null
+                && (current.player
+                        || current.mobileDetail
+                        || (current.home && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE))) {
             syncAutoPip();
         }
     }
@@ -4652,6 +4679,7 @@ public final class MainActivity extends Activity {
         activeActivity = this;
         foreground = true;
         if (windowTracker != null) windowTracker.start();
+        if (player != null) player.onSurfaceVisibilityChanged(true);
         if (inlinePlayer != null) inlinePlayer.onActivityStart();
         MobileFloatingMiniPlayer.onActivityStart(this);
         if (!isTvDevice()
@@ -4704,6 +4732,9 @@ public final class MainActivity extends Activity {
             }
         }
         restoreFullscreenHudOnWindowReturn();
+        if (player != null) {
+            player.onSurfaceVisibilityChanged(true);
+        }
         if (inlinePlayer != null) inlinePlayer.onActivityStart();
         MobileFloatingMiniPlayer.onActivityStart(this);
         if (pendingExpandFloatingOnPipResume) {
@@ -4826,6 +4857,11 @@ public final class MainActivity extends Activity {
             if (!active) {
                 active = MobileFloatingMiniPlayer.isActiveForPip(this);
             }
+            if (!active
+                    && current.home
+                    && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE) {
+                active = MobileLivePage.isActiveForPip(this);
+            }
         } catch (IllegalStateException unavailable) {
             return false;
         }
@@ -4903,19 +4939,43 @@ public final class MainActivity extends Activity {
             }
             MobileDownloadNotifier.dismissActiveBanner();
             TouchPlayerGesture.followSystemBrightness(this);
-            if (current != null
+            if (current != null && current.player && prepared && player != null) {
+                activePipOwner = PIP_OWNER_FULLSCREEN;
+            } else if (current != null
                     && current.mobileDetail
                     && inlinePlayer != null
                     && inlinePlayer.isActiveForPip()) {
+                activePipOwner = PIP_OWNER_INLINE;
                 MobileDetailScreen.setSystemPipMode(this, true);
                 inlinePlayer.setSystemPipMode(true);
+            } else if (MobileFloatingMiniPlayer.isActiveForPip(this)) {
+                activePipOwner = PIP_OWNER_FLOATING;
+                MobileFloatingMiniPlayer.setSystemPipMode(this, true);
+            } else if (current != null
+                    && current.home
+                    && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE
+                    && MobileLivePage.isActiveForPip(this)) {
+                activePipOwner = PIP_OWNER_LIVE;
+                if (mobileShell != null) mobileShell.setSystemPipMode(true);
+                MobileLivePage.setSystemPipMode(this, true);
+            } else {
+                activePipOwner = PIP_OWNER_NONE;
             }
             if (playerChrome != null) showControls(false);
         } else {
+            final int exitedPipOwner = activePipOwner;
+            activePipOwner = PIP_OWNER_NONE;
             lastSystemPipExitUptimeMs = SystemClock.uptimeMillis();
             MobileDetailScreen.setSystemPipMode(this, false);
             if (inlinePlayer != null) {
                 inlinePlayer.setSystemPipMode(false);
+            }
+            MobileLivePage.setSystemPipMode(this, false);
+            if (mobileShell != null) {
+                mobileShell.setSystemPipMode(false);
+            }
+            if (exitedPipOwner == PIP_OWNER_FLOATING) {
+                MobileFloatingMiniPlayer.setSystemPipMode(this, false);
             }
             // Manual entry and platform restoration can replace the last published parameters.
             autoPipArmed = null;
@@ -4933,6 +4993,9 @@ public final class MainActivity extends Activity {
                         inlinePlayer.onActivityStop(false);
                     }
                     MobileFloatingMiniPlayer.onSystemPipDismissed(this);
+                    if (!isTvDevice()) {
+                        MobileLivePage.onPageExit();
+                    }
                     if (player != null) {
                         try {
                             player.pause();
@@ -4944,6 +5007,8 @@ public final class MainActivity extends Activity {
                         } catch (Exception ignored) {
                         }
                     }
+                } else if (player != null) {
+                    player.onSurfaceVisibilityChanged(false);
                 }
             } else if (pendingShrinkOnPipExit) {
                 final boolean openDl = pendingOpenDownloadsOnPipExit;
@@ -4960,7 +5025,8 @@ public final class MainActivity extends Activity {
                                 PlaybackController.shrinkToFloatingMiniPlayer(MainActivity.this);
                             }
                         });
-            } else if (MobileFloatingMiniPlayer.isActive(this)) {
+            } else if (exitedPipOwner == PIP_OWNER_FLOATING
+                    && MobileFloatingMiniPlayer.isActive(this)) {
                 boolean keepFloating =
                         pendingKeepFloatingOnPipExit
                                 || (SystemClock.uptimeMillis() - lastLauncherKeepFloatingUptimeMs
@@ -4991,7 +5057,6 @@ public final class MainActivity extends Activity {
                 ui.postDelayed(this::syncRootDimensions, 420L);
             }
         }
-        MobileFloatingMiniPlayer.setSystemPipMode(this, inPip);
         if (playbackControls != null && playbackControls.danmaku != null) {
             playbackControls.danmaku.setPipMode(inPip);
         }
@@ -5063,8 +5128,6 @@ public final class MainActivity extends Activity {
         if (windowTracker != null) windowTracker.stop();
         AiAuthManager.notifyActivityBackgrounded();
         if (!isTvDevice()) {
-            MobileLivePage.onPageExit();
-            MobileLivePage.releasePendingReturnHandoff();
             MobileHomePage.clearLoadingSiteOnNormalStop(this);
         }
         super.onStop();
@@ -5072,10 +5135,17 @@ public final class MainActivity extends Activity {
         // fires when the Activity becomes invisible (PiP dismissed via X, screen locked, or
         // backgrounded without PiP). Never treat stale isInPictureInPictureMode() as keepBgPlay.
         boolean keepBgPlay = mobilePrefs().getBoolean(Prefs.BACKGROUND_PLAY, false);
+        if (!isTvDevice() && (!keepBgPlay || isFinishing())) {
+            MobileLivePage.onPageExit();
+            MobileLivePage.releasePendingReturnHandoff();
+        }
         if (inlinePlayer != null) {
             inlinePlayer.onActivityStop(keepBgPlay);
         }
         MobileFloatingMiniPlayer.onActivityStop(this, keepBgPlay);
+        if (player != null) {
+            player.onSurfaceVisibilityChanged(false);
+        }
         if (player != null && !keepBgPlay)
             try {
                 pendingResumeAfterSubtitlePickTicket = -1;
@@ -5108,6 +5178,7 @@ public final class MainActivity extends Activity {
         if (!isTvDevice()) {
             MobileLivePage.onPageExit();
             MobileLivePage.releasePendingReturnHandoff();
+            MobileLivePage.clearForActivity(this);
         }
         CloudSyncDialog.cancel(this);
         if (isTvDevice() && privateMode && !switchingPrivacy) VideoMarkerRepository.clearPrivate();

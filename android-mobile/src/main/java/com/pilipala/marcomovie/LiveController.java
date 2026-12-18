@@ -1340,7 +1340,7 @@ final class LiveController {
         }
     }
 
-    private static void openLivePlayerScreen(
+    static void openLivePlayerScreen(
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep) {
         if (a.current != null && a.current.player) {
             if (!Cms.isMedia(ep.url)) {
@@ -1360,6 +1360,10 @@ final class LiveController {
             MainActivity a, Cms.Site site, Cms.Video video, Cms.Episode ep, String embyLiveUrl) {
         final String acct = MobileEmbyLibrary.parseLiveAccount(embyLiveUrl);
         if (acct.isEmpty()) {
+            if (PlaybackController.tryAdvanceQualityOrLiveStream(
+                    a, a.generation, a.fullscreenPlaybackSession, site, video, ep)) {
+                return;
+            }
             a.toast("Emby 直播频道账户无效");
             return;
         }

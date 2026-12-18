@@ -129,12 +129,20 @@ final class MobileCuratedSection {
         List<Cms.Video> marvelItems = MobileCuratedDiscovery.peekModule(marvelSpec);
         List<Cms.Video> dcItems = MobileCuratedDiscovery.peekModule(dcSpec);
 
+        float fontScale =
+                a.getResources() != null && a.getResources().getConfiguration() != null
+                        ? Math.max(1f, a.getResources().getConfiguration().fontScale)
+                        : 1f;
         String fp =
                 enabledModules.toString()
                         + "#"
                         + padHDp
                         + "x"
                         + wideCardWDp
+                        + "@"
+                        + Math.round(stageWidthDp)
+                        + "f"
+                        + Math.round(fontScale * 100f)
                         + "#"
                         + buildCuratedRenderFingerprint(
                                 p.isDark,
@@ -178,14 +186,26 @@ final class MobileCuratedSection {
                 firstRendered = false;
             } else if (MobileHomeSections.ID_EDITORIAL_PICKS.equals(modId)) {
                 addSectionHeader(a, host, "近期热榜策划", "实时更新", null, markFirst, padHDp);
-                HorizontalScrollView edHsv = new HorizontalScrollView(a);
-                edHsv.setHorizontalScrollBarEnabled(false);
-                edHsv.setClipToPadding(false);
-                edHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                int edCount = 0;
+                if (cnHotItems != null && !cnHotItems.isEmpty()) edCount++;
+                if (animeItems != null && !animeItems.isEmpty()) edCount++;
+                if (varietyItems != null && !varietyItems.isEmpty()) edCount++;
+                if (rtItems != null && !rtItems.isEmpty()) edCount++;
+                boolean stretchEditorial =
+                        edCount > 0
+                                && MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
+                                        stageWidthDp, padHDp, edCardWDp, 14, edCount);
+                int effEdWDp =
+                        MobileLargeScreenPolicy.resolveAdaptiveShelfCardWidthDp(
+                                stageWidthDp, padHDp, edCardWDp, 14, edCount);
                 LinearLayout edRow = a.row();
                 edRow.setGravity(Gravity.TOP);
                 edRow.setBaselineAligned(false);
-                edHsv.addView(edRow);
+                if (stretchEditorial) {
+                    edRow.setClipToPadding(false);
+                    edRow.setClipChildren(false);
+                    edRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
+                }
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -197,7 +217,8 @@ final class MobileCuratedSection {
                         cnHotSpec.accentColor,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        edCardWDp);
+                        effEdWDp,
+                        stretchEditorial);
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -209,7 +230,8 @@ final class MobileCuratedSection {
                         animeSpec.accentColor,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        edCardWDp);
+                        effEdWDp,
+                        stretchEditorial);
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -221,7 +243,8 @@ final class MobileCuratedSection {
                         varietySpec.accentColor,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        edCardWDp);
+                        effEdWDp,
+                        stretchEditorial);
                 addEditorialCollectionCard(
                         a,
                         edRow,
@@ -233,8 +256,19 @@ final class MobileCuratedSection {
                         rtSpec.accentColor,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        edCardWDp);
-                host.addView(edHsv, new LinearLayout.LayoutParams(-1, -2));
+                        effEdWDp,
+                        stretchEditorial);
+                if (stretchEditorial) {
+                    trimLastChildRightMargin(edRow);
+                    host.addView(edRow, new LinearLayout.LayoutParams(-1, -2));
+                } else {
+                    HorizontalScrollView edHsv = new HorizontalScrollView(a);
+                    edHsv.setHorizontalScrollBarEnabled(false);
+                    edHsv.setClipToPadding(false);
+                    edHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                    edHsv.addView(edRow);
+                    host.addView(edHsv, new LinearLayout.LayoutParams(-1, -2));
+                }
                 firstRendered = false;
             } else if (MobileHomeSections.ID_HOT_STREAM.equals(modId)) {
                 addRankedPortraitShelf(
@@ -250,13 +284,17 @@ final class MobileCuratedSection {
                 firstRendered = false;
             } else if (MobileHomeSections.ID_MOOD_CAPSULES.equals(modId)) {
                 addSectionHeader(a, host, "热门分类片单", null, null, markFirst, padHDp);
-                HorizontalScrollView moodHsv = new HorizontalScrollView(a);
-                moodHsv.setHorizontalScrollBarEnabled(false);
-                moodHsv.setClipToPadding(false);
-                moodHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                int moodMinDp = MobileLargeScreenPolicy.curatedMoodCapsuleMinWidthDp(fontScale);
+                boolean stretchMood =
+                        MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
+                                stageWidthDp, padHDp, moodMinDp, 10, 6);
                 LinearLayout moodRow = a.row();
                 moodRow.setGravity(Gravity.CENTER_VERTICAL);
-                moodHsv.addView(moodRow);
+                if (stretchMood) {
+                    moodRow.setClipToPadding(false);
+                    moodRow.setClipChildren(false);
+                    moodRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
+                }
                 addMoodCapsule(
                         a,
                         moodRow,
@@ -265,7 +303,8 @@ final class MobileCuratedSection {
                         trendingSpec,
                         trendingItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        stretchMood);
                 addMoodCapsule(
                         a,
                         moodRow,
@@ -274,7 +313,8 @@ final class MobileCuratedSection {
                         cnHotSpec,
                         cnHotItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        stretchMood);
                 addMoodCapsule(
                         a,
                         moodRow,
@@ -283,7 +323,8 @@ final class MobileCuratedSection {
                         animeSpec,
                         animeItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        stretchMood);
                 addMoodCapsule(
                         a,
                         moodRow,
@@ -292,7 +333,8 @@ final class MobileCuratedSection {
                         varietySpec,
                         varietyItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_GRAVITY_STACK);
+                        MobileCuratedWallScreen.STYLE_GRAVITY_STACK,
+                        stretchMood);
                 addMoodCapsule(
                         a,
                         moodRow,
@@ -301,7 +343,8 @@ final class MobileCuratedSection {
                         rtSpec,
                         rtItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX);
+                        MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
+                        stretchMood);
                 addMoodCapsule(
                         a,
                         moodRow,
@@ -310,8 +353,19 @@ final class MobileCuratedSection {
                         doubanSpec,
                         doubanItems,
                         hasUserSources,
-                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE);
-                host.addView(moodHsv, new LinearLayout.LayoutParams(-1, -2));
+                        MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
+                        stretchMood);
+                if (stretchMood) {
+                    trimLastChildRightMargin(moodRow);
+                    host.addView(moodRow, new LinearLayout.LayoutParams(-1, -2));
+                } else {
+                    HorizontalScrollView moodHsv = new HorizontalScrollView(a);
+                    moodHsv.setHorizontalScrollBarEnabled(false);
+                    moodHsv.setClipToPadding(false);
+                    moodHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                    moodHsv.addView(moodRow);
+                    host.addView(moodHsv, new LinearLayout.LayoutParams(-1, -2));
+                }
                 firstRendered = false;
             } else if (MobileHomeSections.ID_STUDIO_GALLERIES.equals(modId)) {
                 addSectionHeader(
@@ -322,14 +376,20 @@ final class MobileCuratedSection {
                         null,
                         markFirst,
                         padHDp);
-                HorizontalScrollView studioHsv = new HorizontalScrollView(a);
-                studioHsv.setHorizontalScrollBarEnabled(false);
-                studioHsv.setClipToPadding(false);
-                studioHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                boolean stretchStudio =
+                        MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
+                                stageWidthDp, padHDp, studioCardWDp, 12, 3);
+                int effStudioWDp =
+                        MobileLargeScreenPolicy.resolveAdaptiveShelfCardWidthDp(
+                                stageWidthDp, padHDp, studioCardWDp, 12, 3);
                 LinearLayout studioRow = a.row();
                 studioRow.setGravity(Gravity.TOP);
                 studioRow.setBaselineAligned(false);
-                studioHsv.addView(studioRow);
+                if (stretchStudio) {
+                    studioRow.setClipToPadding(false);
+                    studioRow.setClipChildren(false);
+                    studioRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
+                }
                 addStudioFanCard(
                         a,
                         studioRow,
@@ -339,7 +399,8 @@ final class MobileCuratedSection {
                         disneyItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        studioCardWDp);
+                        effStudioWDp,
+                        stretchStudio);
                 addStudioFanCard(
                         a,
                         studioRow,
@@ -349,7 +410,8 @@ final class MobileCuratedSection {
                         marvelItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        studioCardWDp);
+                        effStudioWDp,
+                        stretchStudio);
                 addStudioFanCard(
                         a,
                         studioRow,
@@ -359,19 +421,37 @@ final class MobileCuratedSection {
                         dcItems,
                         hasUserSources,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        studioCardWDp);
-                host.addView(studioHsv, new LinearLayout.LayoutParams(-1, -2));
+                        effStudioWDp,
+                        stretchStudio);
+                if (stretchStudio) {
+                    trimLastChildRightMargin(studioRow);
+                    host.addView(studioRow, new LinearLayout.LayoutParams(-1, -2));
+                } else {
+                    HorizontalScrollView studioHsv = new HorizontalScrollView(a);
+                    studioHsv.setHorizontalScrollBarEnabled(false);
+                    studioHsv.setClipToPadding(false);
+                    studioHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                    studioHsv.addView(studioRow);
+                    host.addView(studioHsv, new LinearLayout.LayoutParams(-1, -2));
+                }
                 firstRendered = false;
             } else if (MobileHomeSections.ID_POSTER_MOSAICS.equals(modId)) {
                 addSectionHeader(a, host, "口碑典藏馆", null, null, markFirst, padHDp);
-                HorizontalScrollView mosaicHsv = new HorizontalScrollView(a);
-                mosaicHsv.setHorizontalScrollBarEnabled(false);
-                mosaicHsv.setClipToPadding(false);
-                mosaicHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                int baseMosaicActualWDp = Math.max(234, Math.round(mosaicCardWDp * 0.82f));
+                boolean stretchMosaic =
+                        MobileLargeScreenPolicy.shouldStretchCuratedShelfToFill(
+                                stageWidthDp, padHDp, baseMosaicActualWDp, 14, 4);
+                int effMosaicActualWDp =
+                        MobileLargeScreenPolicy.resolveAdaptiveShelfCardWidthDp(
+                                stageWidthDp, padHDp, baseMosaicActualWDp, 14, 4);
                 LinearLayout mosaicRow = a.row();
                 mosaicRow.setGravity(Gravity.TOP);
                 mosaicRow.setBaselineAligned(false);
-                mosaicHsv.addView(mosaicRow);
+                if (stretchMosaic) {
+                    mosaicRow.setClipToPadding(false);
+                    mosaicRow.setClipChildren(false);
+                    mosaicRow.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(6));
+                }
                 addMosaicCard(
                         a,
                         mosaicRow,
@@ -383,7 +463,8 @@ final class MobileCuratedSection {
                         hasUserSources,
                         doubanItems,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        mosaicCardWDp);
+                        effMosaicActualWDp,
+                        stretchMosaic);
                 addMosaicCard(
                         a,
                         mosaicRow,
@@ -395,7 +476,8 @@ final class MobileCuratedSection {
                         hasUserSources,
                         rtItems,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        mosaicCardWDp);
+                        effMosaicActualWDp,
+                        stretchMosaic);
                 addMosaicCard(
                         a,
                         mosaicRow,
@@ -407,7 +489,8 @@ final class MobileCuratedSection {
                         hasUserSources,
                         animeItems,
                         MobileCuratedWallScreen.STYLE_TETRIS_TUMBLE,
-                        mosaicCardWDp);
+                        effMosaicActualWDp,
+                        stretchMosaic);
                 List<Cms.Video> heroUniverse = new ArrayList<>();
                 for (int i = 0; i < Math.min(6, marvelItems.size()); i++)
                     heroUniverse.add(marvelItems.get(i));
@@ -426,10 +509,29 @@ final class MobileCuratedSection {
                         hasUserSources,
                         heroUniverseAll,
                         MobileCuratedWallScreen.STYLE_BLACK_HOLE_VORTEX,
-                        mosaicCardWDp);
-                host.addView(mosaicHsv, new LinearLayout.LayoutParams(-1, -2));
+                        effMosaicActualWDp,
+                        stretchMosaic);
+                if (stretchMosaic) {
+                    trimLastChildRightMargin(mosaicRow);
+                    host.addView(mosaicRow, new LinearLayout.LayoutParams(-1, -2));
+                } else {
+                    HorizontalScrollView mosaicHsv = new HorizontalScrollView(a);
+                    mosaicHsv.setHorizontalScrollBarEnabled(false);
+                    mosaicHsv.setClipToPadding(false);
+                    mosaicHsv.setPadding(a.dp(padHDp), a.dp(2), a.dp(padHDp), a.dp(4));
+                    mosaicHsv.addView(mosaicRow);
+                    host.addView(mosaicHsv, new LinearLayout.LayoutParams(-1, -2));
+                }
                 firstRendered = false;
             }
+        }
+    }
+
+    private static void trimLastChildRightMargin(LinearLayout row) {
+        if (row == null || row.getChildCount() <= 0) return;
+        View last = row.getChildAt(row.getChildCount() - 1);
+        if (last != null && last.getLayoutParams() instanceof LinearLayout.LayoutParams) {
+            ((LinearLayout.LayoutParams) last.getLayoutParams()).rightMargin = 0;
         }
     }
 
@@ -641,7 +743,8 @@ final class MobileCuratedSection {
             final int accentColor,
             final boolean hasUserSources,
             final int entranceStyle,
-            int cardWDp) {
+            int cardWDp,
+            boolean stretchToFill) {
         if (items == null || items.isEmpty()) return;
         final Cms.Video heroItem = items.get(0);
         List<Cms.Video> subItems = new ArrayList<>();
@@ -791,7 +894,10 @@ final class MobileCuratedSection {
         }
         card.addView(bottomRow, new LinearLayout.LayoutParams(-1, -2));
 
-        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(cardW, -2);
+        LinearLayout.LayoutParams cardLp =
+                stretchToFill
+                        ? new LinearLayout.LayoutParams(0, -2, 1f)
+                        : new LinearLayout.LayoutParams(cardW, -2);
         cardLp.rightMargin = a.dp(14);
         row.addView(card, cardLp);
     }
@@ -921,12 +1027,17 @@ final class MobileCuratedSection {
             final MobileCuratedDiscovery.ModuleSpec spec,
             final List<Cms.Video> items,
             final boolean hasUserSources,
-            final int entranceStyle) {
+            final int entranceStyle,
+            boolean stretchToFill) {
         MobileTheme.Palette p = MobileTheme.of(a);
         LinearLayout pill = a.row();
-        pill.setGravity(Gravity.CENTER_VERTICAL);
+        pill.setGravity(stretchToFill ? Gravity.CENTER : Gravity.CENTER_VERTICAL);
         pill.setMinimumHeight(a.dp(56));
-        pill.setPadding(a.dp(11), a.dp(6), a.dp(16), a.dp(6));
+        pill.setPadding(
+                a.dp(stretchToFill ? 10 : 11),
+                a.dp(6),
+                a.dp(stretchToFill ? 12 : 16),
+                a.dp(6));
         GradientDrawable bg = a.bg(p.isDark ? 0xFF1C1F28 : p.bgCard, 16);
         bg.setStroke(MobileTheme.hairlinePx(a), p.isDark ? 0x1FFFFFFF : 0x10000000);
         pill.setBackground(bg);
@@ -962,6 +1073,7 @@ final class MobileCuratedSection {
         TextView lbl = a.text(label, 14f, p.textPrimary);
         lbl.setTypeface(null, Typeface.BOLD);
         lbl.setSingleLine(true);
+        lbl.setEllipsize(TextUtils.TruncateAt.END);
         pill.addView(lbl);
 
         MobileMotion.bindPress(pill, 0.95f);
@@ -976,7 +1088,10 @@ final class MobileCuratedSection {
                                 items,
                                 hasUserSources,
                                 entranceStyle));
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(-2, -2);
+        LinearLayout.LayoutParams pLp =
+                stretchToFill
+                        ? new LinearLayout.LayoutParams(0, -2, 1f)
+                        : new LinearLayout.LayoutParams(-2, -2);
         pLp.rightMargin = a.dp(10);
         row.addView(pill, pLp);
     }
@@ -993,7 +1108,8 @@ final class MobileCuratedSection {
             final List<Cms.Video> items,
             final boolean hasUserSources,
             final int entranceStyle,
-            int cardWDp) {
+            int cardWDp,
+            boolean stretchToFill) {
         int cStart = brandKind == 0 ? 0xFF0E1B36 : (brandKind == 1 ? 0xFF221015 : 0xFF0D1729);
         int cEnd = brandKind == 0 ? 0xFF142A54 : (brandKind == 1 ? 0xFF3E131B : 0xFF102A56);
 
@@ -1007,6 +1123,9 @@ final class MobileCuratedSection {
         UiCompat.setElevation(card, a.dp(3f));
 
         // Right tilted 2x2 poster fan collage
+        boolean largeStudio = stretchToFill && cardWDp >= 310;
+        int tileW = a.dp(largeStudio ? 56 : 48);
+        int tileH = a.dp(largeStudio ? 72 : 62);
         LinearLayout grid = a.vertical();
         grid.setRotation(13f);
         for (int r = 0; r < 2; r++) {
@@ -1030,7 +1149,7 @@ final class MobileCuratedSection {
                     tile.addView(iv, new FrameLayout.LayoutParams(-1, -1));
                     ImageLoader.posterWithTitleFallback(a, v, iv, true, a.dp(72), a.dp(96));
                 }
-                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(a.dp(48), a.dp(62));
+                LinearLayout.LayoutParams tLp = new LinearLayout.LayoutParams(tileW, tileH);
                 tLp.setMargins(a.dp(3), a.dp(3), a.dp(3), a.dp(3));
                 rRow.addView(tile, tLp);
             }
@@ -1094,7 +1213,20 @@ final class MobileCuratedSection {
             dcSub.setPadding(0, a.dp(5), 0, 0);
             emblem.addView(dcSub);
         }
-        card.addView(emblem, new FrameLayout.LayoutParams(a.dp(120), -1, Gravity.LEFT));
+        int cardW = a.dp(cardWDp);
+        float fs =
+                a.getResources() != null && a.getResources().getConfiguration() != null
+                        ? Math.max(1f, a.getResources().getConfiguration().fontScale)
+                        : 1f;
+        int emblemW =
+                stretchToFill
+                        ? Math.min(
+                                Math.round(cardW * 0.56f),
+                                Math.max(
+                                        a.dp(Math.round(136f * fs)),
+                                        Math.round(cardW * 0.50f)))
+                        : Math.min(a.dp(132), Math.round(cardW * 0.56f));
+        card.addView(emblem, new FrameLayout.LayoutParams(emblemW, -1, Gravity.LEFT));
 
         MobileMotion.bindPress(card, 0.96f);
         card.setOnClickListener(
@@ -1109,9 +1241,14 @@ final class MobileCuratedSection {
                                 hasUserSources,
                                 entranceStyle,
                                 spec.id));
-        int cardW = a.dp(cardWDp);
-        int cardH = Math.max(a.dp(112), Math.round(cardW * 0.51f));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, cardH);
+        int cardH =
+                stretchToFill
+                        ? Math.max(a.dp(124), Math.min(a.dp(168), Math.round(cardW * 0.44f)))
+                        : Math.max(a.dp(112), Math.round(cardW * 0.51f));
+        LinearLayout.LayoutParams lp =
+                stretchToFill
+                        ? new LinearLayout.LayoutParams(0, cardH, 1f)
+                        : new LinearLayout.LayoutParams(cardW, cardH);
         lp.rightMargin = a.dp(12);
         row.addView(card, lp);
     }
@@ -1130,7 +1267,8 @@ final class MobileCuratedSection {
             final boolean hasUserSources,
             final List<Cms.Video> fullItems,
             final int entranceStyle,
-            int cardWDp) {
+            int actualCardWDp,
+            boolean stretchToFill) {
         FrameLayout card = new FrameLayout(a);
         card.setClipToOutline(true);
         GradientDrawable bg = a.bg(0xFF15171F, 22);
@@ -1217,9 +1355,15 @@ final class MobileCuratedSection {
                                 fullItems,
                                 hasUserSources,
                                 entranceStyle));
-        int mW = a.dp(Math.max(234, Math.round(cardWDp * 0.82f)));
-        int mH = Math.round(mW * 1.12f);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(mW, mH);
+        int mW = a.dp(Math.max(234, actualCardWDp));
+        int mH =
+                stretchToFill
+                        ? Math.min(a.dp(348), Math.round(mW * 1.08f))
+                        : Math.round(mW * 1.12f);
+        LinearLayout.LayoutParams lp =
+                stretchToFill
+                        ? new LinearLayout.LayoutParams(0, mH, 1f)
+                        : new LinearLayout.LayoutParams(mW, mH);
         lp.rightMargin = a.dp(14);
         row.addView(card, lp);
     }

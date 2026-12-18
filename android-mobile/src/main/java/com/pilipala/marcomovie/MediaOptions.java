@@ -81,10 +81,36 @@ final class MediaOptions {
             JSONArray items = (JSONArray) subtitles;
             for (int i = 0; i < items.length(); i++) subtitle(normalized, items.opt(i), out.url);
         } else if (subtitles != null) subtitle(normalized, subtitles, out.url);
-        if (normalized.length() == 0 && original.media != null) {
+        if (original.media != null) {
             JSONArray prevSubs = original.media.optJSONArray("subtitles");
             if (prevSubs != null && prevSubs.length() > 0) {
-                normalized = new JSONArray(prevSubs.toString());
+                if (normalized.length() == 0) {
+                    normalized = new JSONArray(prevSubs.toString());
+                } else {
+                    for (int i = 0; i < prevSubs.length(); i++) {
+                        JSONObject prev = prevSubs.optJSONObject(i);
+                        if (prev == null) continue;
+                        String pid = prev.optString("id", "").trim();
+                        String purl = prev.optString("url", "").trim();
+                        if (purl.isEmpty()) continue;
+                        if (!pid.startsWith("marco_ext_sub_") && !pid.startsWith("marco_ai_sub_")) {
+                            continue;
+                        }
+                        boolean exists = false;
+                        for (int j = 0; j < normalized.length(); j++) {
+                            JSONObject cur = normalized.optJSONObject(j);
+                            if (cur == null) continue;
+                            if (pid.equals(cur.optString("id", "").trim())
+                                    || purl.equals(cur.optString("url", "").trim())) {
+                                exists = true;
+                                break;
+                            }
+                        }
+                        if (!exists) {
+                            normalized.put(new JSONObject(prev.toString()));
+                        }
+                    }
+                }
             }
         }
         out.media.put("subtitles", normalized);

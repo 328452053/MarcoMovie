@@ -2,16 +2,21 @@ package com.pilipala.marcomovie;
 
 import android.content.res.ColorStateList;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
+import android.util.Rational;
 import android.view.Gravity;
 import android.view.Surface;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -26,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.WeakHashMap;
 import org.json.JSONObject;
 
 /**
@@ -207,6 +213,113 @@ final class MobileLivePage {
 
     private interface ChannelFullscreenLauncher {
         void accept(LiveCatalog.Channel targetCh, LiveCatalog.Stream targetSt);
+    }
+
+    private interface LiveFailoverTrigger {
+        boolean trigger(
+                LiveCatalog.Channel activeCh,
+                LiveCatalog.Stream failedStream,
+                String reasonLabel);
+    }
+
+    private interface LiveStallWatchdogArmer {
+        void arm(
+                int seq,
+                MoviePlayer mp,
+                LiveCatalog.Channel activeCh,
+                LiveCatalog.Stream activeSt,
+                boolean initialConnect);
+    }
+
+    private interface PipBridge {
+        boolean isActiveForPip();
+
+        Rational pipAspectRatio();
+
+        Rect stageScreenRect();
+
+        void setSystemPipMode(boolean inPip);
+    }
+
+    private static final long LIVE_HEALTHY_RESET_DELAY_MS = 8000L;
+    private static final WeakHashMap<MainActivity, PipBridge> ACTIVE_PIP = new WeakHashMap<>();
+    private static java.lang.ref.WeakReference<MainActivity> activeHooksOwner;
+
+    static boolean shouldAllowLiveInlinePip(
+            boolean onHome, int activeTab, boolean playerReady, boolean stageAttached) {
+        return shouldAllowLiveInlinePip(onHome, activeTab, playerReady, stageAttached, true);
+    }
+
+    static boolean shouldAllowLiveInlinePip(
+            boolean onHome,
+            int activeTab,
+            boolean playerReady,
+            boolean stageAttached,
+            boolean playing) {
+        return onHome
+                && activeTab == MobileRootShell.TAB_LIVE
+                && playerReady
+                && stageAttached
+                && playing;
+    }
+
+    static void clearForActivity(MainActivity a) {
+        if (a == null) return;
+        PipBridge bridge = ACTIVE_PIP.remove(a);
+        if (bridge != null) {
+            try {
+                bridge.setSystemPipMode(false);
+            } catch (Throwable ignored) {
+            }
+        }
+        MainActivity owner = activeHooksOwner != null ? activeHooksOwner.get() : null;
+        if (owner == null || owner == a) {
+            activeHooksOwner = null;
+            activeStopPreviewHook = null;
+            activeStartPreviewHook = null;
+            activeAdoptReturnHook = null;
+            activeCaptureHook = null;
+        }
+    }
+
+    static int[] computePipAspectPair(int videoW, int videoH) {
+        if (videoW > 0 && videoH > 0) {
+            float r = videoW / (float) videoH;
+            if (r >= 0.43f && r <= 2.38f) {
+                return new int[] {videoW, videoH};
+            }
+            int clampedW = Math.round(Math.max(0.43f, Math.min(2.38f, r)) * 1000f);
+            return new int[] {clampedW, 1000};
+        }
+        return new int[] {16, 9};
+    }
+
+    static boolean isActiveForPip(MainActivity a) {
+        if (a == null
+                || a.current == null
+                || !a.current.home
+                || MobileRootShell.activeTab != MobileRootShell.TAB_LIVE) {
+            return false;
+        }
+        PipBridge bridge = ACTIVE_PIP.get(a);
+        return bridge != null && bridge.isActiveForPip();
+    }
+
+    static Rational activePipAspectRatio(MainActivity a) {
+        PipBridge bridge = a != null ? ACTIVE_PIP.get(a) : null;
+        return bridge != null ? bridge.pipAspectRatio() : null;
+    }
+
+    static Rect activeStageScreenRect(MainActivity a) {
+        PipBridge bridge = a != null ? ACTIVE_PIP.get(a) : null;
+        return bridge != null ? bridge.stageScreenRect() : null;
+    }
+
+    static void setSystemPipMode(MainActivity a, boolean inPip) {
+        PipBridge bridge = a != null ? ACTIVE_PIP.get(a) : null;
+        if (bridge != null) {
+            bridge.setSystemPipMode(inPip);
+        }
     }
 
     static LiveReturnHandoff consumeReturnHandoff() {
@@ -854,11 +967,13 @@ final class MobileLivePage {
         activeStartPreviewHook = null;
         activeAdoptReturnHook = null;
         activeCaptureHook = null;
+        ACTIVE_PIP.remove(a);
         page.setTag(LIVE_CATALOG_READY_TAG);
 
         final boolean classicStyle = shell.isClassicChromeStyle();
         final List<LiveCatalog.Source> sources = LiveController.sourcesFor(a);
         if (sources.isEmpty()) {
+            a.syncAutoPip();
             releasePendingReturnHandoff();
             if (!classicStyle) {
                 shell.setTopBarActions(buildLiveTopActions(a, null));
@@ -1048,6 +1163,20 @@ final class MobileLivePage {
         final FrameLayout previewSurfaceHost = new FrameLayout(a);
         liveStage.addView(previewSurfaceHost, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         final VideoOutput[] previewSurfaceRef = {null};
+        final Runnable[] applyPreviewAspectRef = {null};
+        liveStage.addOnLayoutChangeListener(
+                (v, l, t, r, b, ol, ot, or, ob) -> {
+                    if ((r - l) != (or - ol) || (b - t) != (ob - ot)) {
+                        if (applyPreviewAspectRef[0] != null) {
+                            liveStage.post(applyPreviewAspectRef[0]);
+                        }
+                        if (a.current != null
+                                && a.current.home
+                                && MobileRootShell.activeTab == MobileRootShell.TAB_LIVE) {
+                            liveStage.post(a::syncAutoPip);
+                        }
+                    }
+                });
 
         // Subtle centered preview buffering pill (shown while switching / connecting)
         final LinearLayout bufferingPill = a.row();
@@ -1129,6 +1258,14 @@ final class MobileLivePage {
         final String[] previewResolvedUrl = {""};
         final int[] previewVideoSize = {0, 0};
         final boolean[] userExplicitlyPickedChannel = {false};
+        final boolean[] previewBuffering = {false};
+        final boolean[] previewActivePlayback = {false};
+        final boolean[] inSystemPip = {false};
+        final int[] failoverAttempts = {0};
+        final boolean[] failoverRetrying = {false};
+        final java.util.Set<String> failoverTriedResolvedUrls = new java.util.HashSet<>();
+        final Runnable[] liveStallWatchdogRef = {null};
+        final Runnable[] liveHealthyResetRef = {null};
         final List<ChannelRowHolder> renderedRows = new ArrayList<>();
         final Runnable[] captureHookRef = {null};
         final Runnable[] debouncedFilterRebuildRef = {null};
@@ -1137,11 +1274,26 @@ final class MobileLivePage {
         final Runnable[] scrollActiveChannelIntoViewRef = {null};
         final Runnable[] adoptReturnHandoffRef = {null};
 
+        final Runnable cancelPreviewStallTimers =
+                () -> {
+                    if (liveStallWatchdogRef[0] != null) {
+                        a.ui.removeCallbacks(liveStallWatchdogRef[0]);
+                        liveStallWatchdogRef[0] = null;
+                    }
+                    if (liveHealthyResetRef[0] != null) {
+                        a.ui.removeCallbacks(liveHealthyResetRef[0]);
+                        liveHealthyResetRef[0] = null;
+                    }
+                };
+
         final Runnable stopPreview =
                 () -> {
+                    cancelPreviewStallTimers.run();
                     previewSeq[0]++;
                     previewConnecting[0] = false;
                     previewPrepared[0] = false;
+                    previewBuffering[0] = false;
+                    previewActivePlayback[0] = false;
                     previewResolvedUrl[0] = "";
                     previewVideoSize[0] = 0;
                     previewVideoSize[1] = 0;
@@ -1159,16 +1311,218 @@ final class MobileLivePage {
                         }
                         releasePlayerAsync(toRelease);
                     }
+                    a.syncAutoPip();
                 };
         final Runnable exitPreview =
                 () -> {
                     userExplicitlyPickedChannel[0] = false;
+                    failoverAttempts[0] = 0;
+                    failoverRetrying[0] = false;
+                    failoverTriedResolvedUrls.clear();
                     stopPreview.run();
                 };
+        activeHooksOwner = new java.lang.ref.WeakReference<>(a);
         activeStopPreviewHook = exitPreview;
 
         final Runnable[] ensurePreviewSurfaceReadyRef = {null};
         final Runnable[] startPreviewRef = new Runnable[1];
+
+        final LiveFailoverTrigger triggerPreviewFailover =
+                (activeCh, failedStream, reasonLabel) -> {
+                    if (activeCh == null || activeCh.streams == null || activeCh.streams.size() <= 1) {
+                        return false;
+                    }
+                    LiveCatalog.Stream badStream = failedStream != null ? failedStream : curStream[0];
+                    String badUrl = badStream != null && badStream.url != null ? badStream.url.trim() : "";
+                    boolean previewUnsupportedScheme =
+                            !badUrl.isEmpty()
+                                    && (LiveQualityPolicy.isEmbyLiveUrl(badUrl)
+                                            || LiveQualityPolicy.isMulticastUrl(badUrl));
+                    if (!previewUnsupportedScheme && a.prefs != null && !badUrl.isEmpty()) {
+                        String failedMetrics =
+                                LiveQualityPolicy.recordStreamFailure(
+                                        a.prefs.getString(Prefs.LIVE_STREAM_METRICS, ""),
+                                        badUrl,
+                                        System.currentTimeMillis());
+                        a.prefs.edit().putString(Prefs.LIVE_STREAM_METRICS, failedMetrics).apply();
+                    }
+                    int curIdx =
+                            curStream[0] != null ? activeCh.streams.indexOf(curStream[0]) : -1;
+                    if (curIdx < 0 && badStream != null) {
+                        curIdx = activeCh.streams.indexOf(badStream);
+                    }
+                    if (curIdx < 0 && !badUrl.isEmpty()) {
+                        for (int si = 0; si < activeCh.streams.size(); si++) {
+                            LiveCatalog.Stream cand = activeCh.streams.get(si);
+                            if (cand != null && badUrl.equals(cand.url)) {
+                                curIdx = si;
+                                break;
+                            }
+                        }
+                    }
+                    String prevResolved = previewResolvedUrl[0] != null ? previewResolvedUrl[0] : "";
+                    if (!prevResolved.isEmpty()) {
+                        failoverTriedResolvedUrls.add(prevResolved);
+                    }
+                    int probeIdx = curIdx;
+                    int probeAttempts = failoverAttempts[0];
+                    int chosenIdx = -1;
+                    LiveCatalog.Stream chosenStream = null;
+                    while (probeAttempts < activeCh.streams.size() - 1) {
+                        int candIdx =
+                                LiveQualityPolicy.nextFailoverStreamIndex(
+                                        probeIdx, activeCh.streams.size(), probeAttempts);
+                        if (candIdx < 0 || candIdx >= activeCh.streams.size()) {
+                            break;
+                        }
+                        probeAttempts++;
+                        probeIdx = candIdx;
+                        LiveCatalog.Stream candSt = activeCh.streams.get(candIdx);
+                        if (candSt == null) continue;
+                        LiveController.PreviewTarget candTarget =
+                                LiveController.resolvePreviewStream(a, activeCh, candSt);
+                        if (candTarget == null
+                                || candTarget.resolvedUrl == null
+                                || candTarget.resolvedUrl.trim().isEmpty()) {
+                            continue;
+                        }
+                        // Skip multicast/unsupported streams whose fallback bounced to a different
+                        // stream, and skip any resolved URL already tried in this failover chain.
+                        if (candTarget.stream != null && candTarget.stream != candSt) {
+                            continue;
+                        }
+                        String candResolved =
+                                LocalProxy.rewrite(
+                                        MediaOptions.stripInlineHeaders(
+                                                candTarget.resolvedUrl, new LinkedHashMap<>()));
+                        if (!candResolved.isEmpty()
+                                && failoverTriedResolvedUrls.contains(candResolved)) {
+                            continue;
+                        }
+                        chosenIdx = candIdx;
+                        chosenStream = candTarget.stream != null ? candTarget.stream : candSt;
+                        break;
+                    }
+                    if (chosenIdx < 0 || chosenStream == null) {
+                        failoverAttempts[0] = probeAttempts;
+                        return false;
+                    }
+                    failoverAttempts[0] = probeAttempts;
+                    failoverRetrying[0] = true;
+                    curStream[0] = chosenStream;
+                    int resolvedStreamIdx = activeCh.streams.indexOf(chosenStream);
+                    int displayIdx = resolvedStreamIdx >= 0 ? resolvedStreamIdx : chosenIdx;
+                    String reason =
+                            reasonLabel != null && !reasonLabel.isEmpty() ? reasonLabel : "线路卡顿";
+                    bufLabel.setText(
+                            reason + "，切至线路 " + (displayIdx + 1) + "/" + activeCh.streams.size() + "…");
+                    liveNowLabel.setText(
+                            activeCh.name
+                                    + " · "
+                                    + reason
+                                    + "，切换线路 "
+                                    + (displayIdx + 1)
+                                    + "/"
+                                    + activeCh.streams.size());
+                    if (startPreviewRef[0] != null) {
+                        startPreviewRef[0].run();
+                    }
+                    return true;
+                };
+
+        final LiveStallWatchdogArmer armPreviewStallWatchdog =
+                (seq, mp, activeCh, activeSt, initialConnect) -> {
+                    if (liveStallWatchdogRef[0] != null) {
+                        a.ui.removeCallbacks(liveStallWatchdogRef[0]);
+                        liveStallWatchdogRef[0] = null;
+                    }
+                    if (mp == null || activeCh == null || activeCh.streams == null || activeCh.streams.size() <= 1) {
+                        return;
+                    }
+                    final long timeoutMs = PlaybackController.resolveLiveStallTimeoutMs(a);
+                    if (timeoutMs <= 0L) return;
+                    int curIdx =
+                            curStream[0] != null ? activeCh.streams.indexOf(curStream[0]) : -1;
+                    if (curIdx < 0 && activeSt != null) {
+                        curIdx = activeCh.streams.indexOf(activeSt);
+                    }
+                    if (LiveQualityPolicy.nextFailoverStreamIndex(
+                                    curIdx, activeCh.streams.size(), failoverAttempts[0])
+                            < 0) {
+                        return;
+                    }
+                    Runnable watchdog =
+                            () -> {
+                                liveStallWatchdogRef[0] = null;
+                                if (PlaybackController.resolveLiveStallTimeoutMs(a) <= 0L) {
+                                    return;
+                                }
+                                if (seq != previewSeq[0]
+                                        || inlineLivePlayer[0] != mp
+                                        || !liveStage.isAttachedToWindow()) {
+                                    return;
+                                }
+                                boolean stalled =
+                                        initialConnect
+                                                ? !previewPrepared[0]
+                                                : (previewPrepared[0] && previewBuffering[0]);
+                                if (!stalled) return;
+                                String reason =
+                                        (initialConnect ? "连接超时" : "缓冲卡顿")
+                                                + "（"
+                                                + (timeoutMs / 1000L)
+                                                + "秒）";
+                                triggerPreviewFailover.trigger(activeCh, activeSt, reason);
+                            };
+                    liveStallWatchdogRef[0] = watchdog;
+                    a.ui.postDelayed(watchdog, timeoutMs);
+                };
+
+        final Runnable refreshPreviewStallWatchdog =
+                () -> {
+                    if (PlaybackController.resolveLiveStallTimeoutMs(a) <= 0L) {
+                        if (liveStallWatchdogRef[0] != null) {
+                            a.ui.removeCallbacks(liveStallWatchdogRef[0]);
+                            liveStallWatchdogRef[0] = null;
+                        }
+                        return;
+                    }
+                    MoviePlayer curMp = inlineLivePlayer[0];
+                    LiveCatalog.Channel activeCh = curChannel[0];
+                    if (curMp == null || activeCh == null) return;
+                    boolean initialConnect = !previewPrepared[0];
+                    boolean midBuffer = previewPrepared[0] && previewBuffering[0];
+                    if (initialConnect || midBuffer) {
+                        armPreviewStallWatchdog.arm(
+                                previewSeq[0], curMp, activeCh, curStream[0], initialConnect);
+                    }
+                };
+
+        final Runnable[] schedulePreviewHealthyResetRef = {null};
+        schedulePreviewHealthyResetRef[0] =
+                () -> {
+                    if (liveHealthyResetRef[0] != null) {
+                        a.ui.removeCallbacks(liveHealthyResetRef[0]);
+                        liveHealthyResetRef[0] = null;
+                    }
+                    final int capturedSeq = previewSeq[0];
+                    final MoviePlayer capturedMp = inlineLivePlayer[0];
+                    if (capturedMp == null) return;
+                    Runnable reset =
+                            () -> {
+                                liveHealthyResetRef[0] = null;
+                                if (capturedSeq == previewSeq[0]
+                                        && inlineLivePlayer[0] == capturedMp
+                                        && previewPrepared[0]
+                                        && !previewBuffering[0]) {
+                                    failoverAttempts[0] = 0;
+                                    failoverTriedResolvedUrls.clear();
+                                }
+                            };
+                    liveHealthyResetRef[0] = reset;
+                    a.ui.postDelayed(reset, LIVE_HEALTHY_RESET_DELAY_MS);
+                };
+
         final Runnable startPreview =
                 () -> {
                     if (MobileRootShell.activeTab != MobileRootShell.TAB_LIVE
@@ -1176,12 +1530,14 @@ final class MobileLivePage {
                             || a.current == null
                             || !a.current.home
                             || !liveStage.isAttachedToWindow()) {
+                        failoverRetrying[0] = false;
                         return;
                     }
                     AutoPreviewSuppressionCheck sup = autoPreviewSuppressionCheck;
                     if (!userExplicitlyPickedChannel[0]
                             && sup != null
                             && sup.shouldSuppressAutoPreview(a)) {
+                        failoverRetrying[0] = false;
                         stopPreview.run();
                         liveDot.setBackground(a.bg(p.accent, 999));
                         MobileMotion.crossfadeVisibility(
@@ -1199,11 +1555,6 @@ final class MobileLivePage {
                                         : View.GONE);
                         return;
                     }
-                    stopPreview.run();
-                    final int myPreviewSeq = previewSeq[0];
-                    final LiveCatalog.Channel ch = curChannel[0];
-                    final LiveCatalog.Stream st = curStream[0];
-                    if (ch == null || st == null) return;
                     if (previewSurfaceHost.getChildCount() == 0
                             || previewSurfaceRef[0] == null
                             || readySurface[0] == null
@@ -1213,6 +1564,17 @@ final class MobileLivePage {
                         }
                         return;
                     }
+                    boolean isAutoFailover = failoverRetrying[0];
+                    failoverRetrying[0] = false;
+                    if (!isAutoFailover) {
+                        failoverAttempts[0] = 0;
+                        failoverTriedResolvedUrls.clear();
+                    }
+                    stopPreview.run();
+                    final int myPreviewSeq = previewSeq[0];
+                    final LiveCatalog.Channel ch = curChannel[0];
+                    final LiveCatalog.Stream st = curStream[0];
+                    if (ch == null || st == null) return;
                     final LiveController.PreviewTarget target =
                             LiveController.resolvePreviewStream(a, ch, st);
                     if (target != null && target.stream != null) {
@@ -1221,6 +1583,9 @@ final class MobileLivePage {
                     fsBtn.setVisibility(View.VISIBLE);
                     lineBtn.setVisibility(ch.streams.size() > 1 ? View.VISIBLE : View.GONE);
                     if (target == null || target.resolvedUrl == null || target.resolvedUrl.isEmpty()) {
+                        if (triggerPreviewFailover.trigger(ch, st, "线路不可用")) {
+                            return;
+                        }
                         liveDot.setBackground(a.bg(p.warning, 999));
                         MobileMotion.crossfadeVisibility(
                                 bufferingPill,
@@ -1236,9 +1601,14 @@ final class MobileLivePage {
                         return;
                     }
                     liveDot.setBackground(a.bg(p.warning, 999));
-                    liveNowLabel.setText("正在连接：" + ch.name + " …");
-                    MobileMotion.crossfadeVisibility(
-                            bufferingPill, true, 0f, 0.94f, MotionTokens.DURATION_FAST_MS, true);
+                    if (!isAutoFailover) {
+                        bufLabel.setText("正在连接直播流…");
+                        liveNowLabel.setText("正在连接：" + ch.name + " …");
+                    }
+                    if (!inSystemPip[0]) {
+                        MobileMotion.crossfadeVisibility(
+                                bufferingPill, true, 0f, 0.94f, MotionTokens.DURATION_FAST_MS, true);
+                    }
                     final int ticket = a.generation;
                     previewConnecting[0] = true;
                     final Map<String, String> previewHeaders = new LinkedHashMap<>();
@@ -1280,6 +1650,9 @@ final class MobileLivePage {
                                         || !liveStage.isAttachedToWindow()
                                         || readySurface[0] == null
                                         || !readySurface[0].isValid()) {
+                                    if (myPreviewSeq == previewSeq[0]) {
+                                        bufferingPill.setVisibility(View.GONE);
+                                    }
                                     return;
                                 }
                                 MoviePlayer createdMp = null;
@@ -1295,6 +1668,10 @@ final class MobileLivePage {
                                     }
                                     LiveCatalog.Channel activeCh =
                                             curChannel[0] != null ? curChannel[0] : ch;
+                                    if (triggerPreviewFailover.trigger(
+                                            activeCh, target.stream, "线路初始化失败")) {
+                                        return;
+                                    }
                                     liveDot.setBackground(a.bg(p.danger, 999));
                                     MobileMotion.crossfadeVisibility(
                                             bufferingPill,
@@ -1310,6 +1687,7 @@ final class MobileLivePage {
                                 inlineLivePlayer[0] = mp;
                                 previewResolvedUrl[0] = cleanResolvedUrl;
                                 previewPrepared[0] = false;
+                                previewBuffering[0] = false;
                                 try {
                                     mp.setSurface(readySurface[0]);
                                 } catch (Throwable surfErr) {
@@ -1336,6 +1714,57 @@ final class MobileLivePage {
                                             if (w > 0 && h > 0) {
                                                 previewVideoSize[0] = w;
                                                 previewVideoSize[1] = h;
+                                                if (applyPreviewAspectRef[0] != null) {
+                                                    applyPreviewAspectRef[0].run();
+                                                }
+                                                a.syncAutoPip();
+                                            }
+                                        });
+                                mp.setOnBufferingListener(
+                                        buf -> {
+                                            if (myPreviewSeq != previewSeq[0]
+                                                    || inlineLivePlayer[0] != mp) {
+                                                return;
+                                            }
+                                            previewBuffering[0] = buf;
+                                            LiveCatalog.Channel activeCh =
+                                                    curChannel[0] != null ? curChannel[0] : ch;
+                                            if (buf) {
+                                                if (liveHealthyResetRef[0] != null) {
+                                                    a.ui.removeCallbacks(liveHealthyResetRef[0]);
+                                                    liveHealthyResetRef[0] = null;
+                                                }
+                                                if (previewPrepared[0]) {
+                                                    bufLabel.setText("直播缓冲中…");
+                                                    if (!inSystemPip[0]) {
+                                                        MobileMotion.crossfadeVisibility(
+                                                                bufferingPill,
+                                                                true,
+                                                                0f,
+                                                                0.94f,
+                                                                MotionTokens.DURATION_FAST_MS,
+                                                                true);
+                                                    }
+                                                    armPreviewStallWatchdog.arm(
+                                                            myPreviewSeq,
+                                                            mp,
+                                                            activeCh,
+                                                            target.stream,
+                                                            false);
+                                                }
+                                            } else if (previewPrepared[0]) {
+                                                if (liveStallWatchdogRef[0] != null) {
+                                                    a.ui.removeCallbacks(liveStallWatchdogRef[0]);
+                                                    liveStallWatchdogRef[0] = null;
+                                                }
+                                                MobileMotion.crossfadeVisibility(
+                                                        bufferingPill,
+                                                        false,
+                                                        0f,
+                                                        0.94f,
+                                                        MotionTokens.DURATION_FAST_MS,
+                                                        true);
+                                                schedulePreviewHealthyResetRef[0].run();
                                             }
                                         });
                                 mp.setOnPreparedListener(
@@ -1343,13 +1772,21 @@ final class MobileLivePage {
                                             if (myPreviewSeq != previewSeq[0]) {
                                                 return;
                                             }
+                                            if (liveStallWatchdogRef[0] != null) {
+                                                a.ui.removeCallbacks(liveStallWatchdogRef[0]);
+                                                liveStallWatchdogRef[0] = null;
+                                            }
                                             previewPrepared[0] = true;
+                                            previewBuffering[0] = false;
                                             try {
                                                 int vw = player.getVideoWidth();
                                                 int vh = player.getVideoHeight();
                                                 if (vw > 0 && vh > 0) {
                                                     previewVideoSize[0] = vw;
                                                     previewVideoSize[1] = vh;
+                                                    if (applyPreviewAspectRef[0] != null) {
+                                                        liveStage.post(applyPreviewAspectRef[0]);
+                                                    }
                                                 }
                                             } catch (Throwable ignored) {
                                             }
@@ -1371,55 +1808,59 @@ final class MobileLivePage {
                                                     0.94f,
                                                     MotionTokens.DURATION_FAST_MS,
                                                     true);
+                                            previewActivePlayback[0] = true;
                                             player.start();
+                                            schedulePreviewHealthyResetRef[0].run();
+                                            a.syncAutoPip();
+                                        });
+                                mp.setOnCompletionListener(
+                                        player -> {
+                                            if (myPreviewSeq != previewSeq[0]
+                                                    || inlineLivePlayer[0] != mp) {
+                                                return;
+                                            }
+                                            cancelPreviewStallTimers.run();
+                                            LiveCatalog.Channel activeCh =
+                                                    curChannel[0] != null ? curChannel[0] : ch;
+                                            if (triggerPreviewFailover.trigger(
+                                                    activeCh, target.stream, "线路中断")) {
+                                                return;
+                                            }
+                                            stopPreview.run();
+                                            liveDot.setBackground(a.bg(p.danger, 999));
+                                            MobileMotion.crossfadeVisibility(
+                                                    bufferingPill,
+                                                    false,
+                                                    0f,
+                                                    0.94f,
+                                                    MotionTokens.DURATION_FAST_MS,
+                                                    true);
+                                            liveNowLabel.setText(
+                                                    activeCh.name + " 直播中断，可换线或点全屏重连");
                                         });
                                 mp.setOnErrorListener(
                                         (player, what, extra) -> {
                                             if (myPreviewSeq != previewSeq[0]) {
                                                 return true;
                                             }
+                                            cancelPreviewStallTimers.run();
                                             LiveCatalog.Channel activeCh =
                                                     curChannel[0] != null ? curChannel[0] : ch;
-                                            int curIdx =
-                                                    curStream[0] != null
-                                                            ? activeCh.streams.indexOf(curStream[0])
-                                                            : -1;
-                                            if (curIdx < 0) {
-                                                curIdx = activeCh.streams.indexOf(target.stream);
-                                            }
-                                            if (curIdx < 0
-                                                    && target.stream != null
-                                                    && target.stream.url != null) {
-                                                for (int si = 0;
-                                                        si < activeCh.streams.size();
-                                                        si++) {
-                                                    LiveCatalog.Stream cand =
-                                                            activeCh.streams.get(si);
-                                                    if (cand != null
-                                                            && target.stream.url.equals(cand.url)) {
-                                                        curIdx = si;
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            if (curIdx >= 0
-                                                    && curIdx + 1 < activeCh.streams.size()
-                                                    && curIdx < 2) {
-                                                curStream[0] = activeCh.streams.get(curIdx + 1);
-                                                if (startPreviewRef[0] != null) {
-                                                    startPreviewRef[0].run();
-                                                }
+                                            if (triggerPreviewFailover.trigger(
+                                                    activeCh, target.stream, "线路异常")) {
                                                 return true;
                                             }
                                             if (inlineLivePlayer[0] == mp) {
                                                 inlineLivePlayer[0] = null;
                                                 previewPrepared[0] = false;
+                                                previewBuffering[0] = false;
                                                 PlaybackController.detachAllPlayerListeners(mp);
                                                 try {
                                                     mp.setSurface(null);
                                                 } catch (Throwable ignored) {
                                                 }
                                                 releasePlayerAsync(mp);
+                                                a.syncAutoPip();
                                             }
                                             liveDot.setBackground(a.bg(p.danger, 999));
                                             MobileMotion.crossfadeVisibility(
@@ -1435,7 +1876,14 @@ final class MobileLivePage {
                                         });
                                 try {
                                     mp.prepareAsync();
+                                    armPreviewStallWatchdog.arm(
+                                            myPreviewSeq,
+                                            mp,
+                                            curChannel[0] != null ? curChannel[0] : ch,
+                                            target.stream,
+                                            true);
                                 } catch (Throwable prepErr) {
+                                    cancelPreviewStallTimers.run();
                                     if (inlineLivePlayer[0] == mp) {
                                         inlineLivePlayer[0] = null;
                                     }
@@ -1445,6 +1893,13 @@ final class MobileLivePage {
                                     } catch (Throwable ignored) {
                                     }
                                     releasePlayerAsync(mp);
+                                    a.syncAutoPip();
+                                    LiveCatalog.Channel activeCh =
+                                            curChannel[0] != null ? curChannel[0] : ch;
+                                    if (triggerPreviewFailover.trigger(
+                                            activeCh, target.stream, "线路加载失败")) {
+                                        return;
+                                    }
                                     liveDot.setBackground(a.bg(p.danger, 999));
                                     MobileMotion.crossfadeVisibility(
                                             bufferingPill,
@@ -1453,8 +1908,6 @@ final class MobileLivePage {
                                             0.94f,
                                             MotionTokens.DURATION_FAST_MS,
                                             true);
-                                    LiveCatalog.Channel activeCh =
-                                            curChannel[0] != null ? curChannel[0] : ch;
                                     liveNowLabel.setText(activeCh.name + " 预览失败，可点全屏切换内核");
                                 }
                             });
@@ -1484,6 +1937,20 @@ final class MobileLivePage {
                     }
 
                     @Override
+                    public void framePresented() {
+                        if (inlineLivePlayer[0] != null) {
+                            inlineLivePlayer[0].onSurfaceFramePresented();
+                        }
+                    }
+
+                    @Override
+                    public void visibilityChanged(boolean visible) {
+                        if (inlineLivePlayer[0] != null) {
+                            inlineLivePlayer[0].onSurfaceVisibilityChanged(visible);
+                        }
+                    }
+
+                    @Override
                     public void destroyed() {
                         readySurface[0] = null;
                         if (inlineLivePlayer[0] != null) {
@@ -1491,6 +1958,49 @@ final class MobileLivePage {
                         }
                     }
                 };
+
+        final Runnable applyPreviewAspect =
+                () -> {
+                    VideoOutput vo = previewSurfaceRef[0];
+                    if (vo == null) return;
+                    int hostW = previewSurfaceHost.getWidth();
+                    int hostH = previewSurfaceHost.getHeight();
+                    if (hostW <= 0 || hostH <= 0) {
+                        hostW = liveStage.getWidth();
+                        hostH = liveStage.getHeight();
+                    }
+                    int vw = previewVideoSize[0];
+                    int vh = previewVideoSize[1];
+                    if (hostW <= 0 || hostH <= 0 || vw <= 0 || vh <= 0) return;
+                    boolean isMpv = inlineLivePlayer[0] instanceof MpvPlayer;
+                    VideoAspectPolicy.LayoutPlan plan =
+                            VideoAspectPolicy.compute(
+                                    hostW,
+                                    hostH,
+                                    vw,
+                                    vh,
+                                    VideoAspectPolicy.MODE_FIT,
+                                    isMpv,
+                                    vo.usesSurfaceView());
+                    if (plan == null) return;
+                    if (inlineLivePlayer[0] != null) {
+                        try {
+                            inlineLivePlayer[0].setAspectMode(plan.playerAspectMode);
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    vo.setCropScale(plan.textureScaleX, plan.textureScaleY);
+                    ViewGroup.LayoutParams curLp = vo.getLayoutParams();
+                    if (!(curLp instanceof FrameLayout.LayoutParams)
+                            || curLp.width != plan.viewWidth
+                            || curLp.height != plan.viewHeight
+                            || ((FrameLayout.LayoutParams) curLp).gravity != Gravity.CENTER) {
+                        vo.setLayoutParams(
+                                new FrameLayout.LayoutParams(
+                                        plan.viewWidth, plan.viewHeight, Gravity.CENTER));
+                    }
+                };
+        applyPreviewAspectRef[0] = applyPreviewAspect;
 
         final PreviewSurfaceReplacer
                 replacePreviewSurfaceOutput =
@@ -1524,6 +2034,7 @@ final class MobileLivePage {
                             previewSurfaceHost.addView(
                                     vo, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
                             vo.listen(previewSurfaceListener);
+                            applyPreviewAspect.run();
                         };
         ensurePreviewSurfaceReadyRef[0] =
                 () -> {
@@ -1657,36 +2168,94 @@ final class MobileLivePage {
                                 if (w > 0 && h > 0) {
                                     previewVideoSize[0] = w;
                                     previewVideoSize[1] = h;
+                                    applyPreviewAspect.run();
+                                    a.syncAutoPip();
                                 }
+                            });
+                    adoptedPlayer.setOnBufferingListener(
+                            buf -> {
+                                if (mySeq != previewSeq[0] || inlineLivePlayer[0] != adoptedPlayer) {
+                                    return;
+                                }
+                                previewBuffering[0] = buf;
+                                LiveCatalog.Channel activeCh = curChannel[0];
+                                if (buf) {
+                                    if (liveHealthyResetRef[0] != null) {
+                                        a.ui.removeCallbacks(liveHealthyResetRef[0]);
+                                        liveHealthyResetRef[0] = null;
+                                    }
+                                    bufLabel.setText("直播缓冲中…");
+                                    if (!inSystemPip[0]) {
+                                        MobileMotion.crossfadeVisibility(
+                                                bufferingPill,
+                                                true,
+                                                0f,
+                                                0.94f,
+                                                MotionTokens.DURATION_FAST_MS,
+                                                true);
+                                    }
+                                    armPreviewStallWatchdog.arm(
+                                            mySeq, adoptedPlayer, activeCh, curStream[0], false);
+                                } else {
+                                    if (liveStallWatchdogRef[0] != null) {
+                                        a.ui.removeCallbacks(liveStallWatchdogRef[0]);
+                                        liveStallWatchdogRef[0] = null;
+                                    }
+                                    MobileMotion.crossfadeVisibility(
+                                            bufferingPill,
+                                            false,
+                                            0f,
+                                            0.94f,
+                                            MotionTokens.DURATION_FAST_MS,
+                                            true);
+                                    schedulePreviewHealthyResetRef[0].run();
+                                }
+                            });
+                    adoptedPlayer.setOnCompletionListener(
+                            player -> {
+                                if (mySeq != previewSeq[0] || inlineLivePlayer[0] != adoptedPlayer) {
+                                    return;
+                                }
+                                cancelPreviewStallTimers.run();
+                                LiveCatalog.Channel activeCh = curChannel[0];
+                                if (triggerPreviewFailover.trigger(
+                                        activeCh, curStream[0], "线路中断")) {
+                                    return;
+                                }
+                                stopPreview.run();
+                                liveDot.setBackground(a.bg(p.danger, 999));
+                                MobileMotion.crossfadeVisibility(
+                                        bufferingPill,
+                                        false,
+                                        0f,
+                                        0.94f,
+                                        MotionTokens.DURATION_FAST_MS,
+                                        true);
+                                liveNowLabel.setText(
+                                        (activeCh != null ? activeCh.name : "当前频道")
+                                                + " 预览中断，可换线或点全屏重连");
                             });
                     adoptedPlayer.setOnErrorListener(
                             (player, what, extra) -> {
                                 if (mySeq != previewSeq[0]) return true;
+                                cancelPreviewStallTimers.run();
                                 LiveCatalog.Channel activeCh = curChannel[0];
-                                if (activeCh != null && !activeCh.streams.isEmpty()) {
-                                    int curIdx =
-                                            curStream[0] != null
-                                                    ? activeCh.streams.indexOf(curStream[0])
-                                                    : -1;
-                                    if (curIdx >= 0
-                                            && curIdx + 1 < activeCh.streams.size()
-                                            && curIdx < 2) {
-                                        curStream[0] = activeCh.streams.get(curIdx + 1);
-                                        if (startPreviewRef[0] != null) {
-                                            startPreviewRef[0].run();
-                                        }
-                                        return true;
-                                    }
+                                if (triggerPreviewFailover.trigger(
+                                        activeCh, curStream[0], "线路异常")) {
+                                    return true;
                                 }
                                 if (inlineLivePlayer[0] == adoptedPlayer) {
                                     inlineLivePlayer[0] = null;
                                     previewPrepared[0] = false;
+                                    previewBuffering[0] = false;
+                                    previewActivePlayback[0] = false;
                                     PlaybackController.detachAllPlayerListeners(adoptedPlayer);
                                     try {
                                         adoptedPlayer.setSurface(null);
                                     } catch (Throwable ignored) {
                                     }
                                     releasePlayerAsync(adoptedPlayer);
+                                    a.syncAutoPip();
                                 }
                                 liveDot.setBackground(a.bg(p.danger, 999));
                                 MobileMotion.crossfadeVisibility(
@@ -1707,9 +2276,28 @@ final class MobileLivePage {
                         }
                     } catch (Throwable ignored) {
                     }
+                    failoverAttempts[0] = 0;
+                    failoverRetrying[0] = false;
+                    failoverTriedResolvedUrls.clear();
+                    previewActivePlayback[0] = handoff.playing;
+                    boolean adoptedBuffering = false;
+                    try {
+                        adoptedBuffering = adoptedPlayer.isBuffering();
+                    } catch (Throwable ignored) {
+                    }
+                    previewBuffering[0] = adoptedBuffering;
                     ensureLiveSessionHydrated.run();
                     syncCachedCatalogAndListForState.accept(returnedState);
                     LiveCatalog.Channel ch = curChannel[0] != null ? curChannel[0] : handoff.channel;
+                    if (handoff.playing) {
+                        if (adoptedBuffering) {
+                            armPreviewStallWatchdog.arm(
+                                    mySeq, adoptedPlayer, ch, curStream[0], false);
+                        } else {
+                            schedulePreviewHealthyResetRef[0].run();
+                        }
+                    }
+                    applyPreviewAspect.run();
                     liveDot.setBackground(a.bg(p.success, 999));
                     String epgNow = ch != null ? ch.options.get("epg") : null;
                     String chTitle = ch != null && ch.name != null ? ch.name : "直播中";
@@ -1727,6 +2315,7 @@ final class MobileLivePage {
                     fsBtn.setVisibility(ch != null ? View.VISIBLE : View.GONE);
                     lineBtn.setVisibility(
                             ch != null && ch.streams.size() > 1 ? View.VISIBLE : View.GONE);
+                    a.syncAutoPip();
                 };
         adoptReturnHandoffRef[0] = adoptReturnHandoff;
         activeAdoptReturnHook = adoptReturnHandoff;
@@ -1754,20 +2343,209 @@ final class MobileLivePage {
                         startPreview.run();
                     }
                 };
+        final List<View> pipHiddenViews = new ArrayList<>();
+        final List<Integer> pipHiddenVisibilities = new ArrayList<>();
+        final List<View> pipExpandedAncestors = new ArrayList<>();
+        final List<ViewGroup.LayoutParams> pipSavedAncestorLps = new ArrayList<>();
+        final List<View> pipPaddedViews = new ArrayList<>();
+        final List<int[]> pipSavedPaddings = new ArrayList<>();
+        final Drawable[] pipSavedPageBg = {null};
+        final Drawable[] pipSavedStageBg = {null};
+        final float[] pipSavedStageElevation = {0f};
+        final int[] pipSavedStageHudVis = {View.VISIBLE};
+        final java.lang.ref.WeakReference<MainActivity> pipHostRef =
+                new java.lang.ref.WeakReference<>(a);
+        final PipBridge livePipBridge =
+                new PipBridge() {
+                    @Override
+                    public boolean isActiveForPip() {
+                        MainActivity host = pipHostRef.get();
+                        if (host == null) return false;
+                        MoviePlayer mp = inlineLivePlayer[0];
+                        boolean isPlayingNow = false;
+                        if (mp != null && previewPrepared[0]) {
+                            try {
+                                isPlayingNow =
+                                        mp.isPlaying()
+                                                || (previewActivePlayback[0]
+                                                        && previewBuffering[0]);
+                            } catch (Throwable ignored) {
+                                isPlayingNow = previewActivePlayback[0];
+                            }
+                        }
+                        return shouldAllowLiveInlinePip(
+                                host.current != null && host.current.home,
+                                MobileRootShell.activeTab,
+                                mp != null && previewPrepared[0],
+                                liveStage.isAttachedToWindow(),
+                                isPlayingNow);
+                    }
+
+                    @Override
+                    public Rational pipAspectRatio() {
+                        int vw = previewVideoSize[0];
+                        int vh = previewVideoSize[1];
+                        if ((vw <= 0 || vh <= 0) && inlineLivePlayer[0] != null) {
+                            try {
+                                vw = inlineLivePlayer[0].getVideoWidth();
+                                vh = inlineLivePlayer[0].getVideoHeight();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        int[] pair = computePipAspectPair(vw, vh);
+                        return new Rational(pair[0], pair[1]);
+                    }
+
+                    @Override
+                    public Rect stageScreenRect() {
+                        if (liveStage.getWidth() <= 0 || liveStage.getHeight() <= 0) return null;
+                        int[] loc = new int[2];
+                        liveStage.getLocationOnScreen(loc);
+                        return new Rect(
+                                loc[0],
+                                loc[1],
+                                loc[0] + liveStage.getWidth(),
+                                loc[1] + liveStage.getHeight());
+                    }
+
+                    @Override
+                    public void setSystemPipMode(boolean inPip) {
+                        if (inSystemPip[0] == inPip) return;
+                        inSystemPip[0] = inPip;
+                        if (inPip) {
+                            pipHiddenViews.clear();
+                            pipHiddenVisibilities.clear();
+                            pipExpandedAncestors.clear();
+                            pipSavedAncestorLps.clear();
+                            pipPaddedViews.clear();
+                            pipSavedPaddings.clear();
+
+                            pipSavedStageHudVis[0] = stageHud.getVisibility();
+                            stageHud.setVisibility(View.GONE);
+                            bufferingPill.animate().cancel();
+                            bufferingPill.setVisibility(View.GONE);
+
+                            pipSavedStageBg[0] = liveStage.getBackground();
+                            pipSavedStageElevation[0] =
+                                    Build.VERSION.SDK_INT >= 21 ? liveStage.getElevation() : 0f;
+                            liveStage.setBackgroundColor(Color.BLACK);
+                            if (Build.VERSION.SDK_INT >= 21) {
+                                UiCompat.setClipToOutline(liveStage, false);
+                                UiCompat.setElevation(liveStage, 0f);
+                            }
+
+                            pipSavedPageBg[0] = page.getBackground();
+                            page.setBackgroundColor(Color.BLACK);
+
+                            View cur = liveStage;
+                            while (cur != null) {
+                                ViewParent vp = cur.getParent();
+                                if (!(vp instanceof ViewGroup)) break;
+                                ViewGroup parent = (ViewGroup) vp;
+                                if (parent.getPaddingLeft() != 0
+                                        || parent.getPaddingTop() != 0
+                                        || parent.getPaddingRight() != 0
+                                        || parent.getPaddingBottom() != 0) {
+                                    pipPaddedViews.add(parent);
+                                    pipSavedPaddings.add(
+                                            new int[] {
+                                                parent.getPaddingLeft(),
+                                                parent.getPaddingTop(),
+                                                parent.getPaddingRight(),
+                                                parent.getPaddingBottom()
+                                            });
+                                    parent.setPadding(0, 0, 0, 0);
+                                }
+                                for (int i = 0; i < parent.getChildCount(); i++) {
+                                    View sibling = parent.getChildAt(i);
+                                    if (sibling != cur && sibling.getVisibility() != View.GONE) {
+                                        pipHiddenViews.add(sibling);
+                                        pipHiddenVisibilities.add(sibling.getVisibility());
+                                        sibling.setVisibility(View.GONE);
+                                    }
+                                }
+                                ViewGroup.LayoutParams oldLp = cur.getLayoutParams();
+                                pipExpandedAncestors.add(cur);
+                                pipSavedAncestorLps.add(oldLp);
+                                ViewGroup.LayoutParams fullLp;
+                                if (parent instanceof LinearLayout) {
+                                    fullLp = new LinearLayout.LayoutParams(-1, -1);
+                                } else if (parent instanceof FrameLayout) {
+                                    fullLp = new FrameLayout.LayoutParams(-1, -1);
+                                } else {
+                                    fullLp = new ViewGroup.LayoutParams(-1, -1);
+                                }
+                                cur.setLayoutParams(fullLp);
+                                if (parent == page) break;
+                                cur = parent;
+                            }
+                        } else {
+                            page.setBackground(pipSavedPageBg[0]);
+                            pipSavedPageBg[0] = null;
+                            liveStage.setBackground(pipSavedStageBg[0]);
+                            pipSavedStageBg[0] = null;
+                            if (Build.VERSION.SDK_INT >= 21) {
+                                liveStage.setOutlineProvider(
+                                        android.view.ViewOutlineProvider.BACKGROUND);
+                                UiCompat.setClipToOutline(liveStage, true);
+                                UiCompat.setElevation(liveStage, pipSavedStageElevation[0]);
+                            }
+                            for (int i = pipPaddedViews.size() - 1; i >= 0; i--) {
+                                View pv = pipPaddedViews.get(i);
+                                int[] pads = pipSavedPaddings.get(i);
+                                if (pv != null && pads != null && pads.length == 4) {
+                                    pv.setPadding(pads[0], pads[1], pads[2], pads[3]);
+                                }
+                            }
+                            for (int i = pipExpandedAncestors.size() - 1; i >= 0; i--) {
+                                View v = pipExpandedAncestors.get(i);
+                                ViewGroup.LayoutParams lp = pipSavedAncestorLps.get(i);
+                                if (v != null && lp != null) {
+                                    v.setLayoutParams(lp);
+                                }
+                            }
+                            for (int i = 0; i < pipHiddenViews.size(); i++) {
+                                View v = pipHiddenViews.get(i);
+                                int vis = pipHiddenVisibilities.get(i);
+                                if (v != null) v.setVisibility(vis);
+                            }
+                            pipHiddenViews.clear();
+                            pipHiddenVisibilities.clear();
+                            pipExpandedAncestors.clear();
+                            pipSavedAncestorLps.clear();
+                            pipPaddedViews.clear();
+                            pipSavedPaddings.clear();
+                            stageHud.setVisibility(pipSavedStageHudVis[0]);
+                            bufferingPill.animate().cancel();
+                            bufferingPill.setAlpha(1f);
+                            bufferingPill.setScaleX(1f);
+                            bufferingPill.setScaleY(1f);
+                            if (previewBuffering[0] || previewConnecting[0]) {
+                                bufferingPill.setVisibility(View.VISIBLE);
+                            }
+                        }
+                        liveStage.post(applyPreviewAspect);
+                    }
+                };
+        ACTIVE_PIP.put(a, livePipBridge);
+
         activeStartPreviewHook = resumePreviewIfIdle;
         liveStage.addOnAttachStateChangeListener(
                 new View.OnAttachStateChangeListener() {
                     @Override
                     public void onViewAttachedToWindow(View v) {
+                        activeHooksOwner = new java.lang.ref.WeakReference<>(a);
                         activeStopPreviewHook = exitPreview;
                         activeStartPreviewHook = resumePreviewIfIdle;
                         activeAdoptReturnHook = adoptReturnHandoff;
+                        ACTIVE_PIP.put(a, livePipBridge);
                         if (captureHookRef[0] != null) {
                             activeCaptureHook = captureHookRef[0];
                         }
                         if (hasPendingReturnHandoff()) {
                             adoptReturnHandoff.run();
                         }
+                        a.syncAutoPip();
                     }
 
                     @Override
@@ -1784,10 +2562,15 @@ final class MobileLivePage {
                         if (captureHookRef[0] != null && activeCaptureHook == captureHookRef[0]) {
                             activeCaptureHook = null;
                         }
+                        if (ACTIVE_PIP.get(a) == livePipBridge) {
+                            livePipBridge.setSystemPipMode(false);
+                            ACTIVE_PIP.remove(a);
+                        }
                         if (debouncedFilterRebuildRef[0] != null) {
                             a.ui.removeCallbacks(debouncedFilterRebuildRef[0]);
                         }
                         exitPreview.run();
+                        a.syncAutoPip();
                     }
                 });
 
@@ -1863,11 +2646,14 @@ final class MobileLivePage {
                                     }
                                 }
                                 // Clear local preview ownership BEFORE a.playLive triggers detach.
+                                cancelPreviewStallTimers.run();
                                 inlineLivePlayer[0] = null;
                                 previewPrepared[0] = false;
+                                previewBuffering[0] = false;
                                 previewResolvedUrl[0] = "";
                                 previewConnecting[0] = false;
                                 previewSeq[0]++;
+                                a.syncAutoPip();
 
                                 Cms.Site handoffSite = new Cms.Site();
                                 handoffSite.key = "live";
@@ -1917,14 +2703,31 @@ final class MobileLivePage {
                     if (ch == null || ch.streams.size() <= 1) return;
                     String[] labels = LiveController.streamLabelsFor(a, ch);
                     int curIdx = Math.max(0, ch.streams.indexOf(curStream[0]));
-                    UiWidgets.showDrawerPicker(
+                    int stallSec =
+                            LiveQualityPolicy.normalizeStallSwitchSeconds(
+                                    a.mobilePrefs()
+                                            .getInt(
+                                                    Prefs.LIVE_STALL_SWITCH_SECONDS,
+                                                    LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS));
+                    String subText =
+                            stallSec <= 0
+                                    ? "卡顿自动换源已关闭 · 点右上角可自定义超时"
+                                    : ("卡顿超过 " + stallSec + " 秒自动切下一条线路 · 点右上角可调整");
+                    MobileBottomSheet.showPicker(
                             a,
                             ch.name + " · 切换直播源线路",
-                            "",
+                            subText,
+                            "自动换源 " + LiveQualityPolicy.formatStallSwitchLabel(stallSec),
+                            () ->
+                                    MobileSettingsScreen.showLiveStallTimeoutPicker(
+                                            a, refreshPreviewStallWatchdog),
                             labels,
                             curIdx,
                             idx -> {
                                 userExplicitlyPickedChannel[0] = true;
+                                failoverAttempts[0] = 0;
+                                failoverRetrying[0] = false;
+                                failoverTriedResolvedUrls.clear();
                                 AutoPreviewSuppressionCheck sup = autoPreviewSuppressionCheck;
                                 if (sup != null && sup.shouldSuppressAutoPreview(a)) {
                                     MobileFloatingMiniPlayer.closeIfActive(a, true);
@@ -2102,8 +2905,10 @@ final class MobileLivePage {
                             } catch (Throwable ignored) {
                             }
                         }
+                        cancelPreviewStallTimers.run();
                         inlineLivePlayer[0] = null;
                         previewPrepared[0] = false;
+                        previewBuffering[0] = false;
                         previewConnecting[0] = false;
                         previewSeq[0]++;
                         stageReturnHandoff(
@@ -2234,6 +3039,9 @@ final class MobileLivePage {
                                 v -> {
                                     if (ch.streams.isEmpty()) return;
                                     userExplicitlyPickedChannel[0] = true;
+                                    failoverAttempts[0] = 0;
+                                    failoverRetrying[0] = false;
+                                    failoverTriedResolvedUrls.clear();
                                     AutoPreviewSuppressionCheck sup = autoPreviewSuppressionCheck;
                                     if (sup != null && sup.shouldSuppressAutoPreview(a)) {
                                         // User explicitly tapped a Live TV channel while floating

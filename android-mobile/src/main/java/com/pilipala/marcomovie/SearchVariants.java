@@ -177,10 +177,16 @@ final class SearchVariants {
         for (int i = 2; i < CN_NUM.length; i++) {
             s = s.replaceAll("第\\s*" + CN_NUM[i] + "\\s*[季部]", String.valueOf(i));
         }
-        s = s.replaceAll("第\\s*([2-9])\\s*[季部]", "$1");
+        s = s.replaceAll("第\\s*十五\\s*[季部]", "15");
+        s = s.replaceAll("第\\s*十四\\s*[季部]", "14");
+        s = s.replaceAll("第\\s*十三\\s*[季部]", "13");
+        s = s.replaceAll("第\\s*十二\\s*[季部]", "12");
+        s = s.replaceAll("第\\s*十一\\s*[季部]", "11");
+        s = s.replaceAll("第\\s*十\\s*[季部]", "10");
+        s = s.replaceAll("第\\s*(1[0-5]|[2-9])\\s*[季部]", "$1");
         s =
                 s.replaceAll(
-                        "(?i)(?<=[\\u4e00-\\u9fa5])\\s*(?:season\\s*0*|s0*)([2-9])(?![0-9A-Za-z])",
+                        "(?i)(?<=[\\u4e00-\\u9fa5])\\s*(?:season\\s*0*|s0*)(1[0-5]|[2-9])(?![0-9A-Za-z])",
                         "$1");
         s = s.replaceAll("第\\s*[一1]\\s*[季部]", "");
         s = s.replaceAll("(?i)(?<=[\\u4e00-\\u9fa5])\\s*(?:season\\s*0*1|s0*1)(?![0-9A-Za-z])", "");

@@ -181,6 +181,7 @@ final class Prefs {
     static final String BACKGROUND_PLAY = "background_play";
     static final String AUTO_PIP = "auto_pip";
     static final String AUTO_SWITCH_KERNEL = "auto_switch_kernel";
+    static final String LIVE_STALL_SWITCH_SECONDS = "live_stall_switch_seconds";
     static final String PLAYER_BUTTON_ORDER = "player_button_order";
     static final String MOBILE_HUD_BUTTONS = "mobile_hud_buttons";
     static final String MOBILE_HUD_TOGGLES = "mobile_hud_toggles";
@@ -331,6 +332,7 @@ final class Prefs {
         BACKGROUND_PLAY,
         AUTO_PIP,
         AUTO_SWITCH_KERNEL,
+        LIVE_STALL_SWITCH_SECONDS,
         PLAYER_BUTTON_ORDER,
         MOBILE_HUD_BUTTONS,
         MOBILE_HUD_TOGGLES,
@@ -536,6 +538,7 @@ final class Prefs {
         mr.put(DANMAKU_OPACITY, new int[] {0, 100});
         mr.put(DANMAKU_SPEED, new int[] {0, 2});
         mr.put(LIBRARY_HISTORY_LAYOUT, new int[] {0, 3});
+        mr.put(LIVE_STALL_SWITCH_SECONDS, new int[] {0, 60});
         MOBILE_INT_RANGES = Collections.unmodifiableMap(mr);
     }
 

@@ -989,6 +989,24 @@ final class MobileSettingsScreen {
                         Prefs.LIVE_MERGE_SOURCES,
                         true,
                         LiveController::clearCatalogCache));
+        int liveStallSec =
+                LiveQualityPolicy.normalizeStallSwitchSeconds(
+                        a.mobilePrefs()
+                                .getInt(
+                                        Prefs.LIVE_STALL_SWITCH_SECONDS,
+                                        LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS));
+        liveRows.add(
+                tagged(
+                        MobileSectionGroup.navRow(
+                                a,
+                                MobileIcons.IC_TIMER,
+                                TINT_AMBER,
+                                "卡顿自动换源超时",
+                                LiveQualityPolicy.formatStallSwitchLabel(liveStallSec),
+                                () ->
+                                        showLiveStallTimeoutPicker(
+                                                a, () -> reloadPreservingScroll(shell, sv))),
+                        "ms-live-stall-timeout"));
         addSection(a, body, "电视直播", null, liveRows);
 
         // Section ③: 聚合搜索
@@ -5314,5 +5332,152 @@ final class MobileSettingsScreen {
             }
             child.delete();
         }
+    }
+
+    static void showLiveStallTimeoutPicker(final MainActivity a, final Runnable onSaved) {
+        if (a == null || a.isFinishing()) return;
+        final int currentSec =
+                LiveQualityPolicy.normalizeStallSwitchSeconds(
+                        a.mobilePrefs()
+                                .getInt(
+                                        Prefs.LIVE_STALL_SWITCH_SECONDS,
+                                        LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS));
+        final int[] presetVals = {0, 3, 5, 8, 10, 15, -1};
+        String customItem =
+                (currentSec > 0
+                                && currentSec != 3
+                                && currentSec != 5
+                                && currentSec != 8
+                                && currentSec != 10
+                                && currentSec != 15)
+                        ? ("自定义秒数（当前 " + currentSec + " 秒）…")
+                        : "自定义秒数…";
+        String[] labels = {
+            "关闭（仅手动换线）",
+            "3 秒 · 极速换源",
+            "5 秒 · 推荐",
+            "8 秒 · 均衡",
+            "10 秒",
+            "15 秒 · 弱网容错",
+            customItem
+        };
+        int selected = presetVals.length - 1;
+        for (int i = 0; i < presetVals.length - 1; i++) {
+            if (presetVals[i] == currentSec) {
+                selected = i;
+                break;
+            }
+        }
+        MobileBottomSheet.showPicker(
+                a,
+                "直播卡顿自动换源超时",
+                "同一频道存在多条线路时，连接或缓冲卡住超过设定时间将自动切到下一条线路",
+                labels,
+                selected,
+                idx -> {
+                    if (idx < 0 || idx >= presetVals.length) return;
+                    int chosen = presetVals[idx];
+                    if (chosen < 0) {
+                        showCustomLiveStallTimeoutSheet(a, currentSec, onSaved);
+                        return;
+                    }
+                    a.mobilePrefs()
+                            .edit()
+                            .putInt(Prefs.LIVE_STALL_SWITCH_SECONDS, chosen)
+                            .apply();
+                    a.toast(
+                            chosen <= 0
+                                    ? "已关闭直播卡顿自动换源"
+                                    : ("已设为卡顿 " + chosen + " 秒后自动换源"));
+                    if (onSaved != null) onSaved.run();
+                });
+    }
+
+    private static void showCustomLiveStallTimeoutSheet(
+            final MainActivity a, final int currentSec, final Runnable onSaved) {
+        if (a == null || a.isFinishing()) return;
+        final MobileTheme.Palette p = MobileTheme.of(a);
+        LinearLayout form = a.vertical();
+        form.setPadding(0, a.dp(4), 0, a.dp(6));
+        String initial =
+                currentSec > 0
+                        ? String.valueOf(currentSec)
+                        : String.valueOf(LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS);
+        final EditText input =
+                formField(
+                        a,
+                        form,
+                        "超时秒数（2–60 秒，填 0 关闭自动换源）",
+                        "例如 4 或 6",
+                        initial,
+                        false);
+        input.setInputType(InputType.TYPE_CLASS_NUMBER);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+
+        final MobileBottomSheet.SheetHandle[] handleRef = {null};
+        Runnable saveAction =
+                () -> {
+                    String raw = input.getText() == null ? "" : input.getText().toString().trim();
+                    int parsed;
+                    try {
+                        parsed = Integer.parseInt(raw);
+                    } catch (NumberFormatException ignored) {
+                        MobileMotion.shakeInvalid(input);
+                        a.toast("请输入 0 或 2–60 之间的整数秒数");
+                        return;
+                    }
+                    if (parsed < 0
+                            || (parsed > 0 && parsed < LiveQualityPolicy.MIN_STALL_SWITCH_SECONDS)
+                            || parsed > LiveQualityPolicy.MAX_STALL_SWITCH_SECONDS) {
+                        MobileMotion.shakeInvalid(input);
+                        a.toast(
+                                "请输入 0（关闭）或 "
+                                        + LiveQualityPolicy.MIN_STALL_SWITCH_SECONDS
+                                        + "–"
+                                        + LiveQualityPolicy.MAX_STALL_SWITCH_SECONDS
+                                        + " 秒");
+                        return;
+                    }
+                    int normalized = LiveQualityPolicy.normalizeStallSwitchSeconds(parsed);
+                    a.mobilePrefs()
+                            .edit()
+                            .putInt(Prefs.LIVE_STALL_SWITCH_SECONDS, normalized)
+                            .apply();
+                    if (handleRef[0] != null) handleRef[0].dismiss();
+                    a.toast(
+                            normalized <= 0
+                                    ? "已关闭直播卡顿自动换源"
+                                    : ("已设为卡顿 " + normalized + " 秒后自动换源"));
+                    if (onSaved != null) onSaved.run();
+                };
+        input.setOnEditorActionListener(
+                (tv, actionId, event) -> {
+                    if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE) {
+                        saveAction.run();
+                        return true;
+                    }
+                    return false;
+                });
+
+        TextView confirmBtn = a.text("保存设置", 14.5f, p.accentOnFill);
+        confirmBtn.setTypeface(null, Typeface.BOLD);
+        confirmBtn.setGravity(Gravity.CENTER);
+        confirmBtn.setPadding(a.dp(18), a.dp(12), a.dp(18), a.dp(12));
+        confirmBtn.setBackground(MobileTheme.accentPillBg(a, 999));
+        MobileMotion.bindPress(confirmBtn, 0.96f);
+        confirmBtn.setOnClickListener(v -> saveAction.run());
+        LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(-1, -2);
+        btnLp.topMargin = a.dp(6);
+        form.addView(confirmBtn, btnLp);
+
+        handleRef[0] =
+                MobileBottomSheet.showHandle(
+                        a,
+                        "自定义直播换源超时",
+                        "连接直播流或播放缓冲卡顿超过该时长后自动切到下一线路",
+                        null,
+                        null,
+                        form,
+                        true);
     }
 }

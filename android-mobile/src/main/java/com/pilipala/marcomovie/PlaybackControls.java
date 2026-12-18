@@ -4922,6 +4922,9 @@ final class PlaybackControls {
                                                 isLiveMode, a.prepared, curPos, playingNow);
                                 try {
                                     resolved.media.put("_qualityIdx", qChoice);
+                                    if (isLiveMode) {
+                                        resolved.media.put("_liveFailoverTried", 0);
+                                    }
                                 } catch (Exception ignored) {
                                 }
                                 PlaybackController.applyCandidateHeaders(site, resolved, qObj);
@@ -5354,6 +5357,15 @@ final class PlaybackControls {
         if (canCrossSearch) {
             items.add("搜索同名其他片源 · " + video.title);
         }
+        final int liveStallTimeoutIndex = isLiveMode ? items.size() : -1;
+        if (isLiveMode) {
+            int stallSec =
+                    a.mobilePrefs()
+                            .getInt(
+                                    Prefs.LIVE_STALL_SWITCH_SECONDS,
+                                    LiveQualityPolicy.DEFAULT_STALL_SWITCH_SECONDS);
+            items.add("卡顿自动换源超时 · " + LiveQualityPolicy.formatStallSwitchLabel(stallSec));
+        }
         int curLine = lineIndex();
         int selected =
                 qCount > 0
@@ -5371,6 +5383,11 @@ final class PlaybackControls {
                 i -> {
                     if (epgIndex >= 0 && i == epgIndex) {
                         LiveController.showEpgAndCatchupDialog(a);
+                        return;
+                    }
+                    if (liveStallTimeoutIndex >= 0 && i == liveStallTimeoutIndex) {
+                        MobileSettingsScreen.showLiveStallTimeoutPicker(
+                                a, () -> PlaybackController.refreshFullscreenLiveStallWatchdog(a));
                         return;
                     }
                     if (manageLinesIndex >= 0 && i == manageLinesIndex) {
@@ -5439,6 +5456,9 @@ final class PlaybackControls {
                                                 isLiveMode, a.prepared, curPos, playingNow);
                                 try {
                                     resolved.media.put("_qualityIdx", qChoice);
+                                    if (isLiveMode) {
+                                        resolved.media.put("_liveFailoverTried", 0);
+                                    }
                                 } catch (Exception ignored) {
                                 }
                                 PlaybackController.applyCandidateHeaders(site, resolved, qObj);
@@ -8946,6 +8966,10 @@ final class PlaybackControls {
             a.player.selectTrack(3, -2);
             return;
         }
+        if (hasPersistedUserSubtitle(resolved)) {
+            subtitlePrefAppliedForEpisode = true;
+            return;
+        }
         List<String> labels = a.player.trackLabels(3);
         if (labels == null || labels.isEmpty()) {
             // Tracks may arrive asynchronously after onPrepared (e.g. MKV parse / external SRT).
@@ -8969,6 +8993,21 @@ final class PlaybackControls {
         if (autoSub >= 0) {
             a.player.selectTrack(3, autoSub);
         }
+    }
+
+    private static boolean hasPersistedUserSubtitle(Cms.Episode ep) {
+        if (ep == null || ep.media == null) return false;
+        org.json.JSONArray subs = ep.media.optJSONArray("subtitles");
+        if (subs == null) return false;
+        for (int i = 0; i < subs.length(); i++) {
+            org.json.JSONObject sub = subs.optJSONObject(i);
+            if (sub == null || sub.optString("url").trim().isEmpty()) continue;
+            String id = sub.optString("id", "").trim();
+            if (id.startsWith("marco_ext_sub_") || id.startsWith("marco_ai_sub_")) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void applyPreferredAudioIfNeeded() {

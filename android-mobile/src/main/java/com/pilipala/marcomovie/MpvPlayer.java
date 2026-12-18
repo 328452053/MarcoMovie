@@ -476,6 +476,24 @@ public final class MpvPlayer extends MoviePlayer {
         return "mediacodec,mediacodec-copy";
     }
 
+    static String resolveRetryHwdecAfterFreeze(String baseHwdec, boolean freezeRetry) {
+        return resolveRetryHwdecAfterFreeze(baseHwdec, freezeRetry, null);
+    }
+
+    static String resolveRetryHwdecAfterFreeze(
+            String baseHwdec, boolean freezeRetry, String failedHwdec) {
+        if (!freezeRetry) return baseHwdec == null ? "mediacodec,mediacodec-copy" : baseHwdec;
+        String source =
+                (failedHwdec != null && !failedHwdec.trim().isEmpty()) ? failedHwdec : baseHwdec;
+        if (source == null || source.trim().isEmpty()) return "mediacodec-copy";
+        String lower = source.trim().toLowerCase(Locale.ROOT);
+        if ("no".equals(lower)) return "no";
+        if (lower.startsWith("mediacodec,") || "mediacodec".equals(lower)) {
+            return "mediacodec-copy";
+        }
+        return "no";
+    }
+
     static String selectVo(boolean hdrToneMapping, boolean anime4k) {
         return (hdrToneMapping || anime4k) ? "gpu-next" : "gpu";
     }
@@ -583,25 +601,38 @@ public final class MpvPlayer extends MoviePlayer {
         private static final long RECOVERY_COOLDOWN_MS = 6_000L;
         private static final long DELAYED_RUNAWAY_DELTA = 30L;
         private static final long DELAYED_ONLY_RUNAWAY_DELTA = 60L;
+        private static final long STEP_DROP_TRIGGER_DELTA = 15L;
 
         private double lastTimePosSec = -1.0;
+        private long lastPresentedFrames = -1L;
+        private long lastTotalDrops = -1L;
         private long stallStartMs = -1L;
         private long stallStartDelayedFrames = -1L;
+        private long stallStartPresentedFrames = -1L;
+        private long stallStartDrops = -1L;
         private long lastRecoveryMs = -1L;
         private int recoveryAttempts = 0;
 
         void reset() {
             lastTimePosSec = -1.0;
+            lastPresentedFrames = -1L;
+            lastTotalDrops = -1L;
             stallStartMs = -1L;
             stallStartDelayedFrames = -1L;
+            stallStartPresentedFrames = -1L;
+            stallStartDrops = -1L;
             lastRecoveryMs = -1L;
             recoveryAttempts = 0;
         }
 
         void resetStallWindow() {
             lastTimePosSec = -1.0;
+            lastPresentedFrames = -1L;
+            lastTotalDrops = -1L;
             stallStartMs = -1L;
             stallStartDelayedFrames = -1L;
+            stallStartPresentedFrames = -1L;
+            stallStartDrops = -1L;
         }
 
         int evaluate(
@@ -615,57 +646,149 @@ public final class MpvPlayer extends MoviePlayer {
                 long voDelayedFrames,
                 boolean usingGpuNext,
                 boolean forceSoftwareDovi) {
-            if (!playing || !surfaceAttached || eofReached || timePosSec < 0.0) {
+            return evaluate(
+                    nowMs,
+                    playing,
+                    surfaceAttached,
+                    eofReached,
+                    timePosSec,
+                    estimatedVfFps,
+                    estimatedVfFpsKnown,
+                    voDelayedFrames,
+                    usingGpuNext,
+                    forceSoftwareDovi,
+                    false,
+                    0L,
+                    0L,
+                    false,
+                    true);
+        }
+
+        /**
+         * Extended freeze detector combining real {@code TextureView.onSurfaceTextureUpdated} frame
+         * presentation counts, {@code frame-drop-count + decoder-frame-drop-count}, {@code
+         * vo-delayed-frame-count}, and {@code estimated-vf-fps}. Catches real Android {@code
+         * AMediaCodec} / EGL video freezes during prolonged cached or online playback even when
+         * libmpv's {@code estimated-vf-fps} remains frozen at a stale non-zero value (e.g. 24fps)
+         * and {@code vo-delayed-frame-count} stays flat while audio keeps advancing.
+         */
+        int evaluate(
+                long nowMs,
+                boolean playing,
+                boolean surfaceAttached,
+                boolean eofReached,
+                double timePosSec,
+                double estimatedVfFps,
+                boolean estimatedVfFpsKnown,
+                long voDelayedFrames,
+                boolean usingGpuNext,
+                boolean forceSoftwareDovi,
+                boolean surfaceFrameTrackingActive,
+                long presentedFrames,
+                long totalFrameDrops,
+                boolean pausedForCache,
+                boolean hasVideoTrack) {
+            if (!playing
+                    || !surfaceAttached
+                    || eofReached
+                    || pausedForCache
+                    || !hasVideoTrack
+                    || timePosSec < 0.0) {
                 resetStallWindow();
                 return ACTION_NONE;
             }
+            long safePresented = Math.max(0L, presentedFrames);
+            long safeDrops = Math.max(0L, totalFrameDrops);
             if (lastRecoveryMs >= 0L && (nowMs - lastRecoveryMs) < RECOVERY_COOLDOWN_MS) {
                 lastTimePosSec = timePosSec;
+                lastPresentedFrames = safePresented;
+                lastTotalDrops = safeDrops;
                 stallStartMs = -1L;
                 stallStartDelayedFrames = -1L;
+                stallStartPresentedFrames = -1L;
+                stallStartDrops = -1L;
                 return ACTION_NONE;
             }
             if (lastTimePosSec < 0.0) {
                 lastTimePosSec = timePosSec;
+                lastPresentedFrames = safePresented;
+                lastTotalDrops = safeDrops;
                 return ACTION_NONE;
             }
             double deltaPos = timePosSec - lastTimePosSec;
             lastTimePosSec = timePosSec;
+            long presentedStepDelta =
+                    surfaceFrameTrackingActive && lastPresentedFrames >= 0L
+                            ? Math.max(0L, safePresented - lastPresentedFrames)
+                            : -1L;
+            long dropsStepDelta =
+                    lastTotalDrops >= 0L ? Math.max(0L, safeDrops - lastTotalDrops) : 0L;
+            lastPresentedFrames = safePresented;
+            lastTotalDrops = safeDrops;
             if (deltaPos < MIN_AUDIO_ADVANCE_SEC || deltaPos > MAX_NORMAL_STEP_SEC) {
                 // Buffering/paused or user seeked: not an audio-advancing video freeze.
                 stallStartMs = -1L;
                 stallStartDelayedFrames = -1L;
+                stallStartPresentedFrames = -1L;
+                stallStartDrops = -1L;
                 return ACTION_NONE;
             }
             boolean fpsStalled = estimatedVfFpsKnown && estimatedVfFps < 0.5;
+            boolean surfaceStalled = surfaceFrameTrackingActive && presentedStepDelta == 0L;
+            boolean dropsSpiking = dropsStepDelta >= STEP_DROP_TRIGGER_DELTA;
             long safeDelayed = Math.max(0L, voDelayedFrames);
             if (stallStartMs < 0L) {
-                if (fpsStalled || safeDelayed > 0L) {
+                if (fpsStalled || surfaceStalled || safeDelayed > 0L || dropsSpiking) {
                     stallStartMs = nowMs;
                     stallStartDelayedFrames = safeDelayed;
+                    stallStartPresentedFrames = safePresented;
+                    stallStartDrops = safeDrops;
                 }
                 return ACTION_NONE;
             }
             long delayedDelta = Math.max(0L, safeDelayed - stallStartDelayedFrames);
-            boolean videoHealthy =
-                    (estimatedVfFpsKnown
-                                    && estimatedVfFps >= 1.0
-                                    && delayedDelta < DELAYED_RUNAWAY_DELTA)
-                            || (!estimatedVfFpsKnown && delayedDelta == 0L);
+            long dropsDelta = Math.max(0L, safeDrops - stallStartDrops);
+            long presentedWindowDelta =
+                    surfaceFrameTrackingActive
+                            ? Math.max(0L, safePresented - stallStartPresentedFrames)
+                            : -1L;
+            boolean videoHealthy;
+            if (surfaceFrameTrackingActive) {
+                // When real TextureView surface frames are advancing, framedrop=vo (e.g. 60fps
+                // playing smoothly at 30fps on 4K/SW DV5/Anime4K) is NOT a frozen video frame.
+                videoHealthy = presentedStepDelta > 0L && !fpsStalled;
+            } else {
+                videoHealthy =
+                        (estimatedVfFpsKnown
+                                        && estimatedVfFps >= 1.0
+                                        && delayedDelta < DELAYED_RUNAWAY_DELTA
+                                        && dropsDelta < DELAYED_ONLY_RUNAWAY_DELTA)
+                                || (!estimatedVfFpsKnown
+                                        && delayedDelta == 0L
+                                        && dropsDelta < DELAYED_ONLY_RUNAWAY_DELTA);
+            }
             if (videoHealthy) {
                 stallStartMs = -1L;
                 stallStartDelayedFrames = -1L;
+                stallStartPresentedFrames = -1L;
+                stallStartDrops = -1L;
                 return ACTION_NONE;
             }
+            boolean surfaceFrozen = surfaceFrameTrackingActive && presentedWindowDelta == 0L;
             boolean confirmedFreeze =
-                    (fpsStalled && (nowMs - stallStartMs) >= STALL_TRIGGER_MS)
-                            || (delayedDelta >= DELAYED_ONLY_RUNAWAY_DELTA
-                                    && (nowMs - stallStartMs) >= STALL_TRIGGER_MS);
+                    (nowMs - stallStartMs) >= STALL_TRIGGER_MS
+                            && (surfaceFrameTrackingActive
+                                    ? (fpsStalled || surfaceFrozen)
+                                    : (fpsStalled
+                                            || delayedDelta >= DELAYED_ONLY_RUNAWAY_DELTA
+                                            || dropsDelta >= DELAYED_ONLY_RUNAWAY_DELTA));
             if (!confirmedFreeze) {
                 return ACTION_NONE;
             }
             stallStartMs = -1L;
             stallStartDelayedFrames = -1L;
+            stallStartPresentedFrames = -1L;
+            stallStartDrops = -1L;
             lastRecoveryMs = nowMs;
             if (recoveryAttempts == 0) {
                 recoveryAttempts = 1;
@@ -868,14 +991,15 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile double estimatedVfFps = -1.0;
     private volatile boolean estimatedVfFpsKnown;
     private boolean voFallbackForcedToGpu;
+    private volatile boolean surfaceVisible = true;
     private final VideoFreezeWatchdog freezeWatchdog = new VideoFreezeWatchdog();
     private final Runnable freezeWatchdogTick =
             new Runnable() {
                 @Override
                 public void run() {
                     if (released || !initialized || !prepared || paused) return;
-                    evaluateVideoFreezeWatchdog();
-                    if (!released && initialized && prepared && !paused) {
+                    boolean keepRunning = evaluateVideoFreezeWatchdog();
+                    if (keepRunning && !released && initialized && prepared && !paused) {
                         main.postDelayed(this, 2000L);
                     }
                 }
@@ -905,7 +1029,10 @@ public final class MpvPlayer extends MoviePlayer {
     private volatile boolean prepared;
     private volatile boolean released;
     private volatile boolean paused = true;
+    private volatile boolean pausedForCache;
     private volatile boolean eofReached;
+    private final java.util.concurrent.atomic.AtomicLong surfaceFrameCount =
+            new java.util.concurrent.atomic.AtomicLong();
     private volatile int width;
     private volatile int height;
     private volatile double positionSec;
@@ -1065,6 +1192,9 @@ public final class MpvPlayer extends MoviePlayer {
                                     });
                         } else if ("eof-reached".equals(property)) {
                             eofReached = value;
+                        } else if ("paused-for-cache".equals(property)) {
+                            pausedForCache = value;
+                            notifyBufferingChanged(value);
                         }
                     } catch (Throwable ignored) {
                     }
@@ -1231,10 +1361,19 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.setOptionString("sub-font-size", "44");
             File mpvFontCfgDir = prepareMpvFontConfigDir(context);
             if (mpvFontCfgDir != null) {
+                // libmpv defaults config=no, causing mp_init_paths() to wipe config-dir to "" so
+                // subfont.ttf is never loaded. Enable config=yes (with load-scripts=no) BEFORE
+                // config-dir so libass binds config-dir/subfont.ttf and sub-fonts-dir reliably.
+                MPVLib.setOptionString("config", "yes");
+                MPVLib.setOptionString("load-scripts", "no");
                 MPVLib.setOptionString("config-dir", mpvFontCfgDir.getAbsolutePath());
                 File mpvFontsSubDir = new File(mpvFontCfgDir, "fonts");
                 if (mpvFontsSubDir.isDirectory()) {
                     MPVLib.setOptionString("sub-fonts-dir", mpvFontsSubDir.getAbsolutePath());
+                }
+                String subFont = lastPreparedSubFontFamily;
+                if (subFont != null && !subFont.isEmpty()) {
+                    MPVLib.setOptionString("sub-font", subFont);
                 }
             }
             MPVLib.setOptionString("keep-open", "no");
@@ -1278,6 +1417,7 @@ public final class MpvPlayer extends MoviePlayer {
             MPVLib.observeProperty("demuxer-cache-time", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.observeProperty("duration", MPVLib.MPV_FORMAT_DOUBLE);
             MPVLib.observeProperty("pause", MPVLib.MPV_FORMAT_FLAG);
+            MPVLib.observeProperty("paused-for-cache", MPVLib.MPV_FORMAT_FLAG);
             MPVLib.observeProperty("eof-reached", MPVLib.MPV_FORMAT_FLAG);
             MPVLib.observeProperty("frame-drop-count", MPVLib.MPV_FORMAT_INT64);
             MPVLib.observeProperty("decoder-frame-drop-count", MPVLib.MPV_FORMAT_INT64);
@@ -1309,12 +1449,205 @@ public final class MpvPlayer extends MoviePlayer {
 
     private static final String[] ANDROID_CJK_FONT_CANDIDATES = {
         "/system/fonts/NotoSansCJK-Regular.ttc",
+        "/product/fonts/NotoSansCJK-Regular.ttc",
+        "/system/fonts/NotoSerifCJK-Regular.ttc",
         "/system/fonts/NotoSansSC-Regular.otf",
         "/system/fonts/NotoSansHans-Regular.otf",
+        "/system/fonts/DroidSansFallbackFull.ttf",
         "/system/fonts/DroidSansFallback.ttf",
         "/system/fonts/MiSansVF.ttf",
-        "/system/fonts/Roboto-Regular.ttf"
+        "/system/fonts/MiSans-Regular.ttf",
+        "/system/fonts/MiLanProVF.ttf",
+        "/product/fonts/MiSansVF.ttf",
+        "/product/fonts/MiSans-Regular.ttf",
+        "/system/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+        "/system/fonts/HarmonyOS_Sans_SC.ttf",
+        "/system/fonts/HwChinese-Regular.ttf",
+        "/system/fonts/HonorsansCN-Regular.ttf",
+        "/system/fonts/HonorSansCN-VF.ttf",
+        "/product/fonts/HarmonyOS_Sans_SC_Regular.ttf",
+        "/product/fonts/HonorSansCN-VF.ttf",
+        "/system/fonts/OPPOSans-Regular.ttf",
+        "/system/fonts/OPPOSans-Medium.ttf",
+        "/system/fonts/OplusSans3-Regular.ttf",
+        "/system/fonts/OnePlusSans3-Regular.ttf",
+        "/product/fonts/OplusSans3-Regular.ttf",
+        "/product/fonts/OPPOSans-Regular.ttf",
+        "/system/fonts/vivoSansSCVF.ttf",
+        "/system/fonts/VivoFont.ttf",
+        "/product/fonts/vivoSansSCVF.ttf",
+        "/system/fonts/SamsungOneChinese-Regular.ttf",
+        "/system/fonts/SEC-CJK-Regular.ttc",
+        "/system/fonts/FlymeSans-Regular.ttf"
     };
+
+    private static final String[] ANDROID_FONT_SEARCH_DIRS = {
+        "/system/fonts", "/product/fonts", "/system_ext/fonts"
+    };
+
+    private static volatile String lastPreparedSubFontFamily = "sans-serif";
+
+    private static final long MIN_CJK_FONT_SCAN_BYTES = 1024L * 1024L;
+    private static final java.util.regex.Pattern CJK_LOCALE_TOKEN_PATTERN =
+            java.util.regex.Pattern.compile("(^|[-_.])(sc|cn|tc|hk|tw)(vf)?([-_.]|$)");
+
+    static boolean isLikelyCjkFontFileName(String fileName) {
+        if (fileName == null) return false;
+        String lower = fileName.trim().toLowerCase(Locale.ROOT);
+        if (!(lower.endsWith(".ttc") || lower.endsWith(".ttf") || lower.endsWith(".otf"))) {
+            return false;
+        }
+        if (lower.contains("emoji")
+                || lower.contains("symbol")
+                || lower.contains("math")
+                || lower.contains("braille")
+                || lower.contains("clock")
+                || lower.contains("number")
+                || lower.contains("mono")
+                || lower.contains("roboto")
+                || lower.contains("carrois")
+                || lower.contains("gothicsc")
+                || lower.contains("smallcaps")
+                || lower.equals("droidsans.ttf")
+                || lower.equals("droidsans-bold.ttf")
+                || lower.contains("droidserif")
+                || lower.contains("color")) {
+            return false;
+        }
+        return lower.contains("cjk")
+                || lower.contains("hans")
+                || lower.contains("hant")
+                || lower.contains("chinese")
+                || lower.contains("notosanssc")
+                || lower.contains("notoserifsc")
+                || lower.contains("misans")
+                || lower.contains("milan")
+                || lower.contains("harmonyos")
+                || lower.contains("hwchinese")
+                || lower.contains("honorsans")
+                || lower.contains("opposans")
+                || lower.contains("oplussans")
+                || lower.contains("oneplussans")
+                || lower.contains("vivosans")
+                || lower.contains("vivofont")
+                || lower.contains("flymesans")
+                || lower.contains("sourcehan")
+                || lower.contains("pingfang")
+                || lower.contains("heiti")
+                || lower.contains("songti")
+                || lower.contains("fallback")
+                || CJK_LOCALE_TOKEN_PATTERN.matcher(lower).find();
+    }
+
+    /**
+     * Pure-JVM CJK font resolver checking pinned Android/OEM paths first, then dynamically scanning
+     * {@code /system/fonts}, {@code /product/fonts}, and {@code /system_ext/fonts} without ever
+     * falling back to Latin-only {@code Roboto-Regular.ttf} or Latin Small Caps fonts like {@code
+     * CarroisGothicSC-Regular.ttf}.
+     */
+    static File findBestSystemCjkFont(File[] searchDirs, String[] explicitCandidates) {
+        if (explicitCandidates != null) {
+            for (String path : explicitCandidates) {
+                if (path == null || path.isEmpty()) continue;
+                File candidate = new File(path);
+                if (candidate.isFile() && candidate.canRead() && candidate.length() > 0L) {
+                    return candidate;
+                }
+            }
+        }
+        if (searchDirs == null) return null;
+        File best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (File dir : searchDirs) {
+            if (dir == null || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (f == null
+                        || !f.isFile()
+                        || !f.canRead()
+                        || f.length() < MIN_CJK_FONT_SCAN_BYTES) {
+                    continue;
+                }
+                String name = f.getName();
+                if (!isLikelyCjkFontFileName(name)) continue;
+                String lower = name.toLowerCase(Locale.ROOT);
+                int score = 0;
+                if (lower.contains("notosanscjk") || lower.contains("notosanssc")) score += 60;
+                else if (lower.contains("cjk") || lower.contains("hans") || lower.contains("chinese"))
+                    score += 45;
+                else if (lower.contains("harmonyos")
+                        || lower.contains("misans")
+                        || lower.contains("honorsans")
+                        || lower.contains("opposans")
+                        || lower.contains("oplussans")
+                        || lower.contains("vivosans")) score += 40;
+                else if (lower.contains("fallback")) score += 25;
+                if (lower.contains("regular") || lower.contains("vf")) score += 20;
+                if (lower.contains("bold") || lower.contains("thin") || lower.contains("light"))
+                    score -= 10;
+                if (lower.contains("serif")) score -= 8;
+                if (f.length() >= 1024L * 1024L) score += 15;
+                if (score > bestScore
+                        || (score == bestScore
+                                && best != null
+                                && f.length() > best.length())) {
+                    best = f;
+                    bestScore = score;
+                }
+            }
+        }
+        if (best != null) {
+            return best;
+        }
+        // Final fallback: on custom OEM ROMs whose Chinese system font uses an unfamiliar name,
+        // pick the largest non-emoji/non-Roboto font >= 3 MB (Latin-only fonts are < 1 MB).
+        File largestCjkCandidate = null;
+        for (File dir : searchDirs) {
+            if (dir == null || !dir.isDirectory()) continue;
+            File[] files = dir.listFiles();
+            if (files == null) continue;
+            for (File f : files) {
+                if (f == null || !f.isFile() || !f.canRead() || f.length() < 3L * 1024L * 1024L) {
+                    continue;
+                }
+                String lower = f.getName().toLowerCase(Locale.ROOT);
+                if (!(lower.endsWith(".ttc") || lower.endsWith(".ttf") || lower.endsWith(".otf"))) {
+                    continue;
+                }
+                if (lower.contains("emoji")
+                        || lower.contains("color")
+                        || lower.contains("symbol")
+                        || lower.contains("roboto")) {
+                    continue;
+                }
+                if (largestCjkCandidate == null || f.length() > largestCjkCandidate.length()) {
+                    largestCjkCandidate = f;
+                }
+            }
+        }
+        return largestCjkCandidate;
+    }
+
+    static String resolveSubFontFamily(File fontFile) {
+        if (fontFile == null) return "sans-serif";
+        String lower = fontFile.getName().toLowerCase(Locale.ROOT);
+        if (lower.contains("notosanscjk") || lower.contains("notosanshans")) {
+            return "Noto Sans CJK SC";
+        }
+        if (lower.contains("notoserifcjk")) return "Noto Serif CJK SC";
+        if (lower.contains("notosanssc")) return "Noto Sans SC";
+        if (lower.contains("misans")) return "MiSans";
+        if (lower.contains("milan")) return "MiLanPro";
+        if (lower.contains("harmonyos")) return "HarmonyOS Sans SC";
+        if (lower.contains("honorsans")) return "Honor Sans CN";
+        if (lower.contains("opposans")) return "OPPOSans";
+        if (lower.contains("oplussans")) return "OplusSans 3.0";
+        if (lower.contains("oneplussans")) return "OnePlus Sans 3.0";
+        if (lower.contains("vivosans") || lower.contains("vivofont")) return "vivo Sans";
+        if (lower.contains("droidsansfallback")) return "Droid Sans Fallback";
+        return "sans-serif";
+    }
 
     /**
      * Prepares a lightweight {@code config-dir} + {@code sub-fonts-dir} backed by symlinks to the
@@ -1330,25 +1663,25 @@ public final class MpvPlayer extends MoviePlayer {
             if (!fontsDir.isDirectory() && !fontsDir.mkdirs() && !fontsDir.isDirectory()) {
                 return null;
             }
-            File cjkFont = null;
-            for (String path : ANDROID_CJK_FONT_CANDIDATES) {
-                File candidate = new File(path);
-                if (candidate.isFile() && candidate.canRead() && candidate.length() > 0L) {
-                    cjkFont = candidate;
-                    break;
+            File[] searchDirs = new File[ANDROID_FONT_SEARCH_DIRS.length];
+            for (int i = 0; i < ANDROID_FONT_SEARCH_DIRS.length; i++) {
+                searchDirs[i] = new File(ANDROID_FONT_SEARCH_DIRS[i]);
+            }
+            File cjkFont = findBestSystemCjkFont(searchDirs, ANDROID_CJK_FONT_CANDIDATES);
+            if (cjkFont == null) return null;
+            lastPreparedSubFontFamily = resolveSubFontFamily(cjkFont);
+            // Prune stale font links left behind by older app versions or ROM updates.
+            File[] existingFontLinks = fontsDir.listFiles();
+            if (existingFontLinks != null) {
+                for (File oldLink : existingFontLinks) {
+                    if (oldLink != null && !cjkFont.getName().equals(oldLink.getName())) {
+                        oldLink.delete();
+                    }
                 }
             }
-            if (cjkFont == null) return null;
-            boolean linked =
-                    ensureSymlink(cjkFont, new File(cfgDir, "subfont.ttf"))
-                            | ensureSymlink(cjkFont, new File(fontsDir, cjkFont.getName()));
-            File roboto = new File("/system/fonts/Roboto-Regular.ttf");
-            if (roboto.isFile()
-                    && roboto.canRead()
-                    && !roboto.getAbsolutePath().equals(cjkFont.getAbsolutePath())) {
-                ensureSymlink(roboto, new File(fontsDir, roboto.getName()));
-            }
-            return linked ? cfgDir : null;
+            boolean subfontLinked = ensureSymlink(cjkFont, new File(cfgDir, "subfont.ttf"));
+            boolean fontDirLinked = ensureSymlink(cjkFont, new File(fontsDir, cjkFont.getName()));
+            return (subfontLinked || fontDirLinked) ? cfgDir : null;
         } catch (Throwable ignored) {
             return null;
         }
@@ -1457,14 +1790,36 @@ public final class MpvPlayer extends MoviePlayer {
             }
             JSONArray subtitles = options.optJSONArray("subtitles");
             if (subtitles != null) {
+                int preferredSubIdx = -1;
+                int firstValidSubIdx = -1;
+                for (int i = 0; i < subtitles.length(); i++) {
+                    JSONObject sub = subtitles.optJSONObject(i);
+                    if (sub == null || sub.optString("url", "").trim().isEmpty()) continue;
+                    if (firstValidSubIdx < 0) firstValidSubIdx = i;
+                    String sid = sub.optString("id", "").trim();
+                    if (sid.startsWith("marco_ext_sub_") || sid.startsWith("marco_ai_sub_")) {
+                        preferredSubIdx = i;
+                    }
+                }
+                if (preferredSubIdx < 0) preferredSubIdx = firstValidSubIdx;
                 for (int i = 0; i < subtitles.length(); i++) {
                     JSONObject sub = subtitles.optJSONObject(i);
                     if (sub == null) continue;
                     String subUrl = sub.optString("url", "").trim();
                     if (!subUrl.isEmpty()) {
-                        String mpvSubTarget = resolveMpvLoadTarget(subUrl);
-                        MPVLib.command(
-                                new String[] {"sub-add", mpvSubTarget, i == 0 ? "select" : "auto"});
+                        try {
+                            String mpvSubTarget = resolveMpvLoadTarget(subUrl);
+                            String flag = i == preferredSubIdx ? "select" : "auto";
+                            String subName = sub.optString("name", "").trim();
+                            if (subName.isEmpty()) {
+                                MPVLib.command(new String[] {"sub-add", mpvSubTarget, flag});
+                            } else {
+                                MPVLib.command(
+                                        new String[] {"sub-add", mpvSubTarget, flag, subName});
+                            }
+                        } catch (Throwable subErr) {
+                            AppLog.w("MpvPlayer", "sub-add failed for " + subUrl, subErr);
+                        }
                     }
                 }
             }
@@ -1489,6 +1844,8 @@ public final class MpvPlayer extends MoviePlayer {
     private void handleEndFile() {
         if (released) return;
         loadfileDispatched = false;
+        pausedForCache = false;
+        notifyBufferingChanged(false);
         pendingDoviKeyframeResync = false;
         pendingSeek.set(null);
         autoSwitchedToSdrSibling = false;
@@ -1525,6 +1882,7 @@ public final class MpvPlayer extends MoviePlayer {
     public void bindSubtitles(final SubtitleOverlayView view, final SubtitleListener textCallback) {
         // libmpv renders styled ASS/SRT/PGS subtitles natively on its GPU output.
         if (view != null) {
+            view.setLiveOverrideText(null);
             view.setCues(Collections.emptyList());
         }
         setSubtitleListener(textCallback);
@@ -1590,6 +1948,8 @@ public final class MpvPlayer extends MoviePlayer {
                         if (surfaceAttached && attachedSurface == surface) {
                             return null;
                         }
+                        surfaceFrameCount.set(0L);
+                        freezeWatchdog.resetStallWindow();
                         if (surfaceAttached || nativeSurfaceGlobalRefHeld) {
                             try {
                                 MPVLib.setPropertyString("vo", "null");
@@ -1887,11 +2247,15 @@ public final class MpvPlayer extends MoviePlayer {
         String c = codec.trim().toLowerCase(Locale.ROOT);
         return c.equals("mjpeg")
                 || c.equals("png")
+                || c.equals("apng")
                 || c.equals("webp")
                 || c.equals("bmp")
                 || c.equals("gif")
+                || c.equals("tiff")
                 || c.equals("jpeg")
-                || c.equals("jpg");
+                || c.equals("jpg")
+                || c.equals("jpeg2000")
+                || c.equals("jpegls");
     }
 
     static boolean isAdaptiveMultiTrackFormat(String observedFileFormat, String declaredMime, String uriText) {
@@ -2234,23 +2598,72 @@ public final class MpvPlayer extends MoviePlayer {
         }
     }
 
-    private void evaluateVideoFreezeWatchdog() {
-        if (released || !initialized || !prepared) return;
+    @Override
+    public boolean isBuffering() {
+        return pausedForCache;
+    }
+
+    String currentHwdecForFreezeRetry() {
+        if (hwdecCurrent != null && !hwdecCurrent.trim().isEmpty()) {
+            return hwdecCurrent.trim();
+        }
+        return configuredHwdec != null ? configuredHwdec : "mediacodec,mediacodec-copy";
+    }
+
+    @Override
+    public void onSurfaceFramePresented() {
+        surfaceFrameCount.incrementAndGet();
+    }
+
+    @Override
+    public void onSurfaceVisibilityChanged(boolean visible) {
+        surfaceVisible = visible;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            freezeWatchdog.resetStallWindow();
+        } else {
+            main.post(freezeWatchdog::resetStallWindow);
+        }
+    }
+
+    private void resyncVideoPipelineAfterVoRecovery() {
+        if (released || !initialized || !prepared || positionSec < 0.0) return;
+        if (durationSec <= 0.0 || (options != null && options.optBoolean("live", false))) return;
+        try {
+            MPVLib.command(
+                    new String[] {
+                        "seek",
+                        String.format(Locale.ROOT, "%.3f", Math.max(0.0, positionSec)),
+                        "absolute+keyframes"
+                    });
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private boolean evaluateVideoFreezeWatchdog() {
+        if (released || !initialized || !prepared) return false;
         boolean forcedDoviSw =
                 isEffectiveForcedDoviSw() || doviSwSwitched || dolbyVisionProfile > 0;
+        long presented = surfaceFrameCount.get();
+        long totalDrops = Math.max(0L, displayDrops) + Math.max(0L, decoderDrops);
+        boolean hasVideoTrack = width > 0 && height > 0 && !isStillImageTrackCodec(videoCodec);
         int action =
                 freezeWatchdog.evaluate(
                         SystemClock.elapsedRealtime(),
                         !paused,
-                        hasValidAttachedSurface(),
+                        hasValidAttachedSurface() && surfaceVisible,
                         eofReached,
                         positionSec,
                         estimatedVfFps,
                         estimatedVfFpsKnown,
                         voDelayedFrames,
                         "gpu-next".equalsIgnoreCase(configuredVo),
-                        forcedDoviSw);
-        if (action == VideoFreezeWatchdog.ACTION_NONE) return;
+                        forcedDoviSw,
+                        presented > 0L,
+                        presented,
+                        totalDrops,
+                        pausedForCache,
+                        hasVideoTrack);
+        if (action == VideoFreezeWatchdog.ACTION_NONE) return true;
         if ("mediacodec".equalsIgnoreCase(hwdecCurrent)) {
             // A stalled opaque zero-copy MediaCodec pipeline can block inside native_window /
             // dequeueOutputBuffer if vo=null is called synchronously on the UI thread. Blacklist
@@ -2268,13 +2681,17 @@ public final class MpvPlayer extends MoviePlayer {
                             + videoCodec
                             + ", fps="
                             + estimatedVfFps
+                            + ", frames="
+                            + presented
+                            + ", drops="
+                            + totalDrops
                             + "); blacklisting direct hwdec and escalating without UI block");
             main.removeCallbacks(freezeWatchdogTick);
             lastError = "MPV_VIDEO_FREEZE_DETECTED";
             if (errorListener != null) {
                 errorListener.onError(MpvPlayer.this, -2, 0);
             }
-            return;
+            return false;
         }
         if (action == VideoFreezeWatchdog.ACTION_FALLBACK_VO_GPU) {
             AppLog.w(
@@ -2283,11 +2700,17 @@ public final class MpvPlayer extends MoviePlayer {
                             + estimatedVfFps
                             + ", delayed="
                             + voDelayedFrames
-                            + "); falling back to vo=gpu");
+                            + ", frames="
+                            + presented
+                            + ", drops="
+                            + totalDrops
+                            + "); falling back to vo=gpu + keyframe resync");
             voFallbackForcedToGpu = true;
             configuredVo = "gpu";
-            rebindAttachedSurfaceVo("gpu", lastSurfaceWidth, lastSurfaceHeight);
-            return;
+            if (rebindAttachedSurfaceVo("gpu", lastSurfaceWidth, lastSurfaceHeight)) {
+                resyncVideoPipelineAfterVoRecovery();
+            }
+            return true;
         }
         if (action == VideoFreezeWatchdog.ACTION_RECYCLE_VO) {
             AppLog.w(
@@ -2298,9 +2721,15 @@ public final class MpvPlayer extends MoviePlayer {
                             + estimatedVfFps
                             + ", delayed="
                             + voDelayedFrames
-                            + "); recycling video output");
-            rebindAttachedSurfaceVo(configuredVo, lastSurfaceWidth, lastSurfaceHeight);
-            return;
+                            + ", frames="
+                            + presented
+                            + ", drops="
+                            + totalDrops
+                            + "); recycling video output + keyframe resync");
+            if (rebindAttachedSurfaceVo(configuredVo, lastSurfaceWidth, lastSurfaceHeight)) {
+                resyncVideoPipelineAfterVoRecovery();
+            }
+            return true;
         }
         if (action == VideoFreezeWatchdog.ACTION_ESCALATE_ERROR) {
             AppLog.w(
@@ -2311,7 +2740,9 @@ public final class MpvPlayer extends MoviePlayer {
             if (errorListener != null) {
                 errorListener.onError(MpvPlayer.this, -2, 0);
             }
+            return false;
         }
+        return true;
     }
 
     private void syncDolbyVisionFallbackShader() {
@@ -2471,6 +2902,9 @@ public final class MpvPlayer extends MoviePlayer {
                     checkState();
                     if (mediaUri == null) throw new IllegalStateException("No media item");
                     prepared = false;
+                    pausedForCache = false;
+                    notifyBufferingChanged(false);
+                    surfaceFrameCount.set(0L);
                     eofReached = false;
                     activeAppAiTrackSid = -1;
                     activeAppAiTrackUri = "";
@@ -2539,14 +2973,29 @@ public final class MpvPlayer extends MoviePlayer {
                     boolean forceHdrOrDovi = forceDovi || preflightHdr;
                     int decoderMode = prefs.getInt(Prefs.DECODER_MODE, 0);
                     String unsafeCsv = prefs.getString(Prefs.MPV_UNSAFE_DIRECT_CODECS, "");
+                    boolean freezeRetry =
+                            options != null
+                                    && options.optBoolean(
+                                            PlaybackController.MEDIA_KEY_MPV_FREEZE_RETRY);
+                    String freezeFromHwdec =
+                            options != null
+                                    ? options.optString(
+                                            PlaybackController.MEDIA_KEY_MPV_FREEZE_FROM_HWDEC, "")
+                                    : "";
                     String desiredInitialHwdec =
-                            selectInitialHwdecMode(
-                                    decoderMode,
-                                    anime4kActive,
-                                    hdrToneMappingActive,
-                                    forceHdrOrDovi,
-                                    unsafeCsv,
-                                    "");
+                            resolveRetryHwdecAfterFreeze(
+                                    selectInitialHwdecMode(
+                                            decoderMode,
+                                            anime4kActive,
+                                            hdrToneMappingActive,
+                                            forceHdrOrDovi,
+                                            unsafeCsv,
+                                            ""),
+                                    freezeRetry,
+                                    freezeFromHwdec);
+                    if (freezeRetry) {
+                        voFallbackForcedToGpu = true;
+                    }
                     if (!desiredInitialHwdec.equalsIgnoreCase(configuredHwdec)) {
                         configuredHwdec = desiredInitialHwdec;
                         try {
@@ -3038,6 +3487,20 @@ public final class MpvPlayer extends MoviePlayer {
                     if (appGeneratedAi) {
                         activeAppAiTrackUri = mpvTarget;
                         activeAppAiTrackSid = matchedSid;
+                    }
+                    try {
+                        String trackId =
+                                (appGeneratedAi ? "marco_ai_sub_" : "marco_ext_sub_") + matchedSid;
+                        MoviePlayer.upsertSubtitleTrackJson(
+                                options,
+                                rawUriStr,
+                                name == null || name.trim().isEmpty() ? "外挂字幕" : name.trim(),
+                                mime == null ? "" : mime,
+                                trackId);
+                    } catch (Throwable ignored) {
+                    }
+                    if (textTracksChangedListener != null) {
+                        textTracksChangedListener.onTextTracksChanged();
                     }
                     if (onMounted != null) onMounted.run();
                     return true;

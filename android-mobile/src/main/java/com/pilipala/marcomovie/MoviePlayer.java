@@ -109,6 +109,32 @@ public class MoviePlayer {
                 });
     }
 
+    private volatile boolean bufferingState;
+
+    public boolean isBuffering() {
+        return bufferingState;
+    }
+
+    protected final void notifyBufferingChanged(final boolean buffering) {
+        bufferingState = buffering;
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            OnBufferingListener l = bufferingListener;
+            if (l != null) l.onBufferingChanged(buffering);
+        } else {
+            main.post(
+                    () -> {
+                        OnBufferingListener l = bufferingListener;
+                        if (l != null) l.onBufferingChanged(buffering);
+                    });
+        }
+    }
+
+    /** Called by {@link VideoOutput} whenever a video frame is actually presented to screen. */
+    public void onSurfaceFramePresented() {}
+
+    /** Called by {@link VideoOutput} or Activity lifecycle when rendering visibility changes. */
+    public void onSurfaceVisibilityChanged(boolean visible) {}
+
     private static volatile String sDefaultUserAgent = null;
     private static volatile OkHttpClient sharedMediaHttp;
 
@@ -581,10 +607,7 @@ public class MoviePlayer {
                                 @Override
                                 public void onPlaybackStateChanged(int state) {
                                     if (released) return;
-                                    if (bufferingListener != null) {
-                                        bufferingListener.onBufferingChanged(
-                                                state == Player.STATE_BUFFERING);
-                                    }
+                                    notifyBufferingChanged(state == Player.STATE_BUFFERING);
                                     if (state == Player.STATE_READY && !unsupportedVideo) {
                                         if (!readySent) {
                                             readySent = true;
@@ -902,6 +925,26 @@ public class MoviePlayer {
                         textCallback.text(
                                 group.cues.isEmpty() ? "" : String.valueOf(group.cues.get(0).text));
                     }
+                });
+        onMain(
+                () -> {
+                    if (released || exo == null) return null;
+                    try {
+                        androidx.media3.common.text.CueGroup cur = exo.getCurrentCues();
+                        if (cur != null) {
+                            if (view != null) {
+                                view.setCues(cur.cues);
+                            }
+                            if (textCallback != null) {
+                                textCallback.text(
+                                        cur.cues.isEmpty()
+                                                ? ""
+                                                : String.valueOf(cur.cues.get(0).text));
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                    return null;
                 });
     }
 
@@ -2015,16 +2058,41 @@ public class MoviePlayer {
                 pendingSubtitleMount != null && !pendingSubtitleMount.cancelled
                         ? pendingSubtitleMount.targetId
                         : "";
+        String persistedUserSubId = "";
+        String persistedUserSubName = "";
+        int firstValidSubIdx = -1;
+        if (subtitles != null) {
+            for (int i = 0; i < subtitles.length(); i++) {
+                org.json.JSONObject sub = subtitles.optJSONObject(i);
+                if (sub == null || sub.optString("url").isEmpty()) continue;
+                if (firstValidSubIdx < 0) firstValidSubIdx = i;
+                String sid = sub.optString("id", "").trim();
+                if (sid.startsWith("marco_ext_sub_") || sid.startsWith("marco_ai_sub_")) {
+                    persistedUserSubId = sid;
+                    persistedUserSubName = sub.optString("name", "外挂字幕");
+                }
+            }
+        }
+        if (pendingSubtitleMount == null && !persistedUserSubId.isEmpty()) {
+            pendingSubtitleMount =
+                    new PendingSubtitleMount(persistedUserSubId, persistedUserSubName, null);
+            preferredSubId = persistedUserSubId;
+        }
         if (subtitles != null)
             for (int i = 0; i < subtitles.length(); i++) {
                 org.json.JSONObject sub = subtitles.optJSONObject(i);
                 if (sub == null || sub.optString("url").isEmpty()) continue;
                 String subId = sub.optString("id", "").trim();
                 if (subId.isEmpty()) subId = "marco_src_sub_" + i;
-                int selFlags =
-                        !preferredSubId.isEmpty()
-                                ? (preferredSubId.equals(subId) ? C.SELECTION_FLAG_DEFAULT : 0)
-                                : (i == 0 ? C.SELECTION_FLAG_DEFAULT : 0);
+                int selFlags;
+                if (!preferredSubId.isEmpty()) {
+                    selFlags =
+                            preferredSubId.equals(subId)
+                                    ? (C.SELECTION_FLAG_DEFAULT | C.SELECTION_FLAG_FORCED)
+                                    : 0;
+                } else {
+                    selFlags = (i == firstValidSubIdx ? C.SELECTION_FLAG_DEFAULT : 0);
+                }
                 MediaItem.SubtitleConfiguration.Builder subBuilder =
                         new MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.optString("url")))
                                 .setId(subId)

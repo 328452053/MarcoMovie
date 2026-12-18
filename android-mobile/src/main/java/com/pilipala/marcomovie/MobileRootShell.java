@@ -198,6 +198,11 @@ final class MobileRootShell {
     }
 
     private FrameLayout sideRailWrap;
+    private boolean inSystemPip;
+    private final List<View> pipHiddenShellViews = new ArrayList<>();
+    private final List<Integer> pipHiddenShellVis = new ArrayList<>();
+    private android.graphics.drawable.Drawable pipSavedShellBg;
+    private int[] pipSavedContentPadding;
     private int lastRenderedTab = -1;
     private int lastInsetTop;
     private int lastInsetBottom;
@@ -480,10 +485,23 @@ final class MobileRootShell {
         return Math.max(0, lastInsetRight) + a.dp(94);
     }
 
-    /** Effective stage width available to page content after deducting any active side rail. */
+    /**
+     * Effective stage width available to page content after deducting any active side rail and
+     * horizontal contentContainer insets (cutout / gesture / side navigation bar).
+     */
     int getContentStageWidthPx() {
         int rawW = a != null ? Math.max(1, a.windowWidth()) : 1080;
-        return Math.max(a != null ? a.dp(240) : 240, rawW - getSideRailLeftPx() - getSideRailRightPx());
+        int railLeft = getSideRailLeftPx();
+        int railRight = getSideRailRightPx();
+        int extraInsetH = 0;
+        if (activeDockPosition == DOCK_POS_LEFT) {
+            extraInsetH = Math.max(0, lastInsetRight);
+        } else if (activeDockPosition == DOCK_POS_RIGHT) {
+            extraInsetH = Math.max(0, lastInsetLeft);
+        } else {
+            extraInsetH = Math.max(0, lastInsetLeft) + Math.max(0, lastInsetRight);
+        }
+        return Math.max(a != null ? a.dp(240) : 240, rawW - railLeft - railRight - extraInsetH);
     }
 
     MobilePostureLayout.AdaptiveShellSpec currentAdaptiveSpec() {
@@ -1137,7 +1155,70 @@ final class MobileRootShell {
             a.updateMobileStatusBarIconPolarity(tabChrome[resumedPrimaryIdx].overDarkHero);
         }
         ImageLoader.resumeMissingPosters(a, shellRoot);
+        a.syncAutoPip();
         return true;
+    }
+
+    void setSystemPipMode(boolean inPip) {
+        if (shellRoot == null || this.inSystemPip == inPip) return;
+        this.inSystemPip = inPip;
+        if (inPip) {
+            dismissQuickMenu(false);
+            pipHiddenShellViews.clear();
+            pipHiddenShellVis.clear();
+            pipSavedShellBg = shellRoot.getBackground();
+            shellRoot.setBackgroundColor(Color.BLACK);
+            if (contentContainer != null) {
+                pipSavedContentPadding =
+                        new int[] {
+                            contentContainer.getPaddingLeft(),
+                            contentContainer.getPaddingTop(),
+                            contentContainer.getPaddingRight(),
+                            contentContainer.getPaddingBottom()
+                        };
+                contentContainer.setPadding(0, 0, 0, 0);
+            } else {
+                pipSavedContentPadding = null;
+            }
+            View[] chromeViews = {
+                persistentTopBar,
+                floatingDockWrap,
+                sideRailWrap,
+                statusBarVeil,
+                overlayPageHost,
+                ambientCanvas
+            };
+            for (View v : chromeViews) {
+                if (v != null && v.getVisibility() != View.GONE) {
+                    pipHiddenShellViews.add(v);
+                    pipHiddenShellVis.add(v.getVisibility());
+                    v.setVisibility(View.GONE);
+                }
+            }
+        } else {
+            shellRoot.setBackground(pipSavedShellBg);
+            pipSavedShellBg = null;
+            if (contentContainer != null && pipSavedContentPadding != null) {
+                contentContainer.setPadding(
+                        pipSavedContentPadding[0],
+                        pipSavedContentPadding[1],
+                        pipSavedContentPadding[2],
+                        pipSavedContentPadding[3]);
+            }
+            pipSavedContentPadding = null;
+            for (int i = 0; i < pipHiddenShellViews.size(); i++) {
+                View v = pipHiddenShellViews.get(i);
+                int vis = pipHiddenShellVis.get(i);
+                if (v != null) {
+                    v.setVisibility(vis);
+                }
+            }
+            pipHiddenShellViews.clear();
+            pipHiddenShellVis.clear();
+            if (Build.VERSION.SDK_INT >= 20 && shellRoot != null) {
+                shellRoot.requestApplyInsets();
+            }
+        }
     }
 
     void showSourceRejectedRecovery(String reason) {
@@ -1729,6 +1810,7 @@ final class MobileRootShell {
                                 public void onSlideSettled(int settledTab) {
                                     if (settledTab == TAB_LIVE && activeTab == TAB_LIVE) {
                                         MobileLivePage.onPageEnter();
+                                        a.syncAutoPip();
                                     }
                                 }
                             });
@@ -1854,15 +1936,22 @@ final class MobileRootShell {
                                         floatingDockWrap.setLayoutParams(dlp);
                                     }
                                 }
+                                boolean horizontalInsetsChanged = false;
                                 if (contentContainer != null
+                                        && !inSystemPip
                                         && (contentContainer.getPaddingLeft() != lastInsetLeft
                                                 || contentContainer.getPaddingRight()
                                                         != lastInsetRight)) {
                                     contentContainer.setPadding(
                                             lastInsetLeft, 0, lastInsetRight, 0);
+                                    horizontalInsetsChanged = true;
+                                }
+                                if (horizontalInsetsChanged && activeTab == TAB_HOME) {
+                                    a.ui.post(() -> MobileHomePage.relayoutForCurrentPosture(a));
                                 }
                             }
                             if (sideRailWrap != null) {
+                                boolean railHorizChanged = false;
                                 boolean rightRail = activeDockPosition == DOCK_POS_RIGHT;
                                 int padL = rightRail ? a.dp(6) : (lastInsetLeft + a.dp(12));
                                 int padR = rightRail ? (lastInsetRight + a.dp(12)) : a.dp(6);
@@ -1874,18 +1963,26 @@ final class MobileRootShell {
                                         || sideRailWrap.getPaddingRight() != padR
                                         || sideRailWrap.getPaddingTop() != padT
                                         || sideRailWrap.getPaddingBottom() != padB) {
+                                    if (sideRailWrap.getPaddingLeft() != padL
+                                            || sideRailWrap.getPaddingRight() != padR) {
+                                        railHorizChanged = true;
+                                    }
                                     sideRailWrap.setPadding(padL, padT, padR, padB);
                                 }
                                 // Apply opposite-side inset to contentContainer so right cutout/nav
                                 // bar is respected with Left rail and left cutout/nav bar with
                                 // Right rail.
-                                if (contentContainer != null) {
+                                if (contentContainer != null && !inSystemPip) {
                                     int cPadL = rightRail ? lastInsetLeft : 0;
                                     int cPadR = rightRail ? 0 : lastInsetRight;
                                     if (contentContainer.getPaddingLeft() != cPadL
                                             || contentContainer.getPaddingRight() != cPadR) {
                                         contentContainer.setPadding(cPadL, 0, cPadR, 0);
+                                        railHorizChanged = true;
                                     }
+                                }
+                                if (railHorizChanged && activeTab == TAB_HOME && !inSystemPip) {
+                                    a.ui.post(() -> MobileHomePage.relayoutForCurrentPosture(a));
                                 }
                             }
                         }
@@ -3276,6 +3373,7 @@ final class MobileRootShell {
         if (prevTab >= 0 && prevTab != targetTab) {
             performTabHaptic(persistentTopBar != null ? persistentTopBar : shellRoot);
         }
+        a.syncAutoPip();
     }
 
     void applyShellChromeStyle(int rawStyle, ScrollView preserveSettingsScroll) {
@@ -3379,6 +3477,7 @@ final class MobileRootShell {
                     MobileLivePage.onPageEnter();
                 }
             }
+            a.syncAutoPip();
             return;
         }
 
@@ -3408,6 +3507,7 @@ final class MobileRootShell {
             int dir = settingsSubDir != 0 ? settingsSubDir : 1;
             MobileMotion.animatePageSwap(nextPage, dir, settingsSubDir != 0 ? 22f : 12f);
         }
+        a.syncAutoPip();
     }
 
     private void switchTabClassic(int index, int prevTab, boolean switched, int primaryIdx) {
@@ -3571,6 +3671,7 @@ final class MobileRootShell {
                 MobileMotion.animatePageSwap(nextPage, dir, 12f);
             }
         }
+        a.syncAutoPip();
     }
 
     /**

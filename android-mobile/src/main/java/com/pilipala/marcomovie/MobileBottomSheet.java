@@ -444,6 +444,18 @@ final class MobileBottomSheet {
             String[] options,
             int selectedIndex,
             PlayerBubble.IntAction onSelect) {
+        return showPicker(a, title, subtitle, null, null, options, selectedIndex, onSelect);
+    }
+
+    static Dialog showPicker(
+            MainActivity a,
+            String title,
+            String subtitle,
+            String actionLabel,
+            Runnable onAction,
+            String[] options,
+            int selectedIndex,
+            PlayerBubble.IntAction onSelect) {
         if (isActivityGone(a)) return null;
         final MobileTheme.Palette p = MobileTheme.of(a);
         final SheetHandle[] holder = new SheetHandle[1];
@@ -504,7 +516,20 @@ final class MobileBottomSheet {
             }
         }
 
-        holder[0] = showHandle(a, title, subtitle, null, null, list, true);
+        holder[0] =
+                showHandle(
+                        a,
+                        title,
+                        subtitle,
+                        actionLabel,
+                        onAction == null
+                                ? null
+                                : () -> {
+                                    if (holder[0] != null) holder[0].dismiss();
+                                    onAction.run();
+                                },
+                        list,
+                        true);
         return holder[0].dialog;
     }
 

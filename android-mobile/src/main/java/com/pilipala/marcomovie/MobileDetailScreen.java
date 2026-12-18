@@ -3922,7 +3922,10 @@ final class MobileDetailScreen {
 
         final MobileArtisticTitleView artisticTitleView = tryCreateArtisticTitleView(a);
         final String initialDisplayTitle =
-                Cms.resolveBestTitle(listing.title, ready != null ? ready.title : null);
+                resolveDetailDisplayTitle(
+                        listing.title,
+                        ready != null ? ready.title : null,
+                        MobileCuratedDiscovery.isCuratedSite(s));
         final TextView titleView = a.text(initialDisplayTitle, 26, Color.WHITE);
         titleView.setTypeface(null, Typeface.BOLD);
         titleView.setGravity(Gravity.CENTER);
@@ -4073,10 +4076,10 @@ final class MobileDetailScreen {
                                     ? curSpec.detailHeroTitleMaxHeightPx
                                     : a.dp(80);
                     String mediaType = resolveDetailMediaType(curV);
+                    String scrapedWork =
+                            binding[0] == null ? "" : safeTrim(binding[0].optString("title", ""));
                     String displayWork =
-                            binding[0] == null
-                                    ? safeTrim(curV.title)
-                                    : binding[0].optString("title", safeTrim(curV.title));
+                            scrapedWork.isEmpty() ? safeTrim(curV.title) : scrapedWork;
                     String displayPoster =
                             binding[0] == null
                                     ? safeTrim(curV.poster)
@@ -4942,7 +4945,28 @@ final class MobileDetailScreen {
                     if (isPlaceholderMeta(v.tag) && !isPlaceholderMeta(listing.tag)) {
                         v.tag = listing.tag;
                     }
-                    v.title = Cms.resolveBestTitle(v.title, listing.title);
+                    boolean authoritativeListing =
+                            MobileCuratedDiscovery.isCuratedSite(s)
+                                    || (curSite != null
+                                            && s != null
+                                            && !Objects.equals(curSite.key, s.key));
+                    v.title =
+                            resolveDetailDisplayTitle(
+                                    listing.title, v.title, authoritativeListing);
+                    boolean badLiveDesc = looksLikeLivestreamMetaText(v.description);
+                    if (badLiveDesc
+                            || v.description == null
+                            || v.description.trim().isEmpty()) {
+                        String fallbackDesc =
+                                listing.description != null
+                                                && !listing.description.trim().isEmpty()
+                                                && !looksLikeLivestreamMetaText(listing.description)
+                                        ? listing.description
+                                        : "";
+                        if (badLiveDesc || !fallbackDesc.isEmpty()) {
+                            v.description = fallbackDesc;
+                        }
+                    }
                     activeVideoRef[0] = v;
                     syncFavStyle.run();
                     final Runnable refreshBinding =
@@ -5059,10 +5083,12 @@ final class MobileDetailScreen {
                                         }
                                     }
                                 }
-                                String display =
+                                String scrapedDisplay =
                                         binding[0] == null
-                                                ? v.title
-                                                : binding[0].optString("title", v.title);
+                                                ? ""
+                                                : safeTrim(binding[0].optString("title", ""));
+                                String display =
+                                        scrapedDisplay.isEmpty() ? v.title : scrapedDisplay;
                                 titleView.setText(display);
                                 posterTitle.setText(display);
                                 syncInlineSheetTitle(inlineSheet[0], display);
@@ -6151,8 +6177,13 @@ final class MobileDetailScreen {
                                     Cms.Video bestCand = null;
                                     int bestScore = 54;
                                     if (cands != null) {
+                                        String recoverSiteName = s != null ? s.name : "";
                                         for (Cms.Video cand : cands) {
                                             if (cand == null) continue;
+                                            if (MobileDetailRoutePicker.isLikelyNonFeatureItem(
+                                                    openingBookmark.title, cand, recoverSiteName)) {
+                                                continue;
+                                            }
                                             int sc =
                                                     HistoryResumeMatcher.scoreTitleMatch(
                                                             openingBookmark, cand);
@@ -6186,6 +6217,15 @@ final class MobileDetailScreen {
                                                 recovered = det.videos.get(0);
                                             }
                                         }
+                                        if (recovered != null
+                                                && !MobileDetailRoutePicker
+                                                        .isDetailConsistentWithTarget(
+                                                                openingBookmark.title,
+                                                                bestCand,
+                                                                recovered,
+                                                                s != null ? s.name : "")) {
+                                            recovered = null;
+                                        }
                                         if (recovered != null) {
                                             if (Cms.Site.isGenericPlaceholderVodId(recovered.id)
                                                     && !Cms.Site.isGenericPlaceholderVodId(
@@ -6193,11 +6233,12 @@ final class MobileDetailScreen {
                                                 recovered.id = bestCand.id;
                                             }
                                             recovered.title =
-                                                    Cms.resolveBestTitle(
-                                                            recovered.title,
+                                                    resolveDetailDisplayTitle(
+                                                            openingBookmark.title,
                                                             Cms.resolveBestTitle(
-                                                                    bestCand.title,
-                                                                    openingBookmark.title));
+                                                                    recovered.title,
+                                                                    bestCand.title),
+                                                            false);
                                             if (recovered.poster == null
                                                     || recovered.poster.trim().isEmpty()) {
                                                 recovered.poster =
@@ -6740,9 +6781,15 @@ final class MobileDetailScreen {
             if (detailed.lines.isEmpty()) return null;
             RequestScope.checkCurrent();
             if (!context.matches(a.config, a.privateMode, a.engineEpoch)) return null;
+            if (!MobileDetailRoutePicker.isDetailConsistentWithTarget(
+                    targetVideo.title, best, detailed, siteName)) {
+                return null;
+            }
             detailed.title =
-                    Cms.resolveBestTitle(
-                            detailed.title, Cms.resolveBestTitle(best.title, targetVideo.title));
+                    resolveDetailDisplayTitle(
+                            targetVideo.title,
+                            Cms.resolveBestTitle(detailed.title, best.title),
+                            true);
             if (detailed.poster == null || detailed.poster.trim().isEmpty()) {
                 detailed.poster = targetVideo.poster;
             }
@@ -6761,7 +6808,11 @@ final class MobileDetailScreen {
             if (detailed.actor == null || detailed.actor.trim().isEmpty()) {
                 detailed.actor = targetVideo.actor;
             }
-            if (detailed.description == null || detailed.description.trim().isEmpty()) {
+            if ((detailed.description == null
+                            || detailed.description.trim().isEmpty()
+                            || looksLikeLivestreamMetaText(detailed.description))
+                    && targetVideo.description != null
+                    && !targetVideo.description.trim().isEmpty()) {
                 detailed.description = targetVideo.description;
             }
             if (detailed.remarks == null || detailed.remarks.trim().isEmpty()) {
@@ -6777,6 +6828,112 @@ final class MobileDetailScreen {
             long elapsed = android.os.SystemClock.elapsedRealtime() - t0;
             CuratedSourceRace.recordOutcome(site != null ? site.key : "", okOutcome, elapsed);
         }
+    }
+
+    private static final Pattern RESOURCE_FILE_EXT_PATTERN =
+            Pattern.compile(
+                    "(?i)\\.(?:mp4|mkv|avi|mov|ts|m3u8|flv|rmvb|wmv|iso|webm|mpg|mpeg|m4v)\\b");
+    private static final Pattern RESOURCE_CODEC_NOISE_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:\\b(?:2160p|1080p|720p|480p|web-dl|webrip|bluray|blu-ray|bdrip|remux|hdr10\\+?|dovi|hevc|h\\.?265|h\\.?264|x265|x264|ddp5\\.1|atmos|10bit|60fps|s\\d{1,2}e\\d{1,3})\\b"
+                            + "|[\\u4e00-\\u9fa5A-Za-z0-9]+\\.[A-Za-z0-9]+\\.(?:19\\d{2}|20\\d{2}|2160p|1080p|web|blu|h265|h264)"
+                            + "|全\\d+集|更新至\\d+集|第?\\d+-\\d+集|高码率|无水印|内封简繁|国粤双语|中英双字|bd中字|hd中字|tc抢先|蓝光原盘)");
+
+    static boolean looksLikeLivestreamMetaText(String text) {
+        if (text == null || text.trim().isEmpty()) return false;
+        String s = text.trim();
+        return s.contains("状态：直播中")
+                || s.contains("状态:直播中")
+                || (s.contains("分区：") && s.contains("热度："))
+                || (s.contains("分区:") && s.contains("热度:"));
+    }
+
+    private static final Pattern GENERIC_JUNK_TITLE_PATTERN =
+            Pattern.compile(
+                    "(?i)^(?:视频|资源|文件|合集|正片|影片|剧集|未知视频|未命名|video|movie|clip|file|episode|ep)[\\s_\\-]*\\d*$|^\\d{1,2}$");
+
+    static boolean isGenericJunkTitle(String title) {
+        if (title == null) return false;
+        String t = title.trim();
+        return !t.isEmpty() && GENERIC_JUNK_TITLE_PATTERN.matcher(t).matches();
+    }
+
+    /**
+     * Pure-JVM detector for raw media filenames, release-group tags, episode-range spam, or
+     * promo-wrapped commentary titles returned by third-party spider {@code vod_name} fields.
+     */
+    static boolean looksLikeResourceFilenameOrNoisyTitle(
+            String candidateTitle, String cleanReference) {
+        if (candidateTitle == null) return false;
+        String c = candidateTitle.trim();
+        if (c.isEmpty()) return false;
+        if (isGenericJunkTitle(c)) return true;
+        if (RESOURCE_FILE_EXT_PATTERN.matcher(c).find()) return true;
+        if (RESOURCE_CODEC_NOISE_PATTERN.matcher(c).find()) return true;
+        if (looksLikeLivestreamMetaText(c)) return true;
+        String ref = cleanReference == null ? "" : cleanReference.trim();
+        if (!ref.isEmpty() && !Cms.isPlaceholderTitle(ref) && !isGenericJunkTitle(ref)) {
+            if ((c.contains("《" + ref + "》") || c.contains("【" + ref + "】"))
+                    && c.length() > ref.length() + 4) {
+                return true;
+            }
+            String coreC = MobileDetailRoutePicker.extractCoreTitleKey(c);
+            String coreRef = MobileDetailRoutePicker.extractCoreTitleKey(ref);
+            if (coreRef.length() >= 2
+                    && coreC.contains(coreRef)
+                    && c.length() >= ref.length() * 2
+                    && c.length() > ref.length() + 6) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Pure-JVM detail title resolver that keeps authoritative curated/listing titles intact and
+     * prevents raw resource filenames, codec tags, or unrelated spider {@code vod_name} values from
+     * corrupting the displayed drama title on {@link MobileDetailScreen}.
+     */
+    static String resolveDetailDisplayTitle(
+            String listingTitle, String detailTitle, boolean authoritativeListing) {
+        String cleanListing = listingTitle == null ? "" : listingTitle.trim();
+        String cleanDetail = detailTitle == null ? "" : detailTitle.trim();
+        boolean listingBlank = Cms.isPlaceholderTitle(cleanListing) || isGenericJunkTitle(cleanListing);
+        boolean detailBlank = Cms.isPlaceholderTitle(cleanDetail) || isGenericJunkTitle(cleanDetail);
+        if (listingBlank) {
+            return detailBlank
+                    ? Cms.resolveBestTitle(cleanDetail, cleanListing)
+                    : cleanDetail;
+        }
+        if (detailBlank) {
+            return cleanListing;
+        }
+        String lk = MobileDetailRoutePicker.extractCoreTitleKey(cleanListing);
+        String dk = MobileDetailRoutePicker.extractCoreTitleKey(cleanDetail);
+        boolean related =
+                !lk.isEmpty()
+                        && !dk.isEmpty()
+                        && (lk.equals(dk) || dk.contains(lk) || lk.contains(dk));
+        if (!related) {
+            // Completely unrelated detail title (e.g., broken spider returning a song/file name):
+            // NEVER let a shorter unrelated title overwrite a clean long listing title.
+            return cleanListing;
+        }
+        boolean detailNoisy = looksLikeResourceFilenameOrNoisyTitle(cleanDetail, cleanListing);
+        boolean listingNoisy = looksLikeResourceFilenameOrNoisyTitle(cleanListing, cleanDetail);
+        if (authoritativeListing) {
+            if (listingNoisy && !detailNoisy) {
+                return cleanDetail;
+            }
+            return cleanListing;
+        }
+        if (detailNoisy && !listingNoisy) {
+            return cleanListing;
+        }
+        if (listingNoisy && !detailNoisy) {
+            return cleanDetail;
+        }
+        return Cms.resolveBestTitle(cleanDetail, cleanListing);
     }
 
     private static final Pattern SYNOPSIS_BR_PATTERN = Pattern.compile("(?i)<br\\s*/?>");

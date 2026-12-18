@@ -21,6 +21,7 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import org.json.JSONArray;
@@ -104,6 +105,7 @@ final class MobileInlinePlayer {
     private final FrameLayout.LayoutParams vLp;
     private boolean hasExplicitPostureBounds;
     private VideoOutput surfaceView;
+    private final SubtitleOverlayView subtitleView;
     private final TextView titleLabel;
     private final LinearLayout loadingCard;
     private final TextView statusLabel;
@@ -289,6 +291,14 @@ final class MobileInlinePlayer {
                                         == PlaybackController.ENGINE_MPV);
         surfaceView = new VideoOutput(activity, initialCompatible);
         videoArea.addView(surfaceView, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+
+        subtitleView = new SubtitleOverlayView(activity);
+        subtitleView.setUserDefaultStyle();
+        subtitleView.setPadding(activity.dp(14), 0, activity.dp(14), activity.dp(4));
+        applyInlineSubtitleStyle();
+        FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(-1, -1, Gravity.BOTTOM);
+        subLp.bottomMargin = activity.dp(44);
+        videoArea.addView(subtitleView, subLp);
 
         // Soft top & bottom gradient scrims aligned with fullscreen PlayerChrome
         View topScrim = new View(activity);
@@ -671,6 +681,20 @@ final class MobileInlinePlayer {
                         surfaceWidth = width;
                         surfaceHeight = height;
                         if (player != null) player.setSurfaceSize(width, height);
+                    }
+
+                    @Override
+                    public void framePresented() {
+                        if (surfaceView == output && player != null) {
+                            player.onSurfaceFramePresented();
+                        }
+                    }
+
+                    @Override
+                    public void visibilityChanged(boolean visible) {
+                        if (surfaceView == output && player != null) {
+                            player.onSurfaceVisibilityChanged(visible);
+                        }
                     }
 
                     @Override
@@ -1130,9 +1154,18 @@ final class MobileInlinePlayer {
             if (surfaceView != null) {
                 surfaceView.setLayoutParams(new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
             }
+            if (subtitleView != null
+                    && subtitleView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams sLp =
+                        (FrameLayout.LayoutParams) subtitleView.getLayoutParams();
+                sLp.bottomMargin = a.dp(6);
+                subtitleView.setLayoutParams(sLp);
+            }
             for (int i = 0; i < videoArea.getChildCount(); i++) {
                 View child = videoArea.getChildAt(i);
-                if (child != surfaceView && child.getVisibility() != View.GONE) {
+                if (child != surfaceView
+                        && child != subtitleView
+                        && child.getVisibility() != View.GONE) {
                     pipHiddenViews.add(child);
                     pipHiddenVisibilities.add(child.getVisibility());
                     child.setVisibility(View.GONE);
@@ -1142,6 +1175,13 @@ final class MobileInlinePlayer {
         } else {
             container.setLayoutParams(slotLp);
             videoArea.setLayoutParams(vLp);
+            if (subtitleView != null
+                    && subtitleView.getLayoutParams() instanceof FrameLayout.LayoutParams) {
+                FrameLayout.LayoutParams sLp =
+                        (FrameLayout.LayoutParams) subtitleView.getLayoutParams();
+                sLp.bottomMargin = a.dp(44);
+                subtitleView.setLayoutParams(sLp);
+            }
             for (int i = 0; i < pipHiddenViews.size(); i++) {
                 View child = pipHiddenViews.get(i);
                 int vis = pipHiddenVisibilities.get(i);
@@ -1281,11 +1321,16 @@ final class MobileInlinePlayer {
             if (a != null && a.ui != null) {
                 a.ui.removeCallbacks(ticker);
             }
+        } else if (player != null) {
+            player.onSurfaceVisibilityChanged(false);
         }
     }
 
     void onActivityStart() {
         pausedForBackground = false;
+        if (!closed && player != null) {
+            player.onSurfaceVisibilityChanged(true);
+        }
         if (!closed && player != null && prepared && player.isPlaying()) {
             syncPlayPauseVisual(true);
             a.ui.removeCallbacks(ticker);
@@ -1668,7 +1713,8 @@ final class MobileInlinePlayer {
         String effUrl = resolved != null && resolved.url != null ? resolved.url : "";
         inlineVideoWidth = livePlayer.getVideoWidth();
         inlineVideoHeight = livePlayer.getVideoHeight();
-        bindInlineRuntimeListeners(livePlayer, resolved, this.activeEnginePlan, effUrl, serial);
+        bindInlineRuntimeListeners(
+                livePlayer, resolved, this.activeEnginePlan, effUrl, serial, true);
 
         int pos = Math.max(0, livePlayer.getCurrentPosition());
         int dur = Math.max(0, livePlayer.getDuration());
@@ -2051,6 +2097,7 @@ final class MobileInlinePlayer {
                                                     updateInlineHdr(p, p.isHdrVideo());
                                                     hideInlineStatus();
                                                     applyInlineAspect();
+                                                    applyInlineRememberedSubtitleIfNeeded(mp, ep);
                                                     float spd =
                                                             a.prefs.getFloat(Prefs.PLAY_SPEED, 1f);
                                                     if (Math.abs(spd - 1f) > 0.02f) p.setSpeed(spd);
@@ -2151,12 +2198,108 @@ final class MobileInlinePlayer {
                 a, hdr && surfaceView.usesSurfaceView() && source.outputsHdrSurface());
     }
 
+    private boolean inlineSubtitlePrefApplied;
+
+    private void applyInlineSubtitleStyle() {
+        if (subtitleView == null || a == null || a.prefs == null) return;
+        int stylePreset = Prefs.clampSubtitleStyle(a.prefs.getInt(Prefs.SUBTITLE_STYLE, 0));
+        int weight = Prefs.clampSubtitleWeight(a.prefs.getInt(Prefs.SUBTITLE_WEIGHT, 50));
+        int fullSize = Prefs.clampSubtitleSize(a.prefs.getInt(Prefs.SUBTITLE_SIZE, 45));
+        int inlineSize = Math.max(46, Math.min(68, Math.round(fullSize * 1.15f)));
+        subtitleView.applyStylePreset(stylePreset, weight);
+        subtitleView.setSubtitleSizeValue(inlineSize);
+        subtitleView.setSubtitleBottomDp(4);
+    }
+
+    private void applyInlineRememberedSubtitleIfNeeded(MoviePlayer mp, Cms.Episode ep) {
+        if (inlineSubtitlePrefApplied
+                || closed
+                || mp == null
+                || player != mp
+                || !prepared
+                || site == null
+                || "live".equals(site.key)) {
+            return;
+        }
+        String videoKey = VideoSkipStore.videoKeyFrom(video, rawEpisode != null ? rawEpisode : ep);
+        SubtitlePreferenceStore.Selection saved = null;
+        if (!videoKey.isEmpty()) {
+            if (a.privateMode) {
+                saved = SubtitlePreferenceStore.getPrivate(site.key, videoKey);
+            } else if (a.prefs != null) {
+                saved =
+                        SubtitlePreferenceStore.read(
+                                a.prefs.getString(Prefs.VIDEO_SUBTITLE_RECORDS, "[]"),
+                                site.key,
+                                videoKey);
+            }
+        }
+        if (saved != null && saved.disabled) {
+            inlineSubtitlePrefApplied = true;
+            mp.selectTrack(3, -2);
+            return;
+        }
+        if (ep != null && ep.media != null) {
+            org.json.JSONArray subs = ep.media.optJSONArray("subtitles");
+            if (subs != null) {
+                for (int i = 0; i < subs.length(); i++) {
+                    org.json.JSONObject sub = subs.optJSONObject(i);
+                    if (sub == null || sub.optString("url").trim().isEmpty()) continue;
+                    String id = sub.optString("id", "").trim();
+                    if (id.startsWith("marco_ext_sub_") || id.startsWith("marco_ai_sub_")) {
+                        inlineSubtitlePrefApplied = true;
+                        return;
+                    }
+                }
+            }
+        }
+        java.util.List<String> labels = mp.trackLabels(3);
+        if (labels == null || labels.isEmpty()) {
+            return;
+        }
+        if (saved != null) {
+            int matched = SubtitlePreferenceStore.matchTrackIndex(saved, labels);
+            if (matched >= 0) {
+                inlineSubtitlePrefApplied = true;
+                String current = labels.get(matched);
+                if (current == null || !current.trim().startsWith("✓")) {
+                    mp.selectTrack(3, matched);
+                }
+            }
+            return;
+        }
+        inlineSubtitlePrefApplied = true;
+        int autoSub = SubtitlePreferenceStore.pickBestSubtitleTrack(labels);
+        if (autoSub >= 0) {
+            mp.selectTrack(3, autoSub);
+        }
+    }
+
     private void bindInlineRuntimeListeners(
             final MoviePlayer mp,
             final Cms.Episode ep,
             final PlaybackController.EnginePlan actualPlan,
             final String effective,
             final int serial) {
+        bindInlineRuntimeListeners(mp, ep, actualPlan, effective, serial, false);
+    }
+
+    private void bindInlineRuntimeListeners(
+            final MoviePlayer mp,
+            final Cms.Episode ep,
+            final PlaybackController.EnginePlan actualPlan,
+            final String effective,
+            final int serial,
+            final boolean preserveExistingSubtitleTrack) {
+        inlineSubtitlePrefApplied = preserveExistingSubtitleTrack;
+        applyInlineSubtitleStyle();
+        mp.bindSubtitles(subtitleView, null);
+        mp.setOnTextTracksChangedListener(
+                () -> {
+                    if (!closed && serial == loadSerial && player == mp) {
+                        applyInlineRememberedSubtitleIfNeeded(mp, ep);
+                    }
+                });
         mp.setOnHdrChangedListener(
                 hdr -> {
                     if (serial == loadSerial) updateInlineHdr(mp, hdr);
@@ -2272,6 +2415,32 @@ final class MobileInlinePlayer {
                                 boolean autoSwitch =
                                         a.mobilePrefs().getBoolean(Prefs.AUTO_SWITCH_KERNEL, true);
                                 JSONObject media = ep != null ? ep.media : null;
+                                if (!autoSwitch
+                                        && actualPlan.engine == PlaybackController.ENGINE_MPV
+                                        && what == -2
+                                        && media != null
+                                        && !media.optBoolean(
+                                                PlaybackController.MEDIA_KEY_MPV_FREEZE_RETRY)) {
+                                    try {
+                                        if (mp instanceof MpvPlayer) {
+                                            media.put(
+                                                    PlaybackController
+                                                            .MEDIA_KEY_MPV_FREEZE_FROM_HWDEC,
+                                                    ((MpvPlayer) mp).currentHwdecForFreezeRetry());
+                                        }
+                                        media.put(
+                                                PlaybackController.MEDIA_KEY_MPV_FREEZE_RETRY,
+                                                true);
+                                    } catch (Exception ignored) {
+                                    }
+                                    int resumePos = captureResumePosition();
+                                    if (resumePos > 0) {
+                                        a.resumeAt = resumePos;
+                                    }
+                                    showInlineLoading("检测到画面卡住，正在恢复 MPV 解码管线…");
+                                    startResolvedStream();
+                                    return;
+                                }
                                 String reason =
                                         PlaybackController.advanceFallbackPlan(
                                                 media,
@@ -2886,6 +3055,9 @@ final class MobileInlinePlayer {
         a.syncAutoPip();
         activeEnginePlan = null;
         checkpointPolicy.reset();
+        if (subtitleView != null) {
+            subtitleView.setCues(Collections.emptyList());
+        }
         if (player != null) {
             try {
                 player.release();

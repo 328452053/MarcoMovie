@@ -413,6 +413,20 @@ final class MobileFloatingMiniPlayer {
                     }
 
                     @Override
+                    public void framePresented() {
+                        if (!closed && player != null) {
+                            player.onSurfaceFramePresented();
+                        }
+                    }
+
+                    @Override
+                    public void visibilityChanged(boolean visible) {
+                        if (!closed && player != null) {
+                            player.onSurfaceVisibilityChanged(visible);
+                        }
+                    }
+
+                    @Override
                     public void destroyed() {
                         renderSurface = null;
                         if (!closed && player != null) {
@@ -633,6 +647,10 @@ final class MobileFloatingMiniPlayer {
                 (mp, what, extra) -> {
                     if (closed) return true;
                     playbackErrored = true;
+                    try {
+                        mp.pause();
+                    } catch (Throwable ignored) {
+                    }
                     syncPlayIcon(false);
                     syncKeepScreenOn(false);
                     setHudVisible(true);
@@ -1175,6 +1193,8 @@ final class MobileFloatingMiniPlayer {
             }
             syncPlayIcon(false);
             syncKeepScreenOn(false);
+        } else {
+            player.onSurfaceVisibilityChanged(false);
         }
     }
 
@@ -1194,6 +1214,7 @@ final class MobileFloatingMiniPlayer {
 
     private void handleActivityStart() {
         if (closed || player == null) return;
+        player.onSurfaceVisibilityChanged(true);
         if (pausedForBackground && !userPaused) {
             pausedForBackground = false;
             try {

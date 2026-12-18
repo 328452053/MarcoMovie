@@ -2441,6 +2441,7 @@ final class SourceController {
                                             }
                                             final boolean isSystemEngine =
                                                     targetPlayer instanceof SystemPlayer;
+                                            final Uri stagedUri = Uri.fromFile(staged.file);
                                             Runnable onMounted =
                                                     isSystemEngine
                                                             ? () -> {
@@ -2448,6 +2449,11 @@ final class SourceController {
                                                                         && !a.isDestroyed()
                                                                         && a.generation == ticket
                                                                         && a.player == targetPlayer) {
+                                                                    persistExternalSubtitleToActiveEpisode(
+                                                                            a,
+                                                                            stagedUri.toString(),
+                                                                            staged.displayName,
+                                                                            staged.mimeType);
                                                                     a.toast(
                                                                             "已导入字幕："
                                                                                     + staged
@@ -2456,11 +2462,18 @@ final class SourceController {
                                                             }
                                                             : null;
                                             targetPlayer.upsertExternalSubtitle(
-                                                    Uri.fromFile(staged.file),
+                                                    stagedUri,
                                                     staged.displayName,
                                                     staged.mimeType,
                                                     true,
                                                     onMounted);
+                                            if (!isSystemEngine) {
+                                                persistExternalSubtitleToActiveEpisode(
+                                                        a,
+                                                        stagedUri.toString(),
+                                                        staged.displayName,
+                                                        staged.mimeType);
+                                            }
                                             if (shouldResume) {
                                                 resumePlaybackAfterSubtitlePick(
                                                         a, targetPlayer, ticket);
@@ -2526,6 +2539,40 @@ final class SourceController {
                     importLocalUrisWithNames(a, picked, null, preferLive);
                 }
             }
+        }
+    }
+
+    static boolean persistExternalSubtitleToEpisode(
+            Cms.Episode episode, String subtitleUrl, String displayName, String mimeType) {
+        if (episode == null || subtitleUrl == null || subtitleUrl.trim().isEmpty()) return false;
+        if (episode.media == null) {
+            episode.media = new org.json.JSONObject();
+        }
+        try {
+            String safeUrl = subtitleUrl.trim();
+            String safeName =
+                    displayName == null || displayName.trim().isEmpty()
+                            ? "外挂字幕"
+                            : displayName.trim();
+            String safeMime = mimeType == null ? "" : mimeType.trim();
+            String trackId = "marco_ext_sub_" + Integer.toHexString(safeUrl.hashCode());
+            MoviePlayer.upsertSubtitleTrackJson(
+                    episode.media, safeUrl, safeName, safeMime, trackId);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static void persistExternalSubtitleToActiveEpisode(
+            MainActivity a, String subtitleUrl, String displayName, String mimeType) {
+        if (a == null || subtitleUrl == null || subtitleUrl.trim().isEmpty()) return;
+        persistExternalSubtitleToEpisode(a.activeEpisode, subtitleUrl, displayName, mimeType);
+        if (a.playbackControls != null
+                && a.playbackControls.resolved != null
+                && a.playbackControls.resolved != a.activeEpisode) {
+            persistExternalSubtitleToEpisode(
+                    a.playbackControls.resolved, subtitleUrl, displayName, mimeType);
         }
     }
 

@@ -24,6 +24,10 @@ final class VideoOutput extends FrameLayout
 
         default void resized(int width, int height) {}
 
+        default void framePresented() {}
+
+        default void visibilityChanged(boolean visible) {}
+
         void destroyed();
     }
 
@@ -233,7 +237,10 @@ final class VideoOutput extends FrameLayout
                             return true;
                         }
 
-                        public void onSurfaceTextureUpdated(SurfaceTexture value) {}
+                        public void onSurfaceTextureUpdated(SurfaceTexture value) {
+                            Listener l = listener;
+                            if (l != null) l.framePresented();
+                        }
                     });
             if (adopted != null && adopted.isReadyForAdoption()) {
                 try {
@@ -389,8 +396,52 @@ final class VideoOutput extends FrameLayout
         texture.setTransform(textureTransform);
     }
 
+    private boolean surfaceVisible = false;
+
+    private boolean computeSurfaceVisible() {
+        return isAttachedToWindow() && getWindowVisibility() == VISIBLE && isShown();
+    }
+
+    private void syncSurfaceVisibility(boolean forceNotify) {
+        boolean visible = computeSurfaceVisible();
+        if (!forceNotify && surfaceVisible == visible) return;
+        surfaceVisible = visible;
+        Listener l = listener;
+        if (l != null) {
+            l.visibilityChanged(visible);
+        }
+    }
+
+    @Override
+    protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        syncSurfaceVisibility(false);
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        boolean visible = visibility == VISIBLE && isAttachedToWindow() && isShown();
+        if (surfaceVisible != visible) {
+            surfaceVisible = visible;
+            Listener l = listener;
+            if (l != null) {
+                l.visibilityChanged(visible);
+            }
+        }
+    }
+
+    @Override
+    protected void onVisibilityChanged(View changedView, int visibility) {
+        super.onVisibilityChanged(changedView, visibility);
+        syncSurfaceVisibility(false);
+    }
+
     void listen(Listener value) {
         listener = value;
+        if (listener != null) {
+            syncSurfaceVisibility(true);
+        }
         if (listener != null && current != null && current.isValid()) {
             listener.available(current);
             if (getWidth() > 0 && getHeight() > 0) {
@@ -466,6 +517,13 @@ final class VideoOutput extends FrameLayout
 
     @Override
     protected void onDetachedFromWindow() {
+        if (surfaceVisible) {
+            surfaceVisible = false;
+            Listener l = listener;
+            if (l != null) {
+                l.visibilityChanged(false);
+            }
+        }
         frameGeneration++;
         framePending = false;
         replaceGlassFrame(null);

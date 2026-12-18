@@ -76,6 +76,48 @@ final class MobileLargeScreenPolicy {
         return 286;
     }
 
+    static final int CURATED_MOOD_CAPSULE_MIN_DP = 140;
+
+    static int curatedMoodCapsuleMinWidthDp(float fontScale) {
+        float scale = Math.max(1f, Math.min(1.6f, fontScale));
+        return Math.round(76f + 64f * scale);
+    }
+
+    /**
+     * Returns {@code true} when a finite curated horizontal showcase row (e.g. 6 mood capsules, 3
+     * studio archive cards, 4 mosaic collector cards, or 4 editorial cards) would leave unused
+     * trailing space on the right edge of a wide foldable / landscape tablet viewport, so the row
+     * should evenly distribute its cards across the full content stage width instead of sitting in
+     * a left-aligned {@code HorizontalScrollView}. Never stretches sparse 1-card rows or distorts
+     * cards beyond a natural aspect ratio cap.
+     */
+    static boolean shouldStretchCuratedShelfToFill(
+            float stageWidthDp, int padHDp, int baseCardWDp, int gapDp, int itemCount) {
+        if (itemCount < 2 || baseCardWDp <= 0) return false;
+        float innerDp = stageWidthDp - Math.max(0, padHDp) * 2f;
+        float totalGapsDp = Math.max(0, itemCount - 1) * (float) Math.max(0, gapDp);
+        float naturalDp = itemCount * (float) baseCardWDp + totalGapsDp;
+        if (innerDp <= naturalDp + 0.5f) return false;
+        float perCardDp = (innerDp - totalGapsDp) / itemCount;
+        float maxStretchRatio = itemCount == 2 ? 1.45f : 1.80f;
+        return perCardDp <= baseCardWDp * maxStretchRatio + 0.5f;
+    }
+
+    /**
+     * Computes the per-card width in dp for an adaptive curated shelf: expands evenly to fill 100%
+     * of the stage width when {@link #shouldStretchCuratedShelfToFill} is {@code true}, otherwise
+     * preserves {@code baseCardWDp} for horizontal scrolling on narrower phones.
+     */
+    static int resolveAdaptiveShelfCardWidthDp(
+            float stageWidthDp, int padHDp, int baseCardWDp, int gapDp, int itemCount) {
+        if (!shouldStretchCuratedShelfToFill(stageWidthDp, padHDp, baseCardWDp, gapDp, itemCount)) {
+            return baseCardWDp;
+        }
+        float innerDp = stageWidthDp - Math.max(0, padHDp) * 2f;
+        float totalGapsDp = Math.max(0, itemCount - 1) * (float) Math.max(0, gapDp);
+        return Math.max(baseCardWDp, Math.round((innerDp - totalGapsDp) / itemCount));
+    }
+
     static int searchColumns(float paneDp, float fontScale) {
         if (fontScale >= 1.3f) paneDp *= 0.85f;
         if (paneDp >= 990) return 7;

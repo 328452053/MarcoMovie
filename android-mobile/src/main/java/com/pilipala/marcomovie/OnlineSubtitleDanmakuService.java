@@ -694,9 +694,11 @@ final class OnlineSubtitleDanmakuService {
                                     for (int i = 0; i < fileList.length(); i++) {
                                         JSONObject f = fileList.getJSONObject(i);
                                         String fn = f.optString("f", "");
-                                        if (fn.toLowerCase(Locale.ROOT).endsWith(".srt")
-                                                || fn.toLowerCase(Locale.ROOT).endsWith(".ass")
-                                                || fn.toLowerCase(Locale.ROOT).endsWith(".vtt")) {
+                                        String fnLower = fn.toLowerCase(Locale.ROOT);
+                                        if (fnLower.endsWith(".srt")
+                                                || fnLower.endsWith(".ass")
+                                                || fnLower.endsWith(".ssa")
+                                                || fnLower.endsWith(".vtt")) {
                                             downloadUrl = f.optString("url", "");
                                             fileName = fn;
                                             break;
@@ -759,7 +761,9 @@ final class OnlineSubtitleDanmakuService {
                             int n;
                             while ((n = in.read(buf)) != -1) {
                                 if (!isSelectionStillActive(selection, stateProbe)) return;
-                                if (bos.size() + n > 6 * 1024 * 1024) break;
+                                if (bos.size() + n > MAX_LOCAL_SUBTITLE_BYTES) {
+                                    throw new java.io.IOException("字幕文件超过 6MB 上限，无法在线加载");
+                                }
                                 bos.write(buf, 0, n);
                             }
                             bytes = bos.toByteArray();
@@ -769,11 +773,10 @@ final class OnlineSubtitleDanmakuService {
 
                         if (!isSelectionStillActive(selection, stateProbe)) return;
 
-                        final File outFile =
-                                resolveOriginalSubtitleCacheFile(a.getCacheDir(), cand, fileName);
-                        try (OutputStream out = new FileOutputStream(outFile)) {
-                            out.write(bytes);
-                        }
+                        final StagedLocalSubtitle staged =
+                                stageOnlineSubtitleBytes(
+                                        a.getCacheDir(), bytes, fileName, cand.title);
+                        final File outFile = staged.file;
 
                         if (!isSelectionStillActive(selection, stateProbe)) return;
 
@@ -781,62 +784,100 @@ final class OnlineSubtitleDanmakuService {
                                 bilingualAiTranslate
                                         && AiBetaGate.isUnlocked(a)
                                         && AiAssistantService.isConfigured(a)
-                                        && outFile.getName()
-                                                .toLowerCase(Locale.ROOT)
-                                                .endsWith(".srt");
+                                        && "srt".equalsIgnoreCase(staged.formatExt);
                         if (runAiBilingual) {
-                            String showTitle =
-                                    a.playbackControls != null
-                                                    && a.playbackControls.video != null
-                                                    && a.playbackControls.video.title != null
-                                            ? a.playbackControls.video.title
-                                            : cand.title;
-                            long posMs =
-                                    a.player != null && a.prepared
-                                            ? Math.max(0L, a.player.getCurrentPosition())
-                                            : 0L;
-                            boolean bilingualPref =
-                                    a.mobilePrefs().getBoolean(Prefs.SUBTITLE_BILINGUAL, true);
-                            final File aiDerivedFile =
-                                    resolveAiDerivedSubtitleCacheFile(
-                                            a.getCacheDir(), cand, fileName, bilingualPref);
-                            AiSubtitleTranslator.translateAndMountFullEpisodeAsync(
-                                    a,
-                                    showTitle,
-                                    new String(bytes, "UTF-8"),
-                                    aiDerivedFile,
-                                    posMs,
-                                    null,
-                                    selection.sessionId,
-                                    selection.playbackGeneration,
-                                    selection.episodeIdentity);
-                            a.ui.post(
-                                    () -> {
-                                        if (isSelectionStillActive(selection, stateProbe)) {
-                                            a.toast("正在后台生成全片 AI 双语字幕，首段就绪后自动无打断呈现…");
-                                        }
-                                    });
-                            return;
+                            String utf8SubtitleText = readUtf8FileText(outFile);
+                            if (!AiSubtitleTranslator.parseSrt(utf8SubtitleText).isEmpty()) {
+                                String showTitle =
+                                        a.playbackControls != null
+                                                        && a.playbackControls.video != null
+                                                        && a.playbackControls.video.title != null
+                                                ? a.playbackControls.video.title
+                                                : cand.title;
+                                long posMs =
+                                        a.player != null && a.prepared
+                                                ? Math.max(0L, a.player.getCurrentPosition())
+                                                : 0L;
+                                boolean bilingualPref =
+                                        a.mobilePrefs().getBoolean(Prefs.SUBTITLE_BILINGUAL, true);
+                                String aiSourceName = ensureSrtExtension(fileName);
+                                final File aiDerivedFile =
+                                        resolveAiDerivedSubtitleCacheFile(
+                                                a.getCacheDir(), cand, aiSourceName, bilingualPref);
+                                AiSubtitleTranslator.translateAndMountFullEpisodeAsync(
+                                        a,
+                                        showTitle,
+                                        utf8SubtitleText,
+                                        aiDerivedFile,
+                                        posMs,
+                                        null,
+                                        selection.sessionId,
+                                        selection.playbackGeneration,
+                                        selection.episodeIdentity);
+                                a.ui.post(
+                                        () -> {
+                                            if (isSelectionStillActive(selection, stateProbe)) {
+                                                a.toast("正在后台生成全片 AI 双语字幕，首段就绪后自动无打断呈现…");
+                                            }
+                                        });
+                                return;
+                            }
                         }
 
-                        final String display = cand.title;
+                        final String display = staged.displayName;
+                        final String stagedMime = staged.mimeType;
                         a.ui.post(
                                 () -> {
                                     if (!isSelectionStillActive(selection, stateProbe)) return;
+                                    if (a.player instanceof SystemPlayer
+                                            && !"application/x-subrip".equals(stagedMime)) {
+                                        a.notice("系统播放器仅支持外挂 SRT 字幕；请切换 Media3 或 MPV 播放 ASS/VTT 字幕。");
+                                        return;
+                                    }
                                     if (a.playbackControls != null) {
                                         a.playbackControls.onBeforeExternalSubtitleImport(
                                                 outFile, display);
                                     }
                                     if (a.player != null && a.prepared) {
                                         try {
-                                            a.player.upsertExternalSubtitle(
-                                                    Uri.fromFile(outFile),
+                                            final Uri stagedUri = Uri.fromFile(outFile);
+                                            final boolean isSystem =
+                                                    a.player instanceof SystemPlayer;
+                                            final MoviePlayer targetPlayer = a.player;
+                                            Runnable onMounted =
+                                                    isSystem
+                                                            ? () -> {
+                                                                if (isSelectionStillActive(
+                                                                                selection,
+                                                                                stateProbe)
+                                                                        && a.player
+                                                                                == targetPlayer) {
+                                                                    SourceController
+                                                                            .persistExternalSubtitleToActiveEpisode(
+                                                                                    a,
+                                                                                    stagedUri
+                                                                                            .toString(),
+                                                                                    display,
+                                                                                    stagedMime);
+                                                                    a.toast("已挂载在线字幕：" + display);
+                                                                }
+                                                            }
+                                                            : null;
+                                            targetPlayer.upsertExternalSubtitle(
+                                                    stagedUri,
                                                     display,
-                                                    MediaOptions.subtitleMime(
-                                                            outFile.getName(), ""),
+                                                    stagedMime,
                                                     true,
-                                                    null);
-                                            a.toast("已挂载在线字幕：" + display);
+                                                    onMounted);
+                                            if (!isSystem) {
+                                                SourceController
+                                                        .persistExternalSubtitleToActiveEpisode(
+                                                                a,
+                                                                stagedUri.toString(),
+                                                                display,
+                                                                stagedMime);
+                                                a.toast("已挂载在线字幕：" + display);
+                                            }
                                         } catch (Exception ex) {
                                             a.toast("字幕挂载失败：" + a.message(ex));
                                         }
@@ -895,6 +936,36 @@ final class OnlineSubtitleDanmakuService {
             this.entry = entry;
             this.baseName = baseName;
             this.score = score;
+        }
+    }
+
+    /**
+     * Stages downloaded online subtitle bytes through {@link #stageLocalSubtitleBytes} so online
+     * subtitles receive identical GBK/Big5/UTF-16 -&gt; UTF-8 transcoding, format sniffing, ZIP
+     * extraction, and SRT/VTT timestamp normalization before mounting onto Media3/MPV.
+     */
+    static StagedLocalSubtitle stageOnlineSubtitleBytes(
+            File cacheDir, byte[] rawBytes, String fileName, String candidateTitle)
+            throws IOException {
+        String hintName =
+                (fileName != null && !fileName.trim().isEmpty())
+                        ? fileName.trim()
+                        : (candidateTitle == null ? "" : candidateTitle.trim());
+        StagedLocalSubtitle staged = stageLocalSubtitleBytes(cacheDir, rawBytes, hintName);
+        String cleanTitle = candidateTitle == null ? "" : candidateTitle.trim();
+        if (cleanTitle.isEmpty()) return staged;
+        return new StagedLocalSubtitle(staged.file, cleanTitle, staged.mimeType, staged.formatExt);
+    }
+
+    private static String readUtf8FileText(File file) throws IOException {
+        try (java.io.FileInputStream fis = new java.io.FileInputStream(file);
+                ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = fis.read(buf)) != -1) {
+                bos.write(buf, 0, n);
+            }
+            return new String(bos.toByteArray(), StandardCharsets.UTF_8);
         }
     }
 
@@ -995,10 +1066,42 @@ final class OnlineSubtitleDanmakuService {
         return new StagedLocalSubtitle(stagedFile, display, mime, ext);
     }
 
+    static String ensureSrtExtension(String fileName) {
+        String clean = fileName == null ? "" : fileName.trim();
+        if (clean.isEmpty()) return "subtitle.srt";
+        if (clean.toLowerCase(Locale.ROOT).endsWith(".srt")) return clean;
+        int dot = clean.lastIndexOf('.');
+        String stem = dot > 0 ? clean.substring(0, dot) : clean;
+        return stem + ".srt";
+    }
+
+    private static String padSrtTime(String hms, String ms) {
+        String paddedHms = hms;
+        int firstColon = hms.indexOf(':');
+        if (firstColon == 1) {
+            paddedHms = "0" + hms;
+        }
+        String paddedMs = ms;
+        if (paddedMs.length() == 1) paddedMs = paddedMs + "00";
+        else if (paddedMs.length() == 2) paddedMs = paddedMs + "0";
+        return paddedHms + "," + paddedMs;
+    }
+
     private static String normalizeSubtitleTextForFormat(String text, String ext) {
         String out = text;
         if ("srt".equals(ext)) {
-            out = SRT_CUE_ARROW_PATTERN.matcher(out).replaceAll("$1$2,$4$5$6,$8");
+            java.util.regex.Matcher m = SRT_CUE_ARROW_PATTERN.matcher(out);
+            StringBuffer sb = new StringBuffer(out.length() + 32);
+            while (m.find()) {
+                String repl =
+                        m.group(1)
+                                + padSrtTime(m.group(2), m.group(4))
+                                + m.group(5)
+                                + padSrtTime(m.group(6), m.group(8));
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(repl));
+            }
+            m.appendTail(sb);
+            out = sb.toString();
         } else if ("vtt".equals(ext)) {
             out = SRT_CUE_ARROW_PATTERN.matcher(out).replaceAll("$1$2.$4$5$6.$8");
             out = VTT_SHORT_CUE_ARROW_PATTERN.matcher(out).replaceAll("$1$2.$4$5$6.$8");

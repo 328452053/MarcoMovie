@@ -99,6 +99,12 @@ final class MobileSettingsIndex {
         add(SUB_SOURCES, "ms-live-epg", "片源与直播", "直播节目单 (EPG)", "epg xmltv 预告 回看 节目表 节目单");
         add(SUB_SOURCES, "ms-live-hq", "片源与直播", "直播优先高画质与 IPv6", "ipv6 4k 高清 画质 直播");
         add(SUB_SOURCES, "ms-live-merge", "片源与直播", "同名频道多线路合并", "同名 合并 多线路 聚合 直播");
+        add(
+                SUB_SOURCES,
+                "ms-live-stall-timeout",
+                "片源与直播",
+                "直播卡顿自动换源超时",
+                "直播 卡顿 缓冲 超时 自动换源 换线 切换 线路 秒数 自定义");
         add(SUB_SOURCES, "ms-search-groups", "片源与直播", "搜索片源分组", "搜索分组 自定义分组 多分组 指定源 组合 片源分组");
         add(SUB_SOURCES, "ms-search-sidebar", "片源与直播", "搜索页左侧片源筛选栏", "侧边栏 顶部 搜索 平台");
         add(SUB_SOURCES, "ms-search-threads", "片源与直播", "聚合搜索并发片源数", "并发 线程 搜索 速度");

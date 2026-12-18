@@ -22,10 +22,13 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.json.JSONObject;
 
 /**
@@ -205,6 +208,7 @@ final class MobileDetailRoutePicker {
                     || !cand.searchable
                     || MobileCuratedDiscovery.isCuratedSite(cand)
                     || MobileSearchPage.isNonMediaUtilitySite(cand)
+                    || isNonFilmEntertainmentSite(cand)
                     || (excludeSiteKey != null && excludeSiteKey.equals(cand.key))) {
                 continue;
             }
@@ -381,11 +385,491 @@ final class MobileDetailRoutePicker {
         }
     }
 
+    private static final Pattern NON_FEATURE_WORD_TOKEN =
+            Pattern.compile(
+                    "(?i)(?:^|[^a-z0-9])(mv|ost|ktv|reaction|amv)(?:$|[^a-z0-9])");
+    private static final Pattern BRACKETED_MAD_TOKEN =
+            Pattern.compile("(?i)(?:\\[|【)\\s*mad\\s*(?:\\]|】)|(?:^|[^a-z0-9])mad/amv(?:$|[^a-z0-9])");
+    private static final Pattern SITE_MV_OR_LIVE_TAG =
+            Pattern.compile(
+                    "(?i)(?:^|[^\\u4e00-\\u9fa5a-z0-9])(mv|ktv|直播|直播间|音乐|电台|听书|戏曲|相声|评书)(?:$|[^\\u4e00-\\u9fa5a-z0-9])");
+    private static final Pattern STRIP_METADATA_TAGS_WITH_YEAR =
+            Pattern.compile(
+                    "(?i)(?:"
+                            + "[\\[（(【]\\s*(?:19\\d{2}|20[0-3]\\d|4k|8k|2160p|1080p|720p|hd|bd|tc|ts|hdr\\d*|dv|中配|国语|粤语|日语|英语|原声|中字|双语|中英双字|国粤双语|无删减|未删减|导演剪辑版|加长版|抢先版|高清|蓝光|原盘|超清|完结|全集|全\\d+集|更新至\\d+集?)\\s*[\\]）)】]"
+                            + "|(?:\\s+|[._\\-·》】)\\]])(?:19\\d{2}|20[0-3]\\d)(?=$|[\\s._\\-·]|国语|粤语|中字|双语|hd|bd|全\\d+集)"
+                            + "|\\.(?:mkv|mp4|avi|mov|flv|wmv|m4v|ts|m2ts|rmvb|webm|iso)(?=$|\\s)"
+                            + "|(?:4k|8k|2160p|1080p|720p|480p|web-dl|webrip|bluray|blu-ray|bdrip|remux|hdr10\\+?|dovi|hevc|h\\.?265|h\\.?264|x265|x264|bd中字|hd中字|tc抢先|蓝光原盘|4k蓝光|高码率|无水印|内封简繁|国粤双语|中英双字|中配|国语中字|粤语中字|无删减|未删减|导演剪辑版|全\\d+集|更新至\\d+集?)"
+                            + ")");
+    private static final Pattern STRIP_METADATA_TAGS_KEEP_YEAR =
+            Pattern.compile(
+                    "(?i)(?:"
+                            + "[\\[（(【]\\s*(?:4k|8k|2160p|1080p|720p|hd|bd|tc|ts|hdr\\d*|dv|中配|国语|粤语|日语|英语|原声|中字|双语|中英双字|国粤双语|无删减|未删减|导演剪辑版|加长版|抢先版|高清|蓝光|原盘|超清|完结|全集|全\\d+集|更新至\\d+集?)\\s*[\\]）)】]"
+                            + "|\\.(?:mkv|mp4|avi|mov|flv|wmv|m4v|ts|m2ts|rmvb|webm|iso)(?=$|\\s)"
+                            + "|(?:4k|8k|2160p|1080p|720p|480p|web-dl|webrip|bluray|blu-ray|bdrip|remux|hdr10\\+?|dovi|hevc|h\\.?265|h\\.?264|x265|x264|bd中字|hd中字|tc抢先|蓝光原盘|4k蓝光|高码率|无水印|内封简繁|国粤双语|中英双字|中配|国语中字|粤语中字|无删减|未删减|导演剪辑版|全\\d+集|更新至\\d+集?)"
+                            + ")");
+    private static final Pattern BRACKETED_YEAR_PATTERN =
+            Pattern.compile("[\\[（(【]\\s*(?:19\\d{2}|20[0-3]\\d)\\s*[\\]）)】]");
+    private static final Pattern ANY_FOUR_DIGIT_YEAR_PATTERN =
+            Pattern.compile(
+                    "(?i)(?:^|[^0-9])(19\\d{2}|20\\d{2})(?=$|[^0-9])");
+    private static final Pattern TRAILING_RELEASE_YEAR_SUFFIX =
+            Pattern.compile(
+                    "(?i)([\\s._\\-·》】)\\]])(19\\d{2}|20[0-3]\\d)(?=$|[\\s._\\-·]|国语|粤语|中字|双语|hd|bd|全\\d+集)");
+    private static final Pattern RELEASE_TAG_FOLLOWING_YEAR =
+            Pattern.compile(
+                    "(?i)^\\s*[._\\-\\s]*(?:2160p|1080p|720p|4k|8k|web-dl|webrip|bluray|blu-ray|bdrip|remux|hevc|h\\.?265|h\\.?264|x265|x264|mkv|mp4|hd|bd|国语|粤语|中字|双语|全\\d+集)");
+    private static final Pattern MULTI_EPISODE_REMARKS_PATTERN =
+            Pattern.compile("(?:更新至|全\\s*\\d+\\s*[集话期]|第\\s*\\d+\\s*[集话期]|完结)");
+    private static final Pattern SENTENCE_COMMENTARY_PUNCT = Pattern.compile("[!！?？,，。]");
+    private static final Pattern TRAILING_SEQUEL_NUMBER =
+            Pattern.compile("^(.*?[^0-9])([2-9]|1[0-5])$");
+
     /**
-     * Pure-JVM detail title matcher (0..100) combining {@link MobileCuratedDiscovery#titleMatchScore},
-     * {@link SearchVariants#canonicalSearchKey}, and {@link MobileSearchPage#hasAnyKeywordOverlap}
-     * so valid subscription hits (Roman/Arabic sequels, year suffixes, punctuation differences)
-     * match reliably while short-drama / comic spin-offs are suppressed unless explicitly requested.
+     * Pure-JVM classifier excluding pure music/MV/KTV, game-livestream room, audiobook/radio, and
+     * opera/crosstalk spiders from film/TV detail route racing so fast MV or live-room spiders
+     * never hijack movie/series detail pages with unrelated songs or broadcast rooms.
+     */
+    static boolean isNonFilmEntertainmentSite(Cms.Site s) {
+        if (s == null) return false;
+        String name = s.name == null ? "" : s.name.toLowerCase(Locale.ROOT).trim();
+        String key = s.key == null ? "" : s.key.toLowerCase(Locale.ROOT).trim();
+        String api = s.api == null ? "" : s.api.toLowerCase(Locale.ROOT).trim();
+        String merged = name + " " + key + " " + api;
+        if (merged.trim().isEmpty()) return false;
+        if (merged.contains("酷我")
+                || merged.contains("kuwo")
+                || merged.contains("酷狗")
+                || merged.contains("kugou")
+                || merged.contains("qq音乐")
+                || merged.contains("网易云")
+                || merged.contains("mv专线")
+                || merged.contains("mv点播")
+                || merged.contains("高清mv")
+                || merged.contains("音乐mv")
+                || merged.contains("音乐台")
+                || merged.contains("音乐专线")
+                || merged.contains("ktv点歌")
+                || merged.contains("无损音乐")
+                || merged.contains("dj舞曲")
+                || merged.contains("斗鱼")
+                || merged.contains("douyu")
+                || merged.contains("虎牙")
+                || merged.contains("huya")
+                || merged.contains("网易cc")
+                || merged.contains("企鹅电竞")
+                || merged.contains("yy直播")
+                || merged.contains("b站直播")
+                || merged.contains("哔哩直播")
+                || merged.contains("bililive")
+                || merged.contains("电视直播")
+                || merged.contains("体育直播")
+                || merged.contains("花椒直播")
+                || merged.contains("映客")
+                || merged.contains("游戏直播")
+                || merged.contains("直播间")
+                || merged.contains("听书")
+                || merged.contains("有声小说")
+                || merged.contains("有声书")
+                || merged.contains("评书")
+                || merged.contains("相声")
+                || merged.contains("戏曲")
+                || merged.contains("电台")
+                || merged.contains("广播剧")
+                || merged.contains("播客")) {
+            return true;
+        }
+        return SITE_MV_OR_LIVE_TAG.matcher(name).find();
+    }
+
+    private static final String[] NON_FEATURE_TITLE_KEYWORDS = {
+        "超清mv",
+        "高清mv",
+        "主题曲",
+        "片尾曲",
+        "片头曲",
+        "插曲",
+        "推广曲",
+        "概念曲",
+        "原声带",
+        "翻唱",
+        "伴奏",
+        "纯音乐",
+        "直播中",
+        "直播间",
+        "解说",
+        "速看",
+        "一口气看完",
+        "几分钟看完",
+        "分钟看完",
+        "深度解析",
+        "剧情解析",
+        "大结局解析",
+        "影评",
+        "混剪",
+        "鬼畜",
+        "二创",
+        "发布会"
+    };
+
+    private static final String[] NON_FEATURE_EXTRA_KEYWORDS = {
+        "定档预告", "终极预告", "先导预告", "预告片", "花絮", "幕后"
+    };
+
+    private static final String[] NON_FEATURE_RECAP_PHRASES = {
+        "那个男人", "这个男人", "那个女人", "这个女人"
+    };
+
+    /**
+     * Pure-JVM detector for MV/OST songs, game livestream rooms, trailers, commentary recaps, and
+     * unknown UGC clips returned by mixed aggregators (e.g. Kuwo MV, Douyu live rooms, Acfun/Bili
+     * video essays).
+     */
+    static boolean isLikelyNonFeatureItem(
+            String targetTitle, Cms.Video candidate, String siteName) {
+        if (candidate == null) return true;
+        String targetLower =
+                targetTitle == null ? "" : targetTitle.trim().toLowerCase(Locale.ROOT);
+        String safeSite = siteName == null ? "" : siteName.toLowerCase(Locale.ROOT);
+        if (!safeSite.isEmpty() && SITE_MV_OR_LIVE_TAG.matcher(safeSite).find()) {
+            return true;
+        }
+        String title = candidate.title == null ? "" : candidate.title.toLowerCase(Locale.ROOT);
+        String remarks =
+                candidate.remarks == null ? "" : candidate.remarks.toLowerCase(Locale.ROOT);
+        String genre = candidate.genre == null ? "" : candidate.genre.toLowerCase(Locale.ROOT);
+        String desc =
+                candidate.description == null ? "" : candidate.description.toLowerCase(Locale.ROOT);
+
+        // Unconditional livestream / unknown-clip metadata cannot ever be a valid movie or drama.
+        if (desc.contains("状态：直播中")
+                || desc.contains("状态:直播中")
+                || (desc.contains("分区：") && desc.contains("热度："))
+                || (desc.contains("分区:") && desc.contains("热度:"))
+                || title.contains("未知视频")
+                || remarks.contains("未知视频")) {
+            return true;
+        }
+        if (candidate.lines != null && !candidate.lines.isEmpty()) {
+            boolean allNonFeatureLines = true;
+            boolean hasUnknownSingleEp = false;
+            int totalEps = 0;
+            for (Cms.Line line : candidate.lines) {
+                if (line == null) continue;
+                String ln =
+                        (line.name == null ? "" : line.name.toLowerCase(Locale.ROOT))
+                                + " "
+                                + line.rawName().toLowerCase(Locale.ROOT);
+                boolean badLine =
+                        SITE_MV_OR_LIVE_TAG.matcher(ln).find()
+                                || ln.contains("酷我")
+                                || ln.contains("酷狗")
+                                || ln.contains("斗鱼")
+                                || ln.contains("虎牙")
+                                || ln.contains("mv(")
+                                || ln.contains("直播");
+                if (!badLine) {
+                    allNonFeatureLines = false;
+                }
+                if (line.episodes != null) {
+                    totalEps += line.episodes.size();
+                    for (Cms.Episode ep : line.episodes) {
+                        if (ep != null
+                                && ep.name != null
+                                && ep.name.contains("未知视频")) {
+                            hasUnknownSingleEp = true;
+                        }
+                    }
+                }
+            }
+            if (allNonFeatureLines) return true;
+            if (hasUnknownSingleEp && totalEps <= 1) return true;
+        }
+
+        String titleAndGenre = genre + " " + title;
+        String meta = remarks + " " + titleAndGenre;
+        if ((NON_FEATURE_WORD_TOKEN.matcher(meta).find()
+                        && !NON_FEATURE_WORD_TOKEN.matcher(targetLower).find())
+                || (BRACKETED_MAD_TOKEN.matcher(meta).find()
+                        && !BRACKETED_MAD_TOKEN.matcher(targetLower).find())) {
+            return true;
+        }
+        for (String kw : NON_FEATURE_TITLE_KEYWORDS) {
+            if (meta.contains(kw) && !targetLower.contains(kw)) {
+                return true;
+            }
+        }
+        boolean multiEpDramaRemarks = MULTI_EPISODE_REMARKS_PATTERN.matcher(remarks).find();
+        String extraScope = multiEpDramaRemarks ? titleAndGenre : meta;
+        for (String kw : NON_FEATURE_EXTRA_KEYWORDS) {
+            if (extraScope.contains(kw) && !targetLower.contains(kw)) {
+                return true;
+            }
+        }
+        String targetCore = extractCoreTitleKey(targetTitle);
+        String candCore = extractCoreTitleKey(candidate.title);
+        boolean exactCoreMatch = !targetCore.isEmpty() && targetCore.equals(candCore);
+        if (!exactCoreMatch) {
+            for (String phrase : NON_FEATURE_RECAP_PHRASES) {
+                if (meta.contains(phrase) && !targetLower.contains(phrase)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static String extractCoreTitleKey(String raw) {
+        if (raw == null) return "";
+        String stripped = STRIP_METADATA_TAGS_WITH_YEAR.matcher(raw.trim()).replaceAll(" ");
+        String key = SearchVariants.canonicalSearchKey(stripped);
+        return key.isEmpty() ? SearchVariants.canonicalSearchKey(raw) : key;
+    }
+
+    private static String extractCoreTitleKeyForTargetYear(String raw, String targetYear) {
+        if (raw == null) return "";
+        String stripped = STRIP_METADATA_TAGS_KEEP_YEAR.matcher(raw.trim()).replaceAll(" ");
+        stripped = BRACKETED_YEAR_PATTERN.matcher(stripped).replaceAll(" ");
+        Matcher m = TRAILING_RELEASE_YEAR_SUFFIX.matcher(stripped);
+        StringBuffer sb = new StringBuffer(stripped.length());
+        while (m.find()) {
+            String yr = m.group(2);
+            if (targetYear != null && !targetYear.isEmpty() && targetYear.equals(yr)) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(0)));
+            } else {
+                m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1)));
+            }
+        }
+        m.appendTail(sb);
+        String key = SearchVariants.canonicalSearchKey(sb.toString());
+        return key.isEmpty() ? SearchVariants.canonicalSearchKey(raw) : key;
+    }
+
+    private static boolean isYearDelimiter(char ch) {
+        return Character.isWhitespace(ch)
+                || ch == '.'
+                || ch == '_'
+                || ch == '-'
+                || ch == '·'
+                || ch == '》'
+                || ch == '】'
+                || ch == ')'
+                || ch == ']'
+                || ch == '）';
+    }
+
+    private static String extractIntrinsicTitleYear(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        String withoutBracketed = BRACKETED_YEAR_PATTERN.matcher(raw.trim()).replaceAll(" ").trim();
+        if (withoutBracketed.matches("^(?:19\\d{2}|20\\d{2})$")) {
+            return withoutBracketed;
+        }
+        Matcher m = ANY_FOUR_DIGIT_YEAR_PATTERN.matcher(withoutBracketed);
+        while (m.find()) {
+            String yr = m.group(1);
+            int yrStart = m.start(1);
+            int yrEnd = m.end(1);
+            String after = yrEnd < withoutBracketed.length() ? withoutBracketed.substring(yrEnd) : "";
+            if (RELEASE_TAG_FOLLOWING_YEAR.matcher(after).find()) {
+                continue;
+            }
+            int yearNum;
+            try {
+                yearNum = Integer.parseInt(yr);
+            } catch (NumberFormatException ignored) {
+                continue;
+            }
+            boolean precededBySep = yrStart > 0 && isYearDelimiter(withoutBracketed.charAt(yrStart - 1));
+            // Separator-preceded recent release years (2020..2039) after a title like "庆余年 2024"
+            // or "沙丘2 2024" are CMS metadata tags, NOT mandatory intrinsic title years.
+            if (yearNum >= 2020 && yearNum <= 2039 && precededBySep) {
+                continue;
+            }
+            return yr;
+        }
+        return "";
+    }
+
+    private static String extractColonPrefixBaseKey(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        int idx = trimmed.indexOf('：');
+        int asciiIdx = trimmed.indexOf(':');
+        if (idx < 0 || (asciiIdx >= 0 && asciiIdx < idx)) idx = asciiIdx;
+        if (idx <= 0) return "";
+        String prefKey = extractCoreTitleKey(trimmed.substring(0, idx));
+        Matcher m = TRAILING_SEQUEL_NUMBER.matcher(prefKey);
+        return m.matches() ? m.group(1) : prefKey;
+    }
+
+    private static String extractColonSubtitleKey(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        int idx = trimmed.indexOf('：');
+        int asciiIdx = trimmed.indexOf(':');
+        if (idx < 0 || (asciiIdx >= 0 && asciiIdx < idx)) idx = asciiIdx;
+        if (idx < 0 || idx + 1 >= trimmed.length()) return "";
+        String sub = trimmed.substring(idx + 1).trim();
+        return extractCoreTitleKey(sub);
+    }
+
+    private static int extractSequelNumber(String raw, String canonicalKey) {
+        if (raw != null) {
+            String trimmed = raw.trim();
+            int idx = trimmed.indexOf('：');
+            int asciiIdx = trimmed.indexOf(':');
+            if (idx < 0 || (asciiIdx >= 0 && asciiIdx < idx)) idx = asciiIdx;
+            if (idx > 0) {
+                String prefixKey = extractCoreTitleKey(trimmed.substring(0, idx));
+                int prefixSeq = extractTrailingSequelNumber(prefixKey);
+                if (prefixSeq > 0) return prefixSeq;
+            }
+        }
+        return extractTrailingSequelNumber(canonicalKey);
+    }
+
+    private static int extractTrailingSequelNumber(String canonicalKey) {
+        if (canonicalKey == null || canonicalKey.isEmpty()) return 0;
+        Matcher m = TRAILING_SEQUEL_NUMBER.matcher(canonicalKey);
+        if (!m.matches()) return 0;
+        try {
+            return Integer.parseInt(m.group(2));
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean isBlockedDigitBoundary(
+            String haystack, int matchEnd, boolean needleEndsWithDigit) {
+        if (matchEnd >= haystack.length() || !Character.isDigit(haystack.charAt(matchEnd))) {
+            return false;
+        }
+        if (needleEndsWithDigit) {
+            return true;
+        }
+        // Allow an attached recent release year (2015..2039, e.g. "幻视任务2026" / "你好李焕英2021")
+        // after a non-digit title, while blocking sequel digits (2/3) and intrinsic sequel years
+        // like 1900 ("唐人街探案1900"), 1984 ("神奇女侠1984"), or 2049 ("银翼杀手2049").
+        if (matchEnd + 4 <= haystack.length()) {
+            boolean fourDigits =
+                    Character.isDigit(haystack.charAt(matchEnd))
+                            && Character.isDigit(haystack.charAt(matchEnd + 1))
+                            && Character.isDigit(haystack.charAt(matchEnd + 2))
+                            && Character.isDigit(haystack.charAt(matchEnd + 3));
+            boolean fifthIsDigit =
+                    matchEnd + 4 < haystack.length()
+                            && Character.isDigit(haystack.charAt(matchEnd + 4));
+            if (fourDigits && !fifthIsDigit) {
+                try {
+                    int yr = Integer.parseInt(haystack.substring(matchEnd, matchEnd + 4));
+                    if (yr >= 2015 && yr <= 2039) {
+                        return false;
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return true;
+    }
+
+    private static boolean containsAtNonDigitBoundary(String haystack, String needle) {
+        if (haystack == null || needle == null || needle.isEmpty()) return false;
+        boolean endsDigit = Character.isDigit(needle.charAt(needle.length() - 1));
+        int from = 0;
+        while (from <= haystack.length() - needle.length()) {
+            int pos = haystack.indexOf(needle, from);
+            if (pos < 0) return false;
+            if (!isBlockedDigitBoundary(haystack, pos + needle.length(), endsDigit)) {
+                return true;
+            }
+            from = pos + 1;
+        }
+        return false;
+    }
+
+    private static boolean startsWithAtNonDigitBoundary(String haystack, String prefix) {
+        if (haystack == null || prefix == null || prefix.isEmpty() || !haystack.startsWith(prefix)) {
+            return false;
+        }
+        boolean endsDigit = Character.isDigit(prefix.charAt(prefix.length() - 1));
+        return !isBlockedDigitBoundary(haystack, prefix.length(), endsDigit);
+    }
+
+    private static boolean hasSharedColonSubtitle(String rawA, String rawB) {
+        String subA = extractColonSubtitleKey(rawA);
+        String subB = extractColonSubtitleKey(rawB);
+        if (subA.length() < 2 || !subA.equals(subB)) {
+            return false;
+        }
+        String prefA = extractColonPrefixBaseKey(rawA);
+        String prefB = extractColonPrefixBaseKey(rawB);
+        return prefA.length() >= 2
+                && prefB.length() >= 2
+                && (prefA.equals(prefB) || prefA.startsWith(prefB) || prefB.startsWith(prefA));
+    }
+
+    private static boolean hasSequelOrYearConflict(
+            String rawTarget, String rawCand, String tk, String ck) {
+        String targetYear = extractIntrinsicTitleYear(rawTarget);
+        if (!targetYear.isEmpty() && !ck.contains(targetYear)) {
+            return true;
+        }
+        int targetSeq = extractSequelNumber(rawTarget, tk);
+        int candSeq = extractSequelNumber(rawCand, ck);
+        if (targetSeq != candSeq && (targetSeq > 0 || candSeq > 0)) {
+            if (!hasSharedColonSubtitle(rawTarget, rawCand)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Pure-JVM post-detail consistency validator ensuring a spider's {@code detail(id)} payload
+     * still represents the requested work (and did not substitute an unrelated song, live room, or
+     * commentary clip such as {@code 天下潮}, {@code I'm Alive}, or {@code キミがいれば}).
+     */
+    static boolean isDetailConsistentWithTarget(
+            String targetTitle, Cms.Video searchHit, Cms.Video detailed, String siteName) {
+        if (detailed == null) return false;
+        if (isLikelyNonFeatureItem(targetTitle, detailed, siteName)) return false;
+        String t = targetTitle == null ? "" : targetTitle.trim();
+        String d = detailed.title == null ? "" : detailed.title.trim();
+        if (t.isEmpty() || d.isEmpty() || Cms.isPlaceholderTitle(d)) {
+            return true;
+        }
+        if (computeDetailMatchScore(t, detailed, siteName) >= 60) {
+            return true;
+        }
+        String targetYear = extractIntrinsicTitleYear(t);
+        String coreTk =
+                targetYear.isEmpty()
+                        ? extractCoreTitleKey(t)
+                        : extractCoreTitleKeyForTargetYear(t, targetYear);
+        String coreDk =
+                targetYear.isEmpty()
+                        ? extractCoreTitleKey(d)
+                        : extractCoreTitleKeyForTargetYear(d, targetYear);
+        if (!coreTk.isEmpty() && !coreDk.isEmpty()) {
+            if (hasSequelOrYearConflict(t, d, coreTk, coreDk)) {
+                return false;
+            }
+            // Allow raw netdisk/resource filenames wrapping the exact requested title, e.g.
+            // "幻视任务.2026.2160p.WEB-DL.mkv" or "【4K原盘】《你好，李焕英》全1集"
+            if (coreTk.length() >= 2 && containsAtNonDigitBoundary(coreDk, coreTk)) {
+                return !SENTENCE_COMMENTARY_PUNCT.matcher(d).find()
+                        || SENTENCE_COMMENTARY_PUNCT.matcher(t).find();
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Pure-JVM detail title matcher (0..100) combining bidirectional sequel-number &amp; intrinsic
+     * title-year integrity, metadata-stripped canonical matching, and non-feature suppression so
+     * valid subscription hits (Roman/Arabic sequels, year/language suffixes, franchise subtitles)
+     * match reliably while MV/OST tracks, live-streaming rooms, UGC commentaries, and wrong-sequel
+     * hits are rejected.
      */
     static int computeDetailMatchScore(String targetTitle, Cms.Video candidate, String siteName) {
         if (targetTitle == null || candidate == null || candidate.title == null) return 0;
@@ -397,37 +881,121 @@ final class MobileDetailRoutePicker {
                         candidate, siteName == null ? "" : siteName)) {
             return 0;
         }
-        int best = MobileCuratedDiscovery.titleMatchScore(t, c);
-        String tk = SearchVariants.canonicalSearchKey(t);
-        String ck = SearchVariants.canonicalSearchKey(c);
-        if (!tk.isEmpty() && !ck.isEmpty()) {
-            if (tk.equals(ck)) {
-                best = Math.max(best, 100);
-            } else if (ck.startsWith(tk) || tk.startsWith(ck)) {
-                best = Math.max(best, 84);
-            } else if (ck.contains(tk) || tk.contains(ck)) {
-                best = Math.max(best, 72);
-            }
+        if (isLikelyNonFeatureItem(t, candidate, siteName)) {
+            return 0;
         }
-        if (best < 60 && MobileSearchPage.hasAnyKeywordOverlap(c, t)) {
-            // Require substantial overlap for short titles so unrelated noise doesn't sneak in
-            int overlap = computeCharOverlap(tk, ck);
-            int minLen = Math.min(tk.length(), ck.length());
-            if (minLen >= 2 && overlap * 100 >= minLen * 70) {
-                best = Math.max(best, 64);
+        String targetYear = extractIntrinsicTitleYear(t);
+        String tk =
+                targetYear.isEmpty()
+                        ? extractCoreTitleKey(t)
+                        : extractCoreTitleKeyForTargetYear(t, targetYear);
+        String ck =
+                targetYear.isEmpty()
+                        ? extractCoreTitleKey(c)
+                        : extractCoreTitleKeyForTargetYear(c, targetYear);
+        if (tk.isEmpty() || ck.isEmpty()) return 0;
+
+        if (hasSequelOrYearConflict(t, c, tk, ck)) {
+            return 0;
+        }
+
+        int best = 0;
+        if (tk.equals(ck)) {
+            best = 100;
+        } else {
+            int rawCurated = MobileCuratedDiscovery.titleMatchScore(t, c);
+            if (rawCurated >= 100 && targetYear.isEmpty()) {
+                best = 100;
+            }
+            boolean hasSentencePunct =
+                    SENTENCE_COMMENTARY_PUNCT.matcher(c).find()
+                            && !SENTENCE_COMMENTARY_PUNCT.matcher(t).find();
+            int extraChars = Math.abs(ck.length() - tk.length());
+            int maxAllowedExtra = Math.max(4, Math.min(8, tk.length()));
+            if (best < 100 && !hasSentencePunct) {
+                if (startsWithAtNonDigitBoundary(ck, tk)) {
+                    // Candidate extends target (e.g. language/edition suffix not in strip list).
+                    if (extraChars <= maxAllowedExtra) {
+                        best = Math.max(best, 84);
+                    }
+                } else if (startsWithAtNonDigitBoundary(tk, ck)) {
+                    // Candidate is SHORTER than target: strictly forbid dropping colon subtitles,
+                    // "之..." arc suffixes, or >25% of the title.
+                    boolean droppedColonSub =
+                            !extractColonSubtitleKey(t).isEmpty()
+                                    && extractColonSubtitleKey(c).isEmpty();
+                    boolean droppedArcSuffix =
+                            tk.length() > ck.length() && tk.charAt(ck.length()) == '之';
+                    if (!droppedColonSub
+                            && !droppedArcSuffix
+                            && ck.length() >= 3
+                            && extraChars <= maxAllowedExtra
+                            && ck.length() * 100 >= tk.length() * 75) {
+                        best = Math.max(best, 84);
+                    }
+                } else if (containsAtNonDigitBoundary(ck, tk)) {
+                    boolean quotedExact =
+                            c.contains("《" + t + "》") || c.contains("〈" + t + "〉");
+                    if (extraChars <= maxAllowedExtra
+                            && (tk.length() >= 3 || quotedExact)) {
+                        best = Math.max(best, 72);
+                    }
+                } else if (containsAtNonDigitBoundary(tk, ck)) {
+                    boolean droppedColonSub =
+                            !extractColonSubtitleKey(t).isEmpty()
+                                    && extractColonSubtitleKey(c).isEmpty();
+                    if (!droppedColonSub
+                            && ck.length() >= 3
+                            && extraChars <= maxAllowedExtra
+                            && ck.length() * 100 >= tk.length() * 75) {
+                        best = Math.max(best, 72);
+                    }
+                }
+            }
+            // Preserve franchise colon subtitle variations like "蜘蛛侠：英雄无归" vs "蜘蛛侠3：英雄无归"
+            if (best < 80
+                    && !hasSentencePunct
+                    && (rawCurated >= 85 || hasSharedColonSubtitle(t, c))
+                    && extraChars <= 6) {
+                best = Math.max(best, 85);
+            }
+            if (best < 60
+                    && !hasSentencePunct
+                    && extraChars <= 4
+                    && MobileSearchPage.hasAnyKeywordOverlap(c, t)) {
+                int minLen = Math.min(tk.length(), ck.length());
+                int maxLen = Math.max(tk.length(), ck.length());
+                if (minLen >= 4) {
+                    int lcs = computeLcsLength(tk, ck);
+                    if (lcs * 100 >= maxLen * 75) {
+                        best = Math.max(best, 64);
+                    }
+                }
             }
         }
         return best;
     }
 
-    private static int computeCharOverlap(String a, String b) {
+    private static int computeLcsLength(String a, String b) {
         if (a == null || b == null || a.isEmpty() || b.isEmpty()) return 0;
-        int matched = 0;
-        for (int i = 0; i < a.length(); i++) {
-            char ch = a.charAt(i);
-            if (b.indexOf(ch) >= 0) matched++;
+        int n = a.length();
+        int m = b.length();
+        int[] prev = new int[m + 1];
+        int[] curr = new int[m + 1];
+        for (int i = 1; i <= n; i++) {
+            char ca = a.charAt(i - 1);
+            for (int j = 1; j <= m; j++) {
+                if (ca == b.charAt(j - 1)) {
+                    curr[j] = prev[j - 1] + 1;
+                } else {
+                    curr[j] = Math.max(prev[j], curr[j - 1]);
+                }
+            }
+            int[] tmp = prev;
+            prev = curr;
+            curr = tmp;
         }
-        return matched;
+        return prev[m];
     }
 
     static void sortDiscoveredMatches(

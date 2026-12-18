@@ -77,6 +77,17 @@ public final class SystemPlayer extends MoviePlayer {
                             (player, percent) -> {
                                 if (!released && player == nativePlayer) bufferedPercent = percent;
                             });
+                    nativePlayer.setOnInfoListener(
+                            (player, what, extra) -> {
+                                if (released || player != nativePlayer) return false;
+                                if (what == MediaPlayer.MEDIA_INFO_BUFFERING_START) {
+                                    notifyBufferingChanged(true);
+                                } else if (what == MediaPlayer.MEDIA_INFO_BUFFERING_END
+                                        || what == MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) {
+                                    notifyBufferingChanged(false);
+                                }
+                                return false;
+                            });
                     nativePlayer.setOnSeekCompleteListener(
                             player -> {
                                 if (!released && prepared)
@@ -86,6 +97,7 @@ public final class SystemPlayer extends MoviePlayer {
                             player -> {
                                 if (released) return;
                                 prepared = true;
+                                notifyBufferingChanged(false);
                                 if (preparedListener != null)
                                     preparedListener.onPrepared(SystemPlayer.this);
                                 JSONArray tracks = options.optJSONArray("subtitles");
@@ -108,7 +120,9 @@ public final class SystemPlayer extends MoviePlayer {
                             });
                     nativePlayer.setOnCompletionListener(
                             player -> {
-                                if (!released && completionListener != null)
+                                if (released) return;
+                                notifyBufferingChanged(false);
+                                if (completionListener != null)
                                     completionListener.onCompletion(SystemPlayer.this);
                             });
                     nativePlayer.setOnVideoSizeChangedListener(
@@ -123,6 +137,7 @@ public final class SystemPlayer extends MoviePlayer {
                             (player, what, extra) -> {
                                 if (released) return true;
                                 prepared = false;
+                                notifyBufferingChanged(false);
                                 lastError = "SYSTEM_" + what + "_" + extra;
                                 return errorListener == null
                                         || errorListener.onError(SystemPlayer.this, what, extra);

@@ -31,8 +31,44 @@ public final class LiveQualityPolicy {
 
     public static final String MERGED_SOURCE_URL = "marcomovie://live-merged";
     public static final String MERGED_SOURCE_NAME = "智能聚合 · 高清优选";
+    public static final int DEFAULT_STALL_SWITCH_SECONDS = 5;
+    public static final int MIN_STALL_SWITCH_SECONDS = 2;
+    public static final int MAX_STALL_SWITCH_SECONDS = 60;
     private static final int MAX_METRICS_ENTRIES = 400;
     private static final long FAILURE_COOLDOWN_MS = 30L * 60L * 1000L;
+
+    /**
+     * Normalizes the user-configured live stall auto-switch timeout in seconds:
+     * {@code <= 0} disables automatic timeout failover; positive values clamp to {@code [2, 60]}s.
+     */
+    public static int normalizeStallSwitchSeconds(int seconds) {
+        if (seconds <= 0) return 0;
+        return Math.max(MIN_STALL_SWITCH_SECONDS, Math.min(MAX_STALL_SWITCH_SECONDS, seconds));
+    }
+
+    /** Returns the live stall auto-switch timeout in milliseconds, or {@code 0} when disabled. */
+    public static long resolveStallSwitchTimeoutMs(int configuredSeconds) {
+        int normalized = normalizeStallSwitchSeconds(configuredSeconds);
+        return normalized <= 0 ? 0L : normalized * 1000L;
+    }
+
+    public static String formatStallSwitchLabel(int configuredSeconds) {
+        int normalized = normalizeStallSwitchSeconds(configuredSeconds);
+        return normalized <= 0 ? "已关闭" : (normalized + " 秒");
+    }
+
+    /**
+     * Pure-JVM circular failover line selector for multi-line live channels. Cycles across all
+     * sibling lines (wrapping around to index {@code 0} after the last line) and returns {@code -1}
+     * once every alternative line has been attempted in the current stall/error cycle.
+     */
+    public static int nextFailoverStreamIndex(int currentIndex, int totalCount, int attemptsSoFar) {
+        if (totalCount <= 1) return -1;
+        int safeAttempts = Math.max(0, attemptsSoFar);
+        if (safeAttempts >= totalCount - 1) return -1;
+        int safeCur = currentIndex < 0 ? 0 : (currentIndex % totalCount);
+        return (safeCur + 1) % totalCount;
+    }
 
     private static volatile long ipv6CheckedAtMs = 0L;
     private static volatile boolean cachedHasIpv6 = false;

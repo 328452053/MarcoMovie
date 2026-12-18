@@ -398,27 +398,60 @@ final class MobileHomePage {
                         ? stageW
                         : (holderW > 0 ? holderW : Math.max(a.dp(240), a.windowWidth()));
         MobilePostureLayout.HeroLayoutMode nextMode = spec != null ? spec.homeMode : null;
-        if (!shouldRebuildHeroForPosture(
-                sess.lastHomeMode, sess.lastHeroW, sess.lastHeroH, nextMode, heroW, heroH)) {
+        boolean heroNeedsRebuild =
+                shouldRebuildHeroForPosture(
+                        sess.lastHomeMode, sess.lastHeroW, sess.lastHeroH, nextMode, heroW, heroH);
+        if (heroNeedsRebuild) {
+            captureHeroStateForRelayout();
+            ImageLoader.detachImageViews(sess.heroHolder);
+            sess.heroHolder.removeAllViews();
+            buildImmersiveHeroBillboard(
+                    sess.shell,
+                    sess.site,
+                    sess.featuredList,
+                    sess.heroHolder,
+                    sess.heroAtmosphereView,
+                    sess.historyWrap,
+                    sess.curatedWrap,
+                    heroW,
+                    heroH,
+                    sess.onHeroHeightUpdated);
+            if (sess.onHeroHeightUpdated != null) {
+                sess.onHeroHeightUpdated.run();
+            }
+        } else {
             sess.spec = spec;
-            return;
         }
-        captureHeroStateForRelayout();
-        ImageLoader.detachImageViews(sess.heroHolder);
-        sess.heroHolder.removeAllViews();
-        buildImmersiveHeroBillboard(
-                sess.shell,
-                sess.site,
-                sess.featuredList,
-                sess.heroHolder,
-                sess.heroAtmosphereView,
-                sess.historyWrap,
-                sess.curatedWrap,
-                heroW,
-                heroH,
-                sess.onHeroHeightUpdated);
-        if (sess.onHeroHeightUpdated != null) {
-            sess.onHeroHeightUpdated.run();
+        if (sess.curatedWrap instanceof LinearLayout
+                && sess.curatedWrap.getVisibility() == View.VISIBLE) {
+            List<String> enabledCurated = MobileHomeSections.visibleCuratedIds(a);
+            if (!enabledCurated.isEmpty()) {
+                boolean hasUserSources =
+                        a.config != null
+                                && a.config.sites != null
+                                && !a.config.sites.isEmpty();
+                boolean curatedOverHero =
+                        sess.heroHolder.getChildCount() > 0
+                                && (sess.historyWrap == null
+                                        || sess.historyWrap.getVisibility() != View.VISIBLE);
+                MobileCuratedSection.renderInto(
+                        a,
+                        (LinearLayout) sess.curatedWrap,
+                        hasUserSources,
+                        curatedOverHero,
+                        enabledCurated,
+                        sess.shell.getContentStageWidthPx());
+                if (curatedOverHero) {
+                    Object liveAtmoObj = sess.heroHolder.getTag();
+                    if (liveAtmoObj instanceof Integer) {
+                        MobileTheme.Palette hp = MobileTheme.of(a);
+                        boolean lightInk =
+                                useLightInkForHeroAtmo((Integer) liveAtmoObj, hp.isDark);
+                        MobileCuratedSection.applyFirstHeaderInk(
+                                sess.curatedWrap, hp, true, lightInk);
+                    }
+                }
+            }
         }
     }
 
